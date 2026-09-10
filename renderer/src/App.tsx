@@ -1,16 +1,23 @@
 import { useState } from 'react';
 import { MessageInput } from './components/MessageInput';
 import { CodeBlock } from './components/CodeBlock';
+import Sidebar from './components/Sidebar/Sidebar';
 import type { Message, Thread } from './types';
 
+const createNewThread = (): Thread => ({
+  id: crypto.randomUUID(),
+  title: 'New Conversation',
+  messages: [],
+});
+
 export default function App() {
-  const [message, setMessage] = useState('');
-  const [threads, setThreads] = useState<Thread[]>([]);
-  const [activeThread, setActiveThread] = useState<Thread | null>(null);
+  const [threads, setThreads] = useState<Thread[]>([createNewThread()]);
+  const [activeThreadId, setActiveThreadId] = useState<string>(threads[0].id);
   
-  // Temporary sidebar open state
+  const activeThread = threads.find(t => t.id === activeThreadId) || null;
+  
   const handleSubmit = (text: string) => {
-    if (!activeThread) return;
+    if (!activeThreadId) return;
     
     const newMessage: Message = {
       id: crypto.randomUUID(),
@@ -20,19 +27,36 @@ export default function App() {
     
     setThreads(prev =>
       prev.map(t =>
-        t.id === activeThread.id
+        t.id === activeThreadId
           ? { ...t, messages: [...t.messages, newMessage] }
           : t
       )
     );
   };
   
-  // Simple welcome view for empty state
+  const handleNewThread = () => {
+    const newThread = createNewThread();
+    setThreads(prev => [newThread, ...prev]);
+    setActiveThreadId(newThread.id);
+  };
+  
   const emptyState = !activeThread || activeThread.messages.length === 0;
   
   return (
-    <div className="h-[100vh] w-screen flex overflow-hidden bg-[#212121] text-white">
-      {/* Sidebar - coming soon */}
+    <div className="min-h-screen w-screen flex overflow-hidden bg-[#212121] text-white">
+      {/* Sidebar */}
+      <aside className="w-64 bg-[#0e1117] border-r border-gray-800 hidden sm:flex flex-col">
+        <div className="p-3 border-b border-gray-800">
+          <button
+            onClick={handleNewThread}
+            className="w-full px-3 py-2 rounded-md text-sm bg-[#1a1b26] hover:bg-[#252630] 
+                       border border-gray-700 transition text-center"
+          >
+            + New Chat
+          </button>
+        </div>
+        <Sidebar threads={threads} activeThreadId={activeThreadId} onSelect={setActiveThreadId} />
+      </aside>
 
       {/* Main chat view */}
       <main className="flex-1 flex flex-col relative">
@@ -40,7 +64,7 @@ export default function App() {
           <div className="flex-1 flex items-center justify-center">
             <div className="text-center">
               <h1 className="text-xl font-medium text-gray-300 mb-2">Antimatter</h1>
-              <p className="text-sm text-gray-500">Start a conversation to begin</p>
+              <p className="text-sm text-gray-500">Send a message to begin</p>
             </div>
           </div>
         ) : (
@@ -53,16 +77,7 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="text-gray-100 text-sm leading-relaxed whitespace-pre-wrap">
-                    {msg.content.split('```').reduce((parts, part) => {
-                      const index = parts.length;
-                      if (index % 2 === 1) {
-                        const [lang, ...codeLines] = part.split('\n');
-                        parts.push(<CodeBlock key={index} code={codeLines.join('\n')} language={lang || ''} />);
-                      } else {
-                        parts.push(part);
-                      }
-                      return parts;
-                    }, [])}
+                    {splitMarkdown(msg.content)}
                   </div>
                 )}
               </div>
@@ -75,4 +90,22 @@ export default function App() {
       </main>
     </div>
   );
+}
+
+function splitMarkdown(content: string): React.ReactNode {
+  const parts = content.split('```');
+  const result: React.ReactNode[] = [];
+  
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {
+      const [lang, ...codeLines] = part.split('\n');
+      result.push(
+        <CodeBlock key={`code-${i}`} code={codeLines.join('\n').trim()} language={lang.trim() || ''} />
+      );
+    } else {
+      result.push(<span key={`text-${i}`}>{part}</span>);
+    }
+  });
+  
+  return result;
 }

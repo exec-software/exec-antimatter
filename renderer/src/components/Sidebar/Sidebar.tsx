@@ -1,11 +1,12 @@
-import { useState } from 'react';
-import { Thread } from '../types';
+import type { Thread } from '../../types';
 
-const SAMPLE_THREADS: Thread[] = [
-  { id: '1', title: 'New Conversation', messages: [] },
-];
+interface Props {
+  threads: Thread[];
+  activeThreadId: string | null;
+  onSelect: (id: string) => void;
+}
 
-export default function Sidebar({ threads, activeThread, onSelect }) {
+export default function Sidebar({ threads, activeThreadId, onSelect }: Props) {
   return (
     <div className="h-full bg-[#171717] text-gray-300 flex flex-col">
       <div className="p-3 border-b border-[#333] flex items-center justify-between">
@@ -19,9 +20,9 @@ export default function Sidebar({ threads, activeThread, onSelect }) {
           threads.map(t => (
             <button
               key={t.id}
-              onClick={() => onSelect?.(t)}
+              onClick={() => onSelect(t.id)}
               className={`w-full text-left px-3 py-2 rounded-md text-sm truncate ${
-                activeThread?.id === t.id ? 'bg-[#2a2a2a]' : 'hover:bg-[#252525]'
+                activeThreadId === t.id ? 'bg-[#2a2a2a]' : 'hover:bg-[#252525]'
               }`}
             >
               {t.title}

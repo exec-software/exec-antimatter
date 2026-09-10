@@ -20,6 +20,7 @@
     "allowSyntheticDefaultImports": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src"],
+  "include": ["renderer/src"],
+  "exclude": ["src/main", "src/preload", "vite.config.ts"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }
