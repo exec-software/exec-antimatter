@@ -1,10 +1,13 @@
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import { join } from 'path';
+import { ProviderManager } from '../api/providers';
+import type { ChatRequest, StreamCallback } from '../api/types';
 
 // Disable GPU acceleration for performance
 app.disableHardwareAcceleration();
 
 let mainWindow: BrowserWindow | null = null;
+const providerManager = new ProviderManager();
 
 async function createWindow() {
   mainWindow = new BrowserWindow({
@@ -21,16 +24,14 @@ async function createWindow() {
     },
   });
 
-  // In development, load the Vite dev server; in production, load built files
   if (process.env.VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
+    mainWindow.loadFile(join(__dirname, '../renderer/dist-electron/index.html'));
   }
 
-  // Open external links in the default browser
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url);
+    require('electron').shell.openExternal(details.url);
     return { action: 'deny' };
   });
 
@@ -38,6 +39,51 @@ async function createWindow() {
     mainWindow = null;
   });
 }
+
+// Provider management IPC handlers
+ipcMain.handle('providers:list', () => {
+  return providerManager.listProviders();
+});
+
+ipcMain.handle('providers:add', (_event, config) => {
+  providerManager.addConfig(config);
+  providerManager.saveToStorage();
+  return true;
+});
+
+ipcMain.handle('providers:delete', (_event, id: string) => {
+  providerManager.getProvider(id)?.config && providerManager.providers.delete(id);
+  providerManager.saveToStorage();
+  return true;
+});
+
+// Chat IPC handlers  
+ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
+  const provider = providerManager.getProvider(request.providerId);
+  if (!provider) throw new Error(`Provider ${request.providerId} not found`);
+  return provider.chat(request);
+});
+
+ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
+  const provider = providerManager.getProvider(request.providerId);
+  if (!provider) throw new Error(`Provider ${request.providerId} not found`);
+  
+  return new Promise<void>((resolve, reject) => {
+    const callback: StreamCallback = (data) => {
+      // Forward stream data back to renderer via mainWindow
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('chat:stream-data', data);
+      }
+    };
+
+    provider.stream(request, callback).then(resolve).catch(reject);
+  });
+});
+
+// Stream listener for renderer
+ipcMain.on('chat:stream-started', (event) => {
+  // Acknowledge stream start - renderer waits and sends data in chunks
+});
 
 app.whenReady().then(createWindow);
 

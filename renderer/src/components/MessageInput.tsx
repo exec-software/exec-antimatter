@@ -2,20 +2,21 @@ import { useState } from 'react';
 
 interface Props {
   onSubmit: (message: string) => void;
+  disabled?: boolean;
 }
 
-export function MessageInput({ onSubmit }: Props) {
+export function MessageInput({ onSubmit, disabled = false }: Props) {
   const [message, setMessage] = useState('');
 
   const handleSubmit = () => {
     const text = message.trim();
-    if (!text) return;
+    if (!text || disabled) return;
     onSubmit(text);
     setMessage('');
   };
   
   return (
-    <div className="@apply border-t border-[#333] bg-[#212121] p-4">
+    <div className="border-t border-[#333] bg-[#212121] p-4">
       <div className="max-w-3xl mx-auto flex items-end gap-2">
         <textarea
           value={message}
@@ -27,14 +28,15 @@ export function MessageInput({ onSubmit }: Props) {
             }
           }}
           placeholder="Send a message..."
-          className="@apply flex-1 bg-[#2c2c2c] border border-[#444] rounded-lg px-3 py-2 
+          className="flex-1 bg-[#2c2c2c] border border-[#444] rounded-lg px-3 py-2 
                      text-sm text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500"
           rows={1}
+          disabled={disabled}
         />
         <button
           onClick={handleSubmit}
-          disabled={!message.trim()}
-          className="@apply bg-green-600 hover:bg-green-700 disabled:opacity-40 disabled:hover:bg-green-600
+          disabled={!message.trim() || disabled}
+          className="bg-green-600 hover:bg-green-700 disabled:opacity-40 disabled:hover:bg-green-600
                      text-white px-4 py-2 rounded-lg text-sm font-medium transition"
         >
           Send

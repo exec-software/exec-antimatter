@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { MessageInput } from './components/MessageInput';
 import { CodeBlock } from './components/CodeBlock';
 import Sidebar from './components/Sidebar/Sidebar';
-import type { Message, Thread } from './types';
+import type { Message, Thread, ProviderConfig } from './types';
 
 const createNewThread = (): Thread => ({
   id: crypto.randomUUID(),
@@ -13,13 +13,39 @@ const createNewThread = (): Thread => ({
 export default function App() {
   const [threads, setThreads] = useState<Thread[]>([createNewThread()]);
   const [activeThreadId, setActiveThreadId] = useState<string>(threads[0].id);
+  const [providers, setProviders] = useState<ProviderConfig[]>([]);
+  const [isStreaming, setIsStreaming] = useState(false);
+  
+  useEffect(() => {
+    window.electronAPI.providers.list().then(setProviders).catch(console.error);
+    
+    // Listen for streaming data from main process
+    return window.electronAPI.onStreamData((data) => {
+      setThreads(prev => prev.map(t => {
+        if (t.id === activeThreadId) {
+          const lastMsg = t.messages[t.messages.length - 1];
+          if (lastMsg && lastMsg.role === 'assistant' && lastMsg.id === data.id) {
+            return {
+              ...t,
+              messages: [
+                ...t.messages.slice(0, -1),
+                { ...lastMsg, content: lastMsg.content + data.content },
+              ],
+            };
+          }
+        }
+        return t;
+      }));
+    });
+  }, []);
   
   const activeThread = threads.find(t => t.id === activeThreadId) || null;
   
-  const handleSubmit = (text: string) => {
-    if (!activeThreadId) return;
+  const handleSubmit = async (text: string) => {
+    if (!activeThreadId || isStreaming) return;
     
-    const newMessage: Message = {
+    // Add user message
+    const userMessage: Message = {
       id: crypto.randomUUID(),
       role: 'user',
       content: text,
@@ -28,12 +54,58 @@ export default function App() {
     setThreads(prev =>
       prev.map(t =>
         t.id === activeThreadId
-          ? { ...t, messages: [...t.messages, newMessage] }
+          ? { ...t, messages: [...t.messages, userMessage] }
           : t
       )
     );
+
+    // Create placeholder for assistant response
+    const assistantMsgId = crypto.randomUUID();
+    const emptyAssistant: Message = { id: assistantMsgId, role: 'assistant', content: '' };
+    
+    setThreads(prev =>
+      prev.map(t =>
+        t.id === activeThreadId
+          ? { ...t, messages: [...t.messages, emptyAssistant] }
+          : t
+      )
+    );
+
+    // Send to LLM
+    const request = {
+      messages: threads.flatMap(t => t.id === activeThreadId ? t.messages : [])
+        .filter(m => m.role !== 'system')
+        .concat(emptyAssistant),
+      model: providers[0]?.models[0]?.id ?? 'gpt-4',
+      providerId: providers[0]?.id ?? '',
+    };
+
+    if (!request.providerId) return;
+
+    setIsStreaming(true);
+    try {
+      await window.electronAPI.chat.startStream(request);
+    } catch (err) {
+      console.error('Stream failed:', err);
+      // Replace assistant message with error
+      setThreads(prev =>
+        prev.map(t =>
+          t.id === activeThreadId
+            ? {
+                ...t,
+                messages: [
+                  ...t.messages.slice(0, -1),
+                  { id: assistantMsgId, role: 'assistant', content: 'Error: Failed to get response' },
+                ],
+              }
+            : t
+        )
+      );
+    } finally {
+      setIsStreaming(false);
+    }
   };
-  
+
   const handleNewThread = () => {
     const newThread = createNewThread();
     setThreads(prev => [newThread, ...prev]);
@@ -77,7 +149,8 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="text-gray-100 text-sm leading-relaxed whitespace-pre-wrap">
-                    {splitMarkdown(msg.content)}
+                    {msg.content || (isStreaming ? '...' : '')}
+                    {!isStreaming && msg.content && splitMarkdown(msg.content)}
                   </div>
                 )}
               </div>
@@ -86,7 +159,7 @@ export default function App() {
         )}
 
         {/* Input area */}
-        <MessageInput onSubmit={handleSubmit} />
+        <MessageInput onSubmit={handleSubmit} disabled={isStreaming || providers.length === 0} />
       </main>
     </div>
   );
