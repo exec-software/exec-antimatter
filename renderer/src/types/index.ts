@@ -25,8 +25,25 @@ export interface Thread {
   id: string;
   title: string;
   messages: Message[];
+  projectId: string;
+  createdAt: number;
   providerId?: string;
   modelId?: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface PinnedConversation {
+  id: string;
+  threadId: string;
+  messageId: string;
+  snippet: string;
+  sourceName: string;
+  createdAt: number;
 }
 
 export interface StreamData {

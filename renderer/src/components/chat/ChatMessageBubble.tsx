@@ -1,13 +1,15 @@
 import { ReactNode } from 'react';
-import { Sparkles, User } from 'lucide-react';
+import { Pin, Sparkles, User } from 'lucide-react';
 import { CodeBlock } from '../CodeBlock';
 import type { Message } from '../../types';
 
 interface Props {
   message: Message;
+  isPinned: boolean;
+  onTogglePin: () => void;
 }
 
-export function ChatMessageBubble({ message }: Props) {
+export function ChatMessageBubble({ message, isPinned, onTogglePin }: Props) {
   const isUser = message.role === 'user';
 
   return (
@@ -17,14 +19,30 @@ export function ChatMessageBubble({ message }: Props) {
           isUser ? 'border-line bg-surface-3' : 'border-line-soft bg-surface-2'
         }`}
       >
-        <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-2">
-          {isUser ? (
-            <User size={12} className="text-primary" />
-          ) : (
-            <Sparkles size={12} className="text-accent" />
+        <div className="mb-1.5 flex items-center justify-between gap-4">
+          <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-2">
+            {isUser ? (
+              <User size={12} className="text-primary" />
+            ) : (
+              <Sparkles size={12} className="text-accent" />
+            )}
+            {isUser ? 'You' : 'Antimatter'}
+          </p>
+          {message.content && (
+            <button
+              type="button"
+              onClick={onTogglePin}
+              aria-pressed={isPinned}
+              title={isPinned ? 'Unpin conversation' : 'Pin conversation'}
+              className={`flex items-center gap-1 text-[11px] transition ${
+                isPinned ? 'text-primary hover:text-primary-strong' : 'text-ink-3 hover:text-ink'
+              }`}
+            >
+              <Pin size={12} />
+              {isPinned ? 'Pinned' : 'Pin'}
+            </button>
           )}
-          {isUser ? 'You' : 'Antimatter'}
-        </p>
+        </div>
         <div className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
           {isUser ? message.content : splitMarkdown(message.content)}
         </div>

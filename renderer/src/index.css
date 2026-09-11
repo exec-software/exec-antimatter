@@ -4,7 +4,8 @@
 
 /*
   "Clay" theme — dark, flat, two-color (ZBrush-orange primary + teal accent),
-  built for Antimatter and meant to be portable back into Displacer.
+  built for Antimatter and now Displacer's default theme (see Displacer's
+  spec/themes/clay.md for the role mapping and contrast contract).
   Colors are stored as R G B triplets so Tailwind's `/alpha` opacity
   modifiers work (e.g. bg-primary/10).
 */

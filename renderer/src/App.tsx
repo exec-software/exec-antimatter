@@ -5,7 +5,7 @@ import { RightRail } from './components/layout/RightRail';
 import { ChatHistory } from './components/chat/ChatHistory';
 import { ChatComposer } from './components/chat/ChatComposer';
 import { ProviderSelector } from './components/ProviderSelector/ProviderSelector';
-import type { Message, ProviderConfig, Thread } from './types';
+import type { Message, PinnedConversation, Project, ProviderConfig, Thread } from './types';
 
 type ProviderDraft = {
   name: string;
@@ -14,10 +14,18 @@ type ProviderDraft = {
   models: string;
 };
 
-const createNewThread = (providerId?: string, modelId?: string): Thread => ({
+const PROJECTS: Project[] = [
+  { id: 'inbox', name: 'Inbox', description: 'General workspaces and drafts' },
+  { id: 'projects', name: 'Projects', description: 'Work grouped by active scope' },
+  { id: 'research', name: 'Research', description: 'Experiments and notes' },
+];
+
+const createNewThread = (projectId: string, providerId?: string, modelId?: string): Thread => ({
   id: crypto.randomUUID(),
   title: 'New Conversation',
   messages: [],
+  projectId,
+  createdAt: Date.now(),
   providerId,
   modelId,
 });
@@ -30,8 +38,11 @@ const emptyProviderDraft: ProviderDraft = {
 };
 
 export default function App() {
-  const [threads, setThreads] = useState<Thread[]>([createNewThread()]);
+  const [threads, setThreads] = useState<Thread[]>(() => [createNewThread(PROJECTS[0].id)]);
   const [activeThreadId, setActiveThreadId] = useState<string>(threads[0].id);
+  const [activeProjectId, setActiveProjectId] = useState(PROJECTS[0].id);
+  const [pinned, setPinned] = useState<PinnedConversation[]>([]);
+  const [threadSearch, setThreadSearch] = useState('');
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [showAddProvider, setShowAddProvider] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -56,6 +67,10 @@ export default function App() {
   );
   const activeThreadModelId = activeThread?.modelId ?? activeModelId;
   const availableModels = resolvedProvider?.models ?? [];
+  const pinnedMessageIds = useMemo(
+    () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
+    [pinned, activeThreadId]
+  );
 
   useEffect(() => {
     window.electronAPI.providers.list().then((loaded) => {
@@ -209,7 +224,7 @@ export default function App() {
   };
 
   const handleNewThread = () => {
-    const next = createNewThread(activeProviderId, activeModelId);
+    const next = createNewThread(activeProjectId, activeProviderId, activeModelId);
     setThreads((prev) => [next, ...prev]);
     setActiveThreadId(next.id);
     setStreamError('');
@@ -286,23 +301,79 @@ export default function App() {
     streamingMessageIdRef.current = null;
   };
 
+  const handleSelectProject = (projectId: string) => {
+    setActiveProjectId(projectId);
+    if (activeThread?.projectId === projectId) return;
+
+    const latest = threads
+      .filter((thread) => thread.projectId === projectId)
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (latest) {
+      handleSelectThread(latest.id);
+      return;
+    }
+
+    const next = createNewThread(projectId, activeProviderId, activeModelId);
+    setThreads((prev) => [next, ...prev]);
+    handleSelectThread(next.id);
+  };
+
+  const handleUnpin = (entryId: string) => {
+    setPinned((prev) => prev.filter((entry) => entry.id !== entryId));
+  };
+
+  const handleTogglePin = (message: Message) => {
+    if (!activeThread) return;
+
+    const existing = pinned.find((entry) => entry.threadId === activeThread.id && entry.messageId === message.id);
+    if (existing) {
+      handleUnpin(existing.id);
+      return;
+    }
+
+    const entry: PinnedConversation = {
+      id: crypto.randomUUID(),
+      threadId: activeThread.id,
+      messageId: message.id,
+      snippet: message.content.slice(0, 120),
+      sourceName: resolvedProvider?.name ?? 'Unknown source',
+      createdAt: Date.now(),
+    };
+    setPinned((prev) => [entry, ...prev]);
+  };
+
+  const handleOpenPinned = (entry: PinnedConversation) => {
+    const thread = threads.find((candidate) => candidate.id === entry.threadId);
+    if (!thread) return;
+    setActiveProjectId(thread.projectId);
+    handleSelectThread(thread.id);
+  };
+
   const emptyState = !activeThread || activeThread.messages.length === 0;
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-surface text-ink">
       <LeftRail
         threads={threads}
+        projects={PROJECTS}
+        pinned={pinned}
+        activeProjectId={activeProjectId}
         activeThreadId={activeThreadId}
+        search={threadSearch}
+        onSearchChange={setThreadSearch}
         onSelectThread={handleSelectThread}
+        onSelectProject={handleSelectProject}
+        onOpenPinned={handleOpenPinned}
+        onUnpin={handleUnpin}
         onNewThread={handleNewThread}
       />
 
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
         <header className="border-b border-line bg-surface-2 px-4 py-3">
           <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <Atom size={16} className="text-primary" />
-              <h1 className="text-sm font-semibold text-ink">Antimatter</h1>
+            <div className="flex items-center">
+              <Atom size={16} className="text-primary" aria-hidden="true" />
+              <h1 className="sr-only">Antimatter</h1>
             </div>
             <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
               <div className="min-w-[180px] flex-1">
@@ -359,7 +430,12 @@ export default function App() {
               </div>
             </div>
           ) : (
-            <ChatHistory messages={activeThread.messages} isStreaming={isStreaming} />
+            <ChatHistory
+              messages={activeThread.messages}
+              isStreaming={isStreaming}
+              pinnedMessageIds={pinnedMessageIds}
+              onTogglePin={handleTogglePin}
+            />
           )}
         </div>
 

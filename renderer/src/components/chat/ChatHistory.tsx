@@ -5,9 +5,11 @@ import { ChatMessageBubble } from './ChatMessageBubble';
 interface Props {
   messages: Message[];
   isStreaming: boolean;
+  pinnedMessageIds: Set<string>;
+  onTogglePin: (message: Message) => void;
 }
 
-export function ChatHistory({ messages, isStreaming }: Props) {
+export function ChatHistory({ messages, isStreaming, pinnedMessageIds, onTogglePin }: Props) {
   const lastMessage = messages[messages.length - 1];
   const showTypingPulse = isStreaming && lastMessage?.role === 'assistant' && lastMessage.content.length === 0;
 
@@ -15,7 +17,12 @@ export function ChatHistory({ messages, isStreaming }: Props) {
     <div className="absolute inset-0 overflow-y-auto px-4 py-6">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
         {messages.map((message) => (
-          <ChatMessageBubble key={message.id} message={message} />
+          <ChatMessageBubble
+            key={message.id}
+            message={message}
+            isPinned={pinnedMessageIds.has(message.id)}
+            onTogglePin={() => onTogglePin(message)}
+          />
         ))}
 
         {showTypingPulse && (
