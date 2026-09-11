@@ -10,6 +10,7 @@ export interface ChatRequest {
   messages: Message[];
   model: string;
   providerId: string;
+  requestId?: string;
   temperature?: number;
   maxTokens?: number;
 }

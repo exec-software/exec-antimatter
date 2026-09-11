@@ -1,5 +1,5 @@
 import { BaseProvider } from './base';
-import type { ChatRequest, Message, StreamCallback } from '../types';
+import type { ChatRequest, StreamCallback } from '../types';
 
 export class OpenAICompatibleProvider extends BaseProvider {
   override async chat(chatRequest: ChatRequest): Promise<string> {
@@ -78,7 +78,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
           try {
             const parsed = JSON.parse(data);
             const content = parsed.choices?.[0]?.delta?.content ?? '';
-            if (content) callback({ id: chatRequest.model, content });
+            if (content) callback({ id: chatRequest.requestId ?? chatRequest.model, content });
           } catch {
             // Skip malformed JSON
           }

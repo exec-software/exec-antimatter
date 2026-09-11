@@ -7,7 +7,7 @@ import type { ChatRequest, StreamCallback } from '../api/types';
 app.disableHardwareAcceleration();
 
 let mainWindow: BrowserWindow | null = null;
-const providerManager = new ProviderManager();
+const providerManager = ProviderManager.loadFromStorage();
 
 async function createWindow() {
   mainWindow = new BrowserWindow({
@@ -52,7 +52,7 @@ ipcMain.handle('providers:add', (_event, config) => {
 });
 
 ipcMain.handle('providers:delete', (_event, id: string) => {
-  providerManager.getProvider(id)?.config && providerManager.providers.delete(id);
+  providerManager.removeProvider(id);
   providerManager.saveToStorage();
   return true;
 });

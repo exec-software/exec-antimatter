@@ -8,10 +8,10 @@ export default defineConfig({
     react(),
     electron([
       {
-        entry: 'src/main/index.ts',
+        entry: '../../src/main/index.ts',
         vite: {
           build: {
-            outDir: 'dist-electron',
+            outDir: '../../dist-electron/main',
             rollupOptions: {
               external: ['electron'],
             },
@@ -19,13 +19,13 @@ export default defineConfig({
         },
       },
       {
-        entry: 'src/preload/index.ts',
+        entry: '../../src/preload/index.ts',
         onstart(args) {
           args.reload();
         },
         vite: {
           build: {
-            outDir: 'dist-electron',
+            outDir: '../../dist-electron/preload',
             rollupOptions: {
               external: ['electron'],
             },
@@ -36,4 +36,7 @@ export default defineConfig({
     renderer(),
   ],
   root: 'renderer/src',
+  build: {
+    outDir: 'dist-electron',
+  },
 });

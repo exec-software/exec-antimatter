@@ -1,3 +1,37 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/*
+  "Clay" theme — dark, flat, two-color (ZBrush-orange primary + teal accent),
+  built for Antimatter and meant to be portable back into Displacer.
+  Colors are stored as R G B triplets so Tailwind's `/alpha` opacity
+  modifiers work (e.g. bg-primary/10).
+*/
+:root {
+  --color-surface: 20 20 20;
+  --color-surface-2: 26 26 26;
+  --color-surface-3: 34 34 34;
+  --color-surface-0: 15 15 15;
+
+  --color-line: 42 42 42;
+  --color-line-soft: 33 33 33;
+
+  --color-ink: 236 233 229;
+  --color-ink-2: 156 152 147;
+  --color-ink-3: 110 106 101;
+
+  --color-primary: 242 102 26;
+  --color-primary-strong: 255 127 51;
+
+  --color-accent: 51 183 166;
+  --color-accent-strong: 79 209 191;
+
+  --color-danger: 224 82 82;
+}
+
+@layer base {
+  body {
+    @apply bg-surface text-ink antialiased;
+  }
+}

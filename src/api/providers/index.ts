@@ -26,12 +26,18 @@ export class ProviderManager {
     return this.providers.get(id);
   }
 
+  removeProvider(id: string): boolean {
+    return this.providers.delete(id);
+  }
+
   listProviders(): ProviderConfig[] {
     return Array.from(this.providers.values()).map(p => p.config);
   }
 
   static loadFromStorage(): ProviderManager {
     const manager = new ProviderManager();
+    if (typeof localStorage === 'undefined') return manager;
+
     const stored = localStorage.getItem('antimatter_providers');
     if (stored) {
       try {
@@ -45,6 +51,8 @@ export class ProviderManager {
   }
 
   saveToStorage() {
+    if (typeof localStorage === 'undefined') return;
+
     const configs = this.listProviders();
     localStorage.setItem('antimatter_providers', JSON.stringify(configs));
   }

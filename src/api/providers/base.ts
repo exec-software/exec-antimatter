@@ -1,4 +1,4 @@
-import type { ChatRequest, Message, Model, ProviderConfig, StreamCallback } from '../types';
+import type { ChatRequest, Model, ProviderConfig, StreamCallback } from '../types';
 
 export abstract class BaseProvider {
   protected config: ProviderConfig;
@@ -15,6 +15,6 @@ export abstract class BaseProvider {
     return this.config.models;
   }
   
-  abstract chat(messages: Message[]): Promise<string>;
+  abstract chat(request: ChatRequest): Promise<string>;
   abstract stream(request: ChatRequest, callback: StreamCallback): Promise<void>;
 }

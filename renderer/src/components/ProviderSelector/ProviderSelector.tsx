@@ -1,3 +1,4 @@
+import { Plug } from 'lucide-react';
 import type { ProviderConfig } from '../../types';
 
 interface Props {
@@ -8,20 +9,23 @@ interface Props {
 
 export function ProviderSelector({ providers, activeProviderId, onSelect }: Props) {
   if (providers.length === 0) {
-    return <div className="text-xs text-gray-500 p-2">No providers configured</div>;
+    return <div className="p-2 text-xs text-ink-3">No providers configured</div>;
   }
 
   return (
-    <select
-      value={activeProviderId || ''}
-      onChange={e => onSelect(e.target.value)}
-      className="w-full bg-[#2a2a2a] border border-gray-700 rounded px-2 py-1 text-xs"
-    >
-      {providers.map(p => (
-        <option key={p.id} value={p.id}>
-          {p.name || p.id}
-        </option>
-      ))}
-    </select>
+    <div className="relative">
+      <Plug size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
+      <select
+        value={activeProviderId || ''}
+        onChange={(e) => onSelect(e.target.value)}
+        className="w-full appearance-none rounded-md border border-line bg-surface-3 py-2 pl-8 pr-2 text-xs text-ink focus:border-primary/60 focus:outline-none"
+      >
+        {providers.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name || p.id}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
