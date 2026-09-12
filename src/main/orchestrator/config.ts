@@ -137,8 +137,15 @@ function readByState(value: unknown): Record<string, number> {
   return result;
 }
 
-/** Builds the typed view from a parsed WORKFLOW.md. */
-export function readConfig(workflow: WorkflowDefinition): ServiceConfig {
+/**
+ * Builds the typed view from a parsed WORKFLOW.md.
+ *
+ * `baseDir` is the directory holding the workflow file. A relative `file` tracker endpoint
+ * resolves against it rather than against the process working directory, which for an Electron
+ * main process is not reliably the project root. A `linear` endpoint is a URL and is never
+ * path-resolved (§6.1: do not rewrite URIs).
+ */
+export function readConfig(workflow: WorkflowDefinition, baseDir?: string): ServiceConfig {
   const root = workflow.config;
   const tracker = asRecord(root.tracker);
   const polling = asRecord(root.polling);
@@ -148,11 +155,18 @@ export function readConfig(workflow: WorkflowDefinition): ServiceConfig {
   const runner = asRecord(root.codex);
 
   const kind = typeof tracker.kind === 'string' && tracker.kind.trim() ? tracker.kind.trim().toLowerCase() : null;
+  const rawEndpoint = expandEnv(tracker.endpoint);
+  const endpoint =
+    kind === 'file' && rawEndpoint
+      ? isAbsolute(rawEndpoint)
+        ? rawEndpoint
+        : resolve(baseDir ?? process.cwd(), rawEndpoint)
+      : (rawEndpoint ?? (kind === 'linear' ? LINEAR_ENDPOINT : ''));
 
   return {
     tracker: {
       kind,
-      endpoint: expandEnv(tracker.endpoint) ?? (kind === 'linear' ? LINEAR_ENDPOINT : ''),
+      endpoint,
       apiKey: expandEnv(tracker.api_key),
       projectSlug: expandEnv(tracker.project_slug),
       activeStates: asStringList(tracker.active_states, DEFAULT_ACTIVE_STATES),

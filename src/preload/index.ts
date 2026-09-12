@@ -47,6 +47,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     storeInfo: () => ipcRenderer.invoke('mcp:storeInfo'),
   },
 
+  // Symphony orchestrator
+  orchestrator: {
+    start: () => ipcRenderer.invoke('orchestrator:start'),
+    stop: () => ipcRenderer.invoke('orchestrator:stop'),
+    /** Runs one poll tick immediately instead of waiting for the cadence. */
+    tick: () => ipcRenderer.invoke('orchestrator:tick'),
+    snapshot: () => ipcRenderer.invoke('orchestrator:snapshot'),
+    /** Reads WORKFLOW.md and reports why dispatch would be blocked, without starting anything. */
+    workflow: () => ipcRenderer.invoke('orchestrator:workflow'),
+  },
+
   // Local beholdd server
   beholdd: {
     info: () => ipcRenderer.invoke('beholdd:info'),
@@ -72,4 +83,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Listen for tool activity and permission prompts
   onToolActivity: (callback: (activity: unknown) => void) => subscribe('tools:activity', callback),
   onToolApproval: (callback: (request: unknown) => void) => subscribe('tools:approval-request', callback),
+
+  // Listen for orchestrator progress. Agent runs are unattended, so these are the only
+  // window into what a session is doing while it does it.
+  onOrchestratorActivity: (callback: (activity: unknown) => void) => subscribe('orchestrator:activity', callback),
+  onOrchestratorContent: (callback: (chunk: unknown) => void) => subscribe('orchestrator:content', callback),
+  onOrchestratorLog: (callback: (entry: unknown) => void) => subscribe('orchestrator:log', callback),
 });

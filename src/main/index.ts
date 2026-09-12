@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { ProviderManager } from '../api/providers';
 import type { AccessMode, ChatRequest } from '../api/types';
 import * as beholdd from './beholdd';
@@ -140,7 +140,8 @@ const workflowPath = () => join(app.getAppPath(), 'WORKFLOW.md');
 /** Re-read on every tick, so a workflow fixed on disk recovers without a restart (§6.2). */
 const loadWorkflowSnapshot = (): WorkflowSnapshot => {
   const definition = loadWorkflow(workflowPath());
-  const config = readConfig(definition);
+  // Relative paths in the workflow resolve beside the workflow file, not beside the process.
+  const config = readConfig(definition, dirname(definition.path));
   return { config, promptTemplate: definition.promptTemplate, problems: validateForDispatch(config) };
 };
 

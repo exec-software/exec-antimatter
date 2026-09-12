@@ -111,6 +111,63 @@ export interface McpToolCallResult {
   text: string;
 }
 
+/** One agent session the orchestrator currently has in flight (spec §13.3). */
+export interface OrchestratorRun {
+  issueId: string;
+  identifier: string;
+  title: string;
+  state: string;
+  phase: string;
+  attempt: number | null;
+  startedAt: number;
+  turnCount: number;
+  sessionId: string | null;
+}
+
+export interface OrchestratorRetry {
+  issueId: string;
+  identifier: string;
+  attempt: number;
+  dueAt: number;
+  error: string | null;
+}
+
+export interface OrchestratorSnapshot {
+  running: OrchestratorRun[];
+  retrying: OrchestratorRetry[];
+  totals: { inputTokens: number; outputTokens: number; totalTokens: number; secondsRunning: number };
+  rateLimits: unknown | null;
+  pollIntervalMs: number;
+  maxConcurrentAgents: number;
+}
+
+/** The subset of the typed workflow config the UI displays. */
+export interface WorkflowConfigView {
+  tracker: { kind: string | null; endpoint: string; activeStates: string[]; terminalStates: string[] };
+  pollIntervalMs: number;
+  workspaceRoot: string;
+  agent: { maxConcurrentAgents: number; maxTurns: number };
+  runner: { approvalPolicy: string | null; providerId: string | null; model: string | null };
+}
+
+export interface WorkflowReport {
+  path: string;
+  ok: boolean;
+  /** Why dispatch would be skipped; empty when the workflow is ready. */
+  problems: string[];
+  config: WorkflowConfigView | null;
+  promptChars: number;
+}
+
+export interface OrchestratorLog {
+  level: 'info' | 'warn' | 'error';
+  message: string;
+  issueId?: string;
+  issueIdentifier?: string;
+  sessionId?: string;
+  at: number;
+}
+
 export interface BeholddManifest {
   name: string;
   description: string | null;
@@ -224,6 +281,13 @@ declare global {
         setWorkspace(directory: string | null): Promise<string>;
         storeInfo(): Promise<{ path: string }>;
       };
+      orchestrator: {
+        start(): Promise<OrchestratorSnapshot>;
+        stop(): Promise<OrchestratorSnapshot>;
+        tick(): Promise<OrchestratorSnapshot>;
+        snapshot(): Promise<OrchestratorSnapshot>;
+        workflow(): Promise<WorkflowReport>;
+      };
       beholdd: {
         info(): Promise<BeholddInfo>;
         status(): Promise<BeholddStatus>;
@@ -238,6 +302,9 @@ declare global {
       onStreamData(callback: (data: StreamData) => void): () => void;
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;
       onToolApproval(callback: (request: ToolActivity) => void): () => void;
+      onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;
+      onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
+      onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
     };
   }
 }
