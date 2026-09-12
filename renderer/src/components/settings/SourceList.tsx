@@ -75,7 +75,13 @@ export function SourceList({ sources, onChanged }: Props) {
       if (save && result.ok) {
         await window.electronAPI.providers.add({
           ...source,
-          models: result.models.map((model) => ({ id: model.id, name: model.name })),
+          // contextWindow comes from the probe when the server reports one; dropping it here
+          // would send every model back to a guessed context window.
+          models: result.models.map((model) => ({
+            id: model.id,
+            name: model.name,
+            ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+          })),
         });
         onChanged();
       }

@@ -5,6 +5,8 @@ import type { AccessMode, ChatRequest } from '../api/types';
 import * as beholdd from './beholdd';
 import * as mcp from './mcp';
 import * as mcpStore from './mcpStore';
+import { compactionNotice, fitToBudget, promptBudget } from './context';
+import * as modelProfiles from './modelProfiles';
 import { MAX_TOOL_ROUNDS, runToolLoop, type ToolActivity } from './toolLoop';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
@@ -30,6 +32,7 @@ const providerManager = ProviderManager.fromConfigs(sourceStore.list());
 // Where the projects root is remembered. The projects themselves live wherever it points,
 // which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
 snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
+modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json'));
 
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
@@ -90,12 +93,72 @@ ipcMain.handle('providers:storeInfo', () => ({
   encrypted: sourceStore.keysAreEncrypted(),
 }));
 
+/**
+ * The window and output ceiling for one model. The server's own reported context — captured by
+ * the probe when the source was added — is the authority; everything else is a fallback the UI
+ * labels as such.
+ */
+function profileFor(providerId: string, modelId: string) {
+  const source = providerManager.listProviders().find((entry) => entry.id === providerId);
+  const reported = source?.models.find((model) => model.id === modelId)?.contextWindow ?? null;
+  return modelProfiles.resolve({ providerId, modelId, serverContextTokens: reported });
+}
+
+ipcMain.handle('profiles:get', (_event, providerId: string, modelId: string) => profileFor(providerId, modelId));
+ipcMain.handle('profiles:set', (_event, providerId: string, modelId: string, patch: modelProfiles.ProfileOverride | null) => {
+  modelProfiles.setOverride(providerId, modelId, patch);
+  return profileFor(providerId, modelId);
+});
+ipcMain.handle('profiles:storeInfo', () => ({ path: modelProfiles.storeLocation() }));
+
 // Chat IPC handlers
 ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
   return provider.chat(request);
 });
+
+/**
+ * Folds the messages falling out of the window into a paragraph the model can still use.
+ *
+ * A summary costs a whole completion, which on a slow local model is not free — so it is a
+ * per-model setting, and a failure is never fatal: the turn continues with the plain marker,
+ * because losing the tail of a conversation is worse than losing its middle.
+ */
+async function summarizeDropped(
+  provider: { chat(request: ChatRequest): Promise<string> },
+  profile: ReturnType<typeof profileFor>,
+  dropped: ChatRequest['messages']
+): Promise<string | undefined> {
+  const transcript = dropped
+    .map((message) => `${message.role}: ${message.content}`)
+    .join('\n\n')
+    .slice(0, 24_000);
+  if (!transcript.trim()) return undefined;
+
+  try {
+    const summary = await provider.chat({
+      messages: [
+        {
+          id: 'compaction',
+          role: 'user',
+          content:
+            `Summarize this earlier part of a conversation so it can replace the original and ` +
+            `still be worked from. Keep decisions, file names, identifiers, and anything left ` +
+            `unfinished. Drop pleasantries. Write prose, no preamble.\n\n${transcript}`,
+        },
+      ],
+      model: profile.modelId,
+      providerId: '',
+      maxTokens: Math.min(512, profile.maxOutputTokens),
+      useTools: false,
+    });
+    return summary.trim() || undefined;
+  } catch (error) {
+    console.error('[context] could not summarize the dropped messages:', error);
+    return undefined;
+  }
+}
 
 /** Approvals in flight, keyed by the call the renderer was asked about. */
 const pendingApprovals = new Map<string, (approved: boolean) => void>();
@@ -121,9 +184,36 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const runId = request.requestId ?? request.model;
   const mode: AccessMode = request.accessMode ?? 'ask';
 
+  // The window is the model's, not the app's. Fit the conversation to it on every turn, which
+  // is what makes it a rolling window rather than a truncation that happened once.
+  const profile = profileFor(request.providerId, request.model);
+  const useTools = request.useTools !== false;
+  const fit = fitToBudget(request.messages, promptBudget(profile, useTools));
+
+  let messages = fit.messages;
+  if (fit.compacted > 0) {
+    const summary = profile.compaction === 'summarize' ? await summarizeDropped(provider, profile, fit.dropped) : undefined;
+    messages = [
+      ...fit.messages.slice(0, fit.headCount),
+      compactionNotice(fit.compacted, summary),
+      ...fit.messages.slice(fit.headCount),
+    ];
+  }
+  send('chat:context', {
+    runId,
+    modelId: request.model,
+    contextTokens: profile.contextTokens,
+    contextSource: profile.contextSource,
+    maxOutputTokens: profile.maxOutputTokens,
+    budgetTokens: fit.budgetTokens,
+    estimatedTokens: fit.estimatedTokens,
+    compacted: fit.compacted,
+    summarized: fit.compacted > 0 && profile.compaction === 'summarize',
+  });
+
   const result = await runToolLoop({
     provider,
-    request,
+    request: { ...request, messages, maxTokens: profile.maxOutputTokens },
     runId,
     mode,
     onContent: (content) => send('chat:stream-data', { id: runId, content }),
@@ -205,7 +295,7 @@ const orchestratorRunner = createRunner({
     const model = config.runner.model ?? chosen.models[0]?.id;
     if (!model) throw new Error(`Source ${chosen.name} lists no models; refresh it in Settings.`);
 
-    return { provider, providerId: chosen.id, model };
+    return { provider, providerId: chosen.id, model, maxOutputTokens: profileFor(chosen.id, model).maxOutputTokens };
   },
   // Tool servers read their workspace when they spawn, so this reconnects them.
   useWorkspace: async (path) => {

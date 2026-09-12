@@ -1,0 +1,168 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+/**
+ * What each model can actually hold.
+ *
+ * Antimatter used to send `max_tokens: 4096` to everything and never think about the context
+ * window at all, which is wrong in both directions: it caps a model that could write far more,
+ * and it says nothing about the input side, so a long conversation silently overflows whatever
+ * the server's real limit is.
+ *
+ * A profile is per model, not per app. It is resolved from the most specific thing that knows:
+ *
+ *   override   what you set by hand in Settings, which always wins
+ *   server     what the server reported when the source was probed — the only authority
+ *   known      a table of published windows, matched on the model id
+ *   default    a deliberately small, safe guess for a model nobody recognises
+ *
+ * The source is carried through to the UI so a number nobody verified never looks like one
+ * that was measured.
+ */
+
+export type ProfileSource = 'override' | 'server' | 'known' | 'default';
+
+export interface ModelProfile {
+  modelId: string;
+  /** Total tokens the model can attend to, prompt plus completion. */
+  contextTokens: number;
+  /** Ceiling on one reply. Never more than a sensible slice of the window. */
+  maxOutputTokens: number;
+  contextSource: ProfileSource;
+  outputSource: ProfileSource;
+  /** Summarize what is about to fall out of the window rather than dropping it. */
+  compaction: 'summarize' | 'drop';
+}
+
+export interface ProfileOverride {
+  contextTokens?: number;
+  maxOutputTokens?: number;
+  compaction?: 'summarize' | 'drop';
+}
+
+interface StoreFile {
+  version: 1;
+  /** Keyed `<providerId>::<modelId>`, so the same model name on two servers stays separate. */
+  overrides: Record<string, ProfileOverride>;
+}
+
+/**
+ * Published context windows, matched longest-pattern-first against the model id. These are the
+ * model's own documented limit, which is not always what a given server will accept — a server
+ * that reports its own number overrides all of this.
+ */
+const KNOWN: [RegExp, number][] = [
+  [/qwen3-coder|qwen3\.5|qwen3-next/i, 262_144],
+  [/qwen3|qwen-?3/i, 131_072],
+  [/qwen2\.5-coder|qwen2\.5/i, 131_072],
+  [/llama-?3\.[123]|llama-?3\.3/i, 131_072],
+  [/llama-?3/i, 8_192],
+  [/deepseek-?(coder-?)?v?[23]/i, 131_072],
+  [/mistral-?(large|nemo)|mixtral/i, 131_072],
+  [/codestral/i, 262_144],
+  [/gemma-?[23]/i, 8_192],
+  [/phi-?4/i, 16_384],
+  [/gpt-oss/i, 131_072],
+  [/nemotron/i, 131_072],
+  [/gpt-4\.1|gpt-4o|o[34]-/i, 128_000],
+  [/claude/i, 200_000],
+];
+
+/** Small enough to be safe on a server nobody has asked, large enough to hold a conversation. */
+const DEFAULT_CONTEXT = 8_192;
+/** Output is capped at a share of the window so a reply can never crowd out its own prompt. */
+const OUTPUT_SHARE = 0.25;
+const OUTPUT_CEILING = 8_192;
+const OUTPUT_FLOOR = 512;
+
+/** Electron owns the real userData path; main sets it once at startup. */
+let configPath = join(homedir(), '.antimatter', 'model-profiles.json');
+let cache: StoreFile | null = null;
+
+export const useConfigPath = (path: string): void => {
+  configPath = path;
+  cache = null;
+};
+
+const key = (providerId: string, modelId: string) => `${providerId}::${modelId}`;
+
+const read = (): StoreFile => {
+  if (cache) return cache;
+  if (!existsSync(configPath)) {
+    cache = { version: 1, overrides: {} };
+    return cache;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as StoreFile;
+    cache = parsed?.version === 1 && parsed.overrides ? parsed : { version: 1, overrides: {} };
+  } catch (error) {
+    console.error('[profiles] unreadable store, starting empty:', error);
+    cache = { version: 1, overrides: {} };
+  }
+  return cache;
+};
+
+const write = (next: StoreFile) => {
+  cache = next;
+  mkdirSync(dirname(configPath), { recursive: true });
+  const temporary = `${configPath}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`);
+  renameSync(temporary, configPath);
+};
+
+const positive = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : null;
+
+const knownContext = (modelId: string): number | null =>
+  KNOWN.find(([pattern]) => pattern.test(modelId))?.[1] ?? null;
+
+/** A reply may use a quarter of the window, within reason, so the prompt keeps the rest. */
+const defaultOutput = (contextTokens: number): number =>
+  Math.max(OUTPUT_FLOOR, Math.min(OUTPUT_CEILING, Math.floor(contextTokens * OUTPUT_SHARE)));
+
+export interface ResolveInput {
+  providerId: string;
+  modelId: string;
+  /** What the source reported for this model when it was last probed, if anything. */
+  serverContextTokens?: number | null;
+}
+
+export function resolve({ providerId, modelId, serverContextTokens }: ResolveInput): ModelProfile {
+  const override = read().overrides[key(providerId, modelId)] ?? {};
+  const fromServer = positive(serverContextTokens);
+  const fromKnown = knownContext(modelId);
+
+  const contextTokens = positive(override.contextTokens) ?? fromServer ?? fromKnown ?? DEFAULT_CONTEXT;
+  const contextSource: ProfileSource = positive(override.contextTokens)
+    ? 'override'
+    : fromServer
+      ? 'server'
+      : fromKnown
+        ? 'known'
+        : 'default';
+
+  const overrideOutput = positive(override.maxOutputTokens);
+  return {
+    modelId,
+    contextTokens,
+    // An override is still bounded by the window: asking for more output than the model can
+    // hold is not a preference, it is a request the server will reject.
+    maxOutputTokens: Math.min(overrideOutput ?? defaultOutput(contextTokens), contextTokens),
+    contextSource,
+    outputSource: overrideOutput ? 'override' : contextSource === 'override' ? 'override' : contextSource,
+    compaction: override.compaction ?? 'summarize',
+  };
+}
+
+export function setOverride(providerId: string, modelId: string, patch: ProfileOverride | null): void {
+  const current = read();
+  const overrides = { ...current.overrides };
+  if (patch === null) delete overrides[key(providerId, modelId)];
+  else overrides[key(providerId, modelId)] = { ...overrides[key(providerId, modelId)], ...patch };
+  write({ ...current, overrides });
+}
+
+export const overrides = (): Record<string, ProfileOverride> => ({ ...read().overrides });
+
+export const storeLocation = () => configPath;

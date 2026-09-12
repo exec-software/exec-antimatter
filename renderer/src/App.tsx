@@ -17,6 +17,7 @@ import type {
   AccessSettings,
   AppPage,
   Attachment,
+  ContextReport,
   Message,
   Model,
   PinnedConversation,
@@ -91,6 +92,8 @@ export default function App() {
   const [page, setPage] = useState<AppPage>('chat');
   /** The conversation the delete dialog is asking about; null when it is closed. */
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
+  /** What the model's window looked like on the last turn, reported by the main process. */
+  const [context, setContext] = useState<ContextReport | null>(null);
 
   const toolWindows = useToolWindowLayout();
 
@@ -184,6 +187,8 @@ export default function App() {
       })
     );
   }, []);
+
+  useEffect(() => window.electronAPI.onChatContext(setContext), []);
 
   useEffect(() => {
     const stopActivity = window.electronAPI.onToolActivity(mergeToolActivity);
@@ -326,7 +331,8 @@ export default function App() {
       model: selectedModel.id,
       providerId: selectedProvider.id,
       requestId: assistantMessageId,
-      maxTokens: 4096,
+      // No maxTokens: the main process resolves it from the model's own profile, so a big
+      // model is not capped to a small one's ceiling.
       accessMode: access.mode,
       useTools: true,
     };
@@ -562,6 +568,7 @@ export default function App() {
                     stats={streamStats}
                     sessionStartedAt={sessionStartedAt}
                     error={streamError}
+                    context={context}
                     viewMode={viewMode}
                     onChangeViewMode={handleChangeViewMode}
                   />

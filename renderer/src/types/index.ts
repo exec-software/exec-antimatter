@@ -362,6 +362,41 @@ export interface VitalsSnapshot {
 }
 
 // ---------------------------------------------------------------------------
+// Model profiles and the rolling context window
+// ---------------------------------------------------------------------------
+
+/** Where a number came from, so an unverified guess never looks like a measurement. */
+export type ProfileSource = 'override' | 'server' | 'known' | 'default';
+
+export interface ModelProfile {
+  modelId: string;
+  contextTokens: number;
+  maxOutputTokens: number;
+  contextSource: ProfileSource;
+  outputSource: ProfileSource;
+  compaction: 'summarize' | 'drop';
+}
+
+export interface ProfileOverride {
+  contextTokens?: number;
+  maxOutputTokens?: number;
+  compaction?: 'summarize' | 'drop';
+}
+
+/** What the window looked like for one turn. */
+export interface ContextReport {
+  runId: string;
+  modelId: string;
+  contextTokens: number;
+  contextSource: ProfileSource;
+  maxOutputTokens: number;
+  budgetTokens: number;
+  estimatedTokens: number;
+  compacted: number;
+  summarized: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // Terminal
 // ---------------------------------------------------------------------------
 
@@ -516,6 +551,11 @@ declare global {
         acknowledge(name: string, itemId: string): Promise<PipelineEntry[]>;
         pipeline(): Promise<PipelineEntry[]>;
       };
+      profiles: {
+        get(providerId: string, modelId: string): Promise<ModelProfile>;
+        set(providerId: string, modelId: string, patch: ProfileOverride | null): Promise<ModelProfile>;
+        storeInfo(): Promise<{ path: string }>;
+      };
       terminal: {
         create(options: { cwd?: string | null; cols?: number; rows?: number }): Promise<TerminalSessionInfo>;
         list(): Promise<TerminalSessionInfo[]>;
@@ -545,6 +585,7 @@ declare global {
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
       onSnitchChanged(callback: (change: { reason: string; at: number }) => void): () => void;
+      onChatContext(callback: (report: ContextReport) => void): () => void;
       onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
       onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;
     };

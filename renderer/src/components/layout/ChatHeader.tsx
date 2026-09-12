@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Gauge, Timer } from 'lucide-react';
+import { Gauge, Layers, Timer } from 'lucide-react';
 import { estimateTokens } from '../../lib/telemetry';
-import type { StreamStats, ViewMode } from '../../types';
+import type { ContextReport, StreamStats, ViewMode } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 import { ViewModeSwitch } from './ViewModeSwitch';
 
@@ -9,6 +9,8 @@ interface Props {
   stats: StreamStats;
   sessionStartedAt: number;
   error: string;
+  /** The window as it stood for the last turn; null before anything has been sent. */
+  context: ContextReport | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
 }
@@ -47,7 +49,17 @@ function useNow(intervalMs: number) {
   return now;
 }
 
-export function ChatHeader({ stats, sessionStartedAt, error, viewMode, onChangeViewMode }: Props) {
+/** Thousands, because a context window in full digits is unreadable at this size. */
+const thousands = (tokens: number) => (tokens >= 1000 ? `${Math.round(tokens / 1000)}k` : String(tokens));
+
+const SOURCE_NOTE: Record<ContextReport['contextSource'], string> = {
+  override: 'set by you',
+  server: 'reported by the source',
+  known: "the model's published window — not confirmed by this server",
+  default: 'a conservative default; no window was reported or recognised',
+};
+
+export function ChatHeader({ stats, sessionStartedAt, error, context, viewMode, onChangeViewMode }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -85,6 +97,25 @@ export function ChatHeader({ stats, sessionStartedAt, error, viewMode, onChangeV
           <Timer size={13} className="text-ink-3" />
           {formatDuration(now - sessionStartedAt)}
         </span>
+        {context && (
+          <span
+            className="flex items-center gap-1.5 text-xs tabular-nums text-ink"
+            title={
+              `${context.estimatedTokens.toLocaleString()} of ~${context.budgetTokens.toLocaleString()} prompt tokens used, ` +
+              `in a ${context.contextTokens.toLocaleString()}-token window (${SOURCE_NOTE[context.contextSource]}). ` +
+              `Replies are capped at ${context.maxOutputTokens.toLocaleString()} tokens. Counts are estimated from text length.`
+            }
+          >
+            <Layers size={13} className={context.compacted > 0 ? 'text-primary' : 'text-ink-3'} />
+            {thousands(context.estimatedTokens)}
+            <span className="text-ink-3">/ {thousands(context.contextTokens)}</span>
+            {context.compacted > 0 && (
+              <span className="text-primary">
+                · {context.compacted} {context.summarized ? 'summarized' : 'dropped'}
+              </span>
+            )}
+          </span>
+        )}
         <ViewModeSwitch value={viewMode} onChange={onChangeViewMode} />
       </div>
 

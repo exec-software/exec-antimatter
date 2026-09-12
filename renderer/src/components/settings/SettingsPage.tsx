@@ -3,6 +3,7 @@ import { KeyRound, Settings as SettingsIcon, X } from 'lucide-react';
 import type { ProviderConfig, SourceKind, SourceStoreInfo } from '../../types';
 import { AddSourceForm } from './AddSourceForm';
 import { BeholddPanel } from './BeholddPanel';
+import { ModelProfiles } from './ModelProfiles';
 import { SourceList } from './SourceList';
 
 interface Props {
@@ -43,6 +44,17 @@ export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
           </p>
           <div className="mt-3">
             <SourceList sources={sources} onChanged={onSourcesChanged} />
+          </div>
+        </section>
+
+        <section className="mt-5">
+          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Model profiles</h2>
+          <p className="mt-1 text-xs text-ink-2">
+            How much each model can hold, and how long a reply may be. Antimatter uses the model's own window rather
+            than one number for everything — change it here when a server will not take what the model advertises.
+          </p>
+          <div className="mt-3">
+            <ModelProfiles sources={sources} />
           </div>
         </section>
 

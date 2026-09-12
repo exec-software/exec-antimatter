@@ -27,6 +27,8 @@ export interface ProviderChoice {
   provider: StreamingProvider;
   providerId: string;
   model: string;
+  /** From the model's profile, so an unattended run is bounded by the model, not by a constant. */
+  maxOutputTokens: number;
 }
 
 export interface RunnerDeps {
@@ -114,7 +116,7 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
         model: choice.model,
         providerId: choice.providerId,
         requestId: sessionId,
-        maxTokens: 4096,
+        maxTokens: choice.maxOutputTokens,
         accessMode: mode,
         useTools: true,
       },

@@ -84,6 +84,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pipeline: () => ipcRenderer.invoke('snitch:pipeline'),
   },
 
+  // Per-model context window and output ceiling
+  profiles: {
+    get: (providerId: string, modelId: string) => ipcRenderer.invoke('profiles:get', providerId, modelId),
+    set: (providerId: string, modelId: string, patch: unknown) =>
+      ipcRenderer.invoke('profiles:set', providerId, modelId, patch),
+    storeInfo: () => ipcRenderer.invoke('profiles:storeInfo'),
+  },
+
   // Terminal sessions. The pty lives in the main process; this is just the wire to it.
   terminal: {
     create: (options: { cwd?: string | null; cols?: number; rows?: number }) =>
@@ -137,6 +145,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // reloads on this rather than trusting whatever it last rendered.
   onSnitchChanged: (callback: (change: { reason: string; at: number }) => void) =>
     subscribe('snitch:changed', callback),
+
+  // What the window looked like for a turn: how full it was, and what had to be folded away.
+  onChatContext: (callback: (report: unknown) => void) => subscribe('chat:context', callback),
 
   // Terminal output, and the shell going away.
   onTerminalData: (callback: (chunk: { id: string; data: string }) => void) => subscribe('terminal:data', callback),

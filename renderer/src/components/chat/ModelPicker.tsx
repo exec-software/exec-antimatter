@@ -15,6 +15,8 @@ export function ModelPicker({ providers, providerId, modelId, onSelect }: Props)
   const sources = providers.filter((provider) => provider.models.length > 0);
   const source = sources.find((candidate) => candidate.id === providerId);
   const model = source?.models.find((candidate) => candidate.id === modelId);
+  // Only shown where the source actually reported it; a guess does not belong in a picker.
+  const window_ = (tokens?: number) => (tokens ? `  ·  ${Math.round(tokens / 1000)}k ctx` : '');
 
   return (
     <label
@@ -40,6 +42,7 @@ export function ModelPicker({ providers, providerId, modelId, onSelect }: Props)
             {candidate.models.map((option) => (
               <option key={option.id} value={optionValue(candidate.id, option.id)}>
                 {option.name}
+                {window_(option.contextWindow)}
               </option>
             ))}
           </optgroup>
