@@ -46,7 +46,7 @@ export const STAGES: Record<PipelineStage, StageLook> = {
   failed: { label: 'Needs a human', hint: 'The loop gave up; read the note.', chip: 'text-danger border-danger/50 bg-danger/10' },
 };
 
-export const RELATIVE = (iso: string | null): string => {
+export const relativeTime = (iso: string | null): string => {
   if (!iso) return '—';
   const at = Date.parse(iso);
   if (!Number.isFinite(at)) return '—';

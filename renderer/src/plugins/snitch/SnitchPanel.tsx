@@ -16,7 +16,7 @@ import type { ItemKind, ItemStatus, ItemValue, SnitchItem } from '../../types';
 import { useShell } from '../shell';
 import { ItemDetail } from './ItemDetail';
 import { actions, useSnitch, type SnitchTab } from './store';
-import { RELATIVE, STAGES, STATUS_LABELS, VALUE_DOTS, VALUE_LABELS } from './presentation';
+import { relativeTime, STAGES, STATUS_LABELS, VALUE_DOTS, VALUE_LABELS } from './presentation';
 
 /**
  * Snitch, as a tool window: every project's bugs and requests in one list, and a button that
@@ -456,12 +456,12 @@ export function SnitchPanel() {
                       <span className="flex items-center gap-1.5">
                         <span className="font-mono text-[10px] text-ink-3">{item.id}</span>
                         {item.pipeline.stage !== 'idle' && (
-                          <span className={`${chip} ${stage.chip}`}>{running ? stage.label : stage.label}</span>
+                          <span className={`${chip} ${stage.chip} ${running ? 'animate-pulse' : ''}`}>{stage.label}</span>
                         )}
                       </span>
                       <span className="mt-0.5 block truncate text-xs text-ink">{item.title}</span>
                       <span className="mt-0.5 block text-[10px] text-ink-3">
-                        {STATUS_LABELS[item.status as ItemStatus]} · {RELATIVE(item.updated)}
+                        {STATUS_LABELS[item.status as ItemStatus]} · {relativeTime(item.updated)}
                       </span>
                     </span>
                     {item.pipeline.stage === 'idle' && project.repo && (

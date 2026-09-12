@@ -4,7 +4,7 @@ import type { OrchestratorLog, OrchestratorSnapshot, WorkflowReport } from '../.
 import { AtomIndicator } from '../../components/status/AtomIndicator';
 import { useShell } from '../shell';
 import { actions, useSnitch } from './store';
-import { RELATIVE, STAGES } from './presentation';
+import { relativeTime, STAGES } from './presentation';
 
 /**
  * What the fix pipeline is doing, across every project.
@@ -126,7 +126,7 @@ export function PipelinePanel() {
                   <p className="mt-0.5 text-[10px] text-ink-3">
                     {entry.attempt > 0 ? `cycle ${entry.attempt + 1} · ` : ''}
                     {live ? `${live.phase} · turn ${live.turnCount} · ` : ''}
-                    {RELATIVE(entry.updatedAt)}
+                    {relativeTime(entry.updatedAt)}
                     {entry.repo ? ` · ${entry.repo}` : ' · no repository set'}
                   </p>
                   {entry.note && (

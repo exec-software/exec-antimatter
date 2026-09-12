@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import type { ItemStatus, ItemValue, SnitchItem, SnitchProject } from '../../types';
 import { actions } from './store';
-import { RELATIVE, STAGES, STATUS_LABELS, VALUE_LABELS } from './presentation';
+import { relativeTime, STAGES, STATUS_LABELS, VALUE_LABELS } from './presentation';
 
 /**
  * One issue or request, open for editing, with the pipeline attached to it.
@@ -68,7 +68,7 @@ export function ItemDetail({ project, item, busy, onBack }: Props) {
         </button>
         <span className="font-mono text-[11px] text-primary">{draft.id}</span>
         <span className="text-[10px] uppercase tracking-wide text-ink-3">{draft.kind}</span>
-        <span className="ml-auto text-[10px] text-ink-3">{RELATIVE(draft.updated)}</span>
+        <span className="ml-auto text-[10px] text-ink-3">{relativeTime(draft.updated)}</span>
       </div>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5">
@@ -79,7 +79,7 @@ export function ItemDetail({ project, item, busy, onBack }: Props) {
             {running ? <Hammer size={13} className="animate-pulse" /> : <FlaskConical size={13} />}
             <span className="text-xs font-semibold">{stage.label}</span>
             {pipeline.attempt > 0 && <span className="text-[10px] opacity-80">cycle {pipeline.attempt + 1}</span>}
-            <span className="ml-auto text-[10px] opacity-70">{RELATIVE(pipeline.updatedAt)}</span>
+            <span className="ml-auto text-[10px] opacity-70">{relativeTime(pipeline.updatedAt)}</span>
           </div>
           <p className="mt-1 text-[11px] opacity-80">{stage.hint}</p>
           {pipeline.note && (

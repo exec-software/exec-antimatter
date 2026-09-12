@@ -121,7 +121,9 @@ export default function App() {
   const shell = useMemo<ShellContextValue>(
     () => ({
       workspace: access.directory,
-      conversation: activeThread
+      // Null while the conversation is empty: a panel offering to file "New Conversation" with
+      // nothing in it is a trap, not a feature.
+      conversation: activeThread?.messages.length
         ? {
             id: activeThread.id,
             title: activeThread.title,
