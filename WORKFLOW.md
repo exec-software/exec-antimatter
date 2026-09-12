@@ -40,6 +40,12 @@ codex:
   # The spec names this block `codex` because its reference runtime shells out to the Codex
   # app-server. Antimatter is itself the coding agent, so these are the timeouts of our own
   # turn loop and the same WORKFLOW.md works against either implementation.
+  #
+  # Pinned by name so an unattended run is deterministic. Without a pin the runner falls back
+  # to whichever source is first in the list, and that order is not stable - reconnecting a
+  # source once moved it to the end and quietly changed the default model.
+  provider: beholdd
+  model: qwen3-coder-30b
   turn_timeout_ms: 3600000
   read_timeout_ms: 5000
   stall_timeout_ms: 300000

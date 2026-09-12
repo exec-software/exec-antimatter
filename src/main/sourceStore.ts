@@ -87,11 +87,23 @@ const toStored = (source: InferenceSource): StoredSource => {
 
 export const list = (): InferenceSource[] => read().sources.map(toSource);
 
-/** Adds a source, or replaces the one with the same id. */
+/**
+ * Adds a source, or replaces the one with the same id in place.
+ *
+ * Replacing in place matters beyond cosmetics: filtering and appending moved a source to the
+ * end of the list every time its models were refreshed, and anything treating the first source
+ * as the default — the orchestrator's provider fallback — silently changed which one that was.
+ */
 export const save = (source: InferenceSource): InferenceSource => {
   const current = read();
-  const sources = current.sources.filter((entry) => entry.id !== source.id);
-  write({ ...current, sources: [...sources, toStored(source)] });
+  const stored = toStored(source);
+  const index = current.sources.findIndex((entry) => entry.id === source.id);
+  const sources =
+    index === -1
+      ? [...current.sources, stored]
+      : [...current.sources.slice(0, index), stored, ...current.sources.slice(index + 1)];
+
+  write({ ...current, sources });
   return source;
 };
 
