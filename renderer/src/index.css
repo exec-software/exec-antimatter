@@ -10,6 +10,8 @@
   modifiers work (e.g. bg-primary/10).
 */
 :root {
+  color-scheme: dark;
+
   --color-surface: 20 20 20;
   --color-surface-2: 26 26 26;
   --color-surface-3: 34 34 34;
@@ -34,5 +36,98 @@
 @layer base {
   body {
     @apply bg-surface text-ink antialiased;
+  }
+}
+
+/*
+  Working/thinking indicator (AtomIndicator + status labels). While the model works the
+  atom's orbits spin, its nucleus pulses, and labels shimmer. Kept outside @layer so
+  Tailwind never purges the dynamic `atom-<phase>` classes.
+*/
+.atom-orbits {
+  transform-origin: 12px 12px;
+}
+
+.atom-thinking .atom-orbits,
+.atom-streaming .atom-orbits {
+  animation: atom-spin 8s linear infinite;
+}
+
+.atom-streaming .atom-orbits {
+  animation-duration: 3.5s;
+}
+
+.atom-thinking {
+  filter: drop-shadow(0 0 2px rgb(var(--color-primary) / 0.5));
+}
+
+.atom-streaming {
+  filter: drop-shadow(0 0 2px rgb(var(--color-accent) / 0.5));
+}
+
+.atom-nucleus {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.atom-thinking .atom-nucleus,
+.atom-streaming .atom-nucleus {
+  animation: atom-pulse 1.1s ease-in-out infinite;
+}
+
+.shimmer-text,
+.shimmer-text-accent {
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: shimmer-sweep 1.8s linear infinite;
+}
+
+.shimmer-text {
+  background-image: linear-gradient(
+    90deg,
+    rgb(var(--color-ink-3)) 30%,
+    rgb(var(--color-ink)) 50%,
+    rgb(var(--color-ink-3)) 70%
+  );
+}
+
+.shimmer-text-accent {
+  background-image: linear-gradient(
+    90deg,
+    rgb(var(--color-accent) / 0.65) 30%,
+    rgb(var(--color-accent-strong)) 50%,
+    rgb(var(--color-accent) / 0.65) 70%
+  );
+}
+
+@keyframes atom-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes atom-pulse {
+  50% {
+    transform: scale(1.45);
+  }
+}
+
+@keyframes shimmer-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atom-orbits,
+  .atom-nucleus,
+  .shimmer-text,
+  .shimmer-text-accent {
+    animation: none !important;
   }
 }

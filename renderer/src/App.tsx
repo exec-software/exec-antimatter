@@ -1,24 +1,58 @@
-import { ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { Atom, Cpu, MessagesSquare, Plug, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Sparkles } from 'lucide-react';
 import { LeftRail } from './components/layout/LeftRail';
 import { RightRail } from './components/layout/RightRail';
+import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
 import { ChatComposer } from './components/chat/ChatComposer';
-import { ProviderSelector } from './components/ProviderSelector/ProviderSelector';
-import type { Message, PinnedConversation, Project, ProviderConfig, Thread } from './types';
-
-type ProviderDraft = {
-  name: string;
-  apiKey: string;
-  baseUrl: string;
-  models: string;
-};
+import { SettingsPage } from './components/settings/SettingsPage';
+import { ToolsPage } from './components/tools/ToolsPage';
+import { AtlasView } from './components/views/AtlasView';
+import { CodeView } from './components/views/CodeView';
+import { ResearchView } from './components/views/ResearchView';
+import type {
+  AccessSettings,
+  AppPage,
+  Attachment,
+  Message,
+  Model,
+  PinnedConversation,
+  Project,
+  ProviderConfig,
+  StreamStats,
+  Thread,
+  ToolActivity,
+  ViewMode,
+} from './types';
 
 const PROJECTS: Project[] = [
   { id: 'inbox', name: 'Inbox', description: 'General workspaces and drafts' },
   { id: 'projects', name: 'Projects', description: 'Work grouped by active scope' },
   { id: 'research', name: 'Research', description: 'Experiments and notes' },
 ];
+
+const IDLE_STATS: StreamStats = {
+  phase: 'idle',
+  startedAt: 0,
+  firstTokenAt: 0,
+  lastTokenAt: 0,
+  finishedAt: 0,
+  chunks: 0,
+  chars: 0,
+};
+
+const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
+const VIEW_MODE_KEY = 'antimatter.viewMode';
+
+// The chosen view is a per-machine preference; storage can be unavailable, so fall back quietly.
+const loadViewMode = (): ViewMode => {
+  try {
+    const stored = localStorage.getItem(VIEW_MODE_KEY);
+    return VIEW_MODES.find((mode) => mode === stored) ?? 'transcript';
+  } catch {
+    return 'transcript';
+  }
+};
 
 const createNewThread = (projectId: string, providerId?: string, modelId?: string): Thread => ({
   id: crypto.randomUUID(),
@@ -30,12 +64,11 @@ const createNewThread = (projectId: string, providerId?: string, modelId?: strin
   modelId,
 });
 
-const emptyProviderDraft: ProviderDraft = {
-  name: 'OpenAI-compatible',
-  apiKey: '',
-  baseUrl: 'https://api.openai.com/v1',
-  models: 'gpt-4o-mini, gpt-4o, gpt-4-turbo',
-};
+// Attachments are inlined so any OpenAI-compatible model can read them.
+const toRequestContent = (message: Message) =>
+  [message.content, ...(message.attachments ?? []).map((file) => `<file name="${file.name}">\n${file.content}\n</file>`)]
+    .filter(Boolean)
+    .join('\n\n');
 
 export default function App() {
   const [threads, setThreads] = useState<Thread[]>(() => [createNewThread(PROJECTS[0].id)]);
@@ -44,12 +77,15 @@ export default function App() {
   const [pinned, setPinned] = useState<PinnedConversation[]>([]);
   const [threadSearch, setThreadSearch] = useState('');
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [showAddProvider, setShowAddProvider] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [activeProviderId, setActiveProviderId] = useState('');
   const [activeModelId, setActiveModelId] = useState('');
   const [streamError, setStreamError] = useState('');
-  const [providerDraft, setProviderDraft] = useState<ProviderDraft>(emptyProviderDraft);
+  const [streamStats, setStreamStats] = useState<StreamStats>(IDLE_STATS);
+  const [sessionStartedAt] = useState(() => Date.now());
+  const [access, setAccess] = useState<AccessSettings>({ directory: null, mode: 'ask' });
+  const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
+  const [page, setPage] = useState<AppPage>('chat');
 
   const streamingMessageIdRef = useRef<string | null>(null);
   const activeThreadRef = useRef<string>(activeThreadId);
@@ -67,36 +103,82 @@ export default function App() {
   );
   const activeThreadModelId = activeThread?.modelId ?? activeModelId;
   const availableModels = resolvedProvider?.models ?? [];
+  const selectedModel: Model | undefined =
+    availableModels.find((model) => model.id === activeThreadModelId) ?? availableModels[0];
   const pinnedMessageIds = useMemo(
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
   );
 
-  useEffect(() => {
-    window.electronAPI.providers.list().then((loaded) => {
-      setProviders(loaded);
-      if (!loaded.length) {
-        setActiveProviderId('');
-        setActiveModelId('');
-        return;
-      }
-
-      const hasSelectedProvider = activeProviderId && loaded.some((provider) => provider.id === activeProviderId);
-      if (!hasSelectedProvider) {
-        setActiveProviderId(loaded[0].id);
-      }
-      const currentProvider = hasSelectedProvider ? loaded.find((provider) => provider.id === activeProviderId) : loaded[0];
-      const modelToUse = activeModelId && currentProvider?.models.some((model) => model.id === activeModelId)
-        ? activeModelId
-        : currentProvider?.models[0]?.id;
-      setActiveModelId(modelToUse ?? '');
-    }).catch(console.error);
+  const refreshProviders = useCallback(() => {
+    window.electronAPI.providers
+      .list()
+      .then((loaded) => {
+        setProviders(loaded);
+        setActiveProviderId((current) => (loaded.some((provider) => provider.id === current) ? current : loaded[0]?.id ?? ''));
+      })
+      .catch(console.error);
   }, []);
+
+  useEffect(() => {
+    refreshProviders();
+  }, [refreshProviders]);
+
+  /** Tool calls report progress by call id; each update lands on the message that asked for it. */
+  const mergeToolActivity = useCallback((activity: ToolActivity) => {
+    setThreads((prev) =>
+      prev.map((thread) => {
+        if (!thread.messages.some((message) => message.id === activity.requestId)) return thread;
+
+        return {
+          ...thread,
+          messages: thread.messages.map((message) => {
+            if (message.id !== activity.requestId) return message;
+
+            const existing = message.meta?.tools ?? [];
+            const known = existing.some((entry) => entry.callId === activity.callId);
+            const tools = known
+              ? existing.map((entry) => (entry.callId === activity.callId ? { ...entry, ...activity } : entry))
+              : [...existing, activity];
+
+            return { ...message, meta: { ...(message.meta ?? { createdAt: Date.now() }), tools } };
+          }),
+        };
+      })
+    );
+  }, []);
+
+  useEffect(() => {
+    const stopActivity = window.electronAPI.onToolActivity(mergeToolActivity);
+    const stopApproval = window.electronAPI.onToolApproval((request) =>
+      mergeToolActivity({ ...request, status: 'pending', awaitingApproval: true })
+    );
+    return () => {
+      stopActivity();
+      stopApproval();
+    };
+  }, [mergeToolActivity]);
+
+  // File tools read the workspace path when their server spawns, so push changes through.
+  useEffect(() => {
+    if (!access.directory) return;
+    window.electronAPI.mcp.setWorkspace(access.directory).catch(console.error);
+  }, [access.directory]);
 
   useEffect(() => {
     return window.electronAPI.onStreamData((data) => {
       const targetMessageId = streamingMessageIdRef.current;
       if (!targetMessageId || data.id !== targetMessageId) return;
+
+      const receivedAt = Date.now();
+      setStreamStats((prev) => ({
+        ...prev,
+        phase: 'streaming',
+        firstTokenAt: prev.firstTokenAt || receivedAt,
+        lastTokenAt: receivedAt,
+        chunks: prev.chunks + 1,
+        chars: prev.chars + data.content.length,
+      }));
 
       setThreads((prev) =>
         prev.map((thread) => {
@@ -108,7 +190,18 @@ export default function App() {
 
           return {
             ...thread,
-            messages: [...messages.slice(0, -1), { ...last, content: `${last.content}${data.content}` }],
+            messages: [
+              ...messages.slice(0, -1),
+              {
+                ...last,
+                content: `${last.content}${data.content}`,
+                meta: last.meta && {
+                  ...last.meta,
+                  firstTokenAt: last.meta.firstTokenAt ?? receivedAt,
+                  chunks: (last.meta.chunks ?? 0) + 1,
+                },
+              },
+            ],
           };
         })
       );
@@ -141,20 +234,21 @@ export default function App() {
     }
   }, [activeThread?.providerId, providers, activeModelId, activeProviderId]);
 
-  const handleSubmit = async (text: string) => {
+  const handleSubmit = async (text: string, attachments: Attachment[]) => {
     if (!activeThreadId || isStreaming) return;
 
-    const selectedProvider = providers.find((provider) => provider.id === activeThreadProviderId) ?? resolvedProvider;
-    const selectedModel = availableModels.find((model) => model.id === activeThreadModelId) ?? availableModels[0];
-
+    const selectedProvider = resolvedProvider;
     if (!selectedProvider || !selectedModel) {
       return;
     }
 
+    const sentAt = Date.now();
     const userMessage: Message = {
       id: crypto.randomUUID(),
       role: 'user',
       content: text,
+      ...(attachments.length ? { attachments } : {}),
+      meta: { createdAt: sentAt },
     };
 
     const assistantMessageId = crypto.randomUUID();
@@ -162,7 +256,9 @@ export default function App() {
       id: assistantMessageId,
       role: 'assistant',
       content: '',
+      meta: { createdAt: sentAt, modelId: selectedModel.id, sourceName: selectedProvider.name, chunks: 0 },
     };
+    const titleSource = text.trim() || attachments[0]?.name || '';
 
     setStreamError('');
     setThreads((prev) =>
@@ -170,8 +266,8 @@ export default function App() {
         if (thread.id !== activeThreadId) return thread;
         const nextMessages = [...thread.messages, userMessage, assistantPlaceholder];
         const nextTitle =
-          thread.messages.length === 0
-            ? `${userMessage.content.trim().slice(0, 42)}${userMessage.content.trim().length > 42 ? '…' : ''}`
+          thread.messages.length === 0 && titleSource
+            ? `${titleSource.slice(0, 42)}${titleSource.length > 42 ? '…' : ''}`
             : thread.title;
         return {
           ...thread,
@@ -183,7 +279,11 @@ export default function App() {
       })
     );
 
-    const requestMessages = [...(activeThread?.messages ?? []), userMessage];
+    const requestMessages = [...(activeThread?.messages ?? []), userMessage].map((message) => ({
+      id: message.id,
+      role: message.role,
+      content: toRequestContent(message),
+    }));
     const request = {
       messages: requestMessages,
       model: selectedModel.id,
@@ -191,35 +291,58 @@ export default function App() {
       requestId: assistantMessageId,
       temperature: 0.7,
       maxTokens: 4096,
+      accessMode: access.mode,
+      useTools: true,
     };
 
     streamingMessageIdRef.current = assistantMessageId;
     setIsStreaming(true);
+    setStreamStats({ ...IDLE_STATS, phase: 'thinking', startedAt: sentAt });
+    let failed = false;
     try {
       await window.electronAPI.chat.startStream(request);
     } catch (err) {
+      failed = true;
       console.error('Stream failed:', err);
-      setStreamError('Error: Failed to get response');
+      const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+      setStreamError(detail || 'Error: Failed to get response');
       setThreads((prev) =>
         prev.map((thread) => {
           if (thread.id !== activeThreadId) return thread;
 
           const messages = thread.messages;
-          if (messages.length && messages[messages.length - 1].id === assistantMessageId) {
-            return {
-              ...thread,
-              messages: [...messages.slice(0, -1), { ...assistantPlaceholder, content: 'Error: Failed to get response' }],
-            };
-          }
-          return {
-            ...thread,
-            messages: [...messages, { ...assistantPlaceholder, content: 'Error: Failed to get response' }],
+          // Keep any tool activity already recorded on the turn that failed.
+          const existing = messages.find((message) => message.id === assistantMessageId);
+          const errorMessage: Message = {
+            ...assistantPlaceholder,
+            content: detail || 'Error: Failed to get response',
+            meta: existing?.meta ?? assistantPlaceholder.meta,
           };
+          if (messages.length && messages[messages.length - 1].id === assistantMessageId) {
+            return { ...thread, messages: [...messages.slice(0, -1), errorMessage] };
+          }
+          return { ...thread, messages: [...messages, errorMessage] };
         })
       );
     } finally {
+      const finishedAt = Date.now();
       setIsStreaming(false);
       streamingMessageIdRef.current = null;
+      setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt }));
+      setThreads((prev) =>
+        prev.map((thread) =>
+          thread.messages.some((message) => message.id === assistantMessageId)
+            ? {
+                ...thread,
+                messages: thread.messages.map((message) =>
+                  message.id === assistantMessageId && message.meta
+                    ? { ...message, meta: { ...message.meta, finishedAt, failed } }
+                    : message
+                ),
+              }
+            : thread
+        )
+      );
     }
   };
 
@@ -228,69 +351,31 @@ export default function App() {
     setThreads((prev) => [next, ...prev]);
     setActiveThreadId(next.id);
     setStreamError('');
+    setPage('chat');
+  };
+
+  const handleSelectModel = (providerId: string, modelId: string) => {
+    setActiveProviderId(providerId);
+    setActiveModelId(modelId);
+    setStreamError('');
+    // The open conversation follows the picker, so its next message uses this model.
+    setThreads((prev) =>
+      prev.map((thread) => (thread.id === activeThreadId ? { ...thread, providerId, modelId } : thread))
+    );
   };
 
   const handleSelectProvider = (providerId: string) => {
     const provider = providers.find((candidate) => candidate.id === providerId);
     if (!provider) return;
-    setActiveProviderId(providerId);
-    setActiveModelId(provider.models[0]?.id ?? '');
-    setStreamError('');
+    handleSelectModel(providerId, provider.models[0]?.id ?? '');
   };
 
-  const handleSelectModel = (modelId: string) => {
-    setActiveModelId(modelId);
-  };
-
-  const handleProviderDraftChange = (field: keyof ProviderDraft) => (event: ChangeEvent<HTMLInputElement>) => {
-    setProviderDraft((prev) => ({
-      ...prev,
-      [field]: event.target.value,
-    }));
-  };
-
-  const handleAddProvider = async () => {
-    const name = providerDraft.name.trim() || 'OpenAI-compatible';
-    const baseUrl = providerDraft.baseUrl.trim();
-    const apiKey = providerDraft.apiKey.trim();
-    const models = providerDraft.models
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .map((modelId) => ({ id: modelId, name: modelId }));
-
-    if (!name || !baseUrl || !apiKey || !models.length) {
-      return;
-    }
-
-    const config: ProviderConfig = {
-      id: crypto.randomUUID(),
-      name,
-      apiKey,
-      baseUrl,
-      models,
-      supportsStreaming: true,
-    };
-
-    await window.electronAPI.providers.add(config);
-    setProviders((prev) => [...prev, config]);
-    setActiveProviderId(config.id);
-    setActiveModelId(config.models[0]?.id ?? '');
-    setProviderDraft(emptyProviderDraft);
-    setShowAddProvider(false);
-    setStreamError('');
-  };
-
-  const handleRemoveProvider = async (providerId: string) => {
-    if (!window.confirm('Remove this inference source?')) return;
-
-    await window.electronAPI.providers.remove(providerId);
-    const next = providers.filter((provider) => provider.id !== providerId);
-    setProviders(next);
-
-    if (activeProviderId === providerId) {
-      setActiveProviderId(next[0]?.id ?? '');
-      setActiveModelId(next[0]?.models[0]?.id ?? '');
+  const handleChangeViewMode = (mode: ViewMode) => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, mode);
+    } catch {
+      // Storage unavailable: the choice lasts for this session only.
     }
   };
 
@@ -299,6 +384,7 @@ export default function App() {
     setStreamError('');
     setIsStreaming(false);
     streamingMessageIdRef.current = null;
+    setPage('chat');
   };
 
   const handleSelectProject = (projectId: string) => {
@@ -335,7 +421,7 @@ export default function App() {
       id: crypto.randomUUID(),
       threadId: activeThread.id,
       messageId: message.id,
-      snippet: message.content.slice(0, 120),
+      snippet: (message.content || (message.attachments ?? []).map((file) => file.name).join(', ')).slice(0, 120),
       sourceName: resolvedProvider?.name ?? 'Unknown source',
       createdAt: Date.now(),
     };
@@ -349,6 +435,20 @@ export default function App() {
     handleSelectThread(thread.id);
   };
 
+  const renderConversation = (thread: Thread) => {
+    const shared = { messages: thread.messages, isStreaming, pinnedMessageIds };
+    switch (viewMode) {
+      case 'atlas':
+        return <AtlasView key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
+      case 'research':
+        return <ResearchView key={thread.id} {...shared} />;
+      case 'code':
+        return <CodeView key={thread.id} messages={thread.messages} />;
+      default:
+        return <ChatHistory key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
+    }
+  };
+
   const emptyState = !activeThread || activeThread.messages.length === 0;
 
   return (
@@ -360,104 +460,73 @@ export default function App() {
         activeProjectId={activeProjectId}
         activeThreadId={activeThreadId}
         search={threadSearch}
+        page={page}
         onSearchChange={setThreadSearch}
         onSelectThread={handleSelectThread}
         onSelectProject={handleSelectProject}
         onOpenPinned={handleOpenPinned}
         onUnpin={handleUnpin}
         onNewThread={handleNewThread}
+        onChangePage={setPage}
       />
 
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
-        <header className="border-b border-line bg-surface-2 px-4 py-3">
-          <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-3">
-            <div className="flex items-center">
-              <Atom size={16} className="text-primary" aria-hidden="true" />
-              <h1 className="sr-only">Antimatter</h1>
-            </div>
-            <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
-              <div className="min-w-[180px] flex-1">
-                <ProviderSelector
-                  providers={providers}
-                  activeProviderId={activeProviderId}
-                  onSelect={handleSelectProvider}
-                />
-              </div>
-              <select
-                value={activeModelId}
-                onChange={(event) => handleSelectModel(event.target.value)}
-                disabled={!resolvedProvider || availableModels.length === 0}
-                className="rounded-md border border-line bg-surface-3 px-2 py-2 text-xs text-ink focus:border-primary/60 focus:outline-none disabled:opacity-40"
-              >
-                {availableModels.length === 0 ? (
-                  <option value="">No model</option>
-                ) : (
-                  availableModels.map((model) => (
-                    <option key={model.id} value={model.id}>
-                      {model.name}
-                    </option>
-                  ))
-                )}
-              </select>
-            </div>
-          </div>
-
-          <div className="mx-auto mt-2 flex w-full max-w-4xl flex-wrap gap-2">
-            <span className="flex items-center gap-1 rounded-full border border-line bg-surface-3 px-2 py-1 text-[11px] text-ink-2">
-              <Plug size={11} className="text-ink-3" />
-              Source: {resolvedProvider?.name ?? 'not set'}
-            </span>
-            <span className="flex items-center gap-1 rounded-full border border-line bg-surface-3 px-2 py-1 text-[11px] text-ink-2">
-              <Cpu size={11} className="text-ink-3" />
-              Model: {activeModelId || 'not set'}
-            </span>
-            <span className="flex items-center gap-1 rounded-full border border-line bg-surface-3 px-2 py-1 text-[11px] text-ink-2">
-              <MessagesSquare size={11} className="text-ink-3" />
-              Conversation: {activeThread?.title ?? '—'}
-            </span>
-          </div>
-
-          {streamError && <p className="mx-auto mt-2 max-w-4xl text-xs text-danger">{streamError}</p>}
-        </header>
-
-        <div className="relative flex-1 overflow-hidden">
-          {emptyState ? (
-            <div className="absolute inset-0 flex items-center justify-center">
-              <div className="text-center">
-                <Sparkles size={28} className="mx-auto mb-3 text-primary" />
-                <h2 className="text-xl font-medium text-ink">Antimatter Chat</h2>
-                <p className="mt-2 text-sm text-ink-3">Ask anything to your connected inference sources.</p>
-              </div>
-            </div>
-          ) : (
-            <ChatHistory
-              messages={activeThread.messages}
-              isStreaming={isStreaming}
-              pinnedMessageIds={pinnedMessageIds}
-              onTogglePin={handleTogglePin}
+        {page === 'settings' ? (
+          <SettingsPage sources={providers} onSourcesChanged={refreshProviders} onClose={() => setPage('chat')} />
+        ) : page === 'tools' ? (
+          <ToolsPage onClose={() => setPage('chat')} />
+        ) : (
+          <>
+            <ChatHeader
+              stats={streamStats}
+              sessionStartedAt={sessionStartedAt}
+              error={streamError}
+              viewMode={viewMode}
+              onChangeViewMode={handleChangeViewMode}
             />
-          )}
-        </div>
 
-        <ChatComposer
-          onSubmit={handleSubmit}
-          disabled={isStreaming || providers.length === 0}
-          placeholder="Write a message for Antimatter"
-        />
+            <div className="relative flex-1 overflow-hidden">
+              {emptyState ? (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <div className="text-center">
+                    <Sparkles size={28} className="mx-auto mb-3 text-primary" />
+                    <h2 className="text-xl font-medium text-ink">Antimatter Chat</h2>
+                    <p className="mt-2 text-sm text-ink-3">
+                      {providers.length
+                        ? 'Ask anything to your connected inference sources.'
+                        : 'Add an inference source in Settings to get started.'}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                renderConversation(activeThread)
+              )}
+            </div>
+
+            <ChatComposer
+              onSubmit={handleSubmit}
+              disabled={isStreaming || providers.length === 0}
+              placeholder="Write a message for Antimatter"
+              providers={providers}
+              providerId={resolvedProvider?.id ?? ''}
+              modelId={selectedModel?.id ?? ''}
+              onSelectModel={handleSelectModel}
+              access={access}
+              onChangeAccess={setAccess}
+            />
+          </>
+        )}
       </main>
 
-      <RightRail
-        providers={providers}
-        onSelectProvider={handleSelectProvider}
-        activeProviderId={activeProviderId}
-        onAddProvider={handleAddProvider}
-        onChangeDraftField={handleProviderDraftChange}
-        providerDraft={providerDraft}
-        showAddProvider={showAddProvider}
-        onToggleAddProvider={() => setShowAddProvider((prev) => !prev)}
-        onRemoveProvider={handleRemoveProvider}
-        activeModelId={activeModelId}
-      />
+      {page === 'chat' && (
+        <RightRail
+          providers={providers}
+          onSelectProvider={handleSelectProvider}
+          activeProviderId={activeProviderId}
+          activeModelId={selectedModel?.id ?? ''}
+          onOpenSettings={() => setPage('settings')}
+        />
+      )}
     </div>
   );
 }

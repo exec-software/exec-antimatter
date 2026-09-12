@@ -1,4 +1,5 @@
-import { Sparkles } from 'lucide-react';
+import { isAwaitingReply } from '../../lib/telemetry';
+import { useFollowScroll } from '../../lib/useFollowScroll';
 import type { Message } from '../../types';
 import { ChatMessageBubble } from './ChatMessageBubble';
 
@@ -9,28 +10,22 @@ interface Props {
   onTogglePin: (message: Message) => void;
 }
 
+/** Transcript view: the conversation as chat bubbles. */
 export function ChatHistory({ messages, isStreaming, pinnedMessageIds, onTogglePin }: Props) {
-  const lastMessage = messages[messages.length - 1];
-  const showTypingPulse = isStreaming && lastMessage?.role === 'assistant' && lastMessage.content.length === 0;
+  const { scrollRef, onScroll } = useFollowScroll(messages.length, messages);
 
   return (
-    <div className="absolute inset-0 overflow-y-auto px-4 py-6">
+    <div ref={scrollRef} onScroll={onScroll} className="absolute inset-0 overflow-y-auto px-4 py-6">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
-        {messages.map((message) => (
+        {messages.map((message, index) => (
           <ChatMessageBubble
             key={message.id}
             message={message}
+            isPending={isAwaitingReply(message, index === messages.length - 1, isStreaming)}
             isPinned={pinnedMessageIds.has(message.id)}
             onTogglePin={() => onTogglePin(message)}
           />
         ))}
-
-        {showTypingPulse && (
-          <div className="flex items-center gap-2 pl-1 text-xs text-ink-3">
-            <Sparkles size={12} className="animate-pulse text-accent" />
-            Antimatter is composing…
-          </div>
-        )}
       </div>
     </div>
   );

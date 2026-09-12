@@ -3,3 +3,9 @@ dist/
 release/
 dist-electron/
 *.tsbuildinfo
+
+# Vendored release builds of internal projects (npm run deps:sync).
+# The manifests are tracked so provenance is reviewable; the binaries are not.
+vendor/**
+!vendor/*/
+!vendor/*/manifest.json

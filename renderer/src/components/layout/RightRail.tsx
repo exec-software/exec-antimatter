@@ -1,41 +1,15 @@
-import type { ChangeEvent } from 'react';
-import { GitMerge, Plus, Server, ShieldCheck, Trash2, Waypoints, Wrench } from 'lucide-react';
+import { GitMerge, Server, Settings, ShieldCheck, Waypoints, Wrench } from 'lucide-react';
 import type { ProviderConfig } from '../../types';
-
-interface ProviderDraft {
-  name: string;
-  apiKey: string;
-  baseUrl: string;
-  models: string;
-}
 
 interface Props {
   providers: ProviderConfig[];
   onSelectProvider: (id: string) => void;
   activeProviderId: string;
-  onAddProvider: () => void;
-  onChangeDraftField: (field: keyof ProviderDraft) => (event: ChangeEvent<HTMLInputElement>) => void;
-  providerDraft: ProviderDraft;
-  showAddProvider: boolean;
-  onToggleAddProvider: () => void;
-  onRemoveProvider: (id: string) => Promise<void>;
   activeModelId: string;
+  onOpenSettings: () => void;
 }
 
-export function RightRail({
-  providers,
-  onSelectProvider,
-  activeProviderId,
-  onAddProvider,
-  onChangeDraftField,
-  providerDraft,
-  showAddProvider,
-  onToggleAddProvider,
-  onRemoveProvider,
-  activeModelId,
-}: Props) {
-  const hasActiveProvider = providers.some((provider) => provider.id === activeProviderId);
-
+export function RightRail({ providers, onSelectProvider, activeProviderId, activeModelId, onOpenSettings }: Props) {
   return (
     <aside className="hidden w-72 flex-col border-l border-line bg-surface-2 xl:flex">
       <div className="flex items-center gap-2 border-b border-line p-3">
@@ -65,78 +39,21 @@ export function RightRail({
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-semibold text-ink">{provider.name}</span>
                     <span className="block truncate text-[11px] text-ink-3">{provider.baseUrl}</span>
-                    <span className="mt-0.5 block text-[11px] text-ink-2">Active model: {activeModelId || '—'}</span>
+                    {isActive && <span className="mt-0.5 block text-[11px] text-ink-2">Active model: {activeModelId || '—'}</span>}
                   </span>
                 </button>
               );
             })}
           </div>
         )}
-      </section>
 
-      <section className="border-b border-line p-3">
-        <div className="flex items-center justify-between">
-          <p className="text-xs uppercase tracking-wide text-ink-3">Sources</p>
-          <button
-            onClick={onToggleAddProvider}
-            className="flex items-center gap-1 rounded border border-primary/50 px-2 py-0.5 text-[11px] text-primary transition hover:bg-primary/10"
-          >
-            <Plus size={11} strokeWidth={2.5} />
-            {showAddProvider ? 'Cancel' : 'Add'}
-          </button>
-        </div>
-
-        {showAddProvider && (
-          <div className="mt-3 space-y-2 rounded-lg border border-line bg-surface-3 p-2">
-            <input
-              value={providerDraft.name}
-              onChange={onChangeDraftField('name')}
-              placeholder="Provider name"
-              className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none"
-            />
-            <input
-              value={providerDraft.baseUrl}
-              onChange={onChangeDraftField('baseUrl')}
-              placeholder="Base URL"
-              className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none"
-            />
-            <input
-              value={providerDraft.apiKey}
-              onChange={onChangeDraftField('apiKey')}
-              placeholder="API Key"
-              type="password"
-              className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none"
-            />
-            <input
-              value={providerDraft.models}
-              onChange={onChangeDraftField('models')}
-              placeholder="Models (comma separated)"
-              className="w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none"
-            />
-            <button
-              onClick={onAddProvider}
-              className="w-full rounded-md bg-primary px-2 py-1.5 text-xs font-medium text-surface-0 transition hover:bg-primary-strong"
-            >
-              Save source
-            </button>
-          </div>
-        )}
-
-        {hasActiveProvider && (
-          <button
-            onClick={() => onRemoveProvider(activeProviderId)}
-            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded border border-danger/30 bg-transparent px-2 py-1.5 text-xs text-danger transition hover:border-danger/60 hover:bg-danger/10"
-          >
-            <Trash2 size={12} />
-            Remove active source
-          </button>
-        )}
-
-        {!hasActiveProvider && providers.length > 0 && (
-          <p className="mt-3 rounded border border-line bg-surface-3 px-2 py-1.5 text-xs text-ink-3">
-            Select a source first to remove it
-          </p>
-        )}
+        <button
+          onClick={onOpenSettings}
+          className="mt-3 flex w-full items-center justify-center gap-1.5 rounded border border-line px-2 py-1.5 text-xs text-ink-2 transition hover:border-primary/60 hover:text-ink"
+        >
+          <Settings size={12} />
+          Manage sources
+        </button>
       </section>
 
       <section className="p-3">

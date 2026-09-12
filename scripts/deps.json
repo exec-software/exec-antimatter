@@ -1,0 +1,20 @@
+{
+  "comment": "Internal projects Antimatter ships. `npm run deps:sync` cuts a release build of each one and copies the artifacts into vendor/<name>/, with provenance, so the app never runs from a sibling source tree.",
+  "dependencies": [
+    {
+      "name": "beholdd",
+      "description": "Inference engine and OpenAI-compatible server (Rust)",
+      "source": "/home/execute/exec/code/exec-beholdd",
+      "versionFrom": "Cargo.toml",
+      "build": {
+        "command": "cargo",
+        "args": ["build", "--release", "-p", "beholdd-cli"]
+      },
+      "artifacts": [
+        { "from": "target/release/beholdd", "to": "bin/beholdd", "executable": true },
+        { "from": "config.example.yaml", "to": "share/config.example.yaml" },
+        { "from": "docs/serving.md", "to": "share/serving.md" }
+      ]
+    }
+  ]
+}

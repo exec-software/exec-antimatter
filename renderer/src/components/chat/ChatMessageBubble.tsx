@@ -1,16 +1,18 @@
-import { ReactNode } from 'react';
-import { Pin, Sparkles, User } from 'lucide-react';
-import { CodeBlock } from '../CodeBlock';
+import { Sparkles, User } from 'lucide-react';
 import type { Message } from '../../types';
+import { MessageBody } from './MessageBody';
+import { PinToggle } from './PinToggle';
 
 interface Props {
   message: Message;
+  isPending: boolean;
   isPinned: boolean;
   onTogglePin: () => void;
 }
 
-export function ChatMessageBubble({ message, isPinned, onTogglePin }: Props) {
+export function ChatMessageBubble({ message, isPending, isPinned, onTogglePin }: Props) {
   const isUser = message.role === 'user';
+  const hasContent = message.content.length > 0 || (message.attachments?.length ?? 0) > 0;
 
   return (
     <div className={`flex items-start ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -28,48 +30,10 @@ export function ChatMessageBubble({ message, isPinned, onTogglePin }: Props) {
             )}
             {isUser ? 'You' : 'Antimatter'}
           </p>
-          {message.content && (
-            <button
-              type="button"
-              onClick={onTogglePin}
-              aria-pressed={isPinned}
-              title={isPinned ? 'Unpin conversation' : 'Pin conversation'}
-              className={`flex items-center gap-1 text-[11px] transition ${
-                isPinned ? 'text-primary hover:text-primary-strong' : 'text-ink-3 hover:text-ink'
-              }`}
-            >
-              <Pin size={12} />
-              {isPinned ? 'Pinned' : 'Pin'}
-            </button>
-          )}
+          {hasContent && <PinToggle isPinned={isPinned} onToggle={onTogglePin} />}
         </div>
-        <div className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
-          {isUser ? message.content : splitMarkdown(message.content)}
-        </div>
+        <MessageBody message={message} isPending={isPending} />
       </div>
     </div>
   );
-}
-
-function splitMarkdown(content: string): ReactNode {
-  const parts = content.split('```');
-  const result: ReactNode[] = [];
-
-  parts.forEach((part, index) => {
-    if (index % 2 === 1) {
-      const [language, ...codeLines] = part.split('\n');
-      result.push(
-        <CodeBlock
-          key={`code-${index}`}
-          code={codeLines.join('\n').trim()}
-          language={language.trim() || ''}
-        />
-      );
-      return;
-    }
-
-    result.push(<span key={`text-${index}`}>{part}</span>);
-  });
-
-  return result;
 }

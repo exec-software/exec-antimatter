@@ -1,66 +1,96 @@
 import { BaseProvider } from './base';
-import type { ChatRequest, StreamCallback } from '../types';
+import type { ChatRequest, Message, StreamCallback, StreamResult, ToolCall } from '../types';
+
+/** One streamed tool call, assembled from however many deltas the server splits it across. */
+interface PartialToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+}
 
 export class OpenAICompatibleProvider extends BaseProvider {
-  override async chat(chatRequest: ChatRequest): Promise<string> {
-    const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${this.config.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: chatRequest.model,
-        messages: chatRequest.messages.map(m => ({ role: m.role, content: m.content })),
-        temperature: chatRequest.temperature ?? 0.7,
-        max_tokens: chatRequest.maxTokens ?? 4096,
-        stream: false,
-      }),
-    });
+  private endpoint(): string {
+    return `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  }
 
-    if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`API request failed: ${response.status} ${error}`);
+  /** Tool results and tool calls ride in fields the plain chat path never sets. */
+  private wireMessages(messages: Message[]) {
+    return messages.map((message) => {
+      if (message.role === 'tool') {
+        return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
+      }
+      if (message.toolCalls?.length) {
+        return { role: message.role, content: message.content || null, tool_calls: message.toolCalls };
+      }
+      return { role: message.role, content: message.content };
+    });
+  }
+
+  private body(request: ChatRequest, stream: boolean): Record<string, unknown> {
+    return {
+      model: request.model,
+      messages: this.wireMessages(request.messages),
+      temperature: request.temperature ?? 0.7,
+      max_tokens: request.maxTokens ?? 4096,
+      stream,
+      ...(request.tools?.length ? { tools: request.tools, tool_choice: 'auto' } : {}),
+    };
+  }
+
+  /**
+   * One place to turn transport and HTTP failures into messages a person can act on:
+   * "fetch failed" alone never says which source was unreachable.
+   */
+  private async post(body: Record<string, unknown>): Promise<Response> {
+    const url = this.endpoint();
+    let response: Response;
+
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${this.config.apiKey}`,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      const cause = (error as Error & { cause?: Error }).cause?.message ?? (error as Error).message;
+      throw new Error(`${this.config.name} did not answer at ${url} (${cause}). Is the server running?`);
     }
 
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).trim();
+      throw new Error(
+        `${this.config.name} refused the request: ${response.status} ${response.statusText}${detail ? ` — ${detail.slice(0, 400)}` : ''}`
+      );
+    }
+
+    return response;
+  }
+
+  override async chat(chatRequest: ChatRequest): Promise<string> {
+    const response = await this.post(this.body(chatRequest, false));
     const data = await response.json();
     return data.choices?.[0]?.message?.content ?? '';
   }
 
-  override async stream(
-    chatRequest: ChatRequest, 
-    callback: StreamCallback
-  ): Promise<void> {
-    const response = await fetch(`${this.config.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${this.config.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: chatRequest.model,
-        messages: chatRequest.messages.map(m => ({ role: m.role, content: m.content })),
-        temperature: chatRequest.temperature ?? 0.7,
-        max_tokens: chatRequest.maxTokens ?? 4096,
-        stream: true,
-      }),
-    });
-
-    if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`API request failed: ${response.status} ${error}`);
-    }
+  override async stream(chatRequest: ChatRequest, callback: StreamCallback): Promise<StreamResult> {
+    const response = await this.post(this.body(chatRequest, true));
 
     const reader = response.body?.getReader();
-    if (!reader) throw new Error('No response body');
+    if (!reader) throw new Error(`${this.config.name} returned no response body`);
 
     const decoder = new TextDecoder();
+    const partials: PartialToolCall[] = [];
     let buffer = '';
+    let content = '';
+    let done = false;
 
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      while (!done) {
+        const { done: finished, value } = await reader.read();
+        if (finished) break;
 
         buffer += decoder.decode(value, { stream: true });
 
@@ -71,14 +101,30 @@ export class OpenAICompatibleProvider extends BaseProvider {
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data: ')) continue;
-          
+
           const data = trimmed.slice(6);
-          if (data === '[DONE]') return;
+          if (data === '[DONE]') {
+            done = true;
+            break;
+          }
 
           try {
             const parsed = JSON.parse(data);
-            const content = parsed.choices?.[0]?.delta?.content ?? '';
-            if (content) callback({ id: chatRequest.requestId ?? chatRequest.model, content });
+            const delta = parsed.choices?.[0]?.delta;
+
+            if (delta?.content) {
+              content += delta.content;
+              callback({ id: chatRequest.requestId ?? chatRequest.model, content: delta.content });
+            }
+
+            // Tool calls arrive in fragments keyed by index; the name lands once, arguments accumulate.
+            for (const part of delta?.tool_calls ?? []) {
+              const index = part.index ?? 0;
+              const existing = (partials[index] ??= { id: '', name: '', arguments: '' });
+              if (part.id) existing.id = part.id;
+              if (part.function?.name) existing.name = part.function.name;
+              if (part.function?.arguments) existing.arguments += part.function.arguments;
+            }
           } catch {
             // Skip malformed JSON
           }
@@ -87,5 +133,15 @@ export class OpenAICompatibleProvider extends BaseProvider {
     } finally {
       reader.releaseLock();
     }
+
+    const toolCalls: ToolCall[] = partials
+      .filter((partial) => partial && partial.name)
+      .map((partial, index) => ({
+        id: partial.id || `call_${index}`,
+        type: 'function' as const,
+        function: { name: partial.name, arguments: partial.arguments || '{}' },
+      }));
+
+    return { content, toolCalls };
   }
 }

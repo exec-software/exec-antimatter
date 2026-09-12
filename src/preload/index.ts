@@ -1,26 +1,73 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ChatRequest, ProviderConfig } from '../api/types';
 
+/** Subscribes to a main-process channel and hands back an unsubscribe function. */
+const subscribe = <T>(channel: string, callback: (payload: T) => void) => {
+  const handler = (_event: Electron.IpcRendererEvent, payload: T) => callback(payload);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+};
+
 contextBridge.exposeInMainWorld('electronAPI', {
-  // Providers
+  // Inference sources
   providers: {
     list: (): Promise<ProviderConfig[]> => ipcRenderer.invoke('providers:list'),
-    add: (config: ProviderConfig): Promise<boolean> => ipcRenderer.invoke('providers:add', config),
+    add: (config: ProviderConfig): Promise<ProviderConfig> => ipcRenderer.invoke('providers:add', config),
     remove: (id: string): Promise<boolean> => ipcRenderer.invoke('providers:delete', id),
+    probe: (options: { baseUrl: string; apiKey?: string }) => ipcRenderer.invoke('providers:probe', options),
+    storeInfo: () => ipcRenderer.invoke('providers:storeInfo'),
   },
-  
+
   // Chat
   chat: {
     complete: (request: ChatRequest): Promise<string> => ipcRenderer.invoke('chat:complete', request),
     startStream: (request: ChatRequest): Promise<void> => ipcRenderer.invoke('chat:stream', request),
   },
-  
-  // Listen for stream data coming from main process
-  onStreamData: (callback: (data: { id: string; content: string }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, data: { id: string; content: string }) => {
-      callback(data);
-    };
-    ipcRenderer.on('chat:stream-data', handler);
-    return () => ipcRenderer.removeListener('chat:stream-data', handler);
+
+  // Tool calls the model makes during a chat
+  tools: {
+    approve: (callId: string, approved: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('tools:approve', callId, approved),
   },
+
+  // MCP tool servers
+  mcp: {
+    list: () => ipcRenderer.invoke('mcp:list'),
+    connect: (id: string) => ipcRenderer.invoke('mcp:connect', id),
+    disconnect: (id: string) => ipcRenderer.invoke('mcp:disconnect', id),
+    connectEnabled: () => ipcRenderer.invoke('mcp:connectEnabled'),
+    refresh: (id: string) => ipcRenderer.invoke('mcp:refresh', id),
+    setEnabled: (id: string, enabled: boolean) => ipcRenderer.invoke('mcp:setEnabled', id, enabled),
+    setToolEnabled: (id: string, toolName: string, enabled: boolean) =>
+      ipcRenderer.invoke('mcp:setToolEnabled', id, toolName, enabled),
+    call: (id: string, toolName: string, args: Record<string, unknown>) =>
+      ipcRenderer.invoke('mcp:call', id, toolName, args),
+    workspace: () => ipcRenderer.invoke('mcp:workspace'),
+    setWorkspace: (directory: string | null) => ipcRenderer.invoke('mcp:setWorkspace', directory),
+    storeInfo: () => ipcRenderer.invoke('mcp:storeInfo'),
+  },
+
+  // Local beholdd server
+  beholdd: {
+    info: () => ipcRenderer.invoke('beholdd:info'),
+    status: () => ipcRenderer.invoke('beholdd:status'),
+    start: (options: { configPath?: string; host?: string; port?: number }) =>
+      ipcRenderer.invoke('beholdd:start', options),
+    stop: () => ipcRenderer.invoke('beholdd:stop'),
+  },
+
+  // Workspace
+  workspace: {
+    chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke('workspace:choose-directory'),
+    chooseFile: (options?: { title?: string }): Promise<string | null> =>
+      ipcRenderer.invoke('workspace:choose-file', options),
+  },
+
+  // Listen for stream data coming from main process
+  onStreamData: (callback: (data: { id: string; content: string }) => void) =>
+    subscribe('chat:stream-data', callback),
+
+  // Listen for tool activity and permission prompts
+  onToolActivity: (callback: (activity: unknown) => void) => subscribe('tools:activity', callback),
+  onToolApproval: (callback: (request: unknown) => void) => subscribe('tools:approval-request', callback),
 });

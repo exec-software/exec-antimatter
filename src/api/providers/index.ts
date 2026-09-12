@@ -1,59 +1,39 @@
 import type { ProviderConfig } from '../types';
 import { OpenAICompatibleProvider } from './openai';
 
+/**
+ * The live registry of configured sources. Persistence belongs to the main process
+ * (src/main/sourceStore.ts); this class only turns configs into callable providers.
+ */
 export class ProviderManager {
-  private providers: Map<string, InstanceType<typeof OpenAICompatibleProvider>> = new Map();
+  private providers = new Map<string, OpenAICompatibleProvider>();
+  private configs = new Map<string, ProviderConfig>();
 
-  addDefaultProviders() {
-    const defaults = this.getDefaultConfigs();
-    defaults.forEach(config => this.addConfig(config));
-  }
-
-  getDefaultConfigs(): ProviderConfig[] {
-    return []; // User-configurable - no hardcoded defaults for privacy
+  static fromConfigs(configs: ProviderConfig[]): ProviderManager {
+    const manager = new ProviderManager();
+    configs.forEach((config) => manager.addConfig(config));
+    return manager;
   }
 
   addConfig(config: ProviderConfig) {
-    const provider = new OpenAICompatibleProvider(config);
-    this.providers.set(config.id, provider as unknown as InstanceType<typeof OpenAICompatibleProvider>);
+    this.providers.set(config.id, new OpenAICompatibleProvider(config));
+    this.configs.set(config.id, config);
   }
 
   getConfig(id: string): ProviderConfig | undefined {
-    return this.providers.get(id)?.config;
+    return this.configs.get(id);
   }
 
-  getProvider(id: string) {
+  getProvider(id: string): OpenAICompatibleProvider | undefined {
     return this.providers.get(id);
   }
 
   removeProvider(id: string): boolean {
+    this.configs.delete(id);
     return this.providers.delete(id);
   }
 
   listProviders(): ProviderConfig[] {
-    return Array.from(this.providers.values()).map(p => p.config);
-  }
-
-  static loadFromStorage(): ProviderManager {
-    const manager = new ProviderManager();
-    if (typeof localStorage === 'undefined') return manager;
-
-    const stored = localStorage.getItem('antimatter_providers');
-    if (stored) {
-      try {
-        const configs = JSON.parse(stored) as ProviderConfig[];
-        configs.forEach(config => manager.addConfig(config));
-      } catch {
-        // Invalid storage, start fresh
-      }
-    }
-    return manager;
-  }
-
-  saveToStorage() {
-    if (typeof localStorage === 'undefined') return;
-
-    const configs = this.listProviders();
-    localStorage.setItem('antimatter_providers', JSON.stringify(configs));
+    return Array.from(this.configs.values());
   }
 }

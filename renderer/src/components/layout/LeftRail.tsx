@@ -1,5 +1,5 @@
-import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Wrench } from 'lucide-react';
-import type { PinnedConversation, Project, Thread } from '../../types';
+import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Settings, Wrench } from 'lucide-react';
+import type { AppPage, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 
 interface Props {
@@ -9,22 +9,28 @@ interface Props {
   activeProjectId: string;
   activeThreadId: string | null;
   search: string;
+  page: AppPage;
   onSearchChange: (value: string) => void;
   onSelectThread: (id: string) => void;
   onSelectProject: (id: string) => void;
   onOpenPinned: (entry: PinnedConversation) => void;
   onUnpin: (id: string) => void;
   onNewThread: () => void;
+  onChangePage: (page: AppPage) => void;
 }
 
-const navItems = [
-  { label: 'Chats', icon: MessagesSquare, active: true },
-  { label: 'Agents', icon: Bot, active: false },
-  { label: 'Memory', icon: Brain, active: false },
-  { label: 'Tools', icon: Wrench, active: false },
+const inertItems = [
+  { label: 'Agents', icon: Bot },
+  { label: 'Memory', icon: Brain },
 ];
 
-export function LeftRail({ search, onSearchChange, onNewThread, ...sidebarProps }: Props) {
+const rowClass = 'flex items-center gap-2 rounded-md px-2.5 py-2 text-left transition';
+
+export function LeftRail({ search, page, onSearchChange, onNewThread, onChangePage, ...sidebarProps }: Props) {
+  const pageRow = (target: AppPage) =>
+    `${rowClass} ${page === target ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-3/60 hover:text-ink'}`;
+  const pageIcon = (target: AppPage) => (page === target ? 'text-primary' : 'text-ink-3');
+
   return (
     <aside className="flex w-72 flex-col border-r border-line bg-surface-2">
       <div className="border-b border-line p-3">
@@ -38,24 +44,24 @@ export function LeftRail({ search, onSearchChange, onNewThread, ...sidebarProps 
         <nav className="border-b border-line p-3">
           <p className="mb-2 px-0.5 text-[11px] font-medium uppercase tracking-wide text-ink-3">Workspace</p>
           <div className="grid gap-0.5 text-xs">
-            <button
-              onClick={onNewThread}
-              className="flex items-center gap-2 rounded-md px-2.5 py-2 text-left text-ink transition hover:bg-surface-3/60"
-            >
+            <button onClick={onNewThread} className={`${rowClass} text-ink hover:bg-surface-3/60`}>
               <Plus size={14} strokeWidth={2.5} className="text-primary" />
               New chat
             </button>
-            {navItems.map(({ label, icon: Icon, active }) => (
-              <button
-                key={label}
-                className={`flex items-center gap-2 rounded-md px-2.5 py-2 text-left transition ${
-                  active ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-3/60 hover:text-ink'
-                }`}
-              >
-                <Icon size={14} className={active ? 'text-primary' : 'text-ink-3'} />
+            <button onClick={() => onChangePage('chat')} className={pageRow('chat')}>
+              <MessagesSquare size={14} className={pageIcon('chat')} />
+              Chats
+            </button>
+            {inertItems.map(({ label, icon: Icon }) => (
+              <button key={label} className={`${rowClass} text-ink-2 hover:bg-surface-3/60 hover:text-ink`}>
+                <Icon size={14} className="text-ink-3" />
                 {label}
               </button>
             ))}
+            <button onClick={() => onChangePage('tools')} className={pageRow('tools')}>
+              <Wrench size={14} className={pageIcon('tools')} />
+              Tools
+            </button>
           </div>
 
           <div className="relative mt-3">
@@ -71,6 +77,13 @@ export function LeftRail({ search, onSearchChange, onNewThread, ...sidebarProps 
         </nav>
 
         <Sidebar search={search} {...sidebarProps} />
+      </div>
+
+      <div className="border-t border-line p-3">
+        <button onClick={() => onChangePage('settings')} className={`${pageRow('settings')} w-full text-xs`}>
+          <Settings size={14} className={pageIcon('settings')} />
+          Settings
+        </button>
       </div>
     </aside>
   );

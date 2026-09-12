@@ -32,6 +32,19 @@ export default defineConfig({
           },
         },
       },
+      {
+        // Antimatter's own MCP server. It runs as its own process, spawned by the main process,
+        // so it is bundled separately and never imports electron.
+        entry: '../../mcp/server.ts',
+        vite: {
+          build: {
+            outDir: '../../dist-electron/mcp',
+            rollupOptions: {
+              external: ['electron'],
+            },
+          },
+        },
+      },
     ]),
     renderer(),
   ],

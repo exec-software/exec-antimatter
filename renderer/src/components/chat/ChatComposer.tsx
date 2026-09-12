@@ -1,21 +1,61 @@
-import { FormEvent, KeyboardEvent, useState } from 'react';
-import { ArrowUp } from 'lucide-react';
+import { ChangeEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { ArrowUp, Mic, Plus } from 'lucide-react';
+import type { AccessSettings, Attachment, ProviderConfig } from '../../types';
+import { AccessMenu } from './AccessMenu';
+import { AttachmentChip } from './AttachmentChip';
+import { ModelPicker } from './ModelPicker';
 
 interface Props {
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, attachments: Attachment[]) => void;
   disabled?: boolean;
   placeholder?: string;
+  providers: ProviderConfig[];
+  providerId: string;
+  modelId: string;
+  onSelectModel: (providerId: string, modelId: string) => void;
+  access: AccessSettings;
+  onChangeAccess: (settings: AccessSettings) => void;
 }
 
-export function ChatComposer({ onSubmit, disabled = false, placeholder = 'Send a message...' }: Props) {
+const MAX_ATTACHMENT_BYTES = 256 * 1024;
+const MAX_TEXTAREA_HEIGHT = 200;
+
+const iconButtonClass =
+  'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-3 transition hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-3';
+
+export function ChatComposer({
+  onSubmit,
+  disabled = false,
+  placeholder = 'Send a message...',
+  providers,
+  providerId,
+  modelId,
+  onSelectModel,
+  access,
+  onChangeAccess,
+}: Props) {
   const [message, setMessage] = useState('');
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [skippedNote, setSkippedNote] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.style.height = 'auto';
+    textarea.style.height = `${Math.min(textarea.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
+  }, [message]);
+
+  const canSend = !disabled && (message.trim().length > 0 || attachments.length > 0);
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
-    const text = message.trim();
-    if (!text || disabled) return;
-    onSubmit(text);
+    if (!canSend) return;
+    onSubmit(message.trim(), attachments);
     setMessage('');
+    setAttachments([]);
+    setSkippedNote('');
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -25,30 +65,99 @@ export function ChatComposer({ onSubmit, disabled = false, placeholder = 'Send a
     }
   };
 
+  const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+
+    const added: Attachment[] = [];
+    const skipped: string[] = [];
+    for (const file of files) {
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        skipped.push(`${file.name} (over 256 KB)`);
+        continue;
+      }
+      const content = await file.text();
+      // Text files never contain NUL characters; binary files almost always do.
+      if (content.includes(String.fromCharCode(0))) {
+        skipped.push(`${file.name} (not a text file)`);
+        continue;
+      }
+      added.push({ id: crypto.randomUUID(), name: file.name, size: file.size, content });
+    }
+
+    setAttachments((prev) => [...prev, ...added]);
+    setSkippedNote(skipped.length ? `Skipped ${skipped.join(', ')}` : '');
+  };
+
   return (
-    <form className="border-t border-line bg-surface-2 p-4" onSubmit={submit}>
+    <form className="border-t border-line bg-surface-2 px-4 pb-3 pt-3" onSubmit={submit}>
       <div className="mx-auto w-full max-w-4xl">
-        <div className="flex items-end gap-2 rounded-lg border border-line bg-surface-3 p-2 focus-within:border-primary/60">
+        <div className="rounded-xl border border-line bg-surface-3 transition focus-within:border-primary/60">
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+              {attachments.map((attachment) => (
+                <AttachmentChip
+                  key={attachment.id}
+                  attachment={attachment}
+                  onRemove={() => setAttachments((prev) => prev.filter((item) => item.id !== attachment.id))}
+                />
+              ))}
+            </div>
+          )}
+
           <textarea
+            ref={textareaRef}
             value={message}
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             rows={1}
             disabled={disabled}
-            className="min-h-[28px] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
+            className="block w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-sm text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
           />
 
-          <button
-            type="submit"
-            disabled={disabled || !message.trim()}
-            aria-label="Send message"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-primary text-surface-0 transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3"
-          >
-            <ArrowUp size={16} strokeWidth={2.5} />
-          </button>
+          <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
+            <input ref={fileInputRef} type="file" multiple hidden onChange={handleFiles} />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={disabled}
+              aria-label="Add files"
+              title="Add files"
+              className={iconButtonClass}
+            >
+              <Plus size={17} />
+            </button>
+            <AccessMenu settings={access} onChange={onChangeAccess} />
+
+            <div className="ml-auto flex min-w-0 items-center gap-1">
+              <ModelPicker providers={providers} providerId={providerId} modelId={modelId} onSelect={onSelectModel} />
+              <button
+                type="button"
+                disabled
+                aria-label="Voice chat (coming soon)"
+                title="Voice chat — coming soon"
+                className={iconButtonClass}
+              >
+                <Mic size={16} />
+              </button>
+              <button
+                type="submit"
+                disabled={!canSend}
+                aria-label="Send message"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-surface-0 transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3"
+              >
+                <ArrowUp size={16} strokeWidth={2.5} />
+              </button>
+            </div>
+          </div>
         </div>
-        <p className="mt-2 px-1 text-[11px] text-ink-3">Enter to send · Shift+Enter for a new line</p>
+
+        {skippedNote ? (
+          <p className="mt-2 px-1 text-[11px] text-danger">{skippedNote}</p>
+        ) : (
+          <p className="mt-2 px-1 text-[11px] text-ink-3">Enter to send · Shift+Enter for a new line</p>
+        )}
       </div>
     </form>
   );
