@@ -177,6 +177,22 @@ ipcMain.handle('tools:approve', (_event, callId: string, approved: boolean) => {
   return true;
 });
 
+/**
+ * Turns in flight, so one can be stopped.
+ *
+ * A local model can spend a long time on a turn you have already changed your mind about, and
+ * until now the only way out was reloading the window. Aborting is carried all the way into the
+ * fetch, so stopping also closes the connection rather than leaving the server generating tokens
+ * nobody will read.
+ */
+const runningTurns = new Map<string, AbortController>();
+
+ipcMain.handle('chat:cancel', (_event, runId: string) => {
+  const controller = runningTurns.get(runId);
+  controller?.abort();
+  return !!controller;
+});
+
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -211,24 +227,40 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     summarized: fit.compacted > 0 && profile.compaction === 'summarize',
   });
 
-  const result = await runToolLoop({
-    provider,
-    request: { ...request, messages, maxTokens: profile.maxOutputTokens },
-    runId,
-    mode,
-    onContent: (content) => send('chat:stream-data', { id: runId, content }),
-    // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
-    onAlive: () => send('chat:alive', { id: runId, at: Date.now() }),
-    // The renderer keys activity by the message it belongs to.
-    onActivity: (activity: ToolActivity) => send('tools:activity', { ...activity, requestId: activity.runId }),
-    requestApproval: (activity) => askPermission({ ...activity, requestId: activity.runId }),
-  });
+  const controller = new AbortController();
+  runningTurns.set(runId, controller);
 
-  if (result.stoppedAtLimit) {
-    send('chat:stream-data', {
-      id: runId,
-      content: `\n\n_Stopped after ${MAX_TOOL_ROUNDS} rounds of tool calls._`,
+  try {
+    const result = await runToolLoop({
+      provider,
+      request: { ...request, messages, maxTokens: profile.maxOutputTokens },
+      runId,
+      mode,
+      signal: controller.signal,
+      onContent: (content) => send('chat:stream-data', { id: runId, content }),
+      // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
+      onAlive: () => send('chat:alive', { id: runId, at: Date.now() }),
+      // The renderer keys activity by the message it belongs to.
+      onActivity: (activity: ToolActivity) => send('tools:activity', { ...activity, requestId: activity.runId }),
+      requestApproval: (activity) => askPermission({ ...activity, requestId: activity.runId }),
     });
+
+    if (result.stoppedAtLimit) {
+      send('chat:stream-data', {
+        id: runId,
+        content: `\n\n_Stopped after ${MAX_TOOL_ROUNDS} rounds of tool calls._`,
+      });
+    }
+  } catch (error) {
+    // A turn the user stopped is not a failure to report as one; whatever it had already
+    // written stays on screen, with a line saying why it ends there.
+    if (controller.signal.aborted) {
+      send('chat:stream-data', { id: runId, content: '\n\n_Stopped._' });
+      return;
+    }
+    throw error;
+  } finally {
+    runningTurns.delete(runId);
   }
 });
 

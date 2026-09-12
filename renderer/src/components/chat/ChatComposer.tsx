@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ArrowUp, Mic, Plus } from 'lucide-react';
+import { ArrowUp, Mic, Plus, Square } from 'lucide-react';
 import type { AccessSettings, Attachment, ProviderConfig } from '../../types';
 import { AccessMenu } from './AccessMenu';
 import { AttachmentChip } from './AttachmentChip';
@@ -17,6 +17,9 @@ import { ModelPicker } from './ModelPicker';
 interface Props {
   onSubmit: (text: string, attachments: Attachment[]) => void;
   disabled?: boolean;
+  /** A turn is in flight; the send control becomes a stop control. */
+  streaming?: boolean;
+  onStop?: () => void;
   placeholder?: string;
   providers: ProviderConfig[];
   providerId: string;
@@ -41,6 +44,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   {
     onSubmit,
     disabled = false,
+    streaming = false,
+    onStop,
     placeholder = 'Send a message...',
     providers,
     providerId,
@@ -161,12 +166,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 <Mic size={16} />
               </button>
               <button
-                type="submit"
-                disabled={!canSend}
-                aria-label="Send message"
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary text-surface-0 transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3"
+                type={streaming ? 'button' : 'submit'}
+                onClick={streaming ? onStop : undefined}
+                disabled={streaming ? !onStop : !canSend}
+                aria-label={streaming ? 'Stop generating' : 'Send message'}
+                title={streaming ? 'Stop this turn' : 'Send'}
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-surface-0 transition disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3 ${
+                  streaming ? 'bg-danger hover:brightness-110' : 'bg-primary hover:bg-primary-strong'
+                }`}
               >
-                <ArrowUp size={16} strokeWidth={2.5} />
+                {streaming ? <Square size={13} strokeWidth={3} fill="currentColor" /> : <ArrowUp size={16} strokeWidth={2.5} />}
               </button>
             </div>
           </div>

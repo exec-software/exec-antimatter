@@ -511,6 +511,7 @@ declare global {
       chat: {
         complete(request: any): Promise<string>;
         startStream(request: any): Promise<void>;
+        cancel(runId: string): Promise<boolean>;
       };
       tools: {
         approve(callId: string, approved: boolean): Promise<boolean>;

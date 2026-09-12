@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   chat: {
     complete: (request: ChatRequest): Promise<string> => ipcRenderer.invoke('chat:complete', request),
     startStream: (request: ChatRequest): Promise<void> => ipcRenderer.invoke('chat:stream', request),
+    /** Stops a turn in flight. Returns false when it had already finished. */
+    cancel: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:cancel', runId),
   },
 
   // Tool calls the model makes during a chat

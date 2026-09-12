@@ -434,6 +434,12 @@ export default function App() {
     }
   };
 
+  /** Stops the turn in flight. What it already wrote stays; the main process closes the stream. */
+  const handleStopTurn = () => {
+    const runId = streamingMessageIdRef.current;
+    if (runId) window.electronAPI.chat.cancel(runId).catch(console.error);
+  };
+
   const handleNewThread = () => {
     const next = createNewThread(activeProjectId, activeProviderId, activeModelId);
     setThreads((prev) => [next, ...prev]);
@@ -636,6 +642,8 @@ export default function App() {
                     ref={composerRef}
                     onSubmit={handleSubmit}
                     disabled={isStreaming || providers.length === 0}
+                    streaming={isStreaming}
+                    onStop={handleStopTurn}
                     placeholder="Write a message for Antimatter"
                     providers={providers}
                     providerId={resolvedProvider?.id ?? ''}

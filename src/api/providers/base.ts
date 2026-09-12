@@ -16,5 +16,10 @@ export abstract class BaseProvider {
   }
 
   abstract chat(request: ChatRequest): Promise<string>;
-  abstract stream(request: ChatRequest, callback: StreamCallback, onAlive?: LivenessCallback): Promise<StreamResult>;
+  abstract stream(
+    request: ChatRequest,
+    callback: StreamCallback,
+    onAlive?: LivenessCallback,
+    signal?: AbortSignal
+  ): Promise<StreamResult>;
 }

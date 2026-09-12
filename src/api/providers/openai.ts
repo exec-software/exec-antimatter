@@ -47,7 +47,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
    * One place to turn transport and HTTP failures into messages a person can act on:
    * "fetch failed" alone never says which source was unreachable.
    */
-  private async post(body: Record<string, unknown>): Promise<Response> {
+  private async post(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
     const url = this.endpoint();
     let response: Response;
 
@@ -59,8 +59,12 @@ export class OpenAICompatibleProvider extends BaseProvider {
           Authorization: `Bearer ${this.config.apiKey}`,
         },
         body: JSON.stringify(body),
+        // Carried into fetch so stopping a turn closes the connection, rather than leaving the
+        // server generating tokens nobody will read.
+        signal,
       });
     } catch (error) {
+      if ((error as Error).name === 'AbortError') throw new Error('the turn was stopped');
       const cause = (error as Error & { cause?: Error }).cause?.message ?? (error as Error).message;
       throw new Error(`${this.config.name} did not answer at ${url} (${cause}). Is the server running?`);
     }
@@ -81,8 +85,13 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return data.choices?.[0]?.message?.content ?? '';
   }
 
-  override async stream(chatRequest: ChatRequest, callback: StreamCallback, onAlive?: LivenessCallback): Promise<StreamResult> {
-    const response = await this.post(this.body(chatRequest, true));
+  override async stream(
+    chatRequest: ChatRequest,
+    callback: StreamCallback,
+    onAlive?: LivenessCallback,
+    signal?: AbortSignal
+  ): Promise<StreamResult> {
+    const response = await this.post(this.body(chatRequest, true), signal);
 
     const reader = response.body?.getReader();
     if (!reader) throw new Error(`${this.config.name} returned no response body`);
@@ -95,6 +104,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
     try {
       while (!done) {
+        if (signal?.aborted) throw new Error('the turn was stopped');
         const { done: finished, value } = await reader.read();
         if (finished) break;
 

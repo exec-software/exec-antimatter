@@ -29,7 +29,12 @@ export interface ToolActivity {
 
 /** Structural, so the loop does not depend on a concrete provider class. */
 export interface StreamingProvider {
-  stream(request: ChatRequest, callback: StreamCallback, onAlive?: () => void): Promise<StreamResult>;
+  stream(
+    request: ChatRequest,
+    callback: StreamCallback,
+    onAlive?: () => void,
+    signal?: AbortSignal
+  ): Promise<StreamResult>;
 }
 
 export interface ToolLoopOptions {
@@ -154,7 +159,8 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
         content += data.content;
         options.onContent(data.content);
       },
-      () => options.onAlive?.()
+      () => options.onAlive?.(),
+      options.signal
     );
 
     if (!result.toolCalls.length || !toolset) {
