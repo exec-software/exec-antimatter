@@ -289,7 +289,6 @@ export default function App() {
       model: selectedModel.id,
       providerId: selectedProvider.id,
       requestId: assistantMessageId,
-      temperature: 0.7,
       maxTokens: 4096,
       accessMode: access.mode,
       useTools: true,

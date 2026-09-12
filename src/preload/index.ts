@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     status: () => ipcRenderer.invoke('beholdd:status'),
     start: (options: { configPath?: string; host?: string; port?: number }) =>
       ipcRenderer.invoke('beholdd:start', options),
+    restart: (options: { configPath?: string; host?: string; port?: number }) =>
+      ipcRenderer.invoke('beholdd:restart', options),
     stop: () => ipcRenderer.invoke('beholdd:stop'),
   },
 

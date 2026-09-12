@@ -228,6 +228,7 @@ declare global {
         info(): Promise<BeholddInfo>;
         status(): Promise<BeholddStatus>;
         start(options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus>;
+        restart(options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus>;
         stop(): Promise<BeholddStatus>;
       };
       workspace: {

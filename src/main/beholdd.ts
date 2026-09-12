@@ -46,6 +46,18 @@ const appendLog = (line: string) => {
   logs = [...logs, line].slice(-MAX_LOG_LINES);
 };
 
+/**
+ * The config used when a caller does not name one — which is the case for the Connect
+ * button on a source row. beholdd v2 rejects a v1 config outright (`unknown field
+ * runtime_root`), so a v2-named file sitting beside the legacy one wins.
+ */
+function resolveDefaultConfig(): string {
+  const home = process.env.BEHOLDD_HOME || join(homedir(), '.beholdd');
+  const legacy = join(home, 'config.yaml');
+  const candidates = [join(home, 'config.v2.yaml'), legacy];
+  return candidates.find((candidate) => existsSync(candidate)) ?? legacy;
+}
+
 export const info = (): BeholddInfo => {
   const root = vendorRoot();
   const binaryPath = join(root, 'bin', 'beholdd');
@@ -62,9 +74,7 @@ export const info = (): BeholddInfo => {
     binaryPath,
     installed: existsSync(binaryPath),
     manifest,
-    defaultConfigPath: process.env.BEHOLDD_HOME
-      ? join(process.env.BEHOLDD_HOME, 'config.yaml')
-      : join(homedir(), '.beholdd', 'config.yaml'),
+    defaultConfigPath: resolveDefaultConfig(),
     exampleConfigPath: join(root, 'share', 'config.example.yaml'),
     defaultHost: DEFAULT_HOST,
     defaultPort: DEFAULT_PORT,
@@ -156,6 +166,15 @@ export async function stop(): Promise<BeholddStatus> {
   });
 
   return status();
+}
+
+/**
+ * Stop then start, so a wedged server is one button rather than two. Sequencing lives here
+ * because the renderer cannot guarantee the stop finished before the start begins.
+ */
+export async function restart(options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus> {
+  await stop();
+  return start(options);
 }
 
 /** Best-effort stop for app shutdown; the child must not outlive Antimatter. */

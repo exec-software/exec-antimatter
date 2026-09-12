@@ -244,6 +244,9 @@ ipcMain.handle('beholdd:status', () => beholdd.status());
 ipcMain.handle('beholdd:start', (_event, options: { configPath?: string; host?: string; port?: number }) =>
   beholdd.start(options ?? {})
 );
+ipcMain.handle('beholdd:restart', (_event, options: { configPath?: string; host?: string; port?: number }) =>
+  beholdd.restart(options ?? {})
+);
 ipcMain.handle('beholdd:stop', () => beholdd.stop());
 
 // Workspace IPC handlers

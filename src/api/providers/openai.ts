@@ -30,7 +30,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return {
       model: request.model,
       messages: this.wireMessages(request.messages),
-      temperature: request.temperature ?? 0.7,
+      // Only sent when asked for: beholdd v2 accepts temperature omitted or exactly 0, and
+      // every other server applies its own default when the field is absent.
+      ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
       max_tokens: request.maxTokens ?? 4096,
       stream,
       ...(request.tools?.length ? { tools: request.tools, tool_choice: 'auto' } : {}),

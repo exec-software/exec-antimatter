@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CircleStop, FolderOpen, Play, Plug, TriangleAlert } from 'lucide-react';
+import { CircleStop, FolderOpen, Play, Plug, RotateCw, TriangleAlert } from 'lucide-react';
 import type { BeholddInfo, BeholddStatus, SourceKind } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 
@@ -62,6 +62,19 @@ export function BeholddPanel({ onUseAsSource }: Props) {
     setBusy(true);
     try {
       setStatus(await window.electronAPI.beholdd.stop());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Stop and start in one action, for a server that is up but wedged. */
+  const reconnect = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await window.electronAPI.beholdd.restart({ configPath, host, port: Number(port) || undefined }));
+    } catch (err) {
+      setError((err as Error).message.replace(/^Error invoking remote method '[^']+':\s*/, ''));
     } finally {
       setBusy(false);
     }
@@ -149,7 +162,18 @@ export function BeholddPanel({ onUseAsSource }: Props) {
           }`}
         >
           {running ? <CircleStop size={13} /> : <Play size={13} />}
-          {running ? 'Stop server' : 'Start server'}
+          {running ? 'Stop server' : 'Connect'}
+        </button>
+
+        <button
+          type="button"
+          onClick={reconnect}
+          disabled={busy || (info ? !info.installed : true)}
+          title="Stop the server and start it again"
+          className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40"
+        >
+          <RotateCw size={13} />
+          Reconnect
         </button>
 
         {running && status?.port && (

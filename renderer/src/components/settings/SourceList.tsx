@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { Check, RefreshCw, Server, Trash2, TriangleAlert } from 'lucide-react';
-import type { ProbeResult, ProviderConfig } from '../../types';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, CircleStop, Play, RefreshCw, RotateCw, Server, Trash2, TriangleAlert } from 'lucide-react';
+import type { BeholddStatus, ProbeResult, ProviderConfig } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 
 interface Props {
@@ -15,9 +15,53 @@ const KIND_LABEL: Record<string, string> = {
   openai: 'OpenAI-compatible',
 };
 
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+/**
+ * Antimatter can only start a server it owns: the vendored beholdd build, listening on this
+ * machine. Anything else (a hosted endpoint, someone else's box) is only ever probed.
+ */
+function localTarget(source: ProviderConfig): { host: string; port: number } | null {
+  if (source.kind !== 'beholdd') return null;
+  try {
+    const url = new URL(source.baseUrl);
+    if (!LOOPBACK.has(url.hostname)) return null;
+    return { host: url.hostname, port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80) };
+  } catch {
+    return null;
+  }
+}
+
+const buttonClass =
+  'flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40';
+
 export function SourceList({ sources, onChanged }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, ProbeResult>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [server, setServer] = useState<BeholddStatus | null>(null);
+
+  const hasLocal = useMemo(() => sources.some((source) => localTarget(source)), [sources]);
+
+  // Poll while Settings is open so the button reflects a server that died on its own.
+  useEffect(() => {
+    if (!hasLocal) return;
+    let cancelled = false;
+    const tick = () => {
+      window.electronAPI.beholdd
+        .status()
+        .then((next) => {
+          if (!cancelled) setServer(next);
+        })
+        .catch(() => {});
+    };
+    tick();
+    const timer = window.setInterval(tick, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hasLocal]);
 
   const probe = async (source: ProviderConfig, save: boolean) => {
     setBusyId(source.id);
@@ -35,6 +79,43 @@ export function SourceList({ sources, onChanged }: Props) {
         });
         onChanged();
       }
+      return result;
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /** Runs one lifecycle action, then refreshes the model list so the picker fills in. */
+  const control = async (source: ProviderConfig, action: 'start' | 'stop' | 'restart') => {
+    const target = localTarget(source);
+    if (!target) return;
+
+    setBusyId(source.id);
+    setErrors((prev) => ({ ...prev, [source.id]: '' }));
+    try {
+      const next =
+        action === 'stop'
+          ? await window.electronAPI.beholdd.stop()
+          : await window.electronAPI.beholdd[action]({ host: target.host, port: target.port });
+      setServer(next);
+
+      if (action !== 'stop') {
+        if (next.running) {
+          setBusyId(null);
+          await probe(source, true);
+        } else {
+          const exit = next.lastExit;
+          setErrors((prev) => ({
+            ...prev,
+            [source.id]: exit
+              ? `Server exited immediately (code ${exit.code ?? 'null'}${exit.signal ? `, ${exit.signal}` : ''}). See the log in the beholdd panel below.`
+              : 'Server did not start. See the log in the beholdd panel below.',
+          }));
+        }
+      }
+    } catch (err) {
+      const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+      setErrors((prev) => ({ ...prev, [source.id]: detail }));
     } finally {
       setBusyId(null);
     }
@@ -58,26 +139,64 @@ export function SourceList({ sources, onChanged }: Props) {
     <div className="grid gap-2">
       {sources.map((source) => {
         const result = results[source.id];
+        const error = errors[source.id];
         const busy = busyId === source.id;
+        const target = localTarget(source);
+        const running = !!target && !!server?.running && server.port === target.port;
+
         return (
           <div key={source.id} className="rounded-xl border border-line bg-surface-2 p-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Server size={14} className="shrink-0 text-primary" />
+              <Server size={14} className={`shrink-0 ${running ? 'text-accent' : 'text-primary'}`} />
               <span className="text-sm font-semibold text-ink">{source.name}</span>
               <span className="rounded-full border border-line bg-surface-3 px-2 py-0.5 text-[10px] uppercase tracking-wide text-ink-3">
                 {KIND_LABEL[source.kind ?? ''] ?? 'OpenAI-compatible'}
               </span>
               <span className="font-mono text-[11px] text-ink-3">{source.baseUrl}</span>
+              {target && (
+                <span className={`text-[11px] ${running ? 'text-accent' : 'text-ink-3'}`}>
+                  {running ? `running · pid ${server?.pid}` : 'stopped'}
+                </span>
+              )}
 
               <div className="ml-auto flex items-center gap-1">
+                {target && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => control(source, running ? 'stop' : 'start')}
+                      disabled={busy}
+                      title={running ? 'Stop the local server' : 'Start the local server'}
+                      className={
+                        running
+                          ? 'flex items-center gap-1.5 rounded-md border border-danger/40 px-2 py-1 text-[11px] text-danger transition hover:bg-danger/10 disabled:opacity-40'
+                          : 'flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong disabled:opacity-40'
+                      }
+                    >
+                      {busy ? <AtomIndicator phase="thinking" size={13} /> : running ? <CircleStop size={12} /> : <Play size={12} />}
+                      {running ? 'Stop' : 'Connect'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => control(source, 'restart')}
+                      disabled={busy}
+                      title="Stop the server and start it again"
+                      className={buttonClass}
+                    >
+                      <RotateCw size={12} />
+                      Reconnect
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   onClick={() => probe(source, false)}
                   disabled={busy}
                   title="Check that the source answers"
-                  className="flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40"
+                  className={buttonClass}
                 >
-                  {busy ? <AtomIndicator phase="thinking" size={13} /> : <Check size={12} />}
+                  {busy && !target ? <AtomIndicator phase="thinking" size={13} /> : <Check size={12} />}
                   Test
                 </button>
                 <button
@@ -85,7 +204,7 @@ export function SourceList({ sources, onChanged }: Props) {
                   onClick={() => probe(source, true)}
                   disabled={busy}
                   title="Ask the source which models it serves and save the list"
-                  className="flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40"
+                  className={buttonClass}
                 >
                   <RefreshCw size={12} />
                   Refresh models
@@ -113,6 +232,13 @@ export function SourceList({ sources, onChanged }: Props) {
                 ))
               )}
             </div>
+
+            {error && (
+              <p className="mt-2 flex items-start gap-1.5 text-[11px] text-danger">
+                <TriangleAlert size={12} className="mt-0.5 shrink-0" />
+                {error}
+              </p>
+            )}
 
             {result && (
               <p className={`mt-2 flex items-center gap-1.5 text-[11px] ${result.ok ? 'text-accent' : 'text-danger'}`}>
