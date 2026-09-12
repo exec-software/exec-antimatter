@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, CircleStop, Play, RefreshCw, RotateCw, Server, Trash2, TriangleAlert } from 'lucide-react';
-import type { BeholddStatus, ProbeResult, ProviderConfig } from '../../types';
+import type { BeholddInfo, BeholddStatus, ProbeResult, ProviderConfig } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 
 interface Props {
@@ -17,10 +17,7 @@ const KIND_LABEL: Record<string, string> = {
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
-/**
- * Antimatter can only start a server it owns: the vendored beholdd build, listening on this
- * machine. Anything else (a hosted endpoint, someone else's box) is only ever probed.
- */
+/** The loopback address a source points at, or null when it is somewhere else entirely. */
 function localTarget(source: ProviderConfig): { host: string; port: number } | null {
   if (source.kind !== 'beholdd') return null;
   try {
@@ -32,6 +29,27 @@ function localTarget(source: ProviderConfig): { host: string; port: number } | n
   }
 }
 
+/**
+ * Whether Antimatter may start and stop the server behind a source.
+ *
+ * Being a beholdd on this machine is not enough, and assuming it was is a bug worth spelling
+ * out: a locally-running beholdd someone else manages — a systemd unit, another checkout — looks
+ * identical from here. Offering Start for one of those launches *our* bundled binary at *their*
+ * port, which fails with "Address already in use" if you are lucky and fights over the port if
+ * you are not.
+ *
+ * So the test is the address, not the flavour: a source is ours only when it points at the
+ * address our own server occupies, or would occupy if it were started.
+ */
+function managedByUs(
+  source: ProviderConfig,
+  own: { host: string; port: number } | null
+): { host: string; port: number } | null {
+  const target = localTarget(source);
+  // Both sides are loopback by construction, so the port alone identifies the server.
+  return target && own && target.port === own.port ? target : null;
+}
+
 const buttonClass =
   'flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40';
 
@@ -40,8 +58,24 @@ export function SourceList({ sources, onChanged }: Props) {
   const [results, setResults] = useState<Record<string, ProbeResult>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [server, setServer] = useState<BeholddStatus | null>(null);
+  const [info, setInfo] = useState<BeholddInfo | null>(null);
 
   const hasLocal = useMemo(() => sources.some((source) => localTarget(source)), [sources]);
+
+  // Where our own server lives: where it is running, or where it would start if asked.
+  const ownAddress = useMemo(
+    () =>
+      server?.running && server.host && server.port
+        ? { host: server.host, port: server.port }
+        : info
+          ? { host: info.defaultHost, port: info.defaultPort }
+          : null,
+    [server, info]
+  );
+
+  useEffect(() => {
+    window.electronAPI.beholdd.info().then(setInfo).catch(() => {});
+  }, []);
 
   // Poll while Settings is open so the button reflects a server that died on its own.
   useEffect(() => {
@@ -93,7 +127,7 @@ export function SourceList({ sources, onChanged }: Props) {
 
   /** Runs one lifecycle action, then refreshes the model list so the picker fills in. */
   const control = async (source: ProviderConfig, action: 'start' | 'stop' | 'restart') => {
-    const target = localTarget(source);
+    const target = managedByUs(source, ownAddress);
     if (!target) return;
 
     setBusyId(source.id);
@@ -147,7 +181,10 @@ export function SourceList({ sources, onChanged }: Props) {
         const result = results[source.id];
         const error = errors[source.id];
         const busy = busyId === source.id;
-        const target = localTarget(source);
+        const local = localTarget(source);
+        const target = managedByUs(source, ownAddress);
+        // Local, a beholdd, but not ours: someone else started it and it is not ours to stop.
+        const external = !!local && !target;
         const running = !!target && !!server?.running && server.port === target.port;
 
         return (
@@ -162,6 +199,14 @@ export function SourceList({ sources, onChanged }: Props) {
               {target && (
                 <span className={`text-[11px] ${running ? 'text-accent' : 'text-ink-3'}`}>
                   {running ? `running · pid ${server?.pid}` : 'stopped'}
+                </span>
+              )}
+              {external && (
+                <span
+                  className="text-[11px] text-ink-3"
+                  title={`Antimatter's own server uses port ${ownAddress?.port ?? '?'}. This one is on ${local?.port}, so something else started it — a service, or another checkout. Test it here; start and stop it wherever it came from.`}
+                >
+                  managed outside Antimatter
                 </span>
               )}
 
