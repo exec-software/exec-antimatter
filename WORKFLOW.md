@@ -1,0 +1,79 @@
+---
+# Symphony workflow for Antimatter (spec: exec/directives/symphony).
+#
+# This file is the policy layer: the front matter is runtime config, and the Markdown body
+# below it is the per-issue prompt template. Both version with the code they drive, which is
+# the point of keeping the workflow in-repo.
+
+tracker:
+  # "file" reads issues from a JSON file, so the scheduler runs with no network and no token.
+  # Switch to "linear" once LINEAR_API_KEY and project_slug exist.
+  kind: file
+  endpoint: symphony/issues.json
+  active_states: [Todo, In Progress]
+  terminal_states: [Closed, Cancelled, Canceled, Duplicate, Done]
+
+polling:
+  interval_ms: 30000
+
+workspace:
+  root: ~/.antimatter/symphony-workspaces
+
+hooks:
+  # after_create runs once, when a workspace directory is first made. Its failure aborts
+  # creation, so put anything the agent cannot work without here.
+  # after_create: |
+  #   git clone git@github.com:bytetroll/exec-antimatter.git .
+  # before_run: |
+  #   npm install
+  timeout_ms: 60000
+
+agent:
+  # Deliberately 1. Antimatter's built-in MCP server reads one workspace path from its
+  # environment, so two concurrent agents would share a workspace and overwrite each other.
+  # Raise this once the tool server takes a per-call workspace.
+  max_concurrent_agents: 1
+  max_turns: 20
+  max_retry_backoff_ms: 300000
+
+codex:
+  # The spec names this block `codex` because its reference runtime shells out to the Codex
+  # app-server. Antimatter is itself the coding agent, so these are the timeouts of our own
+  # turn loop and the same WORKFLOW.md works against either implementation.
+  turn_timeout_ms: 3600000
+  read_timeout_ms: 5000
+  stall_timeout_ms: 300000
+---
+
+You are working on {{ issue.identifier }} in the Antimatter repository.
+
+**{{ issue.title }}**
+
+{{ issue.description }}
+
+Labels: {{ issue.labels }}
+Current state: {{ issue.state }}
+Attempt: {{ attempt }}
+
+## How to work this issue
+
+You are running inside a workspace dedicated to this issue. Everything you do happens there —
+read the code before changing it, and prefer the smallest change that actually fixes the
+problem over a rewrite.
+
+1. Read enough of the surrounding code to match its conventions. Comment density, naming and
+   idiom should look like the file you are editing, not like a new author arrived.
+2. Make the change.
+3. Verify it. `npx tsc --noEmit -p tsconfig.json` and `npx tsc -p tsconfig.node.json` must both
+   pass before you consider the work done. If you changed the renderer, run the app and look at
+   it — a screenshot that renders is evidence, a typecheck alone is not.
+4. Report honestly. If a step failed, say so and show the output. If you skipped something, say
+   that too. Do not describe work you did not do.
+
+## When to stop
+
+Stop when the change is made and verified, or when you are blocked on something only a human
+can decide. Say which of the two it is.
+
+Producing no files at all is a failure, not a completion: if you find yourself explaining what
+you would write, write it instead.

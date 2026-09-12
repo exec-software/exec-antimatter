@@ -45,6 +45,15 @@ export interface RunnerConfig {
   readTimeoutMs: number;
   /** <= 0 disables stall detection (§5.3.6). */
   stallTimeoutMs: number;
+  /**
+   * §5.3.6 treats this as a pass-through agent config value. Antimatter reads one value from
+   * it: `never` means run unattended with no approvals. Anything else keeps command-executing
+   * and outward-facing tools refused, since no human is watching an orchestrated run.
+   */
+  approvalPolicy: string | null;
+  /** Optional pins, so a workflow can name the source and model that does the work. */
+  providerId: string | null;
+  model: string | null;
 }
 
 export interface ServiceConfig {
@@ -170,6 +179,13 @@ export function readConfig(workflow: WorkflowDefinition): ServiceConfig {
       readTimeoutMs: asPositive(runner.read_timeout_ms, 5_000),
       // Zero and negatives are meaningful here: they disable stall detection.
       stallTimeoutMs: asInteger(runner.stall_timeout_ms, 300_000),
+      approvalPolicy:
+        typeof runner.approval_policy === 'string' && runner.approval_policy.trim()
+          ? runner.approval_policy.trim().toLowerCase()
+          : null,
+      // `provider_id` is the precise name; `provider` is accepted because it reads better.
+      providerId: expandEnv(runner.provider_id ?? runner.provider),
+      model: expandEnv(runner.model),
     },
   };
 }

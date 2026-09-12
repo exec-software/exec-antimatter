@@ -1,20 +1,22 @@
 import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron';
 import { join } from 'path';
 import { ProviderManager } from '../api/providers';
-import type { AccessMode, ChatRequest, Message, StreamCallback } from '../api/types';
+import type { AccessMode, ChatRequest } from '../api/types';
 import * as beholdd from './beholdd';
 import * as mcp from './mcp';
 import * as mcpStore from './mcpStore';
-import { buildToolset, decide, denialReason, tierOf, type ToolTarget } from './toolPolicy';
+import { MAX_TOOL_ROUNDS, runToolLoop, type ToolActivity } from './toolLoop';
+import { readConfig, validateForDispatch } from './orchestrator/config';
+import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
+import { createRunner } from './orchestrator/runner';
+import { createTracker } from './orchestrator/tracker';
+import { loadWorkflow } from './orchestrator/workflow';
 import { probeSource } from './probe';
 import * as sourceStore from './sourceStore';
 import type { InferenceSource } from './sourceStore';
 
 // Disable GPU acceleration for performance
 app.disableHardwareAcceleration();
-
-/** How many times the model may call tools and be asked again before we stop. */
-const MAX_TOOL_ROUNDS = 8;
 
 let mainWindow: BrowserWindow | null = null;
 const providerManager = ProviderManager.fromConfigs(sourceStore.list());
@@ -102,103 +104,117 @@ ipcMain.handle('tools:approve', (_event, callId: string, approved: boolean) => {
   return true;
 });
 
-/**
- * Runs one tool the model asked for: decides whether it may run at all, reports each
- * state change to the renderer, and returns the text the model sees next.
- */
-async function runToolCall(
-  requestId: string,
-  callId: string,
-  target: ToolTarget,
-  rawArguments: string,
-  mode: AccessMode
-): Promise<string> {
-  let args: Record<string, unknown> = {};
-  try {
-    args = rawArguments ? JSON.parse(rawArguments) : {};
-  } catch {
-    const text = `Antimatter could not read the arguments for ${target.toolName}: ${rawArguments.slice(0, 200)}`;
-    send('tools:activity', { requestId, callId, status: 'failed', result: text });
-    return text;
-  }
-
-  const tier = tierOf(target.toolName);
-  const base = {
-    requestId,
-    callId,
-    serverId: target.serverId,
-    serverName: target.serverName,
-    toolName: target.toolName,
-    tier,
-    args: JSON.stringify(args, null, 2),
-  };
-  const decision = decide(target.toolName, mode);
-
-  if (decision === 'deny') {
-    const text = denialReason(target.toolName);
-    send('tools:activity', { ...base, status: 'denied', result: text });
-    return text;
-  }
-
-  if (decision === 'ask') {
-    send('tools:activity', { ...base, status: 'pending', awaitingApproval: true });
-    const approved = await askPermission({ ...base, callId });
-    if (!approved) {
-      const text = `${target.toolName} was declined, so nothing ran.`;
-      send('tools:activity', { ...base, status: 'denied', awaitingApproval: false, result: text });
-      return text;
-    }
-  }
-
-  send('tools:activity', { ...base, status: 'running', awaitingApproval: false });
-  const result = await mcp.callTool(target.serverId, target.toolName, args);
-  send('tools:activity', {
-    ...base,
-    status: result.ok ? 'done' : 'failed',
-    awaitingApproval: false,
-    result: result.text.slice(0, 4000),
-  });
-
-  return result.text || (result.ok ? '(the tool returned nothing)' : 'the tool reported an error');
-}
-
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
 
-  const requestId = request.requestId ?? request.model;
+  const runId = request.requestId ?? request.model;
   const mode: AccessMode = request.accessMode ?? 'ask';
-  const callback: StreamCallback = (data) => send('chat:stream-data', data);
 
-  const toolset = request.useTools === false ? null : buildToolset(mcp.enabledTools());
-  const tools = toolset?.definitions.length ? toolset.definitions : undefined;
-  const messages: Message[] = [...request.messages];
-
-  for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
-    const result = await provider.stream({ ...request, messages, tools }, callback);
-    if (!result.toolCalls.length || !toolset) return;
-
-    messages.push({
-      id: `assistant_${round}`,
-      role: 'assistant',
-      content: result.content,
-      toolCalls: result.toolCalls,
-    });
-
-    for (const call of result.toolCalls) {
-      const target = toolset.lookup.get(call.function.name);
-      const text = target
-        ? await runToolCall(requestId, call.id, target, call.function.arguments, mode)
-        : `Antimatter has no tool named ${call.function.name}.`;
-
-      messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
-    }
-  }
-
-  callback({
-    id: requestId,
-    content: `\n\n_Stopped after ${MAX_TOOL_ROUNDS} rounds of tool calls._`,
+  const result = await runToolLoop({
+    provider,
+    request,
+    runId,
+    mode,
+    onContent: (content) => send('chat:stream-data', { id: runId, content }),
+    // The renderer keys activity by the message it belongs to.
+    onActivity: (activity: ToolActivity) => send('tools:activity', { ...activity, requestId: activity.runId }),
+    requestApproval: (activity) => askPermission({ ...activity, requestId: activity.runId }),
   });
+
+  if (result.stoppedAtLimit) {
+    send('chat:stream-data', {
+      id: runId,
+      content: `\n\n_Stopped after ${MAX_TOOL_ROUNDS} rounds of tool calls._`,
+    });
+  }
+});
+
+/**
+ * The Symphony orchestrator (exec/directives/symphony), wired to Antimatter's own pieces:
+ * WORKFLOW.md at the project root is the policy, the tracker comes from that file, and a turn
+ * runs through our provider and tool loop rather than a separate agent subprocess.
+ */
+const workflowPath = () => join(app.getAppPath(), 'WORKFLOW.md');
+
+/** Re-read on every tick, so a workflow fixed on disk recovers without a restart (§6.2). */
+const loadWorkflowSnapshot = (): WorkflowSnapshot => {
+  const definition = loadWorkflow(workflowPath());
+  const config = readConfig(definition);
+  return { config, promptTemplate: definition.promptTemplate, problems: validateForDispatch(config) };
+};
+
+const orchestratorRunner = createRunner({
+  resolveProvider: (config) => {
+    // A workflow may pin the source and model; otherwise take the first configured source.
+    const configs = providerManager.listProviders();
+    const chosen = config.runner.providerId
+      ? configs.find((entry) => entry.id === config.runner.providerId || entry.name === config.runner.providerId)
+      : configs[0];
+    if (!chosen) throw new Error('No inference source is configured for the orchestrator to use.');
+
+    const provider = providerManager.getProvider(chosen.id);
+    if (!provider) throw new Error(`Provider ${chosen.id} is not available.`);
+
+    const model = config.runner.model ?? chosen.models[0]?.id;
+    if (!model) throw new Error(`Source ${chosen.name} lists no models; refresh it in Settings.`);
+
+    return { provider, providerId: chosen.id, model };
+  },
+  // Tool servers read their workspace when they spawn, so this reconnects them.
+  useWorkspace: async (path) => {
+    mcpStore.setWorkspace(path);
+    await mcp.shutdown();
+    await mcp.connectEnabled();
+  },
+  onActivity: (activity) => send('orchestrator:activity', activity),
+  onContent: (runId, content) => send('orchestrator:content', { runId, content }),
+  log: (event) => {
+    const where = event.issueIdentifier ? ` ${event.issueIdentifier}` : '';
+    console[event.level === 'error' ? 'error' : 'log'](`[symphony]${where} ${event.message}`);
+    send('orchestrator:log', { ...event, at: Date.now() });
+  },
+});
+
+const orchestrator = new Orchestrator({
+  loadWorkflow: loadWorkflowSnapshot,
+  createTracker,
+  runAgent: orchestratorRunner,
+  log: (event) => {
+    const where = event.issueIdentifier ? ` ${event.issueIdentifier}` : '';
+    console[event.level === 'error' ? 'error' : 'log'](`[symphony]${where} ${event.message}`);
+    send('orchestrator:log', { ...event, at: Date.now() });
+  },
+});
+
+ipcMain.handle('orchestrator:start', async () => {
+  await orchestrator.start();
+  return orchestrator.snapshot();
+});
+ipcMain.handle('orchestrator:stop', async () => {
+  await orchestrator.stop();
+  return orchestrator.snapshot();
+});
+ipcMain.handle('orchestrator:tick', async () => {
+  await orchestrator.tick();
+  return orchestrator.snapshot();
+});
+ipcMain.handle('orchestrator:snapshot', () => orchestrator.snapshot());
+
+/** Lets the UI show why dispatch is blocked before anything is started. */
+ipcMain.handle('orchestrator:workflow', () => {
+  try {
+    const snapshot = loadWorkflowSnapshot();
+    return {
+      path: workflowPath(),
+      ok: snapshot.problems.length === 0,
+      problems: snapshot.problems,
+      config: snapshot.config,
+      promptChars: snapshot.promptTemplate.length,
+    };
+  } catch (error) {
+    return { path: workflowPath(), ok: false, problems: [(error as Error).message], config: null, promptChars: 0 };
+  }
 });
 
 // MCP IPC handlers
