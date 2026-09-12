@@ -35,7 +35,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
       max_tokens: request.maxTokens ?? 4096,
       stream,
-      ...(request.tools?.length ? { tools: request.tools, tool_choice: 'auto' } : {}),
+      // Tools only, never tool_choice. beholdd v2 deserializes strictly and accepts exactly
+      // model, messages, max_tokens, temperature, tools and stream; tool_choice made it reject
+      // the whole request. Every server treats tools as auto-selectable when no choice is
+      // given, so sending it bought nothing and broke the one engine we care most about.
+      ...(request.tools?.length ? { tools: request.tools } : {}),
     };
   }
 

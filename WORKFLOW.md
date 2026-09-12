@@ -51,7 +51,8 @@ codex:
   stall_timeout_ms: 300000
 ---
 
-You are working on {{ issue.identifier }} in the Antimatter repository.
+You are working on {{ issue.identifier }}. Everything you do happens inside the workspace
+directory you were started in, which belongs to this issue alone.
 
 **{{ issue.title }}**
 
@@ -67,12 +68,13 @@ You are running inside a workspace dedicated to this issue. Everything you do ha
 read the code before changing it, and prefer the smallest change that actually fixes the
 problem over a rewrite.
 
-1. Read enough of the surrounding code to match its conventions. Comment density, naming and
-   idiom should look like the file you are editing, not like a new author arrived.
-2. Make the change.
-3. Verify it. `npx tsc --noEmit -p tsconfig.json` and `npx tsc -p tsconfig.node.json` must both
-   pass before you consider the work done. If you changed the renderer, run the app and look at
-   it — a screenshot that renders is evidence, a typecheck alone is not.
+1. Look at what is already in the workspace before you write anything. If there is existing
+   code, match its conventions — comment density, naming and idiom should look like the file
+   you are editing, not like a new author arrived.
+2. Make the change. Write whole files with write_file, or replace exact strings with edit_file.
+3. Verify what you can with the tools you actually have. Read your files back and check the
+   logic by eye. If the issue states an acceptance check, make the code satisfy it exactly.
+   Command execution may be refused; if it is, say so rather than claiming you ran anything.
 4. Report honestly. If a step failed, say so and show the output. If you skipped something, say
    that too. Do not describe work you did not do.
 

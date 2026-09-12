@@ -351,7 +351,9 @@ export class Orchestrator {
   private async fireRetry(issueId: string, attempt: number): Promise<void> {
     this.timers.delete(issueId);
     this.state.retryAttempts.delete(issueId);
-    if (!this.running) return;
+    // Stopped, or only ever ticked once: release the claim rather than leaving the issue
+    // looking permanently in flight, so a later start() can pick it up again.
+    if (!this.running) return this.release(issueId);
 
     const snapshot = this.safeWorkflow();
     if (!snapshot) return this.release(issueId);
