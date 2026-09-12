@@ -114,6 +114,28 @@
   }
 }
 
+/* The rotating line on the empty conversation: each one rises into place. */
+.quip {
+  animation: quip-in 420ms ease-out;
+}
+
+@keyframes quip-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quip {
+    animation: none;
+  }
+}
+
 @keyframes shimmer-sweep {
   from {
     background-position: 100% 0;

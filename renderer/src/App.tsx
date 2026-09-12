@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
 import { LeftRail } from './components/layout/LeftRail';
 import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
-import { ChatComposer } from './components/chat/ChatComposer';
+import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
+import { EmptyState } from './components/chat/EmptyState';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { ToolsPage } from './components/tools/ToolsPage';
 import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
@@ -88,9 +89,12 @@ export default function App() {
   const [access, setAccess] = useState<AccessSettings>({ directory: null, mode: 'ask' });
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+  /** The conversation the delete dialog is asking about; null when it is closed. */
+  const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
 
   const toolWindows = useToolWindowLayout();
 
+  const composerRef = useRef<ChatComposerHandle>(null);
   const streamingMessageIdRef = useRef<string | null>(null);
   const activeThreadRef = useRef<string>(activeThreadId);
   activeThreadRef.current = activeThreadId;
@@ -384,6 +388,9 @@ export default function App() {
     setActiveThreadId(next.id);
     setStreamError('');
     setPage('chat');
+    // Two empty conversations look identical, so opening one has to put the cursor where the
+    // typing goes. Deferred a frame: the composer may have just been mounted by setPage.
+    requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const handleSelectModel = (providerId: string, modelId: string) => {
@@ -434,6 +441,36 @@ export default function App() {
     const next = createNewThread(projectId, activeProviderId, activeModelId);
     setThreads((prev) => [next, ...prev]);
     handleSelectThread(next.id);
+  };
+
+  /**
+   * Deleting takes the conversation and anything pinned out of it. The active conversation is
+   * replaced rather than left empty — with the most recent one in the same project, or a fresh
+   * one, because the chat view always has a thread.
+   */
+  const handleConfirmDelete = () => {
+    const doomed = pendingDelete;
+    setPendingDelete(null);
+    if (!doomed) return;
+
+    setPinned((prev) => prev.filter((entry) => entry.threadId !== doomed.id));
+    setThreads((prev) => {
+      const remaining = prev.filter((thread) => thread.id !== doomed.id);
+      if (doomed.id !== activeThreadId) return remaining;
+
+      const successor = remaining
+        .filter((thread) => thread.projectId === doomed.projectId)
+        .sort((a, b) => b.createdAt - a.createdAt)[0];
+      if (successor) {
+        setActiveThreadId(successor.id);
+        return remaining;
+      }
+
+      const replacement = createNewThread(doomed.projectId, activeProviderId, activeModelId);
+      setActiveThreadId(replacement.id);
+      return [replacement, ...remaining];
+    });
+    setStreamError('');
   };
 
   const handleUnpin = (entryId: string) => {
@@ -499,6 +536,7 @@ export default function App() {
           onSelectProject={handleSelectProject}
           onOpenPinned={handleOpenPinned}
           onUnpin={handleUnpin}
+          onDeleteThread={(id) => setPendingDelete(threads.find((thread) => thread.id === id) ?? null)}
           onNewThread={handleNewThread}
           onChangePage={setPage}
         />
@@ -530,23 +568,18 @@ export default function App() {
 
                   <div className="relative flex-1 overflow-hidden">
                     {emptyState ? (
-                      <div className="absolute inset-0 flex items-center justify-center">
-                        <div className="text-center">
-                          <Sparkles size={28} className="mx-auto mb-3 text-primary" />
-                          <h2 className="text-xl font-medium text-ink">Antimatter Chat</h2>
-                          <p className="mt-2 text-sm text-ink-3">
-                            {providers.length
-                              ? 'Ask anything to your connected inference sources.'
-                              : 'Add an inference source in Settings to get started.'}
-                          </p>
-                        </div>
-                      </div>
-                    ) : (
-                      renderConversation(activeThread)
-                    )}
+                  <EmptyState
+                    seed={activeThread?.createdAt ?? 0}
+                    hasSources={providers.length > 0}
+                    workspace={access.directory}
+                  />
+                ) : (
+                  renderConversation(activeThread)
+                )}
                   </div>
 
                   <ChatComposer
+                    ref={composerRef}
                     onSubmit={handleSubmit}
                     disabled={isStreaming || providers.length === 0}
                     placeholder="Write a message for Antimatter"
@@ -569,6 +602,19 @@ export default function App() {
 
         <ToolStripe layout={toolWindows} />
         <FloatingLayer layout={toolWindows} />
+
+        {pendingDelete && (
+          <ConfirmDialog
+            title="Delete this conversation?"
+            message={`"${pendingDelete.title}" and its ${pendingDelete.messages.length} ${
+              pendingDelete.messages.length === 1 ? 'message' : 'messages'
+            } will be gone. This cannot be undone.`}
+            confirmLabel="Delete"
+            tone="danger"
+            onConfirm={handleConfirmDelete}
+            onCancel={() => setPendingDelete(null)}
+          />
+        )}
       </div>
     </ShellProvider>
   );

@@ -1,4 +1,13 @@
-import { ChangeEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import { ArrowUp, Mic, Plus } from 'lucide-react';
 import type { AccessSettings, Attachment, ProviderConfig } from '../../types';
 import { AccessMenu } from './AccessMenu';
@@ -20,25 +29,35 @@ interface Props {
 const MAX_ATTACHMENT_BYTES = 256 * 1024;
 const MAX_TEXTAREA_HEIGHT = 200;
 
+/** What the shell can do to the composer from outside: put the cursor in it. */
+export interface ChatComposerHandle {
+  focus(): void;
+}
+
 const iconButtonClass =
   'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-3 transition hover:bg-surface-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-ink-3';
 
-export function ChatComposer({
-  onSubmit,
-  disabled = false,
-  placeholder = 'Send a message...',
-  providers,
-  providerId,
-  modelId,
-  onSelectModel,
-  access,
-  onChangeAccess,
-}: Props) {
+export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatComposer(
+  {
+    onSubmit,
+    disabled = false,
+    placeholder = 'Send a message...',
+    providers,
+    providerId,
+    modelId,
+    onSelectModel,
+    access,
+    onChangeAccess,
+  },
+  ref
+) {
   const [message, setMessage] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [skippedNote, setSkippedNote] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useImperativeHandle(ref, () => ({ focus: () => textareaRef.current?.focus() }), []);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -161,4 +180,4 @@ export function ChatComposer({
       </div>
     </form>
   );
-}
+});

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Folder, MessageSquare, Pin, PinOff } from 'lucide-react';
+import { Folder, MessageSquare, Pin, PinOff, Trash2 } from 'lucide-react';
 import type { PinnedConversation, Project, Thread } from '../../types';
 
 interface Props {
@@ -13,6 +13,8 @@ interface Props {
   onSelectProject: (id: string) => void;
   onOpenPinned: (entry: PinnedConversation) => void;
   onUnpin: (id: string) => void;
+  /** Asks to delete; the confirmation belongs to the shell, not to this row. */
+  onDeleteThread: (id: string) => void;
 }
 
 const formatTime = (timestamp: number) =>
@@ -53,6 +55,7 @@ export default function Sidebar({
   onSelectProject,
   onOpenPinned,
   onUnpin,
+  onDeleteThread,
 }: Props) {
   const query = search.trim().toLowerCase();
   const matches = (text: string) => !query || text.toLowerCase().includes(query);
@@ -129,18 +132,30 @@ export default function Sidebar({
           recentThreads.map((thread) => {
             const isActive = thread.id === activeThreadId;
             return (
-              <button key={thread.id} onClick={() => onSelectThread(thread.id)} className={rowClass(isActive)}>
-                <MessageSquare size={14} className={`mt-0.5 shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-baseline justify-between gap-2">
-                    <span className={`min-w-0 truncate text-[13px] font-medium ${isActive ? 'text-ink' : 'text-ink-2'}`}>
-                      {thread.title}
+              // The delete control is a sibling rather than a child: a button inside a button is
+              // invalid, and a click on it must not also open the conversation.
+              <div key={thread.id} className="group relative">
+                <button onClick={() => onSelectThread(thread.id)} className={`${rowClass(isActive)} pr-8`}>
+                  <MessageSquare size={14} className={`mt-0.5 shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className={`min-w-0 truncate text-[13px] font-medium ${isActive ? 'text-ink' : 'text-ink-2'}`}>
+                        {thread.title}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
                     </span>
-                    <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
+                    <span className="block truncate text-[11px] text-ink-3">{lastMessagePreview(thread)}</span>
                   </span>
-                  <span className="block truncate text-[11px] text-ink-3">{lastMessagePreview(thread)}</span>
-                </span>
-              </button>
+                </button>
+                <button
+                  onClick={() => onDeleteThread(thread.id)}
+                  aria-label={`Delete ${thread.title}`}
+                  title="Delete conversation"
+                  className="absolute right-1.5 top-2 rounded p-1 text-ink-3 opacity-0 transition hover:bg-surface-3 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
             );
           })
         )}

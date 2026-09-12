@@ -15,6 +15,7 @@ interface Props {
   onSelectProject: (id: string) => void;
   onOpenPinned: (entry: PinnedConversation) => void;
   onUnpin: (id: string) => void;
+  onDeleteThread: (id: string) => void;
   onNewThread: () => void;
   onChangePage: (page: AppPage) => void;
 }
