@@ -141,6 +141,25 @@ then says what to run. Rebuild by hand with:
 npm run rebuild:native
 ```
 
+## A note on inference engines
+
+Antimatter bundles a beholdd build under `vendor/`, and Settings can start it. **That build
+executes on the CPU only** — its own `share/serving.md` says so, and there is no GPU path in it.
+Measured on an AMD Ryzen AI MAX+ 395 against the same 30B checkpoint:
+
+| engine | first token | throughput | GPU |
+|---|---|---|---|
+| bundled beholdd (CPU) | 18.3s | 0.85 tok/s | 0% |
+| beholdd with Vulkan offload | 0.3s | 49.8 tok/s | 75–85% |
+
+A full tool-using turn — the model reading the request, calling `write_file`, and answering —
+takes 20 seconds on the second and had not finished after six minutes on the first.
+
+So add a GPU-backed server as its own source in Settings and select its models. Antimatter does
+not care which engine answers, as long as it speaks the OpenAI-compatible API; the model profile
+picks up the context window that server reports, and the orchestrator's `provider` pin in
+`WORKFLOW.md` should name that source too.
+
 ## Development
 
 ```bash

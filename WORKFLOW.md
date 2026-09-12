@@ -49,7 +49,12 @@ codex:
   # Pinned by name so an unattended run is deterministic. Without a pin the runner falls back
   # to whichever source is first in the list, and that order is not stable - reconnecting a
   # source once moved it to the end and quietly changed the default model.
-  provider: beholdd
+  #
+  # This names the GPU source deliberately. The bundled beholdd executes on the CPU only, and
+  # on this machine that is 0.85 tok/s against 50 tok/s for a Vulkan build of the same
+  # checkpoint - the difference between an unattended run finishing and one that never does.
+  # The name must match a source in Settings; change it there and change it here.
+  provider: beholdd GPU (Vulkan)
   model: qwen3-coder-30b
   turn_timeout_ms: 3600000
   read_timeout_ms: 5000

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CircleStop, FolderOpen, Play, Plug, RotateCw, TriangleAlert } from 'lucide-react';
+import { CircleStop, Cpu, FolderOpen, Play, Plug, RotateCw, TriangleAlert } from 'lucide-react';
 import type { BeholddInfo, BeholddStatus, SourceKind } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 
@@ -195,6 +195,18 @@ export function BeholddPanel({ onUseAsSource }: Props) {
               : 'stopped'}
         </span>
       </div>
+
+      {/* Measured on an AMD Ryzen AI MAX+ 395: 0.85 tok/s here against 50 tok/s on a Vulkan
+          build of the same model. Worth saying out loud, because the difference does not look
+          like a configuration problem from the chat window — it looks like a hang. */}
+      <p className="mt-2 flex items-start gap-1.5 text-[11px] text-ink-3">
+        <Cpu size={12} className="mt-0.5 shrink-0" />
+        <span>
+          This bundled build executes on the CPU only — its own serving notes say so, and there is no GPU path in it.
+          For a GPU-backed engine, add that server as its own source in Settings; a Vulkan build of the same
+          checkpoint runs roughly sixty times faster on this machine.
+        </span>
+      </p>
 
       {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
 
