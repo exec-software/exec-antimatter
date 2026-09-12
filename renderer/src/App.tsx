@@ -7,6 +7,7 @@ import { ChatHistory } from './components/chat/ChatHistory';
 import { ChatComposer } from './components/chat/ChatComposer';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { ToolsPage } from './components/tools/ToolsPage';
+import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
 import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
@@ -474,6 +475,8 @@ export default function App() {
           <SettingsPage sources={providers} onSourcesChanged={refreshProviders} onClose={() => setPage('chat')} />
         ) : page === 'tools' ? (
           <ToolsPage onClose={() => setPage('chat')} />
+        ) : page === 'orchestrator' ? (
+          <OrchestratorPage onClose={() => setPage('chat')} />
         ) : (
           <>
             <ChatHeader

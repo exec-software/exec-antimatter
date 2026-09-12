@@ -49,7 +49,7 @@ export interface Message {
 
 export type ViewMode = 'transcript' | 'atlas' | 'research' | 'code';
 
-export type AppPage = 'chat' | 'settings' | 'tools';
+export type AppPage = 'chat' | 'settings' | 'tools' | 'orchestrator';
 
 export interface Model {
   id: string;

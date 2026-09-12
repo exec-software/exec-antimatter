@@ -1,4 +1,4 @@
-import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Settings, Wrench } from 'lucide-react';
+import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Settings, Waypoints, Wrench } from 'lucide-react';
 import type { AppPage, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 
@@ -61,6 +61,10 @@ export function LeftRail({ search, page, onSearchChange, onNewThread, onChangePa
             <button onClick={() => onChangePage('tools')} className={pageRow('tools')}>
               <Wrench size={14} className={pageIcon('tools')} />
               Tools
+            </button>
+            <button onClick={() => onChangePage('orchestrator')} className={pageRow('orchestrator')}>
+              <Waypoints size={14} className={pageIcon('orchestrator')} />
+              Orchestrator
             </button>
           </div>
 
