@@ -27,6 +27,8 @@ interface Props {
   onSelectModel: (providerId: string, modelId: string) => void;
   access: AccessSettings;
   onChangeAccess: (settings: AccessSettings) => void;
+  /** The directory the tool servers are actually pointed at, chosen here or inherited. */
+  workspace: string | null;
 }
 
 const MAX_ATTACHMENT_BYTES = 256 * 1024;
@@ -53,6 +55,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     onSelectModel,
     access,
     onChangeAccess,
+    workspace,
   },
   ref
 ) {
@@ -152,7 +155,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             >
               <Plus size={17} />
             </button>
-            <AccessMenu settings={access} onChange={onChangeAccess} />
+            <AccessMenu settings={access} onChange={onChangeAccess} workspace={workspace} />
 
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <ModelPicker providers={providers} providerId={providerId} modelId={modelId} onSelect={onSelectModel} />

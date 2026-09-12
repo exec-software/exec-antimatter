@@ -121,6 +121,8 @@ export default function App() {
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
   /** What the model's window looked like on the last turn, reported by the main process. */
   const [context, setContext] = useState<ContextReport | null>(null);
+  /** Where the tool servers are pointed, which is not always a directory anyone chose here. */
+  const [workspace, setWorkspace] = useState<string | null>(null);
 
   const toolWindows = useToolWindowLayout();
 
@@ -154,7 +156,7 @@ export default function App() {
    */
   const shell = useMemo<ShellContextValue>(
     () => ({
-      workspace: access.directory,
+      workspace: access.directory ?? workspace,
       // Null while the conversation is empty: a panel offering to file "New Conversation" with
       // nothing in it is a trap, not a feature.
       conversation: activeThread?.messages.length
@@ -226,6 +228,11 @@ export default function App() {
   }, []);
 
   useEffect(() => window.electronAPI.onChatContext(setContext), []);
+
+  // Read the real working directory rather than assuming it matches what was picked here.
+  useEffect(() => {
+    window.electronAPI.mcp.workspace().then(setWorkspace).catch(console.error);
+  }, [access.directory]);
 
   // A keepalive from the source. Only meaningful for the turn in flight.
   useEffect(
@@ -651,6 +658,7 @@ export default function App() {
                     onSelectModel={handleSelectModel}
                     access={access}
                     onChangeAccess={setAccess}
+                    workspace={workspace}
                   />
                 </>
               )}

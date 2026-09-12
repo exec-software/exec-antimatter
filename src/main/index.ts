@@ -1,8 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron';
+import { homedir } from 'node:os';
 import { dirname, join } from 'path';
 import { ProviderManager } from '../api/providers';
 import type { AccessMode, ChatRequest } from '../api/types';
 import * as beholdd from './beholdd';
+import * as carbon from './carbon';
 import * as mcp from './mcp';
 import * as mcpStore from './mcpStore';
 import { compactionNotice, fitToBudget, promptBudget } from './context';
@@ -33,6 +35,7 @@ const providerManager = ProviderManager.fromConfigs(sourceStore.list());
 // which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
 snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
 modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json'));
+carbon.useRoot(join(homedir(), '.antimatter', 'carbons'));
 
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
@@ -215,6 +218,22 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       ...fit.messages.slice(fit.headCount),
     ];
   }
+  const sourceName = providerManager.listProviders().find((entry) => entry.id === request.providerId)?.name ?? request.providerId;
+  carbon.start({
+    threadId: runId,
+    runId,
+    model: request.model,
+    sourceName,
+    // The line that would have answered "it says it wrote files and I cannot find them".
+    workspace: mcpStore.workspace(),
+    accessMode: mode,
+    contextTokens: profile.contextTokens,
+    compacted: fit.compacted,
+  });
+  for (const message of messages) {
+    carbon.add(runId, { kind: message.role === 'assistant' ? 'assistant' : 'user', label: message.role, body: message.content ?? '' });
+  }
+
   send('chat:context', {
     runId,
     modelId: request.model,
@@ -241,9 +260,22 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
       onAlive: () => send('chat:alive', { id: runId, at: Date.now() }),
       // The renderer keys activity by the message it belongs to.
-      onActivity: (activity: ToolActivity) => send('tools:activity', { ...activity, requestId: activity.runId }),
+      onActivity: (activity: ToolActivity) => {
+        send('tools:activity', { ...activity, requestId: activity.runId });
+        // Only the settled states: a carbon wants what a tool did, not every transition.
+        if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
+          carbon.add(runId, {
+            kind: 'tool',
+            label: `${activity.toolName} — ${activity.status}`,
+            body: `arguments:\n${activity.args}\n\nresult:\n${activity.result ?? '(nothing)'}`,
+          });
+        }
+      },
       requestApproval: (activity) => askPermission({ ...activity, requestId: activity.runId }),
     });
+
+    carbon.add(runId, { kind: 'assistant', label: 'assistant', body: result.content || '(no text)' });
+    carbon.finish(runId, `${result.rounds} round(s), ${result.toolCalls} tool call(s).`);
 
     if (result.stoppedAtLimit) {
       send('chat:stream-data', {
@@ -255,9 +287,11 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     // A turn the user stopped is not a failure to report as one; whatever it had already
     // written stays on screen, with a line saying why it ends there.
     if (controller.signal.aborted) {
+      carbon.finish(runId, 'Stopped by the user.');
       send('chat:stream-data', { id: runId, content: '\n\n_Stopped._' });
       return;
     }
+    carbon.finish(runId, `Failed: ${(error as Error).message}`);
     throw error;
   } finally {
     runningTurns.delete(runId);
@@ -451,6 +485,11 @@ ipcMain.handle('snitch:fix', (_event, name: string, itemId: string) => pipeline.
 ipcMain.handle('snitch:cancel', (_event, name: string, itemId: string) => pipeline.cancel(name, itemId));
 ipcMain.handle('snitch:acknowledge', (_event, name: string, itemId: string) => pipeline.acknowledge(name, itemId));
 ipcMain.handle('snitch:pipeline', () => pipeline.snapshot());
+
+// Carbons — the on-disk record of what each turn actually sent and did.
+ipcMain.handle('carbon:list', (_event, limit?: number) => carbon.list(limit ?? 50));
+ipcMain.handle('carbon:read', (_event, path: string) => carbon.read(path));
+ipcMain.handle('carbon:location', () => carbon.location());
 
 // MCP IPC handlers
 ipcMain.handle('mcp:list', () => mcp.statuses());

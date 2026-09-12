@@ -5,6 +5,13 @@ import type { AccessMode, AccessSettings } from '../../types';
 interface Props {
   settings: AccessSettings;
   onChange: (settings: AccessSettings) => void;
+  /**
+   * Where the tool servers are actually pointed. Not the same as `settings.directory`: that is
+   * only set once someone picks a folder, while the tools always have *some* working directory.
+   * Showing the chosen one and hiding the effective one is how a turn came to rewrite a
+   * repository nobody had nominated.
+   */
+  workspace: string | null;
 }
 
 const MODES: { id: AccessMode; label: string; description: string; icon: LucideIcon }[] = [
@@ -15,7 +22,7 @@ const MODES: { id: AccessMode; label: string; description: string; icon: LucideI
 
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
-export function AccessMenu({ settings, onChange }: Props) {
+export function AccessMenu({ settings, onChange, workspace }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const mode = MODES.find((candidate) => candidate.id === settings.mode) ?? MODES[1];
@@ -41,7 +48,9 @@ export function AccessMenu({ settings, onChange }: Props) {
     if (directory) onChange({ ...settings, directory });
   };
 
-  const label = settings.directory ? `${mode.label} · ${folderName(settings.directory)}` : mode.label;
+  // Always name the directory, chosen or inherited — silence here reads as "nowhere".
+  const effective = settings.directory ?? workspace;
+  const label = effective ? `${mode.label} · ${folderName(effective)}` : mode.label;
 
   return (
     <div ref={rootRef} className="relative min-w-0">
@@ -50,7 +59,12 @@ export function AccessMenu({ settings, onChange }: Props) {
         onClick={() => setOpen((prev) => !prev)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={`Permissions: ${mode.label}${settings.directory ? ` · ${settings.directory}` : ''}`}
+        title={
+          `Permissions: ${mode.label}\n` +
+          (effective
+            ? `Tools read and write inside: ${effective}${settings.directory ? '' : '  (inherited — not chosen here)'}`
+            : 'No working directory set.')
+        }
         className={`flex h-8 min-w-0 max-w-[220px] items-center gap-1.5 rounded-lg px-2 text-xs transition hover:bg-surface-2 hover:text-ink ${
           open ? 'bg-surface-2 text-ink' : 'text-ink-2'
         }`}

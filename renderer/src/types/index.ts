@@ -396,6 +396,15 @@ export interface ContextReport {
   summarized: boolean;
 }
 
+export interface CarbonSummary {
+  path: string;
+  name: string;
+  bytes: number;
+  modified: number;
+  /** The working directory the turn ran against — what a list of these is usually scanned for. */
+  title: string;
+}
+
 // ---------------------------------------------------------------------------
 // Terminal
 // ---------------------------------------------------------------------------
@@ -556,6 +565,11 @@ declare global {
         cancel(name: string, itemId: string): Promise<PipelineEntry[]>;
         acknowledge(name: string, itemId: string): Promise<PipelineEntry[]>;
         pipeline(): Promise<PipelineEntry[]>;
+      };
+      carbon: {
+        list(limit?: number): Promise<CarbonSummary[]>;
+        read(path: string): Promise<string>;
+        location(): Promise<string>;
       };
       profiles: {
         get(providerId: string, modelId: string): Promise<ModelProfile>;

@@ -86,6 +86,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pipeline: () => ipcRenderer.invoke('snitch:pipeline'),
   },
 
+  // Carbons: the on-disk record of what each turn sent and did
+  carbon: {
+    list: (limit?: number) => ipcRenderer.invoke('carbon:list', limit),
+    read: (path: string) => ipcRenderer.invoke('carbon:read', path),
+    location: () => ipcRenderer.invoke('carbon:location'),
+  },
+
   // Per-model context window and output ceiling
   profiles: {
     get: (providerId: string, modelId: string) => ipcRenderer.invoke('profiles:get', providerId, modelId),
