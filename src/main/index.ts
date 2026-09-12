@@ -18,6 +18,7 @@ import { decodeIssueId, Pipeline } from './snitch/pipeline';
 import * as snitch from './snitch/store';
 import * as sourceStore from './sourceStore';
 import type { InferenceSource } from './sourceStore';
+import { Sampler } from './vitals/sampler';
 
 // Disable GPU acceleration for performance
 app.disableHardwareAcceleration();
@@ -362,6 +363,25 @@ ipcMain.handle('mcp:setWorkspace', async (_event, directory: string | null) => {
 });
 
 ipcMain.handle('mcp:storeInfo', () => ({ path: mcpStore.storeLocation() }));
+
+/**
+ * System vitals, for the monitor tool window.
+ *
+ * The renderer polls rather than subscribing: a panel that is closed stops asking, which leaves
+ * nothing to leak and nobody to unregister. Electron's own process metrics ride along, because
+ * "is the machine busy" and "is Antimatter the reason" are the same question.
+ */
+const sampler = new Sampler(() =>
+  app.getAppMetrics().map((metric) => ({
+    pid: metric.pid,
+    type: metric.serviceName ?? metric.type,
+    cpu: (metric.cpu?.percentCPUUsage ?? 0) / 100,
+    // Electron reports the working set in kilobytes.
+    memory: (metric.memory?.workingSetSize ?? 0) * 1024,
+  }))
+);
+
+ipcMain.handle('vitals:sample', () => sampler.sample());
 
 // Local beholdd server IPC handlers
 ipcMain.handle('beholdd:info', () => beholdd.info());

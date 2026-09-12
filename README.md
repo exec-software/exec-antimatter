@@ -13,6 +13,7 @@ Built with Electron, Vite and React.
 - The Symphony orchestrator in-process: unattended agent runs, one workspace per issue
 - Plugins that extend the shell with JetBrains-style tool windows
 - Snitch: multi-project issue and request tracking, with one-click fixes
+- Vitals: a live health readout of the machine underneath
 
 ## Getting Started
 
@@ -88,6 +89,24 @@ reconciliation all come from the orchestrator unchanged. Pipeline state lives in
 frontmatter, so it survives a restart and is legible to anything that can read Markdown.
 
 The agent edits the repository in place. Keep it a checkout you can read a diff from.
+
+## Vitals
+
+A health readout of the machine Antimatter is running on — CPU with a bar per thread, memory and
+swap, GPU utilisation and VRAM, every temperature sensor the kernel exposes, filesystem usage,
+disk and network throughput, and the busiest processes (the machine's, or Antimatter's own).
+
+On Linux it reads procfs and sysfs directly, so there is no dependency and no helper to install;
+AMD GPUs come from sysfs and NVIDIA from `nvidia-smi` when it is present. Elsewhere it falls back
+to what `node:os` can answer and says in the panel what it could not measure, rather than
+reporting a confident zero.
+
+The renderer polls once a second while the panel is open and stops when it is closed, so the cost
+of the feature is the cost of looking at it. A sample is ~1.5ms; the expensive readings
+(temperatures through ACPI, the process table, filesystem sizes) run on slower clocks of their own.
+
+A temperature is only ever called critical against the threshold the sensor itself publishes —
+85°C alarms a CPU and bores an NVMe drive, and the hardware already knows which it is.
 
 ## Development
 

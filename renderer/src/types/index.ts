@@ -275,6 +275,92 @@ export interface PipelineEntry {
   repo: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// System vitals
+// ---------------------------------------------------------------------------
+
+export interface CpuReading {
+  model: string;
+  cores: number;
+  usage: number;
+  perCore: number[];
+  load: [number, number, number] | null;
+  speedMhz: number | null;
+}
+
+export interface MemoryReading {
+  total: number;
+  used: number;
+  available: number;
+  swapTotal: number;
+  swapUsed: number;
+}
+
+export interface TemperatureReading {
+  label: string;
+  source: 'cpu' | 'gpu' | 'drive' | 'board' | 'wireless' | 'battery' | 'other';
+  celsius: number;
+  /** The sensor's own critical point, when it publishes a believable one. */
+  critical: number | null;
+}
+
+export interface MountReading {
+  mount: string;
+  device: string;
+  total: number;
+  used: number;
+}
+
+export interface RateReading {
+  read: number;
+  write: number;
+}
+
+export interface NetworkReading {
+  name: string;
+  rx: number;
+  tx: number;
+}
+
+export interface GpuReading {
+  name: string;
+  usage: number | null;
+  memoryUsed: number | null;
+  memoryTotal: number | null;
+  celsius: number | null;
+  watts: number | null;
+}
+
+export interface ProcessReading {
+  pid: number;
+  name: string;
+  cpu: number;
+  memory: number;
+}
+
+export interface AppProcessReading {
+  pid: number;
+  type: string;
+  cpu: number;
+  memory: number;
+}
+
+export interface VitalsSnapshot {
+  at: number;
+  platform: string;
+  host: { name: string; release: string; uptimeSeconds: number };
+  cpu: CpuReading;
+  memory: MemoryReading;
+  temperatures: TemperatureReading[];
+  mounts: MountReading[];
+  diskIo: RateReading | null;
+  network: NetworkReading[];
+  gpus: GpuReading[];
+  processes: ProcessReading[];
+  app: AppProcessReading[];
+  unavailable: string[];
+}
+
 export interface BeholddManifest {
   name: string;
   description: string | null;
@@ -415,6 +501,9 @@ declare global {
         cancel(name: string, itemId: string): Promise<PipelineEntry[]>;
         acknowledge(name: string, itemId: string): Promise<PipelineEntry[]>;
         pipeline(): Promise<PipelineEntry[]>;
+      };
+      vitals: {
+        sample(): Promise<VitalsSnapshot>;
       };
       beholdd: {
         info(): Promise<BeholddInfo>;

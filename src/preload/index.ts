@@ -84,6 +84,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pipeline: () => ipcRenderer.invoke('snitch:pipeline'),
   },
 
+  // System vitals for the monitor panel. Polled, so a closed panel costs nothing.
+  vitals: {
+    sample: () => ipcRenderer.invoke('vitals:sample'),
+  },
+
   // Local beholdd server
   beholdd: {
     info: () => ipcRenderer.invoke('beholdd:info'),
