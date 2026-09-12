@@ -29,6 +29,11 @@ export interface AgentJob {
   promptTemplate: string;
   /** Resolves when the orchestrator wants the run abandoned (terminal state, stall, shutdown). */
   signal: AbortSignal;
+  /**
+   * Reports that the run is alive. Stall detection measures time since the last event, so a
+   * runner that does not call this will be killed at the stall timeout for working quietly.
+   */
+  touch(event?: string): void;
 }
 
 export interface LogEvent {
@@ -276,6 +281,7 @@ export class Orchestrator {
         config,
         promptTemplate: snapshot.promptTemplate,
         signal: controller.signal,
+        touch: (event) => this.touch(issue.id, event),
       });
       run.phase = 'Succeeded';
     } finally {
@@ -374,6 +380,36 @@ export class Orchestrator {
   private release(issueId: string): void {
     this.state.claimed.delete(issueId);
     this.state.retryAttempts.delete(issueId);
+  }
+
+  /**
+   * §8.5 liveness. The orchestrator stays the only thing that mutates its own state, so a
+   * runner reports progress here rather than writing the session itself. Without this,
+   * reconcile() measures from startedAt and aborts a healthy turn on a slow local model the
+   * moment it passes the stall timeout.
+   */
+  private touch(issueId: string, event?: string): void {
+    const entry = this.state.running.get(issueId);
+    if (!entry) return;
+
+    const at = this.now();
+    entry.session = entry.session
+      ? { ...entry.session, lastEvent: event ?? entry.session.lastEvent, lastEventAt: at }
+      : {
+          sessionId: `${entry.issue.identifier}-${entry.attempt.attempt ?? 0}`,
+          threadId: entry.issue.id,
+          turnId: String(entry.attempt.attempt ?? 0),
+          lastEvent: event ?? null,
+          lastEventAt: at,
+          lastMessage: null,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          reportedInputTokens: 0,
+          reportedOutputTokens: 0,
+          reportedTotalTokens: 0,
+          turnCount: 1,
+        };
   }
 
   /** §8.5 — stall detection, then a tracker state refresh for everything still running. */

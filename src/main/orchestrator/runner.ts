@@ -111,8 +111,15 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
       mode,
       maxRounds: config.agent.maxTurns,
       signal: job.signal,
-      onContent: (chunk) => deps.onContent(sessionId, chunk),
-      onActivity: deps.onActivity,
+      // Every chunk and every tool transition is a sign of life; reconcile() reads these.
+      onContent: (chunk) => {
+        job.touch('content');
+        deps.onContent(sessionId, chunk);
+      },
+      onActivity: (activity) => {
+        job.touch(activity.status);
+        deps.onActivity(activity);
+      },
       // Unattended: answer from policy rather than waiting for a person (§10.5).
       requestApproval: async (activity) => {
         const approved = mode === 'full' || activity.tier !== 'danger';
