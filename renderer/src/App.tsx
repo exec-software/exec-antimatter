@@ -48,6 +48,32 @@ const IDLE_STATS: StreamStats = {
 
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
 const VIEW_MODE_KEY = 'antimatter.viewMode';
+const MODEL_KEY = 'antimatter.model';
+
+/**
+ * The model you last used, remembered.
+ *
+ * Without this the app opens on whatever source happens to be first in the list, which is an
+ * arbitrary order — and a source that is merely listed is not a source that is running. Landing
+ * on a dead one and having the first message fail is a bad way to start, and it says nothing
+ * about the model you actually meant to use.
+ */
+const loadModelChoice = (): { providerId: string; modelId: string } | null => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(MODEL_KEY) ?? 'null');
+    return stored && typeof stored.providerId === 'string' && typeof stored.modelId === 'string' ? stored : null;
+  } catch {
+    return null;
+  }
+};
+
+const saveModelChoice = (providerId: string, modelId: string) => {
+  try {
+    localStorage.setItem(MODEL_KEY, JSON.stringify({ providerId, modelId }));
+  } catch {
+    // Storage unavailable: the choice lasts for this session only.
+  }
+};
 
 // The chosen view is a per-machine preference; storage can be unavailable, so fall back quietly.
 const loadViewMode = (): ViewMode => {
@@ -156,7 +182,17 @@ export default function App() {
       .list()
       .then((loaded) => {
         setProviders(loaded);
-        setActiveProviderId((current) => (loaded.some((provider) => provider.id === current) ? current : loaded[0]?.id ?? ''));
+        const remembered = loadModelChoice();
+        setActiveProviderId((current) => {
+          if (loaded.some((provider) => provider.id === current)) return current;
+          // Prefer what was last used over whatever happens to be first in the list.
+          const preferred = remembered && loaded.find((provider) => provider.id === remembered.providerId);
+          if (preferred) {
+            setActiveModelId(preferred.models.some((model) => model.id === remembered.modelId) ? remembered.modelId : '');
+            return preferred.id;
+          }
+          return loaded[0]?.id ?? '';
+        });
       })
       .catch(console.error);
   }, []);
@@ -412,6 +448,7 @@ export default function App() {
   const handleSelectModel = (providerId: string, modelId: string) => {
     setActiveProviderId(providerId);
     setActiveModelId(modelId);
+    saveModelChoice(providerId, modelId);
     setStreamError('');
     // The open conversation follows the picker, so its next message uses this model.
     setThreads((prev) =>
