@@ -29,6 +29,11 @@ interface Props {
   onChangeAccess: (settings: AccessSettings) => void;
   /** The directory the tool servers are actually pointed at, chosen here or inherited. */
   workspace: string | null;
+  /**
+   * Called instead of onSubmit while a turn is running. Typing during a turn is steering, not a
+   * new message — the composer stays open so the thought does not have to wait for the model.
+   */
+  onSteer?: (text: string) => void;
 }
 
 const MAX_ATTACHMENT_BYTES = 256 * 1024;
@@ -37,6 +42,8 @@ const MAX_TEXTAREA_HEIGHT = 200;
 /** What the shell can do to the composer from outside: put the cursor in it. */
 export interface ChatComposerHandle {
   focus(): void;
+  /** Puts text back in the box — used when a queued steer is taken back for editing. */
+  setText(text: string): void;
 }
 
 const iconButtonClass =
@@ -56,6 +63,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     access,
     onChangeAccess,
     workspace,
+    onSteer,
   },
   ref
 ) {
@@ -65,7 +73,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useImperativeHandle(ref, () => ({ focus: () => textareaRef.current?.focus() }), []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => textareaRef.current?.focus(),
+      setText: (text: string) => {
+        setMessage(text);
+        textareaRef.current?.focus();
+      },
+    }),
+    []
+  );
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -74,11 +92,20 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     textarea.style.height = `${Math.min(textarea.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [message]);
 
-  const canSend = !disabled && (message.trim().length > 0 || attachments.length > 0);
+  // While a turn is running the composer stays usable, and what you type becomes a steer.
+  const steering = streaming && !!onSteer;
+  const canSend = steering ? message.trim().length > 0 : !disabled && (message.trim().length > 0 || attachments.length > 0);
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (!canSend) return;
+
+    if (steering) {
+      onSteer(message.trim());
+      setMessage('');
+      return;
+    }
+
     onSubmit(message.trim(), attachments);
     setMessage('');
     setAttachments([]);
@@ -137,9 +164,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             value={message}
             onChange={(event) => setMessage(event.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={placeholder}
+            placeholder={steering ? 'Steer the model — sent when it next comes up for air' : placeholder}
             rows={1}
-            disabled={disabled}
+            disabled={disabled && !steering}
             className="block w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-sm text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
           />
 
@@ -169,16 +196,30 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 <Mic size={16} />
               </button>
               <button
-                type={streaming ? 'button' : 'submit'}
-                onClick={streaming ? onStop : undefined}
-                disabled={streaming ? !onStop : !canSend}
-                aria-label={streaming ? 'Stop generating' : 'Send message'}
-                title={streaming ? 'Stop this turn' : 'Send'}
+                type={steering && canSend ? 'submit' : streaming ? 'button' : 'submit'}
+                onClick={streaming && !(steering && canSend) ? onStop : undefined}
+                disabled={steering && canSend ? false : streaming ? !onStop : !canSend}
+                aria-label={steering && canSend ? 'Queue steer' : streaming ? 'Stop generating' : 'Send message'}
+                title={
+                  steering && canSend
+                    ? 'Queue this for the model to pick up'
+                    : streaming
+                      ? 'Stop this turn'
+                      : 'Send'
+                }
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-surface-0 transition disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3 ${
-                  streaming ? 'bg-danger hover:brightness-110' : 'bg-primary hover:bg-primary-strong'
+                  steering && canSend
+                    ? 'bg-primary hover:bg-primary-strong'
+                    : streaming
+                      ? 'bg-danger hover:brightness-110'
+                      : 'bg-primary hover:bg-primary-strong'
                 }`}
               >
-                {streaming ? <Square size={13} strokeWidth={3} fill="currentColor" /> : <ArrowUp size={16} strokeWidth={2.5} />}
+                {streaming && !(steering && canSend) ? (
+                  <Square size={13} strokeWidth={3} fill="currentColor" />
+                ) : (
+                  <ArrowUp size={16} strokeWidth={2.5} />
+                )}
               </button>
             </div>
           </div>

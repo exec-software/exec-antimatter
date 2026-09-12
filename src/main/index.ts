@@ -190,10 +190,44 @@ ipcMain.handle('tools:approve', (_event, callId: string, approved: boolean) => {
  */
 const runningTurns = new Map<string, AbortController>();
 
+/**
+ * Messages typed while a turn is running.
+ *
+ * One per run: a second steer replaces the first rather than queueing behind it, because the
+ * thing you type while watching a model work is a correction, and the older correction is the
+ * one you have already changed your mind about.
+ */
+interface Steer {
+  queued: string | null;
+  /** Cuts the current stream short so the note lands now rather than at the next boundary. */
+  interrupt: AbortController;
+  wantsNow: boolean;
+}
+const steering = new Map<string, Steer>();
+
 ipcMain.handle('chat:cancel', (_event, runId: string) => {
   const controller = runningTurns.get(runId);
   controller?.abort();
   return !!controller;
+});
+
+/** Queue a note for the next boundary, or cut in immediately when `now` is set. */
+ipcMain.handle('chat:steer', (_event, runId: string, text: string, now: boolean) => {
+  const steer = steering.get(runId);
+  if (!steer || !text.trim()) return false;
+
+  steer.queued = text.trim();
+  steer.wantsNow = !!now;
+  if (now) steer.interrupt.abort();
+  return true;
+});
+
+ipcMain.handle('chat:steer-cancel', (_event, runId: string) => {
+  const steer = steering.get(runId);
+  if (!steer) return false;
+  steer.queued = null;
+  steer.wantsNow = false;
+  return true;
 });
 
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
@@ -249,6 +283,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const controller = new AbortController();
   runningTurns.set(runId, controller);
 
+  const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
+  steering.set(runId, steer);
+
   try {
     const result = await runToolLoop({
       provider,
@@ -256,6 +293,26 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       runId,
       mode,
       signal: controller.signal,
+      steer: {
+        take: () => {
+          const note = steer.queued;
+          steer.queued = null;
+          steer.wantsNow = false;
+          return note;
+        },
+        pending: () => steer.queued !== null,
+        get interrupt() {
+          return steer.interrupt.signal;
+        },
+        // An AbortSignal fires once, so each round gets a fresh one to be cut short with.
+        rearm: () => {
+          if (steer.interrupt.signal.aborted) steer.interrupt = new AbortController();
+        },
+      },
+      onSteer: (note) => {
+        send('chat:steered', { id: runId, note, at: Date.now() });
+        carbon.add(runId, { kind: 'note', label: 'steered', body: note });
+      },
       onContent: (content) => send('chat:stream-data', { id: runId, content }),
       // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
       onAlive: () => send('chat:alive', { id: runId, at: Date.now() }),
@@ -295,6 +352,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     throw error;
   } finally {
     runningTurns.delete(runId);
+    steering.delete(runId);
   }
 });
 

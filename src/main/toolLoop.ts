@@ -37,6 +37,25 @@ export interface StreamingProvider {
   ): Promise<StreamResult>;
 }
 
+/**
+ * A message typed while the turn is still running.
+ *
+ * Steering is not the same as stopping. The turn continues; the note joins the conversation at
+ * the next point the model is between things, which is either after its tools have come back or
+ * when it was about to finish. "Now" cuts the current generation short instead of waiting for
+ * that boundary — what it had already written is kept, because half an answer is still context.
+ */
+export interface Steering {
+  /** Takes the queued message and clears it, or null when nothing is waiting. */
+  take(): string | null;
+  /** True when someone asked for it to land immediately rather than at the next boundary. */
+  pending(): boolean;
+  /** Aborts only the stream in flight. The turn itself keeps going. */
+  interrupt: AbortSignal;
+  /** Re-arms the interrupt for the next round, since an AbortSignal only fires once. */
+  rearm(): void;
+}
+
 export interface ToolLoopOptions {
   provider: StreamingProvider;
   request: ChatRequest;
@@ -44,8 +63,11 @@ export interface ToolLoopOptions {
   mode: AccessMode;
   maxRounds?: number;
   signal?: AbortSignal;
+  steer?: Steering;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
+  /** A steer message was taken up, so the transcript can show where it landed. */
+  onSteer?(note: string): void;
   /**
    * The server is still there but has nothing to show yet. A turn that is building a tool call
    * produces no content at all until the call is complete, so on a slow model this is the only
@@ -67,6 +89,18 @@ export interface ToolLoopResult {
   toolCalls: number;
   /** True when the round limit ended the loop rather than the model finishing. */
   stoppedAtLimit: boolean;
+}
+
+/** One signal that fires when either of its inputs does; either may be absent. */
+function anyOf(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  if (a.aborted || b.aborted) controller.abort();
+  a.addEventListener('abort', stop, { once: true });
+  b.addEventListener('abort', stop, { once: true });
+  return controller.signal;
 }
 
 /** Runs one tool: gates it, reports each state change, and returns the text the model sees. */
@@ -149,21 +183,55 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
 
   let content = '';
   let toolCalls = 0;
+  let steered = 0;
+
+  /** Adds a queued steer to the conversation. Returns false when there was nothing waiting. */
+  const absorbSteer = (): boolean => {
+    const note = options.steer?.take();
+    if (!note) return false;
+    messages.push({ id: `steer_${steered}`, role: 'user', content: note });
+    steered += 1;
+    options.onSteer?.(note);
+    return true;
+  };
 
   for (let round = 0; round < maxRounds; round += 1) {
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
-    const result = await options.provider.stream(
-      { ...options.request, messages, tools },
-      (data) => {
-        content += data.content;
-        options.onContent(data.content);
-      },
-      () => options.onAlive?.(),
-      options.signal
-    );
+    // The boundary: anything typed while the last round ran joins the conversation here.
+    absorbSteer();
+    options.steer?.rearm();
+
+    let result: StreamResult;
+    let roundContent = '';
+    try {
+      result = await options.provider.stream(
+        { ...options.request, messages, tools },
+        (data) => {
+          content += data.content;
+          roundContent += data.content;
+          options.onContent(data.content);
+        },
+        () => options.onAlive?.(),
+        // Either signal ends this stream; only the outer one ends the turn.
+        options.steer ? anyOf(options.signal, options.steer.interrupt) : options.signal
+      );
+    } catch (error) {
+      // Cut short to steer: keep what it managed to say, then go round again with the note.
+      if (options.steer?.interrupt.aborted && !options.signal?.aborted) {
+        if (roundContent.trim()) messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
+        absorbSteer();
+        continue;
+      }
+      throw error;
+    }
 
     if (!result.toolCalls.length || !toolset) {
+      // It was about to finish. If something is waiting, this is the moment it is ready for it.
+      if (options.steer?.pending()) {
+        if (result.content.trim()) messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+        continue;
+      }
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false };
     }
 

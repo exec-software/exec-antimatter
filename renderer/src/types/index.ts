@@ -521,6 +521,8 @@ declare global {
         complete(request: any): Promise<string>;
         startStream(request: any): Promise<void>;
         cancel(runId: string): Promise<boolean>;
+        steer(runId: string, text: string, now?: boolean): Promise<boolean>;
+        unsteer(runId: string): Promise<boolean>;
       };
       tools: {
         approve(callId: string, approved: boolean): Promise<boolean>;
@@ -600,6 +602,7 @@ declare global {
       };
       onStreamData(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
+      onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;
       onToolApproval(callback: (request: ToolActivity) => void): () => void;
       onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;

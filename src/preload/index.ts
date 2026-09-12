@@ -24,6 +24,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     startStream: (request: ChatRequest): Promise<void> => ipcRenderer.invoke('chat:stream', request),
     /** Stops a turn in flight. Returns false when it had already finished. */
     cancel: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:cancel', runId),
+    /** Queues a note for the running turn. `now` cuts the current generation short. */
+    steer: (runId: string, text: string, now = false): Promise<boolean> =>
+      ipcRenderer.invoke('chat:steer', runId, text, now),
+    unsteer: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:steer-cancel', runId),
   },
 
   // Tool calls the model makes during a chat
@@ -139,6 +143,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Listen for stream data coming from main process
   onStreamData: (callback: (data: { id: string; content: string }) => void) =>
     subscribe('chat:stream-data', callback),
+
+  // A queued steer was taken up by the model.
+  onChatSteered: (callback: (event: { id: string; note: string; at: number }) => void) =>
+    subscribe('chat:steered', callback),
 
   // The source is alive but has produced nothing yet — a keepalive, or a frame with no content.
   onChatAlive: (callback: (beat: { id: string; at: number }) => void) => subscribe('chat:alive', callback),

@@ -4,6 +4,7 @@ import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { EmptyState } from './components/chat/EmptyState';
+import { PendingSteer } from './components/chat/PendingSteer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { ToolsPage } from './components/tools/ToolsPage';
@@ -123,6 +124,8 @@ export default function App() {
   const [context, setContext] = useState<ContextReport | null>(null);
   /** Where the tool servers are pointed, which is not always a directory anyone chose here. */
   const [workspace, setWorkspace] = useState<string | null>(null);
+  /** A note typed during a turn: waiting for a gap, then briefly shown as picked up. */
+  const [steer, setSteer] = useState<{ note: string; delivered: boolean } | null>(null);
 
   const toolWindows = useToolWindowLayout();
 
@@ -228,6 +231,17 @@ export default function App() {
   }, []);
 
   useEffect(() => window.electronAPI.onChatContext(setContext), []);
+
+  // The model took the note up. Say so, then let the bubble go.
+  useEffect(
+    () =>
+      window.electronAPI.onChatSteered(({ id }) => {
+        if (id !== streamingMessageIdRef.current) return;
+        setSteer((current) => (current ? { ...current, delivered: true } : null));
+        window.setTimeout(() => setSteer(null), 1800);
+      }),
+    []
+  );
 
   // Read the real working directory rather than assuming it matches what was picked here.
   useEffect(() => {
@@ -423,6 +437,7 @@ export default function App() {
       const finishedAt = Date.now();
       setIsStreaming(false);
       streamingMessageIdRef.current = null;
+      setSteer(null);
       setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt }));
       setThreads((prev) =>
         prev.map((thread) =>
@@ -439,6 +454,26 @@ export default function App() {
         )
       );
     }
+  };
+
+  /** Queues a note for the turn in flight, to land when the model is next between things. */
+  const handleSteer = (text: string) => {
+    const runId = streamingMessageIdRef.current;
+    if (!runId) return;
+    setSteer({ note: text, delivered: false });
+    window.electronAPI.chat.steer(runId, text, false).catch(console.error);
+  };
+
+  const handleSteerNow = () => {
+    const runId = streamingMessageIdRef.current;
+    if (!runId || !steer) return;
+    window.electronAPI.chat.steer(runId, steer.note, true).catch(console.error);
+  };
+
+  const handleCancelSteer = () => {
+    const runId = streamingMessageIdRef.current;
+    if (runId) window.electronAPI.chat.unsteer(runId).catch(console.error);
+    setSteer(null);
   };
 
   /** Stops the turn in flight. What it already wrote stays; the main process closes the stream. */
@@ -645,6 +680,21 @@ export default function App() {
                 )}
                   </div>
 
+                  {steer && (
+                    <div className="px-4">
+                      <PendingSteer
+                        note={steer.note}
+                        delivered={steer.delivered}
+                        onEdit={() => {
+                          handleCancelSteer();
+                          composerRef.current?.setText(steer.note);
+                        }}
+                        onCancel={handleCancelSteer}
+                        onSteerNow={handleSteerNow}
+                      />
+                    </div>
+                  )}
+
                   <ChatComposer
                     ref={composerRef}
                     onSubmit={handleSubmit}
@@ -659,6 +709,7 @@ export default function App() {
                     access={access}
                     onChangeAccess={setAccess}
                     workspace={workspace}
+                    onSteer={handleSteer}
                   />
                 </>
               )}
