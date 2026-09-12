@@ -10,7 +10,7 @@ import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
 import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
-import { Dock, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
+import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ShellContextValue } from './plugins';
 import type {
   AccessSettings,
@@ -509,6 +509,9 @@ export default function App() {
             <Dock anchor="left" layout={toolWindows} />
 
             <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+              {/* Drops over the conversation rather than shortening it. Ctrl+` toggles it. */}
+              <DropConsole layout={toolWindows} />
+
               {page === 'settings' ? (
                 <SettingsPage sources={providers} onSourcesChanged={refreshProviders} onClose={() => setPage('chat')} />
               ) : page === 'tools' ? (

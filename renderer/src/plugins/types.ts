@@ -10,7 +10,15 @@ import type { AppPage, ProviderConfig } from '../types';
  * one and never has to know which of those states it is being rendered in.
  */
 
-export type ToolWindowAnchor = 'left' | 'right' | 'bottom';
+/**
+ * Where a tool window lives.
+ *
+ * Three of these dock: they take space from the main area and push it aside. `top` is the
+ * exception and is deliberately different — it drops *over* the content like a Quake console,
+ * because the thing you want from a panel at the top edge is to dip into it, do something, and
+ * have your place back, not to spend the rest of the session with the conversation shorter.
+ */
+export type ToolWindowAnchor = 'left' | 'right' | 'bottom' | 'top';
 
 /**
  * What the shell hands a tool window about the app around it — the host API, and the only way a
@@ -29,8 +37,13 @@ export interface ShellContextValue {
 }
 
 export interface ToolWindowProps {
-  /** True while this instance is the one on screen; a hidden window is not rendered at all. */
   floating: boolean;
+  /**
+   * False while the window is mounted but off screen. Only the drop console can be in that
+   * state — every other anchor unmounts what it hides — and a panel that polls should stop
+   * while this is false.
+   */
+  visible: boolean;
 }
 
 export interface ToolWindowDef {

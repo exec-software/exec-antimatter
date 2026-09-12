@@ -14,7 +14,7 @@ Built with Electron, Vite and React.
 - Plugins that extend the shell with JetBrains-style tool windows
 - Snitch: multi-project issue and request tracking, with one-click fixes
 - Vitals: a live health readout of the machine underneath
-- Terminal: a real shell under the conversation
+- Terminal: a Quake-style drop-down console with a real shell
 
 ## Getting Started
 
@@ -31,6 +31,12 @@ puts it away. Every panel can be **floated** — torn out of the dock into a win
 its title bar, resizes from the corner and stays above the conversation — and docked again from
 the same button. Docks resize by their inner edge, and the whole arrangement is remembered.
 
+Three of the four anchors dock: they take space from the main area and push it aside. `top` is
+deliberately different — it **drops over** the content like a Quake console, so the conversation
+underneath keeps its place and its scroll position. A top-anchored panel stays mounted once
+opened (it is moved by a transform, which is what lets it slide out as well as in), and is told
+whether it is actually on screen so it can stop polling while it is not.
+
 A plugin is a plain object (`renderer/src/plugins/types.ts`):
 
 ```ts
@@ -44,7 +50,7 @@ registerPlugin({
       id: 'acme.notes',
       title: 'Notes',
       icon: NotebookPen,
-      anchor: 'right',          // 'left' | 'right' | 'bottom'
+      anchor: 'right',          // 'left' | 'right' | 'bottom' | 'top'
       defaultSize: 320,
       useBadge: useUnreadCount, // optional count on the stripe button
       render: () => <NotesPanel />,
@@ -111,14 +117,19 @@ A temperature is only ever called critical against the threshold the sensor itse
 
 ## Terminal
 
-A real pty running your own shell, docked under the conversation. Without a pty a shell has no
-line editing, no job control and no colour, and anything that draws — `top`, `vim`, a progress
-bar — either refuses or writes garbage; so this is the one native module in the tree.
+A real pty running your own shell, as a drop-down console over the conversation. **Ctrl+`**
+drops it, runs the thing, and pulls it back up — the key Quake gave everyone the reflex for, and
+the one most editors kept for the same job. Without a pty a shell has no line editing, no job
+control and no colour, and anything that draws — `top`, `vim`, a progress bar — either refuses or
+writes garbage; so this is the one native module in the tree.
 
 It opens in whatever directory the chat's tools are pointed at, which is the reason to have it
-here rather than alongside. Sessions live in the main process and outlive the panel: hiding the
-tool window detaches from a running shell rather than killing it, and reopening it restores the
-screen and scrollback exactly as they were.
+here rather than alongside, and the header follows the shell as it moves.
+
+Sessions live in the main process and outlive the panel. Dismissing the console detaches from a
+running shell rather than killing it, and so does reloading the window: a new panel adopts the
+session that is already there and replays its scrollback, so a reload leaves your shell, your
+history and whatever is still running exactly where they were.
 
 `node-pty` is compiled against Electron's ABI, not the system Node's, so `npm install` rebuilds
 it through `scripts/rebuild-native.mjs` (the Electron version is read from the installed package,

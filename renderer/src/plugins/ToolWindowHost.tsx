@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { toolWindows } from './registry';
 import { beginDrag } from './drag';
 import { ToolWindowFrame } from './chrome';
@@ -53,6 +53,7 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
 
   const sides = all.filter((window) => window.anchor !== 'bottom');
   const bottom = all.filter((window) => window.anchor === 'bottom');
+  sides.sort((a, b) => Number(b.anchor === 'top') - Number(a.anchor === 'top'));
 
   return (
     <nav className="flex w-9 shrink-0 flex-col border-l border-line bg-surface-2">
@@ -83,7 +84,8 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
 }
 
 interface DockProps {
-  anchor: ToolWindowAnchor;
+  /** `top` is not a dock — it drops over the content instead; see DropConsole. */
+  anchor: Exclude<ToolWindowAnchor, 'top'>;
   layout: ToolWindowLayout;
 }
 
@@ -125,8 +127,67 @@ export function Dock({ anchor, layout }: DockProps) {
         onDock={() => layout.dock(definition.id)}
         onClose={() => layout.close(definition.id)}
       >
-        {definition.render({ floating: false })}
+        {definition.render({ floating: false, visible: true })}
       </ToolWindowFrame>
+    </div>
+  );
+}
+
+/** Long enough to read as a drop, short enough that a reflex toggle never feels slow. */
+const DROP_MS = 180;
+
+/**
+ * The drop console: the `top` anchor, which overlays rather than docks.
+ *
+ * It hangs above the content and slides down into it, so the conversation underneath keeps its
+ * place and its scroll position — you drop the console, do a thing, and dismiss it. Once opened
+ * it stays mounted and is moved by a transform, which is what lets it slide *out* as well as in,
+ * and means a terminal behind it never has to be reattached.
+ */
+export function DropConsole({ layout }: { layout: ToolWindowLayout }) {
+  const startSize = useRef(0);
+  const definition = toolWindows().find((window) => window.anchor === 'top');
+  const open = !!definition && layout.layout.active.top === definition.id && !layout.isFloating(definition.id);
+  // Nothing is rendered until the console is first opened; after that it is only ever moved.
+  const [used, setUsed] = useState(open);
+
+  useEffect(() => {
+    if (open) setUsed(true);
+  }, [open]);
+
+  if (!definition || !used) return null;
+
+  const height = layout.layout.size.top;
+  const resize = (event: ReactPointerEvent) => {
+    startSize.current = height;
+    beginDrag(event, ({ dy }) => layout.setDockSize('top', startSize.current + dy));
+  };
+
+  return (
+    <div
+      // Out of the layout entirely: the content below neither moves nor reflows.
+      className={`pointer-events-none absolute inset-x-0 top-0 z-30 transition-transform ease-out ${
+        open ? 'translate-y-0' : '-translate-y-full'
+      }`}
+      style={{ height, transitionDuration: `${DROP_MS}ms` }}
+      aria-hidden={!open}
+    >
+      <div className="pointer-events-auto relative flex h-full flex-col border-b border-line bg-surface-0/95 shadow-2xl shadow-black/60 backdrop-blur-sm">
+        <ToolWindowFrame
+          definition={definition}
+          floating={false}
+          onFloat={() => layout.float(definition.id)}
+          onDock={() => layout.dock(definition.id)}
+          onClose={() => layout.close(definition.id)}
+        >
+          {definition.render({ floating: false, visible: open })}
+        </ToolWindowFrame>
+        <div
+          onPointerDown={resize}
+          title={`Resize ${definition.title}`}
+          className="absolute inset-x-0 bottom-0 h-1 cursor-row-resize transition hover:bg-primary/40"
+        />
+      </div>
     </div>
   );
 }
@@ -194,7 +255,7 @@ export function FloatingLayer({ layout }: { layout: ToolWindowLayout }) {
               onClose={() => layout.close(id)}
               onDragStart={move}
             >
-              {definition.render({ floating: true })}
+              {definition.render({ floating: true, visible: true })}
             </ToolWindowFrame>
             <div
               onPointerDown={resize}

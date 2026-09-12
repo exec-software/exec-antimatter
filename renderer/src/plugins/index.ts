@@ -9,6 +9,6 @@ import './vitals/plugin';
 
 export { listPlugins, toolWindows, toolWindowsAt, findToolWindow, registerPlugin } from './registry';
 export { useToolWindowLayout, type ToolWindowLayout } from './layout';
-export { Dock, FloatingLayer, ToolStripe } from './ToolWindowHost';
+export { Dock, DropConsole, FloatingLayer, ToolStripe } from './ToolWindowHost';
 export { ShellProvider, useShell } from './shell';
 export type { AntimatterPlugin, ShellContextValue, ToolWindowAnchor, ToolWindowDef } from './types';

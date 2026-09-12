@@ -118,7 +118,19 @@ export async function start(cwd: string | null): Promise<TerminalSession> {
     host.style.height = '100%';
     term.open(host);
 
-    const info = await window.electronAPI.terminal.create({ cwd, cols: term.cols, rows: term.rows });
+    // Reloading the window must not orphan a shell. The pty lives in the main process, so an
+    // existing session is adopted and replayed rather than replaced — reload and your shell,
+    // your scrollback and whatever is still running are all where you left them.
+    const running = (await window.electronAPI.terminal.list())
+      .filter((entry) => !entry.exit)
+      .sort((a, b) => a.startedAt - b.startedAt);
+    const [adopt, ...orphans] = running;
+    // Anything beyond the first predates adoption and has no way to be reached; let it go.
+    for (const orphan of orphans) await window.electronAPI.terminal.kill(orphan.id).catch(() => {});
+
+    const info = adopt ?? (await window.electronAPI.terminal.create({ cwd, cols: term.cols, rows: term.rows }));
+    if (adopt) term.write(await window.electronAPI.terminal.history(adopt.id));
+
     term.onData((data) => void window.electronAPI.terminal.write(info.id, data));
     term.onResize(({ cols, rows }) => void window.electronAPI.terminal.resize(info.id, cols, rows));
 

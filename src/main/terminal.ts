@@ -1,3 +1,4 @@
+import { readlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { IPty } from 'node-pty';
 
@@ -88,10 +89,24 @@ function shellEnv(): Record<string, string> {
   return env;
 }
 
+/**
+ * Where the shell is now. It started somewhere, then the first `cd` made that a lie, and a
+ * terminal header showing the wrong directory is worse than one showing none.
+ */
+function liveCwd(session: Session): string {
+  if (process.platform !== 'linux') return session.cwd;
+  try {
+    return readlinkSync(`/proc/${session.pty.pid}/cwd`);
+  } catch {
+    // The shell is gone, or /proc is not there; the directory it opened in is still true enough.
+    return session.cwd;
+  }
+}
+
 const publicInfo = (session: Session): SessionInfo => ({
   id: session.id,
   shell: session.shell,
-  cwd: session.cwd,
+  cwd: session.exit ? session.cwd : liveCwd(session),
   cols: session.cols,
   rows: session.rows,
   startedAt: session.startedAt,

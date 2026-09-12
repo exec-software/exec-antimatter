@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { findToolWindow } from './registry';
+import { findToolWindow, toolWindowsAt } from './registry';
 import type { ToolWindowAnchor, ToolWindowDef } from './types';
 
 /**
@@ -36,11 +36,12 @@ export const DOCK_LIMITS: Record<ToolWindowAnchor, { min: number; max: number }>
   left: { min: 220, max: 560 },
   right: { min: 260, max: 720 },
   bottom: { min: 140, max: 640 },
+  top: { min: 140, max: 720 },
 };
 
 const DEFAULT_LAYOUT: LayoutState = {
-  active: { left: null, right: null, bottom: null },
-  size: { left: 280, right: 340, bottom: 240 },
+  active: { left: null, right: null, bottom: null, top: null },
+  size: { left: 280, right: 340, bottom: 240, top: 300 },
   floating: [],
   geometry: {},
 };
@@ -182,6 +183,28 @@ export function useToolWindowLayout(): ToolWindowLayout {
   const setRect = useCallback((id: string, rect: FloatRect) => {
     setLayout((prev) => ({ ...prev, geometry: { ...prev.geometry, [id]: rect } }));
   }, []);
+
+  /**
+   * Ctrl+` drops the console — the key Quake gave everyone the reflex for, and the one most
+   * editors kept for the same job. Bound in the capture phase so it still works while the
+   * terminal has focus and would otherwise swallow it.
+   */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.altKey || event.metaKey) return;
+      if (event.code !== 'Backquote' && event.key !== '`') return;
+
+      const console_ = toolWindowsAt('top')[0];
+      if (!console_) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      toggle(console_.id);
+    };
+
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [toggle]);
 
   const dockedAt = useCallback(
     (anchor: ToolWindowAnchor) => {

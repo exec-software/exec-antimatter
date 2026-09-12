@@ -13,8 +13,9 @@ import { current, reset, start, subscribe } from './session';
  * chrome. Hiding it detaches — the shell keeps running and the screen is exactly as it was.
  */
 
-export function TerminalPanel() {
+export function TerminalPanel({ visible }: { visible: boolean }) {
   const { workspace } = useShell();
+  const [cwd, setCwd] = useState('');
   const mount = useRef<HTMLDivElement>(null);
   const session = useSyncExternalStore(subscribe, current);
   const [error, setError] = useState('');
@@ -62,13 +63,32 @@ export function TerminalPanel() {
     };
   }, [session]);
 
+  // The shell wanders as soon as anyone types cd, so the header follows it — but only while
+  // somebody can see the header. The drop console keeps this panel mounted while retracted.
+  useEffect(() => {
+    if (!visible || !session) return;
+
+    let alive = true;
+    const read = async () => {
+      const entry = (await window.electronAPI.terminal.list()).find((candidate) => candidate.id === session.id);
+      if (alive && entry) setCwd(entry.cwd);
+    };
+    void read();
+    const timer = window.setInterval(read, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [visible, session]);
+
   const exited = session?.exited ?? null;
+  const where = cwd || session?.cwd || '';
 
   return (
     <div className="relative flex h-full min-h-0 flex-col bg-surface-0">
       <div className="flex shrink-0 items-center gap-2 border-b border-line-soft px-2.5 py-1">
-        <span className="truncate font-mono text-[10px] text-ink-3" title={session?.cwd}>
-          {session ? `${session.shell} · ${session.cwd}` : 'starting…'}
+        <span className="truncate font-mono text-[10px] text-ink-3" title={where}>
+          {session ? `${session.shell} · ${where}` : 'starting…'}
         </span>
         {exited && <span className="shrink-0 text-[10px] text-danger">exited {exited.code}</span>}
         <button

@@ -3,11 +3,12 @@ import { registerPlugin } from '../registry';
 import { TerminalPanel } from './TerminalPanel';
 
 /**
- * Terminal — a real shell under the conversation.
+ * Terminal — a console over the conversation.
  *
- * Anchored at the bottom, so it slides in under the chat and takes width rather than stealing
- * it. One session, no tabs: the shell is the interface, and a second layer of its own would be
- * two things to learn instead of one.
+ * Anchored at the top, where it drops down over the chat and pulls back up out of it: Ctrl+`,
+ * run the thing, Ctrl+` again, and the conversation is exactly where you left it. One session,
+ * no tabs — the shell is already an interface, and a second one around it is two things to
+ * learn instead of one.
  */
 export const terminalPlugin = registerPlugin({
   id: 'antimatter.terminal',
@@ -19,11 +20,11 @@ export const terminalPlugin = registerPlugin({
       id: 'terminal.shell',
       title: 'Terminal',
       icon: SquareTerminal,
-      anchor: 'bottom',
-      description: 'A shell in your workspace',
-      defaultSize: 280,
+      anchor: 'top',
+      description: 'A shell in your workspace (Ctrl+`)',
+      defaultSize: 300,
       floatSize: { width: 760, height: 400 },
-      render: () => <TerminalPanel />,
+      render: ({ visible }) => <TerminalPanel visible={visible} />,
     },
   ],
 });
