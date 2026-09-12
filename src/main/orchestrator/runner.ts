@@ -129,6 +129,9 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
         job.touch('content');
         deps.onContent(sessionId, chunk);
       },
+      // A server keepalive counts as life. Without this, a turn spending five minutes building
+      // one tool call looks identical to a hung one and reconciliation aborts it (§8.5).
+      onAlive: () => job.touch('alive'),
       onActivity: (activity) => {
         job.touch(activity.status);
         deps.onActivity(activity);

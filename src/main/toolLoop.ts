@@ -29,7 +29,7 @@ export interface ToolActivity {
 
 /** Structural, so the loop does not depend on a concrete provider class. */
 export interface StreamingProvider {
-  stream(request: ChatRequest, callback: StreamCallback): Promise<StreamResult>;
+  stream(request: ChatRequest, callback: StreamCallback, onAlive?: () => void): Promise<StreamResult>;
 }
 
 export interface ToolLoopOptions {
@@ -41,6 +41,12 @@ export interface ToolLoopOptions {
   signal?: AbortSignal;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
+  /**
+   * The server is still there but has nothing to show yet. A turn that is building a tool call
+   * produces no content at all until the call is complete, so on a slow model this is the only
+   * evidence for minutes at a time that anything is happening.
+   */
+  onAlive?(): void;
   onActivity(activity: ToolActivity): void;
   /**
    * Decides a call the policy says to ask about. Interactive chat forwards this to the human;
@@ -142,10 +148,14 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
   for (let round = 0; round < maxRounds; round += 1) {
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
-    const result = await options.provider.stream({ ...options.request, messages, tools }, (data) => {
-      content += data.content;
-      options.onContent(data.content);
-    });
+    const result = await options.provider.stream(
+      { ...options.request, messages, tools },
+      (data) => {
+        content += data.content;
+        options.onContent(data.content);
+      },
+      () => options.onAlive?.()
+    );
 
     if (!result.toolCalls.length || !toolset) {
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false };

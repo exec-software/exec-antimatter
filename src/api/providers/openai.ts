@@ -1,5 +1,5 @@
 import { BaseProvider } from './base';
-import type { ChatRequest, Message, StreamCallback, StreamResult, ToolCall } from '../types';
+import type { ChatRequest, LivenessCallback, Message, StreamCallback, StreamResult, ToolCall } from '../types';
 
 /** One streamed tool call, assembled from however many deltas the server splits it across. */
 interface PartialToolCall {
@@ -81,7 +81,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return data.choices?.[0]?.message?.content ?? '';
   }
 
-  override async stream(chatRequest: ChatRequest, callback: StreamCallback): Promise<StreamResult> {
+  override async stream(chatRequest: ChatRequest, callback: StreamCallback, onAlive?: LivenessCallback): Promise<StreamResult> {
     const response = await this.post(this.body(chatRequest, true));
 
     const reader = response.body?.getReader();
@@ -106,8 +106,17 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
         for (const line of lines) {
           const trimmed = line.trim();
+
+          // `: keep-alive` and friends. An SSE comment is the server saying it is still working,
+          // which during a tool generation is the only thing it will say for a long while.
+          if (trimmed.startsWith(':')) {
+            onAlive?.();
+            continue;
+          }
           if (!trimmed.startsWith('data: ')) continue;
 
+          // Any frame at all is a sign of life, including the opening one that carries only a role.
+          onAlive?.();
           const data = trimmed.slice(6);
           if (data === '[DONE]') {
             done = true;

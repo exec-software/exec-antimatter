@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Gauge, Layers, Timer } from 'lucide-react';
+import { Gauge, Layers, Timer, Waves } from 'lucide-react';
 import { estimateTokens } from '../../lib/telemetry';
 import type { ContextReport, StreamStats, ViewMode } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
@@ -70,6 +70,13 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, viewMode, 
   const turnSeconds = stats.startedAt ? ((active ? now : stats.finishedAt) - stats.startedAt) / 1000 : 0;
 
   const rateText = rate === null ? '—' : rate >= 100 ? String(Math.round(rate)) : rate.toFixed(1);
+
+  /**
+   * Seconds since the source last said anything at all — a token, or just a keepalive. While a
+   * model builds a tool call it prints nothing for minutes, and this is the difference between
+   * a turn that is working and one that has died.
+   */
+  const silentFor = active && stats.lastAliveAt ? (now - stats.lastAliveAt) / 1000 : null;
   const rateTitle = stats.firstTokenAt
     ? `≈${tokens} tokens · first token after ${((stats.firstTokenAt - stats.startedAt) / 1000).toFixed(1)}s`
     : 'Tokens per second for the latest reply';
@@ -97,6 +104,19 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, viewMode, 
           <Timer size={13} className="text-ink-3" />
           {formatDuration(now - sessionStartedAt)}
         </span>
+        {silentFor !== null && !stats.firstTokenAt && (
+          <span
+            className="flex items-center gap-1.5 text-xs tabular-nums text-ink"
+            title={
+              silentFor < 20
+                ? 'The source answered within the last few seconds — it is working, it just has nothing to print yet. A model building a tool call stays silent until the whole call is complete.'
+                : 'Nothing from the source recently. It may still be working, or it may be gone.'
+            }
+          >
+            <Waves size={13} className={silentFor < 20 ? 'text-accent' : 'text-danger'} />
+            {silentFor < 20 ? 'alive' : `quiet ${Math.round(silentFor)}s`}
+          </span>
+        )}
         {context && (
           <span
             className="flex items-center gap-1.5 text-xs tabular-nums text-ink"

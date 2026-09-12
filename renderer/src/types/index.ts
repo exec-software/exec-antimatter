@@ -486,6 +486,11 @@ export interface StreamStats {
   finishedAt: number;
   chunks: number;
   chars: number;
+  /**
+   * When the source last proved it was still there, token or not. A model building a tool call
+   * says nothing for minutes, so this is what separates "working" from "hung".
+   */
+  lastAliveAt: number;
 }
 
 export interface StreamData {
@@ -579,6 +584,7 @@ declare global {
         chooseFile(options?: { title?: string }): Promise<string | null>;
       };
       onStreamData(callback: (data: StreamData) => void): () => void;
+      onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;
       onToolApproval(callback: (request: ToolActivity) => void): () => void;
       onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;

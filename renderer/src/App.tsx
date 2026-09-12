@@ -43,6 +43,7 @@ const IDLE_STATS: StreamStats = {
   finishedAt: 0,
   chunks: 0,
   chars: 0,
+  lastAliveAt: 0,
 };
 
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
@@ -189,6 +190,15 @@ export default function App() {
   }, []);
 
   useEffect(() => window.electronAPI.onChatContext(setContext), []);
+
+  // A keepalive from the source. Only meaningful for the turn in flight.
+  useEffect(
+    () =>
+      window.electronAPI.onChatAlive((beat) => {
+        if (beat.id === streamingMessageIdRef.current) setStreamStats((prev) => ({ ...prev, lastAliveAt: beat.at }));
+      }),
+    []
+  );
 
   useEffect(() => {
     const stopActivity = window.electronAPI.onToolActivity(mergeToolActivity);
@@ -339,7 +349,7 @@ export default function App() {
 
     streamingMessageIdRef.current = assistantMessageId;
     setIsStreaming(true);
-    setStreamStats({ ...IDLE_STATS, phase: 'thinking', startedAt: sentAt });
+    setStreamStats({ ...IDLE_STATS, phase: 'thinking', startedAt: sentAt, lastAliveAt: sentAt });
     let failed = false;
     try {
       await window.electronAPI.chat.startStream(request);

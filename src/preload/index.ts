@@ -131,6 +131,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onStreamData: (callback: (data: { id: string; content: string }) => void) =>
     subscribe('chat:stream-data', callback),
 
+  // The source is alive but has produced nothing yet — a keepalive, or a frame with no content.
+  onChatAlive: (callback: (beat: { id: string; at: number }) => void) => subscribe('chat:alive', callback),
+
   // Listen for tool activity and permission prompts
   onToolActivity: (callback: (activity: unknown) => void) => subscribe('tools:activity', callback),
   onToolApproval: (callback: (request: unknown) => void) => subscribe('tools:approval-request', callback),

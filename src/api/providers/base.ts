@@ -1,4 +1,4 @@
-import type { ChatRequest, Model, ProviderConfig, StreamCallback, StreamResult } from '../types';
+import type { ChatRequest, LivenessCallback, Model, ProviderConfig, StreamCallback, StreamResult } from '../types';
 
 export abstract class BaseProvider {
   protected config: ProviderConfig;
@@ -16,5 +16,5 @@ export abstract class BaseProvider {
   }
 
   abstract chat(request: ChatRequest): Promise<string>;
-  abstract stream(request: ChatRequest, callback: StreamCallback): Promise<StreamResult>;
+  abstract stream(request: ChatRequest, callback: StreamCallback, onAlive?: LivenessCallback): Promise<StreamResult>;
 }

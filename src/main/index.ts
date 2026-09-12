@@ -217,6 +217,8 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     runId,
     mode,
     onContent: (content) => send('chat:stream-data', { id: runId, content }),
+    // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
+    onAlive: () => send('chat:alive', { id: runId, at: Date.now() }),
     // The renderer keys activity by the message it belongs to.
     onActivity: (activity: ToolActivity) => send('tools:activity', { ...activity, requestId: activity.runId }),
     requestApproval: (activity) => askPermission({ ...activity, requestId: activity.runId }),

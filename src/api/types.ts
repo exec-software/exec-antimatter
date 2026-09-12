@@ -62,3 +62,14 @@ export interface ProviderConfig {
 }
 
 export type StreamCallback = (data: { id: string; content: string }) => void;
+
+/**
+ * Called whenever the server proves it is still there without having produced a token —
+ * an SSE keepalive, or a frame carrying no content.
+ *
+ * This matters more than it sounds. A model generating a tool call emits nothing at all until
+ * the whole call is built and validated, so on a slow engine a healthy turn can be silent for
+ * minutes, and silence is indistinguishable from a hang. The servers already say they are alive;
+ * before this, Antimatter parsed those lines and threw them away.
+ */
+export type LivenessCallback = () => void;
