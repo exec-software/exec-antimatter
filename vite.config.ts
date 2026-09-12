@@ -13,7 +13,9 @@ export default defineConfig({
           build: {
             outDir: '../../dist-electron/main',
             rollupOptions: {
-              external: ['electron'],
+              // node-pty is a native module: bundling it would swallow the .node binary it
+              // loads at runtime, so it stays a require() against node_modules.
+              external: ['electron', 'node-pty'],
             },
           },
         },

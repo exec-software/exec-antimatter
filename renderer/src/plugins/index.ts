@@ -4,6 +4,7 @@
  */
 import './builtin/sources';
 import './snitch/plugin';
+import './terminal/plugin';
 import './vitals/plugin';
 
 export { listPlugins, toolWindows, toolWindowsAt, findToolWindow, registerPlugin } from './registry';

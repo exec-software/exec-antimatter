@@ -17,6 +17,7 @@ import type { ItemDraft, ItemKind, ItemStatus, SnitchItem, SnitchRelease } from 
 import { decodeIssueId, Pipeline } from './snitch/pipeline';
 import * as snitch from './snitch/store';
 import * as sourceStore from './sourceStore';
+import * as terminal from './terminal';
 import type { InferenceSource } from './sourceStore';
 import { Sampler } from './vitals/sampler';
 
@@ -394,6 +395,24 @@ ipcMain.handle('beholdd:restart', (_event, options: { configPath?: string; host?
 );
 ipcMain.handle('beholdd:stop', () => beholdd.stop());
 
+// Terminal IPC handlers. Sessions live in the main process and outlive the panel, so hiding the
+// tool window detaches from a running shell rather than killing it.
+terminal.connect({
+  onData: (id, data) => send('terminal:data', { id, data }),
+  onExit: (id, exit) => send('terminal:exit', { id, ...exit }),
+});
+
+ipcMain.handle('terminal:create', (_event, options: { cwd?: string | null; cols?: number; rows?: number }) =>
+  terminal.create(options ?? {})
+);
+ipcMain.handle('terminal:list', () => terminal.list());
+ipcMain.handle('terminal:history', (_event, id: string) => terminal.history(id));
+ipcMain.handle('terminal:write', (_event, id: string, data: string) => terminal.write(id, data));
+ipcMain.handle('terminal:resize', (_event, id: string, cols: number, rows: number) =>
+  terminal.resize(id, cols, rows)
+);
+ipcMain.handle('terminal:kill', (_event, id: string) => terminal.kill(id));
+
 // Workspace IPC handlers
 ipcMain.handle('workspace:choose-directory', async () => {
   const options: OpenDialogOptions = {
@@ -431,6 +450,7 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   beholdd.stopOnQuit();
+  terminal.shutdown();
   void mcp.shutdown();
 });
 

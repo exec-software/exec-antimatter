@@ -14,6 +14,7 @@ Built with Electron, Vite and React.
 - Plugins that extend the shell with JetBrains-style tool windows
 - Snitch: multi-project issue and request tracking, with one-click fixes
 - Vitals: a live health readout of the machine underneath
+- Terminal: a real shell under the conversation
 
 ## Getting Started
 
@@ -107,6 +108,27 @@ of the feature is the cost of looking at it. A sample is ~1.5ms; the expensive r
 
 A temperature is only ever called critical against the threshold the sensor itself publishes —
 85°C alarms a CPU and bores an NVMe drive, and the hardware already knows which it is.
+
+## Terminal
+
+A real pty running your own shell, docked under the conversation. Without a pty a shell has no
+line editing, no job control and no colour, and anything that draws — `top`, `vim`, a progress
+bar — either refuses or writes garbage; so this is the one native module in the tree.
+
+It opens in whatever directory the chat's tools are pointed at, which is the reason to have it
+here rather than alongside. Sessions live in the main process and outlive the panel: hiding the
+tool window detaches from a running shell rather than killing it, and reopening it restores the
+screen and scrollback exactly as they were.
+
+`node-pty` is compiled against Electron's ABI, not the system Node's, so `npm install` rebuilds
+it through `scripts/rebuild-native.mjs` (the Electron version is read from the installed package,
+so bumping Electron cannot leave a stale build behind). If that rebuild fails — no compiler on
+the machine, say — the install still finishes and everything except the terminal works; the panel
+then says what to run. Rebuild by hand with:
+
+```bash
+npm run rebuild:native
+```
 
 ## Development
 

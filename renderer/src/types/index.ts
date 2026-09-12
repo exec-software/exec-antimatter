@@ -361,6 +361,20 @@ export interface VitalsSnapshot {
   unavailable: string[];
 }
 
+// ---------------------------------------------------------------------------
+// Terminal
+// ---------------------------------------------------------------------------
+
+export interface TerminalSessionInfo {
+  id: string;
+  shell: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  startedAt: number;
+  exit: { code: number; signal?: number } | null;
+}
+
 export interface BeholddManifest {
   name: string;
   description: string | null;
@@ -502,6 +516,14 @@ declare global {
         acknowledge(name: string, itemId: string): Promise<PipelineEntry[]>;
         pipeline(): Promise<PipelineEntry[]>;
       };
+      terminal: {
+        create(options: { cwd?: string | null; cols?: number; rows?: number }): Promise<TerminalSessionInfo>;
+        list(): Promise<TerminalSessionInfo[]>;
+        history(id: string): Promise<string>;
+        write(id: string, data: string): Promise<void>;
+        resize(id: string, cols: number, rows: number): Promise<void>;
+        kill(id: string): Promise<void>;
+      };
       vitals: {
         sample(): Promise<VitalsSnapshot>;
       };
@@ -523,6 +545,8 @@ declare global {
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
       onSnitchChanged(callback: (change: { reason: string; at: number }) => void): () => void;
+      onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
+      onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;
     };
   }
 }

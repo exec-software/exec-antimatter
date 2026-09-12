@@ -84,6 +84,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pipeline: () => ipcRenderer.invoke('snitch:pipeline'),
   },
 
+  // Terminal sessions. The pty lives in the main process; this is just the wire to it.
+  terminal: {
+    create: (options: { cwd?: string | null; cols?: number; rows?: number }) =>
+      ipcRenderer.invoke('terminal:create', options),
+    list: () => ipcRenderer.invoke('terminal:list'),
+    /** Everything the session has printed, for a panel attaching to a shell already running. */
+    history: (id: string) => ipcRenderer.invoke('terminal:history', id),
+    write: (id: string, data: string) => ipcRenderer.invoke('terminal:write', id, data),
+    resize: (id: string, cols: number, rows: number) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
+    kill: (id: string) => ipcRenderer.invoke('terminal:kill', id),
+  },
+
   // System vitals for the monitor panel. Polled, so a closed panel costs nothing.
   vitals: {
     sample: () => ipcRenderer.invoke('vitals:sample'),
@@ -125,4 +137,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // reloads on this rather than trusting whatever it last rendered.
   onSnitchChanged: (callback: (change: { reason: string; at: number }) => void) =>
     subscribe('snitch:changed', callback),
+
+  // Terminal output, and the shell going away.
+  onTerminalData: (callback: (chunk: { id: string; data: string }) => void) => subscribe('terminal:data', callback),
+  onTerminalExit: (callback: (exit: { id: string; code: number; signal?: number }) => void) =>
+    subscribe('terminal:exit', callback),
 });

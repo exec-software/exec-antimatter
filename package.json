@@ -7,12 +7,17 @@
     "dev": "vite",
     "build": "tsc && vite build && electron-builder",
     "preview": "vite preview",
-    "deps:sync": "node scripts/sync-deps.mjs"
+    "deps:sync": "node scripts/sync-deps.mjs",
+    "rebuild:native": "node scripts/rebuild-native.mjs",
+    "postinstall": "node scripts/rebuild-native.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
     "js-yaml": "^4.1.0",
     "lucide-react": "^1.45.0",
+    "node-pty": "^1.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -42,7 +47,8 @@
       "dist-electron/**/*"
     ],
     "asarUnpack": [
-      "dist-electron/mcp/**"
+      "dist-electron/mcp/**",
+      "node_modules/node-pty/**"
     ],
     "extraResources": [
       {
