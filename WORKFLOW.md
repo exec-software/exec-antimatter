@@ -6,15 +6,20 @@
 # the point of keeping the workflow in-repo.
 
 tracker:
-  # "file" reads issues from a JSON file, so the scheduler runs with no network and no token.
-  # Switch to "linear" once LINEAR_API_KEY and project_slug exist.
-  kind: file
-  endpoint: symphony/issues.json
-  active_states: [Todo, In Progress]
-  terminal_states: [Closed, Cancelled, Canceled, Duplicate, Done]
+  # "snitch" reads work from the Snitch plugin: an item you press Fix on becomes a candidate
+  # issue, is fixed in that project's repository, then goes through a QA pass that votes on the
+  # result. Two other kinds are built in — "file" reads a JSON array of issues (endpoint is the
+  # path to it, e.g. symphony/issues.json) and "linear" is waiting on an API token.
+  kind: snitch
+  # Snitch's two stages. Fixing writes the change, QA checks it; an item leaves the loop when it
+  # reaches one of the terminal states, which is also what stops the orchestrator retrying it.
+  active_states: [Fixing, QA]
+  terminal_states: [Verified, Failed, Closed, Cancelled, Canceled, Duplicate, Done]
 
 polling:
-  interval_ms: 30000
+  # The snitch tracker reads local files, so polling is nearly free and a stage change should not
+  # sit for half a minute before the next stage starts.
+  interval_ms: 5000
 
 workspace:
   root: ~/.antimatter/symphony-workspaces
@@ -52,7 +57,8 @@ codex:
 ---
 
 You are working on {{ issue.identifier }}. Everything you do happens inside the workspace
-directory you were started in, which belongs to this issue alone.
+directory you were started in — for a Snitch item that is the project's own repository, for
+anything else a scratch directory belonging to this issue alone.
 
 **{{ issue.title }}**
 
@@ -63,6 +69,10 @@ Current state: {{ issue.state }}
 Attempt: {{ attempt }}
 
 ## How to work this issue
+
+The description above says which stage this is and what it wants. Follow it where it is more
+specific than the rest of this file — a QA pass in particular is asked to judge a fix rather
+than to write one, and has a verdict line it must end with.
 
 You are running inside a workspace dedicated to this issue. Everything you do happens there —
 read the code before changing it, and prefer the smallest change that actually fixes the

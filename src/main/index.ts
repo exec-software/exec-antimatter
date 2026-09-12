@@ -9,9 +9,13 @@ import { MAX_TOOL_ROUNDS, runToolLoop, type ToolActivity } from './toolLoop';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
 import { createRunner } from './orchestrator/runner';
-import { createTracker } from './orchestrator/tracker';
+import { createTracker, registerTracker } from './orchestrator/tracker';
 import { loadWorkflow } from './orchestrator/workflow';
+import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
 import { probeSource } from './probe';
+import type { ItemDraft, ItemKind, ItemStatus, SnitchItem, SnitchRelease } from './snitch/model';
+import { decodeIssueId, Pipeline } from './snitch/pipeline';
+import * as snitch from './snitch/store';
 import * as sourceStore from './sourceStore';
 import type { InferenceSource } from './sourceStore';
 
@@ -20,6 +24,10 @@ app.disableHardwareAcceleration();
 
 let mainWindow: BrowserWindow | null = null;
 const providerManager = ProviderManager.fromConfigs(sourceStore.list());
+
+// Where the projects root is remembered. The projects themselves live wherever it points,
+// which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
+snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
 
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
@@ -145,6 +153,41 @@ const loadWorkflowSnapshot = (): WorkflowSnapshot => {
   return { config, promptTemplate: definition.promptTemplate, problems: validateForDispatch(config) };
 };
 
+/**
+ * Snitch: the issue tracker, and the pipeline that turns one of its bugs into a dispatched run.
+ *
+ * The pipeline is registered as a tracker kind, which is the whole integration — the scheduler
+ * already knows how to claim work, give it a workspace and retry it, so "fix this bug" is not a
+ * second execution path, just another source of issues. Set `tracker.kind: snitch` in
+ * WORKFLOW.md and the Fix button in the Snitch tool window feeds this loop.
+ */
+let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** A dispatch or a stage change means there is new work; poll soon rather than at the cadence. */
+const wakeOrchestrator = () => {
+  if (wakeTimer) return;
+  wakeTimer = setTimeout(() => {
+    wakeTimer = null;
+    // start() is idempotent and ticks on the way in; the extra tick covers the running case.
+    void orchestrator
+      .start()
+      .then(() => orchestrator.tick())
+      .catch((error: Error) => console.error('[snitch] could not wake the orchestrator:', error));
+  }, 1500);
+};
+
+const pipeline = new Pipeline({
+  wake: wakeOrchestrator,
+  log: (event) => {
+    const where = event.itemId ? ` ${event.itemId}` : '';
+    console[event.level === 'error' ? 'error' : 'log'](`[snitch]${where} ${event.message}`);
+    send('orchestrator:log', { ...event, issueIdentifier: event.itemId, at: Date.now() });
+  },
+});
+
+registerTracker('snitch', () => pipeline);
+snitch.onChange((reason) => send('snitch:changed', { reason, at: Date.now() }));
+
 const orchestratorRunner = createRunner({
   resolveProvider: (config) => {
     // A workflow may pin the source and model; otherwise take the first configured source.
@@ -170,6 +213,9 @@ const orchestratorRunner = createRunner({
   },
   onActivity: (activity) => send('orchestrator:activity', activity),
   onContent: (runId, content) => send('orchestrator:content', { runId, content }),
+  // Snitch items move through their stages on the back of these; anything else ignores them.
+  onTurnStart: (issue) => pipeline.onTurnStart(issue.id),
+  onTurnEnd: (issue, result) => pipeline.onTurnEnd(issue.id, result),
   log: (event) => {
     const where = event.issueIdentifier ? ` ${event.issueIdentifier}` : '';
     console[event.level === 'error' ? 'error' : 'log'](`[symphony]${where} ${event.message}`);
@@ -181,6 +227,23 @@ const orchestrator = new Orchestrator({
   loadWorkflow: loadWorkflowSnapshot,
   createTracker,
   runAgent: orchestratorRunner,
+  /**
+   * A Snitch item is a bug in a repository that already exists, so its run happens there rather
+   * than in an empty directory. Workspace cleanup only ever looks under workspace.root, so a
+   * borrowed repository is never a candidate for removal.
+   */
+  resolveWorkspace: (issue, config) => {
+    const ref = decodeIssueId(issue.id);
+    if (ref) {
+      try {
+        const repo = snitch.readProject(ref.project).repo;
+        if (repo) return { path: repo, workspaceKey: workspaceKey(issue.identifier), createdNow: false };
+      } catch (error) {
+        console.error(`[snitch] no repository for ${issue.identifier}:`, error);
+      }
+    }
+    return ensureWorkspace(config.workspaceRoot, issue.identifier);
+  },
   log: (event) => {
     const where = event.issueIdentifier ? ` ${event.issueIdentifier}` : '';
     console[event.level === 'error' ? 'error' : 'log'](`[symphony]${where} ${event.message}`);
@@ -217,6 +280,51 @@ ipcMain.handle('orchestrator:workflow', () => {
     return { path: workflowPath(), ok: false, problems: [(error as Error).message], config: null, promptChars: 0 };
   }
 });
+
+// Snitch IPC handlers. Every mutating call answers with the whole project, because these are
+// small files and a partial update that disagrees with disk is worse than a slightly larger reply.
+ipcMain.handle('snitch:config', () => snitch.config());
+ipcMain.handle('snitch:setRoot', (_event, root: string | null) => snitch.setRoot(root));
+ipcMain.handle('snitch:projects', () => snitch.listProjects());
+ipcMain.handle('snitch:project', (_event, name: string) => snitch.loadProject(name));
+ipcMain.handle('snitch:createProject', (_event, name: string, repo?: string | null) =>
+  snitch.createProject(name, repo ?? null)
+);
+ipcMain.handle('snitch:deleteProject', (_event, name: string) => {
+  snitch.deleteProject(name);
+  return snitch.listProjects();
+});
+ipcMain.handle('snitch:updateProject', (_event, name: string, patch: snitch.ProjectPatch) =>
+  snitch.updateProject(name, patch)
+);
+
+ipcMain.handle('snitch:addItem', (_event, name: string, kind: ItemKind, draft: ItemDraft) =>
+  snitch.addItem(name, kind, draft)
+);
+ipcMain.handle('snitch:updateItem', (_event, name: string, item: SnitchItem) => snitch.updateItem(name, item));
+ipcMain.handle('snitch:deleteItems', (_event, name: string, itemIds: string[]) => snitch.deleteItems(name, itemIds));
+ipcMain.handle('snitch:setStatus', (_event, name: string, itemIds: string[], status: ItemStatus) =>
+  snitch.setStatus(name, itemIds, status)
+);
+ipcMain.handle('snitch:setRelease', (_event, name: string, itemIds: string[], releaseId: string | null) =>
+  snitch.setRelease(name, itemIds, releaseId)
+);
+
+ipcMain.handle('snitch:addRelease', (_event, name: string, releaseName: string) =>
+  snitch.addRelease(name, releaseName)
+);
+ipcMain.handle('snitch:updateRelease', (_event, name: string, release: SnitchRelease) =>
+  snitch.updateRelease(name, release)
+);
+ipcMain.handle('snitch:deleteRelease', (_event, name: string, releaseId: string) =>
+  snitch.deleteRelease(name, releaseId)
+);
+
+// One click: queue the item and wake the orchestrator, which does the rest unattended.
+ipcMain.handle('snitch:fix', (_event, name: string, itemId: string) => pipeline.dispatch(name, itemId));
+ipcMain.handle('snitch:cancel', (_event, name: string, itemId: string) => pipeline.cancel(name, itemId));
+ipcMain.handle('snitch:acknowledge', (_event, name: string, itemId: string) => pipeline.acknowledge(name, itemId));
+ipcMain.handle('snitch:pipeline', () => pipeline.snapshot());
 
 // MCP IPC handlers
 ipcMain.handle('mcp:list', () => mcp.statuses());

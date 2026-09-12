@@ -1,15 +1,18 @@
 # Antimatter
 
-An open-source AI coding assistant that brings ChatGPT-style interface to a multi-model, extensible workspace. Serve frontier models from multiple providers (OpenAI, Anthropic, Google, local) through a unified interface.
+An open-source AI coding assistant that brings a ChatGPT-style interface to a multi-model,
+extensible workspace. Serve frontier models from multiple providers (OpenAI, Anthropic, Google,
+local) through a unified interface.
 
-Built with Electron, Vite, and React for lightning-fast performance via Rust NAPI bindings.
+Built with Electron, Vite and React.
 
 ## Features
 
-- Multi-provider LLM support (OpenAI, Anthropic, Google, custom endpoints)
-- ChatGPT-style coding interface
-- Extensible provider system
-- Fast UI powered by modern web stack
+- Multi-provider LLM support (OpenAI, Anthropic, Google, custom OpenAI-compatible endpoints)
+- ChatGPT-style coding interface, with an MCP tool loop and per-tool permissions
+- The Symphony orchestrator in-process: unattended agent runs, one workspace per issue
+- Plugins that extend the shell with JetBrains-style tool windows
+- Snitch: multi-project issue and request tracking, with one-click fixes
 
 ## Getting Started
 
@@ -18,12 +21,82 @@ npm install
 npm run dev
 ```
 
+## Plugins and tool windows
+
+The right edge of the window is a **stripe**: one button per tool window, exactly as a JetBrains
+IDE does it. Clicking one slides its panel out of the side it is anchored to; clicking it again
+puts it away. Every panel can be **floated** — torn out of the dock into a window that drags by
+its title bar, resizes from the corner and stays above the conversation — and docked again from
+the same button. Docks resize by their inner edge, and the whole arrangement is remembered.
+
+A plugin is a plain object (`renderer/src/plugins/types.ts`):
+
+```ts
+registerPlugin({
+  id: 'acme.notes',
+  name: 'Notes',
+  version: '1.0.0',
+  description: 'Scratch notes beside the conversation.',
+  toolWindows: [
+    {
+      id: 'acme.notes',
+      title: 'Notes',
+      icon: NotebookPen,
+      anchor: 'right',          // 'left' | 'right' | 'bottom'
+      defaultSize: 320,
+      useBadge: useUnreadCount, // optional count on the stripe button
+      render: () => <NotesPanel />,
+    },
+  ],
+});
+```
+
+A tool window renders the same component whether it is docked or floating, and reaches the app
+through `useShell()` — the workspace directory, the open conversation, the inference sources, and
+the two verbs (`selectProvider`, `openPage`) a panel needs. Antimatter's own inference panel is
+registered this way too, so the contribution point is the one real plugins use.
+
+Plugins are loaded by importing them in `renderer/src/plugins/index.ts`.
+
+## Snitch
+
+Snitch is Antimatter's first plugin: issues and requests across as many projects as you keep,
+stored the way [exec-snitch](../exec-snitch) stores them — one YAML file per project beside two
+directories of Markdown. Projects written by either tool open in the other, which matters because
+the agents working these bugs read and write the same files with the file tools they already have.
+
+```
+~/.antimatter/snitch/            # or any directory you point it at
+├── MyProject.yaml               # releases, prefixes, and the repository to fix in
+├── MyProject-issues/BUG-1A2B3C4D.md
+└── MyProject-requests/REQ-9F8E7D6C.md
+```
+
+### One-click fix
+
+Give a project a repository, then press ⚡ on an issue. That hands it to the orchestrator, which:
+
+1. **Fixing** — runs an agent in that repository with the bug report as its brief.
+2. **QA** — runs a second, fresh agent over the result. It reads the code the fix claims to have
+   changed and ends with `QA: PASS` or `QA: FAIL — <reason>`.
+3. On a pass the item becomes **Verified** and resolved. On a fail it goes back to Fixing with the
+   QA reason attached, up to three rounds, after which it stops and says so.
+
+The stages are a tracker, not a second scheduler: `tracker.kind: snitch` in `WORKFLOW.md` makes a
+dispatched item an ordinary candidate issue, so claims, concurrency limits, retry with backoff and
+reconciliation all come from the orchestrator unchanged. Pipeline state lives in the item's own
+frontmatter, so it survives a restart and is legible to anything that can read Markdown.
+
+The agent edits the repository in place. Keep it a checkout you can read a diff from.
+
 ## Development
 
 ```bash
-# Build for production
-npm run build
-
-# Package
+npm run build     # typecheck, bundle, package
 npm run package
 ```
+
+## Version
+
+Antimatter follows Execute's rolling version scheme: a single counter in `VERSION`, bumped every
+commit that changes code.

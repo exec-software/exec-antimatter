@@ -157,16 +157,35 @@ class LinearTracker implements Tracker {
   }
 }
 
-export function createTracker(config: ServiceConfig): Tracker {
-  switch (config.tracker.kind) {
-    case 'file':
+/**
+ * Trackers beyond the two the spec names. A kind registers itself rather than being added to a
+ * switch here, so a feature that brings its own source of work — Snitch's fix pipeline is the
+ * first — does not have to reach into the orchestrator to be dispatchable.
+ */
+const registry = new Map<string, (config: ServiceConfig) => Tracker>([
+  [
+    'file',
+    (config) => {
       if (!config.tracker.endpoint) {
         throw new OrchestratorError('missing_tracker_project_slug', 'tracker.endpoint must be the path to the issue file.');
       }
       return new FileTracker(config.tracker.endpoint, config.tracker.activeStates);
-    case 'linear':
-      return new LinearTracker(config);
-    default:
-      throw new OrchestratorError('unsupported_tracker_kind', `Unsupported tracker.kind: ${config.tracker.kind ?? '(none)'}`);
+    },
+  ],
+  ['linear', (config) => new LinearTracker(config)],
+]);
+
+export function registerTracker(kind: string, factory: (config: ServiceConfig) => Tracker): void {
+  registry.set(kind.trim().toLowerCase(), factory);
+}
+
+export const isSupportedTrackerKind = (kind: string | null): boolean =>
+  !!kind && registry.has(kind.trim().toLowerCase());
+
+export function createTracker(config: ServiceConfig): Tracker {
+  const factory = config.tracker.kind ? registry.get(config.tracker.kind) : undefined;
+  if (!factory) {
+    throw new OrchestratorError('unsupported_tracker_kind', `Unsupported tracker.kind: ${config.tracker.kind ?? '(none)'}`);
   }
+  return factory(config);
 }

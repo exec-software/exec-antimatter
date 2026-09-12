@@ -1,5 +1,6 @@
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { isSupportedTrackerKind } from './tracker';
 import type { WorkflowDefinition } from './types';
 
 /**
@@ -214,7 +215,7 @@ export function validateForDispatch(config: ServiceConfig): string[] {
 
   if (!config.tracker.kind) {
     problems.push('tracker.kind is missing');
-  } else if (config.tracker.kind !== 'linear' && config.tracker.kind !== 'file') {
+  } else if (!isSupportedTrackerKind(config.tracker.kind)) {
     problems.push(`tracker.kind "${config.tracker.kind}" is not supported`);
   }
 

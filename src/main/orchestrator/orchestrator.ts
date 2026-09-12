@@ -58,6 +58,13 @@ export interface OrchestratorDeps {
   createTracker(config: ServiceConfig): Tracker;
   /** Runs one agent session. Resolving means the turn loop ended cleanly. */
   runAgent(job: AgentJob): Promise<void>;
+  /**
+   * Where this issue's agent works. Defaults to a directory of its own under workspace.root
+   * (§9.2); a source of work that already owns a checkout — Snitch points an issue at the repo
+   * the bug is in — returns that instead. Cleanup still only ever touches workspace.root, so a
+   * borrowed directory is never removed.
+   */
+  resolveWorkspace?(issue: Issue, config: ServiceConfig): Workspace;
   log(event: LogEvent): void;
   now?(): number;
 }
@@ -264,7 +271,9 @@ export class Orchestrator {
   ): Promise<void> {
     const { config } = snapshot;
 
-    const workspace = ensureWorkspace(config.workspaceRoot, issue.identifier);
+    const workspace = this.deps.resolveWorkspace
+      ? this.deps.resolveWorkspace(issue, config)
+      : ensureWorkspace(config.workspaceRoot, issue.identifier);
     run.workspacePath = workspace.path;
 
     if (workspace.createdNow) {

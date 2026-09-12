@@ -168,6 +168,113 @@ export interface OrchestratorLog {
   at: number;
 }
 
+// ---------------------------------------------------------------------------
+// Snitch — issues, requests, releases, and the fix pipeline
+// ---------------------------------------------------------------------------
+
+export type ItemKind = 'issue' | 'request';
+export type ItemStatus = 'open' | 'in_progress' | 'resolved' | 'closed';
+/** Severity on an issue, priority on a request. */
+export type ItemValue = 'critical' | 'high' | 'medium' | 'low';
+export type ReleaseStatus = 'draft' | 'active' | 'archived';
+export type PipelineStage = 'idle' | 'queued' | 'fixing' | 'qa' | 'verified' | 'failed';
+
+export interface PipelineState {
+  stage: PipelineStage;
+  attempt: number;
+  updatedAt: string | null;
+  note: string | null;
+}
+
+export interface SnitchItem {
+  kind: ItemKind;
+  id: string;
+  title: string;
+  status: ItemStatus;
+  value: ItemValue;
+  created: string;
+  updated: string;
+  versionFound: string | null;
+  versionFixed: string | null;
+  releaseId: string | null;
+  description: string;
+  steps: string[];
+  expected: string;
+  actual: string;
+  pipeline: PipelineState;
+}
+
+export interface SnitchRelease {
+  id: string;
+  version: string;
+  name: string;
+  date: string;
+  status: ReleaseStatus;
+  issueCount: number;
+  requestCount: number;
+}
+
+export interface SnitchProjectSummary {
+  name: string;
+  path: string;
+  version: string;
+  repo: string | null;
+  issuePrefix: string;
+  requestPrefix: string;
+  openItems: number;
+  totalItems: number;
+  activeItems: number;
+}
+
+export interface SnitchProject {
+  name: string;
+  path: string;
+  created: string;
+  updated: string;
+  version: string;
+  issuePrefix: string;
+  requestPrefix: string;
+  repo: string | null;
+  issuesDir: string;
+  requestsDir: string;
+  releases: SnitchRelease[];
+  items: SnitchItem[];
+}
+
+export interface SnitchStoreConfig {
+  root: string;
+  custom: boolean;
+}
+
+export interface SnitchItemDraft {
+  title: string;
+  description?: string;
+  value?: ItemValue;
+  steps?: string[];
+  expected?: string;
+  actual?: string;
+}
+
+export interface SnitchProjectPatch {
+  repo?: string | null;
+  issuePrefix?: string;
+  requestPrefix?: string;
+  version?: string;
+}
+
+/** One item the fix pipeline currently has somewhere other than idle. */
+export interface PipelineEntry {
+  project: string;
+  itemId: string;
+  title: string;
+  kind: ItemKind;
+  stage: PipelineStage;
+  attempt: number;
+  note: string | null;
+  updatedAt: string | null;
+  repo: string | null;
+}
+
 export interface BeholddManifest {
   name: string;
   description: string | null;
@@ -288,6 +395,27 @@ declare global {
         snapshot(): Promise<OrchestratorSnapshot>;
         workflow(): Promise<WorkflowReport>;
       };
+      snitch: {
+        config(): Promise<SnitchStoreConfig>;
+        setRoot(root: string | null): Promise<SnitchStoreConfig>;
+        projects(): Promise<SnitchProjectSummary[]>;
+        project(name: string): Promise<SnitchProject>;
+        createProject(name: string, repo?: string | null): Promise<SnitchProject>;
+        deleteProject(name: string): Promise<SnitchProjectSummary[]>;
+        updateProject(name: string, patch: SnitchProjectPatch): Promise<SnitchProject>;
+        addItem(name: string, kind: ItemKind, draft: SnitchItemDraft): Promise<SnitchProject>;
+        updateItem(name: string, item: SnitchItem): Promise<SnitchProject>;
+        deleteItems(name: string, itemIds: string[]): Promise<SnitchProject>;
+        setStatus(name: string, itemIds: string[], status: ItemStatus): Promise<SnitchProject>;
+        setRelease(name: string, itemIds: string[], releaseId: string | null): Promise<SnitchProject>;
+        addRelease(name: string, releaseName: string): Promise<SnitchProject>;
+        updateRelease(name: string, release: SnitchRelease): Promise<SnitchProject>;
+        deleteRelease(name: string, releaseId: string): Promise<SnitchProject>;
+        fix(name: string, itemId: string): Promise<PipelineEntry[]>;
+        cancel(name: string, itemId: string): Promise<PipelineEntry[]>;
+        acknowledge(name: string, itemId: string): Promise<PipelineEntry[]>;
+        pipeline(): Promise<PipelineEntry[]>;
+      };
       beholdd: {
         info(): Promise<BeholddInfo>;
         status(): Promise<BeholddStatus>;
@@ -305,6 +433,7 @@ declare global {
       onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
+      onSnitchChanged(callback: (change: { reason: string; at: number }) => void): () => void;
     };
   }
 }

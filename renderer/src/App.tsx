@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { LeftRail } from './components/layout/LeftRail';
-import { RightRail } from './components/layout/RightRail';
 import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
 import { ChatComposer } from './components/chat/ChatComposer';
@@ -11,6 +10,8 @@ import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
 import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
+import { Dock, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
+import type { ShellContextValue } from './plugins';
 import type {
   AccessSettings,
   AppPage,
@@ -88,6 +89,8 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
 
+  const toolWindows = useToolWindowLayout();
+
   const streamingMessageIdRef = useRef<string | null>(null);
   const activeThreadRef = useRef<string>(activeThreadId);
   activeThreadRef.current = activeThreadId;
@@ -109,6 +112,33 @@ export default function App() {
   const pinnedMessageIds = useMemo(
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
+  );
+
+  /**
+   * The host API tool windows read. It is assembled here because this is where the shell's own
+   * state lives; a plugin sees what the user is looking at and nothing else.
+   */
+  const shell = useMemo<ShellContextValue>(
+    () => ({
+      workspace: access.directory,
+      conversation: activeThread
+        ? {
+            id: activeThread.id,
+            title: activeThread.title,
+            transcript: () =>
+              activeThread.messages
+                .filter((message) => message.content.trim())
+                .map((message) => `${message.role}: ${message.content}`)
+                .join('\n\n'),
+          }
+        : null,
+      sources: { providers, activeProviderId, activeModelId: selectedModel?.id ?? '' },
+      selectProvider: (id: string) => handleSelectProvider(id),
+      openPage: (target: AppPage) => setPage(target),
+    }),
+    // selectProvider closes over a handler declared below; it is only ever called from a click,
+    // long after this render, so the binding is resolved by then.
+    [access.directory, activeThread, providers, activeProviderId, selectedModel?.id]
   );
 
   const refreshProviders = useCallback(() => {
@@ -452,83 +482,89 @@ export default function App() {
   const emptyState = !activeThread || activeThread.messages.length === 0;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-surface text-ink">
-      <LeftRail
-        threads={threads}
-        projects={PROJECTS}
-        pinned={pinned}
-        activeProjectId={activeProjectId}
-        activeThreadId={activeThreadId}
-        search={threadSearch}
-        page={page}
-        onSearchChange={setThreadSearch}
-        onSelectThread={handleSelectThread}
-        onSelectProject={handleSelectProject}
-        onOpenPinned={handleOpenPinned}
-        onUnpin={handleUnpin}
-        onNewThread={handleNewThread}
-        onChangePage={setPage}
-      />
-
-      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
-        {page === 'settings' ? (
-          <SettingsPage sources={providers} onSourcesChanged={refreshProviders} onClose={() => setPage('chat')} />
-        ) : page === 'tools' ? (
-          <ToolsPage onClose={() => setPage('chat')} />
-        ) : page === 'orchestrator' ? (
-          <OrchestratorPage onClose={() => setPage('chat')} />
-        ) : (
-          <>
-            <ChatHeader
-              stats={streamStats}
-              sessionStartedAt={sessionStartedAt}
-              error={streamError}
-              viewMode={viewMode}
-              onChangeViewMode={handleChangeViewMode}
-            />
-
-            <div className="relative flex-1 overflow-hidden">
-              {emptyState ? (
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div className="text-center">
-                    <Sparkles size={28} className="mx-auto mb-3 text-primary" />
-                    <h2 className="text-xl font-medium text-ink">Antimatter Chat</h2>
-                    <p className="mt-2 text-sm text-ink-3">
-                      {providers.length
-                        ? 'Ask anything to your connected inference sources.'
-                        : 'Add an inference source in Settings to get started.'}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                renderConversation(activeThread)
-              )}
-            </div>
-
-            <ChatComposer
-              onSubmit={handleSubmit}
-              disabled={isStreaming || providers.length === 0}
-              placeholder="Write a message for Antimatter"
-              providers={providers}
-              providerId={resolvedProvider?.id ?? ''}
-              modelId={selectedModel?.id ?? ''}
-              onSelectModel={handleSelectModel}
-              access={access}
-              onChangeAccess={setAccess}
-            />
-          </>
-        )}
-      </main>
-
-      {page === 'chat' && (
-        <RightRail
-          providers={providers}
-          onSelectProvider={handleSelectProvider}
-          activeProviderId={activeProviderId}
-          activeModelId={selectedModel?.id ?? ''}
-          onOpenSettings={() => setPage('settings')}
+    <ShellProvider value={shell}>
+      <div className="flex h-screen w-screen overflow-hidden bg-surface text-ink">
+        <LeftRail
+          threads={threads}
+          projects={PROJECTS}
+          pinned={pinned}
+          activeProjectId={activeProjectId}
+          activeThreadId={activeThreadId}
+          search={threadSearch}
+          page={page}
+          onSearchChange={setThreadSearch}
+          onSelectThread={handleSelectThread}
+          onSelectProject={handleSelectProject}
+          onOpenPinned={handleOpenPinned}
+          onUnpin={handleUnpin}
+          onNewThread={handleNewThread}
+          onChangePage={setPage}
         />
-      )}
-    </div>
+
+        {/* Tool windows dock around the main area: left and right beside it, bottom beneath both. */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1">
+            <Dock anchor="left" layout={toolWindows} />
+
+            <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-surface">
+              {page === 'settings' ? (
+                <SettingsPage sources={providers} onSourcesChanged={refreshProviders} onClose={() => setPage('chat')} />
+              ) : page === 'tools' ? (
+                <ToolsPage onClose={() => setPage('chat')} />
+              ) : page === 'orchestrator' ? (
+                <OrchestratorPage onClose={() => setPage('chat')} />
+              ) : (
+                <>
+                  <ChatHeader
+                    stats={streamStats}
+                    sessionStartedAt={sessionStartedAt}
+                    error={streamError}
+                    viewMode={viewMode}
+                    onChangeViewMode={handleChangeViewMode}
+                  />
+
+                  <div className="relative flex-1 overflow-hidden">
+                    {emptyState ? (
+                      <div className="absolute inset-0 flex items-center justify-center">
+                        <div className="text-center">
+                          <Sparkles size={28} className="mx-auto mb-3 text-primary" />
+                          <h2 className="text-xl font-medium text-ink">Antimatter Chat</h2>
+                          <p className="mt-2 text-sm text-ink-3">
+                            {providers.length
+                              ? 'Ask anything to your connected inference sources.'
+                              : 'Add an inference source in Settings to get started.'}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      renderConversation(activeThread)
+                    )}
+                  </div>
+
+                  <ChatComposer
+                    onSubmit={handleSubmit}
+                    disabled={isStreaming || providers.length === 0}
+                    placeholder="Write a message for Antimatter"
+                    providers={providers}
+                    providerId={resolvedProvider?.id ?? ''}
+                    modelId={selectedModel?.id ?? ''}
+                    onSelectModel={handleSelectModel}
+                    access={access}
+                    onChangeAccess={setAccess}
+                  />
+                </>
+              )}
+            </main>
+
+            <Dock anchor="right" layout={toolWindows} />
+          </div>
+
+          <Dock anchor="bottom" layout={toolWindows} />
+        </div>
+
+        <ToolStripe layout={toolWindows} />
+        <FloatingLayer layout={toolWindows} />
+      </div>
+    </ShellProvider>
   );
 }

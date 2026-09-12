@@ -40,6 +40,15 @@ export interface RunnerDeps {
   onActivity(activity: ToolActivity): void;
   onContent(runId: string, chunk: string): void;
   log(event: LogEvent): void;
+  /** A turn is about to stream. Lets a multi-stage pipeline mark the work as actually started. */
+  onTurnStart?(issue: Issue, attempt: number | null): void;
+  /**
+   * How the turn ended, before the orchestrator sees it. The pipeline that dispatched the issue
+   * reads the transcript here — a QA verdict is in the text, not in the exit status — and
+   * decides what the next stage is. Errors are reported and then rethrown unchanged, so the
+   * orchestrator's own retry and backoff are untouched.
+   */
+  onTurnEnd?(issue: Issue, result: { ok: boolean; content: string; error?: string }): void;
 }
 
 /** §12.2 — the template sees a plain object, with keys the prompt can reach by dot path. */
@@ -96,6 +105,8 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
       sessionId,
     });
 
+    deps.onTurnStart?.(issue, attempt);
+
     const result = await runToolLoop({
       provider: choice.provider,
       request: {
@@ -132,6 +143,11 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
         });
         return approved;
       },
+    }).catch((error: Error) => {
+      // The orchestrator decides about retrying; whoever dispatched the issue still needs to
+      // hear that this attempt ended badly, so report before rethrowing unchanged.
+      deps.onTurnEnd?.(issue, { ok: false, content: '', error: error.message });
+      throw error;
     });
 
     deps.log({
@@ -144,17 +160,20 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
 
     // The failure that matters most is a model that explains what it would do and does nothing.
     // Recording that as a completed run would cache the non-result forever.
-    if (result.toolCalls === 0 && !isContinuation) {
-      throw new OrchestratorError(
-        'turn_failed',
-        `${issue.identifier}: the agent called no tools, so nothing was read or written.`
-      );
-    }
-    if (result.stoppedAtLimit) {
-      throw new OrchestratorError(
-        'turn_timeout',
-        `${issue.identifier}: stopped after ${config.agent.maxTurns} rounds without finishing.`
-      );
-    }
+    const refused =
+      result.toolCalls === 0 && !isContinuation
+        ? new OrchestratorError(
+            'turn_failed',
+            `${issue.identifier}: the agent called no tools, so nothing was read or written.`
+          )
+        : result.stoppedAtLimit
+          ? new OrchestratorError(
+              'turn_timeout',
+              `${issue.identifier}: stopped after ${config.agent.maxTurns} rounds without finishing.`
+            )
+          : null;
+
+    deps.onTurnEnd?.(issue, { ok: !refused, content: result.content, ...(refused ? { error: refused.message } : {}) });
+    if (refused) throw refused;
   };
 }

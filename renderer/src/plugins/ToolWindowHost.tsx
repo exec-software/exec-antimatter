@@ -1,0 +1,211 @@
+import { useRef, type PointerEvent as ReactPointerEvent } from 'react';
+import { toolWindows } from './registry';
+import { beginDrag } from './drag';
+import { ToolWindowFrame } from './chrome';
+import { DOCK_LIMITS, type ToolWindowLayout } from './layout';
+import type { ToolWindowAnchor, ToolWindowDef } from './types';
+
+/**
+ * The shell side of the tool window system: the stripe that launches them, the docks they slide
+ * into, and the layer they float in.
+ */
+
+interface StripeButtonProps {
+  definition: ToolWindowDef;
+  active: boolean;
+  onClick(): void;
+}
+
+/** Its own component so a tool window's badge hook has a stable place to live. */
+function StripeButton({ definition, active, onClick }: StripeButtonProps) {
+  const Icon = definition.icon;
+  const badge = definition.useBadge?.() ?? null;
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={definition.description ?? definition.title}
+      className={`relative flex w-full flex-col items-center gap-1.5 py-2.5 text-[10px] transition ${
+        active ? 'bg-surface-3 text-ink' : 'text-ink-3 hover:bg-surface-3/60 hover:text-ink-2'
+      }`}
+    >
+      <span className={`absolute left-0 top-0 h-full w-0.5 ${active ? 'bg-primary' : 'bg-transparent'}`} />
+      <Icon size={15} className={active ? 'text-primary' : ''} />
+      <span className="[writing-mode:vertical-rl] tracking-wide">{definition.title}</span>
+      {badge !== null && badge > 0 && (
+        <span className="absolute right-1 top-1 min-w-[14px] rounded-full bg-primary px-1 text-[9px] font-semibold leading-[14px] text-surface-0">
+          {badge > 99 ? '99+' : badge}
+        </span>
+      )}
+    </button>
+  );
+}
+
+/**
+ * One stripe on the right edge carrying every tool window. Where a window docks is its own
+ * business; the stripe is only how you get to it, which keeps the launcher in one place instead
+ * of splitting it across three edges of a 1200px window.
+ */
+export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
+  const all = toolWindows();
+  if (!all.length) return null;
+
+  const sides = all.filter((window) => window.anchor !== 'bottom');
+  const bottom = all.filter((window) => window.anchor === 'bottom');
+
+  return (
+    <nav className="flex w-9 shrink-0 flex-col border-l border-line bg-surface-2">
+      <div className="flex flex-col">
+        {sides.map((definition) => (
+          <StripeButton
+            key={definition.id}
+            definition={definition}
+            active={layout.isOpen(definition.id)}
+            onClick={() => layout.toggle(definition.id)}
+          />
+        ))}
+      </div>
+      {bottom.length > 0 && (
+        <div className="mt-auto flex flex-col border-t border-line">
+          {bottom.map((definition) => (
+            <StripeButton
+              key={definition.id}
+              definition={definition}
+              active={layout.isOpen(definition.id)}
+              onClick={() => layout.toggle(definition.id)}
+            />
+          ))}
+        </div>
+      )}
+    </nav>
+  );
+}
+
+interface DockProps {
+  anchor: ToolWindowAnchor;
+  layout: ToolWindowLayout;
+}
+
+/** A docked tool window, with a grab edge that resizes it against its anchor. */
+export function Dock({ anchor, layout }: DockProps) {
+  const startSize = useRef(0);
+  const definition = layout.dockedAt(anchor);
+  if (!definition) return null;
+
+  const size = layout.layout.size[anchor];
+  const vertical = anchor !== 'bottom';
+
+  const resize = (event: ReactPointerEvent) => {
+    startSize.current = size;
+    beginDrag(event, ({ dx, dy }) => {
+      const delta = anchor === 'left' ? dx : anchor === 'right' ? -dx : -dy;
+      layout.setDockSize(anchor, startSize.current + delta);
+    });
+  };
+
+  const handle = vertical
+    ? `absolute inset-y-0 ${anchor === 'right' ? 'left-0' : 'right-0'} w-1 cursor-col-resize`
+    : 'absolute inset-x-0 top-0 h-1 cursor-row-resize';
+
+  return (
+    <div
+      className={`relative flex shrink-0 ${vertical ? 'flex-row border-l' : 'flex-col border-t'} border-line`}
+      style={vertical ? { width: size } : { height: size }}
+    >
+      <div
+        onPointerDown={resize}
+        title={`Resize ${definition.title}`}
+        className={`${handle} z-10 transition hover:bg-primary/40`}
+      />
+      <ToolWindowFrame
+        definition={definition}
+        floating={false}
+        onFloat={() => layout.float(definition.id)}
+        onDock={() => layout.dock(definition.id)}
+        onClose={() => layout.close(definition.id)}
+      >
+        {definition.render({ floating: false })}
+      </ToolWindowFrame>
+    </div>
+  );
+}
+
+const MIN_FLOAT = { width: 280, height: 180 };
+
+/**
+ * Floating tool windows. They are torn out of the dock but stay inside the app window, which is
+ * what makes them useful next to a conversation rather than lost behind it: dragged by the title
+ * bar, resized from the corner, and raised to the front when clicked.
+ */
+export function FloatingLayer({ layout }: { layout: ToolWindowLayout }) {
+  const origin = useRef({ x: 0, y: 0, width: 0, height: 0 });
+  const ids = layout.layout.floating;
+  if (!ids.length) return null;
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-40">
+      {ids.map((id, index) => {
+        const definition = toolWindows().find((window) => window.id === id);
+        if (!definition) return null;
+
+        const rect = layout.rect(id);
+        const remember = () => {
+          origin.current = { ...rect };
+        };
+
+        const move = (event: ReactPointerEvent) => {
+          layout.focus(id);
+          remember();
+          beginDrag(event, ({ dx, dy }) =>
+            layout.setRect(id, {
+              ...origin.current,
+              // Keep at least a title bar's worth on screen, or the window becomes unreachable.
+              x: Math.min(Math.max(origin.current.x + dx, 8 - rect.width + 80), window.innerWidth - 80),
+              y: Math.min(Math.max(origin.current.y + dy, 0), window.innerHeight - 32),
+            })
+          );
+        };
+
+        const resize = (event: ReactPointerEvent) => {
+          layout.focus(id);
+          remember();
+          beginDrag(event, ({ dx, dy }) =>
+            layout.setRect(id, {
+              ...origin.current,
+              width: Math.max(MIN_FLOAT.width, origin.current.width + dx),
+              height: Math.max(MIN_FLOAT.height, origin.current.height + dy),
+            })
+          );
+        };
+
+        return (
+          <div
+            key={id}
+            onPointerDown={() => layout.focus(id)}
+            style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: 40 + index }}
+            className="pointer-events-auto absolute flex flex-col overflow-hidden rounded-lg border border-line bg-surface-2 shadow-2xl shadow-black/50 ring-1 ring-black/20"
+          >
+            <ToolWindowFrame
+              definition={definition}
+              floating
+              onFloat={() => layout.float(id)}
+              onDock={() => layout.dock(id)}
+              onClose={() => layout.close(id)}
+              onDragStart={move}
+            >
+              {definition.render({ floating: true })}
+            </ToolWindowFrame>
+            <div
+              onPointerDown={resize}
+              title="Resize"
+              className="absolute bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize border-b-2 border-r-2 border-line-soft"
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export { DOCK_LIMITS };

@@ -1,0 +1,12 @@
+/**
+ * Loading the plugins. Importing this module is what puts them in the registry, so the shell
+ * imports it once and then only ever talks to the registry.
+ */
+import './builtin/sources';
+import './snitch/plugin';
+
+export { listPlugins, toolWindows, toolWindowsAt, findToolWindow, registerPlugin } from './registry';
+export { useToolWindowLayout, type ToolWindowLayout } from './layout';
+export { Dock, FloatingLayer, ToolStripe } from './ToolWindowHost';
+export { ShellProvider, useShell } from './shell';
+export type { AntimatterPlugin, ShellContextValue, ToolWindowAnchor, ToolWindowDef } from './types';

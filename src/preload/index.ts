@@ -58,6 +58,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
     workflow: () => ipcRenderer.invoke('orchestrator:workflow'),
   },
 
+  // Snitch: projects, issues and requests, plus the one-click fix pipeline
+  snitch: {
+    config: () => ipcRenderer.invoke('snitch:config'),
+    setRoot: (root: string | null) => ipcRenderer.invoke('snitch:setRoot', root),
+    projects: () => ipcRenderer.invoke('snitch:projects'),
+    project: (name: string) => ipcRenderer.invoke('snitch:project', name),
+    createProject: (name: string, repo?: string | null) => ipcRenderer.invoke('snitch:createProject', name, repo),
+    deleteProject: (name: string) => ipcRenderer.invoke('snitch:deleteProject', name),
+    updateProject: (name: string, patch: unknown) => ipcRenderer.invoke('snitch:updateProject', name, patch),
+    addItem: (name: string, kind: string, draft: unknown) => ipcRenderer.invoke('snitch:addItem', name, kind, draft),
+    updateItem: (name: string, item: unknown) => ipcRenderer.invoke('snitch:updateItem', name, item),
+    deleteItems: (name: string, itemIds: string[]) => ipcRenderer.invoke('snitch:deleteItems', name, itemIds),
+    setStatus: (name: string, itemIds: string[], status: string) =>
+      ipcRenderer.invoke('snitch:setStatus', name, itemIds, status),
+    setRelease: (name: string, itemIds: string[], releaseId: string | null) =>
+      ipcRenderer.invoke('snitch:setRelease', name, itemIds, releaseId),
+    addRelease: (name: string, releaseName: string) => ipcRenderer.invoke('snitch:addRelease', name, releaseName),
+    updateRelease: (name: string, release: unknown) => ipcRenderer.invoke('snitch:updateRelease', name, release),
+    deleteRelease: (name: string, releaseId: string) => ipcRenderer.invoke('snitch:deleteRelease', name, releaseId),
+    /** Queues the item for an unattended fix, then a QA pass. */
+    fix: (name: string, itemId: string) => ipcRenderer.invoke('snitch:fix', name, itemId),
+    cancel: (name: string, itemId: string) => ipcRenderer.invoke('snitch:cancel', name, itemId),
+    acknowledge: (name: string, itemId: string) => ipcRenderer.invoke('snitch:acknowledge', name, itemId),
+    pipeline: () => ipcRenderer.invoke('snitch:pipeline'),
+  },
+
   // Local beholdd server
   beholdd: {
     info: () => ipcRenderer.invoke('beholdd:info'),
@@ -89,4 +115,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onOrchestratorActivity: (callback: (activity: unknown) => void) => subscribe('orchestrator:activity', callback),
   onOrchestratorContent: (callback: (chunk: unknown) => void) => subscribe('orchestrator:content', callback),
   onOrchestratorLog: (callback: (entry: unknown) => void) => subscribe('orchestrator:log', callback),
+
+  // Snitch items are edited by people in the UI and by agents in the workspace, so the panel
+  // reloads on this rather than trusting whatever it last rendered.
+  onSnitchChanged: (callback: (change: { reason: string; at: number }) => void) =>
+    subscribe('snitch:changed', callback),
 });
