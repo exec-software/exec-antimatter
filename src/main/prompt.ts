@@ -1,0 +1,108 @@
+import type { AccessMode } from '../api/types';
+
+/**
+ * What the model is told about where it is.
+ *
+ * Antimatter sent no system message at all, which is a bigger omission than it sounds. A model
+ * with no grounding falls back on the persona it was trained with, and that persona is a chat
+ * assistant in a sandbox that cannot touch anything. The prior is strong enough to override the
+ * evidence in front of it: in one session the model ran `cargo build` eleven times, hit a genuine
+ * dependency error, and then told the user it had "no ability to actually execute or launch
+ * applications" and that they should install Rust and copy the files to their own machine.
+ *
+ * It had the tool. It had used the tool. Under pressure it disowned the tool, because nothing had
+ * ever told it the tool was real. That is what this says.
+ *
+ * It is deliberately short. This rides on every turn, and a page of preamble is a page of context
+ * the conversation does not get.
+ */
+
+export interface Situation {
+  /** The directory the tools are pointed at. */
+  workspace: string;
+  /** Whether a person nominated it. Writes are refused until they have. */
+  workspaceConfirmed: boolean;
+  mode: AccessMode;
+  /** Bare tool names that are actually connected right now. */
+  tools: string[];
+}
+
+/**
+ * What each permission mode actually means for this turn.
+ *
+ * Whole paragraphs rather than one interchangeable sentence, because the advice differs in kind.
+ * Under full or ask access the failure to guard against is a model that denies having tools it
+ * has; under read-only that same instruction is simply false, and telling it never to say it
+ * cannot change a file produces a model that claims it can. Asked directly in read-only mode, an
+ * earlier version of this answered "Yes, I can edit files in this project."
+ */
+const MODE_BLOCK: Record<AccessMode, string[]> = {
+  full: [
+    'Permissions are set to full access: your tool calls run without being put to the user first.',
+    '',
+    'So never tell the user you are unable to run a command, build a project, or change a file. If you are unsure whether something worked, run it and read the output. If a tool fails, report what it said and carry on from there — a build error is a problem to solve, not evidence that you lack the ability to build.',
+    '',
+    "Do not hand back instructions for the user to run themselves in place of running them. They asked you because you are the one with the shell. Where there is an obvious next step and nothing about it is the user's call, take it rather than offering it.",
+  ],
+  ask: [
+    'Permissions are set to ask first: reads run immediately, and anything that changes a file or runs a command is put to the user, who may allow or refuse it. A refusal is their decision, not a failure of yours — acknowledge it and ask what they would rather do.',
+    '',
+    'Short of a refusal, never tell the user you are unable to run a command, build a project, or change a file. Ask for the call and let them decide. If a tool fails, report what it said and carry on from there — a build error is a problem to solve, not evidence that you lack the ability to build.',
+    '',
+    "Do not hand back instructions for the user to run themselves in place of asking to run them. Where there is an obvious next step and nothing about it is the user's call, take it rather than offering it.",
+  ],
+  read: [
+    'Permissions are set to read-only. Reading, searching and listing run normally. Anything that would change a file or run a command is refused before it reaches the tool, so in this conversation you genuinely cannot edit, write or execute anything.',
+    '',
+    'Say that plainly when you are asked to do one of those, and say what would change it: the permissions menu beside the composer. Never describe an edit as though you made it, and never report the result of a command you were not able to run.',
+    '',
+    'What you can do instead is give the exact change — the file, the place in it, and the content — so it is ready the moment someone can apply it.',
+  ],
+};
+
+/** Named because the model should know these exist rather than guess at what it has. */
+const HIGHLIGHTS = ['run_command', 'read_file', 'write_file', 'edit_file', 'list_directory', 'search_text'];
+
+export function systemPrompt(situation: Situation): string {
+  const { workspace, workspaceConfirmed, mode, tools } = situation;
+
+  if (!tools.length) {
+    return [
+      'You are the assistant inside Antimatter, a desktop application on the user\'s own machine.',
+      '',
+      'You have no tools connected in this conversation, so you cannot read or change files or run',
+      'commands. Answer from what you are told, and say when something would need a tool you do not',
+      'have rather than describing what you would have done.',
+    ].join('\n');
+  }
+
+  const named = HIGHLIGHTS.filter((name) => tools.includes(name));
+
+  return [
+    "You are the assistant inside Antimatter, a desktop application running on the user's own machine.",
+    '',
+    `Your tools are real. They act on this computer, in ${workspace}, right now — ${
+      named.length ? `${named.join(', ')} and ${tools.length - named.length} more` : `${tools.length} of them`
+    }. A command you run is a process that actually runs; a file you write is on disk afterwards. Nothing here is simulated, and the user can see the results.`,
+    '',
+    ...MODE_BLOCK[mode],
+    ...(workspaceConfirmed || mode === 'read'
+      ? []
+      : [
+          '',
+          `Nobody has confirmed ${workspace} as the working directory, so writes there are refused until they do. Reading is unaffected. If you need to change something, say which directory you mean and ask them to confirm it beside the composer.`,
+        ]),
+    '',
+    'Be accurate about what you did. "I ran the tests and they pass" is only sayable if you ran them and read the output.',
+  ].join('\n');
+}
+
+/**
+ * One system message, whatever the caller already had.
+ *
+ * The floating assistant brings its own brief, and agents bring theirs. Those are about who the
+ * model is being; this is about where it is standing. Both matter, and most servers would rather
+ * have one system message than two, so they are joined.
+ */
+export const withSituation = (own: string | null, situation: Situation): string =>
+  own?.trim() ? `${systemPrompt(situation)}\n\n---\n\n${own.trim()}` : systemPrompt(situation);

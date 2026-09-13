@@ -17,6 +17,7 @@ import * as carbon from './carbon';
 import * as mcp from './mcp';
 import * as mcpStore from './mcpStore';
 import { compactionNotice, fitToBudget, promptBudget } from './context';
+import { withSituation, type Situation } from './prompt';
 import * as modelProfiles from './modelProfiles';
 import { runToolLoop, type ToolActivity } from './toolLoop';
 import { readConfig, validateForDispatch } from './orchestrator/config';
@@ -292,6 +293,14 @@ function resumeFrom(threadId: string | undefined, incoming: Message[]): Message[
   return [...kept, incoming[incoming.length - 1]];
 }
 
+/** The facts a turn needs about its own surroundings, read fresh rather than trusted from the renderer. */
+const situation = (mode: AccessMode, useTools: boolean): Situation => ({
+  workspace: mcpStore.workspace(),
+  workspaceConfirmed: mcpStore.workspaceConfirmed(),
+  mode,
+  tools: useTools ? mcp.enabledTools().map((entry) => entry.tool.name) : [],
+});
+
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -309,7 +318,20 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   // Pick up where the last turn left off, tool results and all, when this is the same thread
   // carrying on. Otherwise the conversation is what the renderer sent.
   const resumed = resumeFrom(request.threadId, request.messages);
-  const fit = fitToBudget(resumed ?? request.messages, budget);
+  const conversation = resumed ?? request.messages;
+
+  /**
+   * One system message, at the front, saying where the model is and that its tools are real.
+   * A caller that brought its own brief — the floating assistant does — keeps it; the two are
+   * joined rather than one replacing the other.
+   */
+  const own = conversation.find((message) => message.role === 'system')?.content ?? null;
+  const grounded: Message[] = [
+    { id: 'system', role: 'system', content: withSituation(own, situation(mode, useTools)) },
+    ...conversation.filter((message) => message.role !== 'system'),
+  ];
+
+  const fit = fitToBudget(grounded, budget);
 
   let messages = fit.messages;
   if (fit.compacted > 0) {
@@ -333,6 +355,12 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     compacted: fit.compacted,
   });
   send('chat:carbon', { threadId: carbonKey, id: record.id, path: record.path });
+  // The prompt the model was given, recorded once per conversation: when a turn behaves oddly,
+  // what it was told about itself is the first thing worth being able to read.
+  if (request.messages.length === 1) {
+    carbon.add(carbonKey, { kind: 'system', label: 'system', body: grounded[0].content });
+  }
+
   // Only what this turn adds: earlier turns are already in the file.
   const asked = request.messages[request.messages.length - 1];
   if (asked) carbon.add(carbonKey, { kind: 'user', label: 'user', body: asked.content ?? '' });

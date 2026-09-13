@@ -67,18 +67,25 @@ export function promptBudget(profile: ModelProfile, useTools: boolean): number {
 }
 
 /**
- * Drops from the middle until the conversation fits, keeping the first user turn and the most
- * recent exchanges. A tool result is never separated from the call it answers: an orphaned
- * `role: tool` message is a protocol error on most servers, not merely confusing.
+ * Drops from the middle until the conversation fits, keeping the opening and the most recent
+ * exchanges. A tool result is never separated from the call it answers: an orphaned `role: tool`
+ * message is a protocol error on most servers, not merely confusing.
+ *
+ * The opening is the system message, if there is one, plus the first user turn. The system
+ * message has to survive at any length — it is what tells the model its tools are real, and a
+ * long conversation is exactly when it is most likely to start doubting that.
  */
 export function fitToBudget(messages: Message[], budgetTokens: number): FitResult {
+  const head: Message[] = [];
+  if (messages[0]?.role === 'system') head.push(messages[0]);
+  const firstUser = messages[head.length];
+  if (firstUser?.role === 'user') head.push(firstUser);
+
   const total = conversationTokens(messages);
-  if (total <= budgetTokens || messages.length <= MIN_RECENT + 1) {
+  if (total <= budgetTokens || messages.length <= MIN_RECENT + head.length) {
     return { messages, headCount: 0, compacted: 0, estimatedTokens: total, budgetTokens, dropped: [] };
   }
 
-  const first = messages[0];
-  const head = first.role === 'user' ? [first] : [];
   const headTokens = head.reduce((sum, message) => sum + messageTokens(message), 0);
 
   // Walk backwards taking whole exchanges until the next one would not fit.

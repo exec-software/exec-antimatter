@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { AccessMode } from '../../api/types';
 import * as carbon from '../carbon';
+import * as mcp from '../mcp';
 import { fitToBudget } from '../context';
+import { withSituation } from '../prompt';
 import { runToolLoop, type StreamingProvider, type ToolActivity } from '../toolLoop';
 import * as registry from './registry';
 import * as tasks from './tasks';
@@ -112,19 +114,32 @@ async function runOne(task: Task): Promise<void> {
   });
   carbon.note(sessionId, `${agent.name} — ${task.title} (${task.source})`);
 
-  const prompt = compose(agent, task, workspace);
-  carbon.add(sessionId, { kind: 'user', body: prompt });
-  tasks.update(task.id, { carbonId: record.id });
-
   const controller = new AbortController();
   cancels.set(task.id, controller);
   const allowed = new Set(agent.tools);
+
+  const prompt = compose(agent, task, workspace);
+  // The same grounding interactive chat gets: an unattended agent that decides it cannot run
+  // commands fails the task and leaves a transcript that reads like a refusal.
+  const system = withSituation(null, {
+    workspace,
+    workspaceConfirmed: chosen,
+    mode,
+    tools: allowed.size ? [...allowed] : mcp.enabledTools().map((entry) => entry.tool.name),
+  });
+
+  carbon.add(sessionId, { kind: 'system', body: system });
+  carbon.add(sessionId, { kind: 'user', body: prompt });
+  tasks.update(task.id, { carbonId: record.id });
 
   try {
     const result = await runToolLoop({
       provider: choice.provider,
       request: {
-        messages: [{ id: sessionId, role: 'user', content: prompt }],
+        messages: [
+          { id: 'system', role: 'system', content: system },
+          { id: sessionId, role: 'user', content: prompt },
+        ],
         model: choice.model,
         providerId: choice.providerId,
         requestId: sessionId,
