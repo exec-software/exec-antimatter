@@ -19,16 +19,26 @@ interface Props {
   onRenameThread: (id: string, title: string) => void;
   onNewThread: () => void;
   onChangePage: (page: AppPage) => void;
+  /** Opens a tool window by id, so a nav row can reveal a panel rather than change the page. */
+  onOpenToolWindow: (id: string) => void;
+  isToolWindowOpen: (id: string) => boolean;
 }
 
-const inertItems = [
-  { label: 'Agents', icon: Bot },
-  { label: 'Memory', icon: Brain },
-];
+/** The roster lives in a tool window, so this row reveals it instead of switching pages. */
+const AGENTS_WINDOW = 'agents.roster';
 
 const rowClass = 'flex items-center gap-2 rounded-md px-2.5 py-2 text-left transition';
 
-export function LeftRail({ search, page, onSearchChange, onNewThread, onChangePage, ...sidebarProps }: Props) {
+export function LeftRail({
+  search,
+  page,
+  onSearchChange,
+  onNewThread,
+  onChangePage,
+  onOpenToolWindow,
+  isToolWindowOpen,
+  ...sidebarProps
+}: Props) {
   const pageRow = (target: AppPage) =>
     `${rowClass} ${page === target ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-3/60 hover:text-ink'}`;
   const pageIcon = (target: AppPage) => (page === target ? 'text-primary' : 'text-ink-3');
@@ -54,12 +64,20 @@ export function LeftRail({ search, page, onSearchChange, onNewThread, onChangePa
               <MessagesSquare size={14} className={pageIcon('chat')} />
               Chats
             </button>
-            {inertItems.map(({ label, icon: Icon }) => (
-              <button key={label} className={`${rowClass} text-ink-2 hover:bg-surface-3/60 hover:text-ink`}>
-                <Icon size={14} className="text-ink-3" />
-                {label}
-              </button>
-            ))}
+            <button
+              onClick={() => onOpenToolWindow(AGENTS_WINDOW)}
+              title="The agents installed, and what each is for"
+              className={`${rowClass} ${
+                isToolWindowOpen(AGENTS_WINDOW) ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-3/60 hover:text-ink'
+              }`}
+            >
+              <Bot size={14} className={isToolWindowOpen(AGENTS_WINDOW) ? 'text-primary' : 'text-ink-3'} />
+              Agents
+            </button>
+            <button className={`${rowClass} text-ink-2 hover:bg-surface-3/60 hover:text-ink`}>
+              <Brain size={14} className="text-ink-3" />
+              Memory
+            </button>
             <button onClick={() => onChangePage('tools')} className={pageRow('tools')}>
               <Wrench size={14} className={pageIcon('tools')} />
               Tools

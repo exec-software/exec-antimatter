@@ -71,6 +71,12 @@ export interface ToolLoopOptions {
   workspaceConfirmed?: boolean;
   /** Named in the refusal, so the message can say which directory it means. */
   workspace?: string;
+  /**
+   * Narrows which tools are offered at all, by their bare name. An agent with a short allowlist
+   * sees a short toolset, which is the difference between a specialist and a generalist holding
+   * back. It can only ever subtract: the policy still gates whatever survives.
+   */
+  toolFilter?(toolName: string): boolean;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
   /** A steer message was taken up, so the transcript can show where it landed. */
@@ -185,7 +191,10 @@ async function runOne(
  */
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
   const maxRounds = options.maxRounds ?? MAX_TOOL_ROUNDS;
-  const toolset = options.request.useTools === false ? null : buildToolset(mcp.enabledTools());
+  const offered = options.toolFilter
+    ? mcp.enabledTools().filter((entry) => options.toolFilter!(entry.tool.name))
+    : mcp.enabledTools();
+  const toolset = options.request.useTools === false ? null : buildToolset(offered);
   const tools = toolset?.definitions.length ? toolset.definitions : undefined;
   const messages: Message[] = [...options.request.messages];
 

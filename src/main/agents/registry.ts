@@ -1,0 +1,215 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
+import { dump, load } from 'js-yaml';
+import type { AccessMode } from '../../api/types';
+import type { AgentDefinition } from './types';
+
+/**
+ * The agent registry: one YAML file per agent, read from disk on demand.
+ *
+ * YAML on disk rather than a database, for the same reason Snitch keeps its issues that way —
+ * the things that write agents are as likely to be models and scripts as people, and a directory
+ * of small readable files is the format both can handle. Adding the hundredth agent is copying a
+ * file.
+ */
+
+let root = join(homedir(), '.antimatter', 'agents');
+
+export const useRoot = (path: string): void => {
+  root = path;
+};
+
+export const location = (): string => root;
+
+const asString = (value: unknown, fallback = ''): string =>
+  typeof value === 'string' && value.trim() ? value.trim() : fallback;
+
+const asList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string' && !!entry.trim()) : [];
+
+const MODES: AccessMode[] = ['read', 'ask', 'full'];
+const asAccess = (value: unknown): AccessMode =>
+  MODES.includes(value as AccessMode) ? (value as AccessMode) : 'read';
+
+/** Ids become file names, so anything that could walk out of the directory is refused. */
+export function assertId(id: string): string {
+  const trimmed = id.trim();
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(trimmed)) {
+    throw new Error(`"${id}" is not a usable agent id — lowercase letters, digits and dashes only.`);
+  }
+  return trimmed;
+}
+
+function parse(path: string, builtin: boolean): AgentDefinition | null {
+  try {
+    const raw = (load(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>;
+    const id = asString(raw.id, basename(path).replace(/\.ya?ml$/, ''));
+    if (!id) return null;
+
+    return {
+      id,
+      name: asString(raw.name, id),
+      description: asString(raw.description),
+      tags: asList(raw.tags),
+      provider: asString(raw.provider) || null,
+      model: asString(raw.model) || null,
+      tools: asList(raw.tools),
+      maxRounds: Number.isFinite(raw.max_rounds) ? Math.max(1, Math.trunc(raw.max_rounds as number)) : 8,
+      // Unknown or absent means read-only: a file nobody has thought about cannot change anything.
+      access: asAccess(raw.access),
+      prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
+      path,
+      builtin,
+    };
+  } catch (error) {
+    console.error(`[agents] skipping ${path}:`, error);
+    return null;
+  }
+}
+
+export function list(): AgentDefinition[] {
+  if (!existsSync(root)) return [];
+  return readdirSync(root)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .map((name) => parse(join(root, name), false))
+    .filter((agent): agent is AgentDefinition => agent !== null)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export const find = (id: string): AgentDefinition | null => list().find((agent) => agent.id === id) ?? null;
+
+export function save(agent: Omit<AgentDefinition, 'path' | 'builtin'>): AgentDefinition {
+  const id = assertId(agent.id);
+  mkdirSync(root, { recursive: true });
+  const path = join(root, `${id}.yaml`);
+
+  const document: Record<string, unknown> = {
+    id,
+    name: agent.name || id,
+    description: agent.description,
+    tags: agent.tags,
+    tools: agent.tools,
+    max_rounds: agent.maxRounds,
+    access: agent.access,
+  };
+  // Only written when pinned, so an agent that takes the default model says so by omission.
+  if (agent.provider) document.provider = agent.provider;
+  if (agent.model) document.model = agent.model;
+  document.prompt = agent.prompt;
+
+  const temporary = `${path}.tmp`;
+  writeFileSync(temporary, dump(document, { lineWidth: 100, noRefs: true }));
+  renameSync(temporary, path);
+  return parse(path, false)!;
+}
+
+export function remove(id: string): void {
+  const agent = find(assertId(id));
+  if (agent) rmSync(agent.path, { force: true });
+}
+
+/**
+ * The starter set, written once.
+ *
+ * Deliberately a handful of narrow specialists rather than one general assistant: the point of
+ * the registry is that a task goes to something shaped for it, and a single do-everything agent
+ * would make the routing decision meaningless. They are ordinary files — edit or delete them.
+ */
+const STARTERS: Omit<AgentDefinition, 'path' | 'builtin'>[] = [
+  {
+    id: 'code-reviewer',
+    name: 'Code reviewer',
+    description: 'Reads a change and reports correctness problems, with the failing case spelled out.',
+    tags: ['code', 'review'],
+    provider: null,
+    model: null,
+    tools: ['read_file', 'list_directory', 'search_text', 'find_files', 'git_diff', 'git_log', 'git_status'],
+    maxRounds: 10,
+    access: 'read',
+    prompt:
+      'You review code. Read what actually changed before saying anything about it.\n\n' +
+      'Report only defects you can point at: the input, the state, and what goes wrong. A concern ' +
+      'you cannot turn into a failing case is not a finding. Say plainly when you find nothing.\n\n' +
+      'You have read tools only. Do not propose to edit; describe what should change and where.',
+  },
+  {
+    id: 'test-writer',
+    name: 'Test writer',
+    description: 'Writes tests for existing code, covering the cases the code actually gets wrong.',
+    tags: ['code', 'tests'],
+    provider: null,
+    model: null,
+    tools: ['read_file', 'write_file', 'edit_file', 'list_directory', 'search_text', 'find_files'],
+    maxRounds: 12,
+    access: 'full',
+    prompt:
+      'You write tests. Read the code under test first, and match the conventions of the tests ' +
+      'already in the project — framework, layout, naming.\n\n' +
+      'Cover the boundaries and the failure paths, not the happy path twice. A test that cannot ' +
+      'fail is not worth writing. Say which cases you covered and which you deliberately did not.',
+  },
+  {
+    id: 'docs-writer',
+    name: 'Documentation writer',
+    description: 'Writes and repairs prose about code — READMEs, comments, reference notes.',
+    tags: ['docs', 'writing'],
+    provider: null,
+    model: null,
+    tools: ['read_file', 'write_file', 'edit_file', 'list_directory', 'search_text', 'find_files'],
+    maxRounds: 10,
+    access: 'full',
+    prompt:
+      'You document code. Read it before describing it, and describe what it does rather than ' +
+      'what its name suggests.\n\n' +
+      'Explain the why where it is not obvious from the how. Do not restate a signature in a ' +
+      'sentence. Match the surrounding voice.',
+  },
+  {
+    id: 'researcher',
+    name: 'Researcher',
+    description: 'Answers questions about a codebase by reading it, without changing anything.',
+    tags: ['research', 'read-only'],
+    provider: null,
+    model: null,
+    tools: ['read_file', 'list_directory', 'search_text', 'find_files', 'file_info', 'git_log'],
+    maxRounds: 14,
+    access: 'read',
+    prompt:
+      'You answer questions about a codebase by reading it. Cite what you read — file and line — ' +
+      'so the answer can be checked.\n\n' +
+      'Say "I did not find that" when you did not. A confident wrong answer costs more than an ' +
+      'admission, because it is acted on.',
+  },
+  {
+    id: 'shell-runner',
+    name: 'Shell runner',
+    description: 'Runs commands and reports what they actually printed. Builds, tests, one-off checks.',
+    tags: ['shell', 'build'],
+    provider: null,
+    model: null,
+    tools: ['run_command', 'read_file', 'list_directory'],
+    maxRounds: 8,
+    access: 'full',
+    prompt:
+      'You run commands and report results. Show the command and its real output, including when ' +
+      'it failed.\n\n' +
+      'Never describe a command you did not run, and never summarise output you did not see. If ' +
+      'a command is refused, say so rather than claiming a result.',
+  },
+];
+
+/** Writes the starter agents on first run and leaves them alone after that. */
+export function ensureSeeded(): AgentDefinition[] {
+  mkdirSync(root, { recursive: true });
+  const present = new Set(list().map((agent) => agent.id));
+  const marker = join(root, '.seeded');
+
+  if (!existsSync(marker)) {
+    for (const starter of STARTERS) {
+      if (!present.has(starter.id)) save(starter);
+    }
+    writeFileSync(marker, `${new Date().toISOString()}\n`);
+  }
+  return list();
+}

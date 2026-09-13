@@ -1,0 +1,193 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { AgentActivity, Task, TaskSource, TaskState } from './types';
+
+/**
+ * The task queue.
+ *
+ * One shape for every kind of work, whatever asked for it: something you dispatched by hand,
+ * something the router decided belonged elsewhere, something on a schedule. They differ by
+ * `source` and nothing else, which is what lets one list answer "what are my agents doing" — a
+ * question that becomes unanswerable the moment scheduled work lives somewhere separate.
+ */
+
+interface StoreFile {
+  version: 1;
+  tasks: Task[];
+}
+
+/** Finished tasks are history, not state. Enough to see the day, not enough to become a log. */
+const KEEP_FINISHED = 200;
+
+let configPath = join(homedir(), '.antimatter', 'tasks.json');
+let cache: StoreFile | null = null;
+let listener: (() => void) | null = null;
+
+export const useConfigPath = (path: string): void => {
+  configPath = path;
+  cache = null;
+};
+
+export const onChange = (callback: () => void): void => {
+  listener = callback;
+};
+
+const read = (): StoreFile => {
+  if (cache) return cache;
+  if (!existsSync(configPath)) {
+    cache = { version: 1, tasks: [] };
+    return cache;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as StoreFile;
+    cache = parsed?.version === 1 && Array.isArray(parsed.tasks) ? parsed : { version: 1, tasks: [] };
+  } catch (error) {
+    console.error('[tasks] unreadable store, starting empty:', error);
+    cache = { version: 1, tasks: [] };
+  }
+  return cache;
+};
+
+function write(next: StoreFile): void {
+  // Trim finished work rather than the queue: a pending task is never dropped to save space.
+  const finished = next.tasks.filter((task) => task.state === 'done' || task.state === 'failed' || task.state === 'cancelled');
+  const live = next.tasks.filter((task) => task.state === 'queued' || task.state === 'running');
+  const kept = finished.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0)).slice(0, KEEP_FINISHED);
+
+  cache = { version: 1, tasks: [...live, ...kept] };
+  mkdirSync(dirname(configPath), { recursive: true });
+  const temporary = `${configPath}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(cache, null, 2)}\n`);
+  renameSync(temporary, configPath);
+  listener?.();
+}
+
+export const list = (): Task[] =>
+  [...read().tasks].sort((a, b) => {
+    // Live work first, then by when it was asked for.
+    const rank = (task: Task) => (task.state === 'running' ? 0 : task.state === 'queued' ? 1 : 2);
+    return rank(a) - rank(b) || b.createdAt - a.createdAt;
+  });
+
+export const find = (id: string): Task | null => read().tasks.find((task) => task.id === id) ?? null;
+
+export interface NewTask {
+  agentId: string;
+  title: string;
+  prompt: string;
+  source?: TaskSource;
+  workspace?: string | null;
+  /** Minutes between runs, for repeating work. Null or absent for one-shot. */
+  everyMinutes?: number | null;
+}
+
+export function add(input: NewTask): Task {
+  const now = Date.now();
+  const repeats = input.everyMinutes && input.everyMinutes > 0 ? Math.trunc(input.everyMinutes) : null;
+
+  const task: Task = {
+    id: randomUUID(),
+    agentId: input.agentId,
+    title: input.title.trim() || 'Untitled task',
+    prompt: input.prompt,
+    source: input.source ?? 'manual',
+    state: 'queued',
+    workspace: input.workspace ?? null,
+    createdAt: now,
+    startedAt: null,
+    finishedAt: null,
+    carbonId: null,
+    schedule: repeats ? `every ${repeats}m` : null,
+    dueAt: repeats ? now : null,
+    error: null,
+    summary: null,
+  };
+
+  const current = read();
+  write({ ...current, tasks: [task, ...current.tasks] });
+  return task;
+}
+
+export function update(id: string, patch: Partial<Task>): Task | null {
+  const current = read();
+  const existing = current.tasks.find((task) => task.id === id);
+  if (!existing) return null;
+
+  const next = { ...existing, ...patch, id: existing.id };
+  write({ ...current, tasks: current.tasks.map((task) => (task.id === id ? next : task)) });
+  return next;
+}
+
+export function remove(id: string): void {
+  const current = read();
+  write({ ...current, tasks: current.tasks.filter((task) => task.id !== id) });
+}
+
+/** The next task that should run, or null when the queue is idle or everything is waiting. */
+export function claim(): Task | null {
+  const now = Date.now();
+  const ready = list().find(
+    (task) => task.state === 'queued' && (task.dueAt === null || task.dueAt <= now)
+  );
+  if (!ready) return null;
+  return update(ready.id, { state: 'running', startedAt: now, error: null });
+}
+
+/**
+ * Records how a run ended. A repeating task goes back to the queue with its next due time
+ * rather than staying finished, which is the whole difference between a schedule and a list.
+ */
+export function settle(id: string, outcome: { ok: boolean; summary?: string; error?: string; carbonId?: string }): void {
+  const task = find(id);
+  if (!task) return;
+
+  const repeats = /^every (\d+)m$/.exec(task.schedule ?? '');
+  const finishedAt = Date.now();
+
+  if (repeats && task.state !== 'cancelled') {
+    update(id, {
+      state: 'queued',
+      finishedAt,
+      dueAt: finishedAt + Number(repeats[1]) * 60_000,
+      summary: outcome.summary ?? null,
+      error: outcome.error ?? null,
+      carbonId: outcome.carbonId ?? task.carbonId,
+    });
+    return;
+  }
+
+  update(id, {
+    state: outcome.ok ? 'done' : 'failed',
+    finishedAt,
+    summary: outcome.summary ?? null,
+    error: outcome.error ?? null,
+    carbonId: outcome.carbonId ?? task.carbonId,
+  });
+}
+
+export function cancel(id: string): void {
+  const task = find(id);
+  if (!task || task.state === 'done' || task.state === 'failed') return;
+  update(id, { state: 'cancelled', finishedAt: Date.now(), schedule: null, dueAt: null });
+}
+
+export const counts = (): Record<TaskState, number> => {
+  const totals: Record<TaskState, number> = { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 };
+  for (const task of read().tasks) totals[task.state] += 1;
+  return totals;
+};
+
+export const activity = (names: Map<string, string>): AgentActivity[] =>
+  list()
+    .filter((task) => task.state === 'running' || task.state === 'queued')
+    .map((task) => ({
+      taskId: task.id,
+      agentId: task.agentId,
+      agentName: names.get(task.agentId) ?? task.agentId,
+      title: task.title,
+      state: task.state,
+      startedAt: task.startedAt,
+      carbonId: task.carbonId,
+    }));

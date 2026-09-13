@@ -2,6 +2,7 @@
  * Loading the plugins. Importing this module is what puts them in the registry, so the shell
  * imports it once and then only ever talks to the registry.
  */
+import './agents/plugin';
 import './builtin/sources';
 import './snitch/plugin';
 import './terminal/plugin';

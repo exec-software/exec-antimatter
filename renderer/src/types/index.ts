@@ -406,6 +406,82 @@ export interface CarbonSummary {
 }
 
 // ---------------------------------------------------------------------------
+// Agents and tasks
+// ---------------------------------------------------------------------------
+
+export interface AgentDefinition {
+  id: string;
+  name: string;
+  description: string;
+  tags: string[];
+  provider: string | null;
+  model: string | null;
+  /** Tool names this agent may call. Empty means everything the policy already allows. */
+  tools: string[];
+  maxRounds: number;
+  /**
+   * What the agent may do unattended. Nobody is there to approve anything, so under 'ask' every
+   * write and every command is refused — right for a reviewer, useless for a test writer.
+   */
+  access: AccessMode;
+  prompt: string;
+  path: string;
+  builtin: boolean;
+}
+
+export type TaskState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+
+export type TaskSource = 'manual' | 'schedule' | 'router';
+
+export interface AgentTask {
+  id: string;
+  agentId: string;
+  title: string;
+  prompt: string;
+  source: TaskSource;
+  state: TaskState;
+  workspace: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  /** The carbon for this run: how a finished session is opened and read. */
+  carbonId: string | null;
+  schedule: string | null;
+  dueAt: number | null;
+  error: string | null;
+  summary: string | null;
+}
+
+export interface NewAgentTask {
+  agentId: string;
+  title: string;
+  prompt: string;
+  source?: TaskSource;
+  workspace?: string | null;
+  /** Minutes between runs. Absent or null for one-shot work. */
+  everyMinutes?: number | null;
+}
+
+export interface AgentActivity {
+  taskId: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  state: TaskState;
+  startedAt: number | null;
+  carbonId: string | null;
+}
+
+export interface RoutedTask {
+  agentId: string;
+  agentName: string;
+  title: string;
+  why: string;
+  /** True when the fallback scorer chose, because the model could not be reached. */
+  guessed: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // Terminal
 // ---------------------------------------------------------------------------
 
@@ -576,6 +652,21 @@ declare global {
         acknowledge(name: string, itemId: string): Promise<PipelineEntry[]>;
         pipeline(): Promise<PipelineEntry[]>;
       };
+      agents: {
+        list(): Promise<AgentDefinition[]>;
+        useSource(providerId: string, model: string): Promise<void>;
+        save(definition: AgentDefinition): Promise<AgentDefinition>;
+        remove(id: string): Promise<void>;
+        location(): Promise<string>;
+        tasks(): Promise<AgentTask[]>;
+        counts(): Promise<Record<TaskState, number>>;
+        activity(): Promise<{ active: AgentActivity[]; busy: boolean; counts: Record<TaskState, number> }>;
+        dispatch(task: NewAgentTask): Promise<AgentTask>;
+        route(text: string, workspace?: string | null): Promise<{ routed: RoutedTask | null; task: AgentTask | null }>;
+        cancelTask(taskId: string): Promise<AgentTask[]>;
+        removeTask(taskId: string): Promise<AgentTask[]>;
+        session(taskId: string): Promise<{ task: AgentTask; path: string | null; markdown: string | null } | null>;
+      };
       carbon: {
         list(limit?: number): Promise<CarbonSummary[]>;
         read(path: string): Promise<string>;
@@ -620,6 +711,9 @@ declare global {
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
       onSnitchChanged(callback: (change: { reason: string; at: number }) => void): () => void;
+      onAgentsChanged(callback: (change: { at: number }) => void): () => void;
+      onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
+      onAgentContent(callback: (chunk: { taskId: string; content: string }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;
       onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
       onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;

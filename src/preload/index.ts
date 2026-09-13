@@ -105,6 +105,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('carbon:export', threadId, suggestedName),
   },
 
+  // Agents, and the queue of work they are given
+  agents: {
+    list: () => ipcRenderer.invoke('agents:list'),
+    /** Tells the runner which source chat is using, for agents that pin none of their own. */
+    useSource: (providerId: string, model: string) => ipcRenderer.invoke('agents:useSource', providerId, model),
+    save: (definition: unknown) => ipcRenderer.invoke('agents:save', definition),
+    remove: (id: string) => ipcRenderer.invoke('agents:remove', id),
+    location: () => ipcRenderer.invoke('agents:location'),
+    tasks: () => ipcRenderer.invoke('agents:tasks'),
+    counts: () => ipcRenderer.invoke('agents:counts'),
+    /** Who is working, whether anything is running, and the totals. One call per refresh. */
+    activity: () => ipcRenderer.invoke('agents:activity'),
+    dispatch: (task: unknown) => ipcRenderer.invoke('agents:dispatch', task),
+    /** Lets the main model choose the agent, then queues the work for it. */
+    route: (text: string, workspace?: string | null) => ipcRenderer.invoke('agents:route', text, workspace),
+    cancelTask: (taskId: string) => ipcRenderer.invoke('agents:cancelTask', taskId),
+    removeTask: (taskId: string) => ipcRenderer.invoke('agents:removeTask', taskId),
+    /** The carbon behind a run, which is how you open a session after the fact. */
+    session: (taskId: string) => ipcRenderer.invoke('agents:session', taskId),
+  },
+
   // Per-model context window and output ceiling
   profiles: {
     get: (providerId: string, modelId: string) => ipcRenderer.invoke('profiles:get', providerId, modelId),
@@ -180,6 +201,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // What the window looked like for a turn: how full it was, and what had to be folded away.
   onChatContext: (callback: (report: unknown) => void) => subscribe('chat:context', callback),
+
+  // The queue moved: something was claimed, finished, or fell due.
+  onAgentsChanged: (callback: (change: { at: number }) => void) => subscribe('agents:changed', callback),
+  onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
+  onAgentContent: (callback: (chunk: { taskId: string; content: string }) => void) =>
+    subscribe('agents:content', callback),
 
   // Terminal output, and the shell going away.
   onTerminalData: (callback: (chunk: { id: string; data: string }) => void) => subscribe('terminal:data', callback),

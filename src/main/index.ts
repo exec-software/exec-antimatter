@@ -4,6 +4,11 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'path';
 import { ProviderManager } from '../api/providers';
 import type { AccessMode, ChatRequest } from '../api/types';
+import * as agentRunner from './agents/runner';
+import * as agents from './agents/registry';
+import * as router from './agents/router';
+import * as taskQueue from './agents/tasks';
+import type { NewTask } from './agents/tasks';
 import * as beholdd from './beholdd';
 import * as carbon from './carbon';
 import * as mcp from './mcp';
@@ -231,9 +236,20 @@ ipcMain.handle('chat:steer-cancel', (_event, runId: string) => {
   return true;
 });
 
+/**
+ * The source and model the chat window last actually used.
+ *
+ * An agent with no pinned model should answer on whatever the person is talking to, not on
+ * whichever source happens to be first in the list — the first one is frequently a configured
+ * server that is not running, and a task that fails with ECONNREFUSED is indistinguishable from
+ * a broken feature.
+ */
+let lastUsed: { providerId: string; model: string } | null = null;
+
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
+  lastUsed = { providerId: request.providerId, model: request.model };
 
   const runId = request.requestId ?? request.model;
   const mode: AccessMode = request.accessMode ?? 'ask';
@@ -502,6 +518,120 @@ ipcMain.handle('orchestrator:workflow', () => {
   } catch (error) {
     return { path: workflowPath(), ok: false, problems: [(error as Error).message], config: null, promptChars: 0 };
   }
+});
+
+/**
+ * Agents and the task queue.
+ *
+ * The runner shares the chat window's provider and tool loop; what it does not share is a
+ * workspace, so it works one task at a time (see agents/runner.ts). Everything the UI needs to
+ * answer "who is busy, and what happened" comes out of the queue and the carbons.
+ */
+const agentProvider = (providerName: string | null, model: string | null) => {
+  const configs = providerManager.listProviders();
+  const fallback = configs.find((entry) => entry.id === lastUsed?.providerId) ?? configs[0];
+  const chosen = providerName
+    ? configs.find((entry) => entry.id === providerName || entry.name === providerName) ?? fallback
+    : fallback;
+  if (!chosen) return null;
+
+  const provider = providerManager.getProvider(chosen.id);
+  // Same reasoning for the model: the one in use beats the first one the source lists.
+  const inherited = chosen.id === lastUsed?.providerId ? lastUsed.model : null;
+  const chosenModel = model ?? inherited ?? chosen.models[0]?.id;
+  if (!provider || !chosenModel) return null;
+
+  return {
+    provider,
+    providerId: chosen.id,
+    model: chosenModel,
+    sourceName: chosen.name,
+    maxOutputTokens: profileFor(chosen.id, chosenModel).maxOutputTokens,
+  };
+};
+
+agentRunner.configure({
+  resolveProvider: agentProvider,
+  useWorkspace: async (path) => {
+    // An agent's directory comes from its task, not from a person, so it is never confirmed:
+    // writes still go through the same guard interactive chat does.
+    mcpStore.setWorkspace(path);
+    await mcp.shutdown();
+    await mcp.connectEnabled();
+  },
+  defaultWorkspace: () => mcpStore.workspace(),
+  defaultWorkspaceConfirmed: () => mcpStore.workspaceConfirmed(),
+  onActivity: (activity) => send('agents:activity', activity),
+  onContent: (taskId, content) => send('agents:content', { taskId, content }),
+  onChange: () => send('agents:changed', { at: Date.now() }),
+});
+
+/** Scheduled work needs someone to notice it is due; a minute is fine for a minute-granular spec. */
+const DUE_CHECK_MS = 20_000;
+setInterval(() => agentRunner.tick(), DUE_CHECK_MS).unref();
+
+/**
+ * The renderer says what chat is pointed at as it dispatches. Without this, an agent dispatched
+ * before anyone has sent a message falls back to the first configured source, which is often one
+ * that is not running.
+ */
+ipcMain.handle('agents:useSource', (_event, providerId: string, model: string) => {
+  if (providerId && model) lastUsed = { providerId, model };
+});
+
+ipcMain.handle('agents:list', () => agents.ensureSeeded());
+ipcMain.handle('agents:save', (_event, definition: Parameters<typeof agents.save>[0]) => agents.save(definition));
+ipcMain.handle('agents:remove', (_event, id: string) => agents.remove(id));
+ipcMain.handle('agents:location', () => agents.location());
+
+ipcMain.handle('agents:tasks', () => taskQueue.list());
+ipcMain.handle('agents:counts', () => taskQueue.counts());
+ipcMain.handle('agents:activity', () => {
+  const names = new Map(agents.list().map((agent) => [agent.id, agent.name] as const));
+  return { active: taskQueue.activity(names), busy: agentRunner.busy(), counts: taskQueue.counts() };
+});
+
+ipcMain.handle('agents:dispatch', (_event, input: NewTask) => {
+  const task = taskQueue.add(input);
+  agentRunner.tick();
+  return task;
+});
+
+/** Asks the main model who a request belongs to, then queues it for them. */
+ipcMain.handle('agents:route', async (_event, text: string, workspace?: string | null) => {
+  agents.ensureSeeded();
+  const choice = agentProvider(null, null);
+  const routed = choice
+    ? await router.route(text, { provider: choice.provider, providerId: choice.providerId, model: choice.model })
+    : router.guess(text);
+  if (!routed) return { routed: null, task: null };
+
+  const task = taskQueue.add({
+    agentId: routed.agentId,
+    title: routed.title,
+    prompt: text,
+    source: 'router',
+    workspace: workspace ?? null,
+  });
+  agentRunner.tick();
+  return { routed, task };
+});
+
+ipcMain.handle('agents:cancelTask', (_event, taskId: string) => {
+  agentRunner.stop(taskId);
+  return taskQueue.list();
+});
+ipcMain.handle('agents:removeTask', (_event, taskId: string) => {
+  taskQueue.remove(taskId);
+  return taskQueue.list();
+});
+
+/** The session behind a task: its carbon, read straight off disk. */
+ipcMain.handle('agents:session', (_event, taskId: string) => {
+  const task = taskQueue.find(taskId);
+  if (!task?.carbonId) return null;
+  const path = carbon.pathFor(task.carbonId);
+  return { task, path, markdown: carbon.contents(task.carbonId) ?? (path ? carbon.read(path) : null) };
 });
 
 // Snitch IPC handlers. Every mutating call answers with the whole project, because these are

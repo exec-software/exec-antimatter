@@ -677,6 +677,8 @@ export default function App() {
           onRenameThread={handleRenameThread}
           onNewThread={handleNewThread}
           onChangePage={setPage}
+          onOpenToolWindow={toolWindows.toggle}
+          isToolWindowOpen={toolWindows.isOpen}
         />
 
         {/* Tool windows dock around the main area: left and right beside it, bottom beneath both. */}

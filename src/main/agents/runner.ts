@@ -1,0 +1,209 @@
+import { randomUUID } from 'node:crypto';
+import type { AccessMode } from '../../api/types';
+import * as carbon from '../carbon';
+import { runToolLoop, type StreamingProvider, type ToolActivity } from '../toolLoop';
+import * as registry from './registry';
+import * as tasks from './tasks';
+import type { AgentDefinition, Task } from './types';
+
+/**
+ * Dispatching an agent.
+ *
+ * A run is one pass of the same tool loop the chat window uses, with three things swapped: the
+ * agent's standing brief goes in front of the task, its allowlist narrows the toolset, and the
+ * transcript is written to a carbon instead of a window. That last part is what makes a session
+ * openable afterwards — there is no separate log format to invent, and a run that finished
+ * yesterday reads exactly like a chat.
+ *
+ * One at a time. The tool servers share a single workspace, so two agents in different
+ * directories would quietly work in whichever was pointed at last. The queue is the fix, not a
+ * limitation to work around: the same reason WORKFLOW.md pins max_concurrent_agents to 1.
+ */
+
+export interface ProviderChoice {
+  provider: StreamingProvider;
+  providerId: string;
+  model: string;
+  maxOutputTokens: number;
+  sourceName: string;
+}
+
+export interface RunnerDeps {
+  /** Resolves the agent's preferred source and model, falling back to whatever chat would use. */
+  resolveProvider(providerName: string | null, model: string | null): ProviderChoice | null;
+  /** Points the tool servers at a directory for the duration of the run. */
+  useWorkspace(path: string): Promise<void>;
+  /** The workspace to use when neither the task nor the agent names one. */
+  defaultWorkspace(): string;
+  /** Whether that inherited workspace is one a person actually nominated. */
+  defaultWorkspaceConfirmed(): boolean;
+  onActivity(activity: ToolActivity): void;
+  /** Streamed text, so a session can be watched live rather than only read afterwards. */
+  onContent(taskId: string, chunk: string): void;
+  /** Something in the queue changed: a claim, a result, a new due time. */
+  onChange(): void;
+}
+
+let deps: RunnerDeps | null = null;
+let pumping = false;
+const cancels = new Map<string, AbortController>();
+
+export function configure(next: RunnerDeps): void {
+  deps = next;
+  tasks.onChange(() => next.onChange());
+}
+
+/** True while a task is being worked, which is what the Agents view counts. */
+export const busy = (): boolean => pumping;
+
+export function stop(taskId: string): void {
+  cancels.get(taskId)?.abort();
+  tasks.cancel(taskId);
+}
+
+/** The brief the model actually receives: who it is, then what it was asked for. */
+function compose(agent: AgentDefinition, task: Task, workspace: string): string {
+  return [
+    agent.prompt.trim(),
+    '',
+    `You are working in ${workspace}.`,
+    '',
+    `## Task: ${task.title}`,
+    '',
+    task.prompt.trim(),
+  ].join('\n');
+}
+
+async function runOne(task: Task): Promise<void> {
+  if (!deps) throw new Error('the agent runner has no dependencies yet');
+
+  const agent = registry.find(task.agentId);
+  if (!agent) {
+    tasks.settle(task.id, { ok: false, error: `no agent named ${task.agentId} is installed` });
+    return;
+  }
+
+  const choice = deps.resolveProvider(agent.provider, agent.model);
+  if (!choice) {
+    tasks.settle(task.id, { ok: false, error: 'no inference source is connected' });
+    return;
+  }
+
+  // A task that names its directory was aimed there deliberately, which is what the write guard
+  // wants to know. One that falls back to the shell's directory inherits its standing too — an
+  // agent must not be the way a turn gets to write somewhere nobody chose.
+  const workspace = task.workspace || deps.defaultWorkspace();
+  const chosen = !!task.workspace || deps.defaultWorkspaceConfirmed();
+  await deps.useWorkspace(workspace);
+
+  const mode: AccessMode = agent.access;
+
+  // A carbon per run, keyed by its own id: two runs of a scheduled task are two sessions.
+  const sessionId = randomUUID();
+  const record = carbon.ensure({
+    threadId: sessionId,
+    model: choice.model,
+    sourceName: choice.sourceName,
+    workspace,
+    accessMode: mode,
+  });
+  carbon.note(sessionId, `${agent.name} — ${task.title} (${task.source})`);
+
+  const prompt = compose(agent, task, workspace);
+  carbon.add(sessionId, { kind: 'user', body: prompt });
+  tasks.update(task.id, { carbonId: record.id });
+
+  const controller = new AbortController();
+  cancels.set(task.id, controller);
+  const allowed = new Set(agent.tools);
+
+  try {
+    const result = await runToolLoop({
+      provider: choice.provider,
+      request: {
+        messages: [{ id: sessionId, role: 'user', content: prompt }],
+        model: choice.model,
+        providerId: choice.providerId,
+        requestId: sessionId,
+        threadId: sessionId,
+        maxTokens: choice.maxOutputTokens,
+        accessMode: mode,
+        useTools: true,
+      },
+      runId: task.id,
+      mode,
+      maxRounds: agent.maxRounds,
+      signal: controller.signal,
+      workspaceConfirmed: chosen,
+      workspace,
+      toolFilter: allowed.size ? (name) => allowed.has(name) : undefined,
+      onContent: (chunk) => deps!.onContent(task.id, chunk),
+      onActivity: (activity) => {
+        if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
+          carbon.add(sessionId, {
+            kind: 'tool',
+            label: activity.toolName,
+            body: `args: ${activity.args}\n\n${activity.result ?? ''}`,
+          });
+        }
+        deps!.onActivity(activity);
+      },
+      // Nobody is here to answer, so an 'ask' decision is a refusal with a reason the model can
+      // read and work around. An agent that needs to write says so in its own access mode.
+      requestApproval: async (activity) => {
+        carbon.note(sessionId, `${activity.toolName} needed approval; nobody was watching, so it was refused.`);
+        return false;
+      },
+    });
+
+    carbon.add(sessionId, { kind: 'assistant', body: result.content });
+    carbon.note(
+      sessionId,
+      `${result.rounds} round(s), ${result.toolCalls} tool call(s)${result.stoppedAtLimit ? ', stopped at the round limit' : ''}.`
+    );
+    tasks.settle(task.id, {
+      ok: !result.stoppedAtLimit,
+      carbonId: record.id,
+      summary: `${result.rounds} round(s), ${result.toolCalls} tool call(s)`,
+      error: result.stoppedAtLimit ? `gave up after ${agent.maxRounds} rounds` : undefined,
+    });
+  } catch (error) {
+    const message = (error as Error).message || String(error);
+    carbon.note(sessionId, `failed: ${message}`);
+    tasks.settle(task.id, { ok: false, carbonId: record.id, error: message });
+  } finally {
+    cancels.delete(task.id);
+  }
+}
+
+/**
+ * Works the queue until nothing is ready. Safe to call from anywhere, as often as you like:
+ * a second caller returns immediately rather than starting a second worker.
+ */
+export async function pump(): Promise<void> {
+  if (pumping || !deps) return;
+  pumping = true;
+  deps.onChange();
+
+  try {
+    for (;;) {
+      const task = tasks.claim();
+      if (!task) break;
+      try {
+        await runOne(task);
+      } catch (error) {
+        // A failure inside settle or carbon must not strand the queue.
+        console.error('[agents] run collapsed:', error);
+        tasks.settle(task.id, { ok: false, error: (error as Error).message });
+      }
+    }
+  } finally {
+    pumping = false;
+    deps.onChange();
+  }
+}
+
+/** Checks for work that has come due. Called on a timer, so schedules fire without a nudge. */
+export const tick = (): void => {
+  void pump();
+};
