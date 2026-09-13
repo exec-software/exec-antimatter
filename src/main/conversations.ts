@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 /**
  * Where conversations live between runs.
@@ -57,10 +58,12 @@ export const location = (): string => storePath;
 export function load(): ConversationsFile {
   if (cache) return cache;
 
+  const ownsDirectory = migratePrivateDirectory(dirname(storePath));
   if (!existsSync(storePath)) {
     cache = { ...EMPTY };
     return cache;
   }
+  if (ownsDirectory) migratePrivateFile(storePath);
   try {
     const parsed = JSON.parse(readFileSync(storePath, 'utf8')) as ConversationsFile;
     cache =
@@ -92,11 +95,8 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
   );
 
   cache = merged;
-  mkdirSync(dirname(storePath), { recursive: true });
-  const temporary = `${storePath}.tmp`;
   // Write then rename, so an interrupted save never truncates what was already there.
-  writeFileSync(temporary, JSON.stringify(merged));
-  renameSync(temporary, storePath);
+  writePrivateFileAtomic(storePath, JSON.stringify(merged));
   return merged;
 }
 

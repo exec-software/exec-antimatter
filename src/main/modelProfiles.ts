@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 /**
  * What each model can actually hold.
@@ -89,10 +90,12 @@ const key = (providerId: string, modelId: string) => `${providerId}::${modelId}`
 
 const read = (): StoreFile => {
   if (cache) return cache;
+  const ownsDirectory = migratePrivateDirectory(dirname(configPath));
   if (!existsSync(configPath)) {
     cache = { version: 1, overrides: {} };
     return cache;
   }
+  if (ownsDirectory) migratePrivateFile(configPath);
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as StoreFile;
     cache = parsed?.version === 1 && parsed.overrides ? parsed : { version: 1, overrides: {} };
@@ -104,11 +107,8 @@ const read = (): StoreFile => {
 };
 
 const write = (next: StoreFile) => {
+  writePrivateFileAtomic(configPath, `${JSON.stringify(next, null, 2)}\n`);
   cache = next;
-  mkdirSync(dirname(configPath), { recursive: true });
-  const temporary = `${configPath}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`);
-  renameSync(temporary, configPath);
 };
 
 const positive = (value: unknown): number | null =>

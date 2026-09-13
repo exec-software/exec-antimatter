@@ -1,0 +1,63 @@
+# Third-party notices
+
+Antimatter includes or interoperates with the following third-party software and model artifacts.
+Copyright remains with the respective authors. This notice is informational; the applicable
+license texts control.
+
+## Bundled runtime and direct dependencies
+
+| Component | License | Project |
+| --- | --- | --- |
+| Electron | MIT | <https://www.electronjs.org/> |
+| Chromium and its bundled components | BSD-style and other licenses | Included as `LICENSES.chromium.html` in the application payload |
+| React and React DOM | MIT | <https://react.dev/> |
+| CodeMirror 6 packages | MIT | <https://codemirror.net/> |
+| xterm.js | MIT | <https://xtermjs.org/> |
+| node-pty | MIT | <https://github.com/microsoft/node-pty> |
+| Model Context Protocol TypeScript SDK | MIT | <https://github.com/modelcontextprotocol/typescript-sdk> |
+| Lucide React | ISC | <https://lucide.dev/> |
+| react-markdown and remark-gfm | MIT | <https://github.com/remarkjs/react-markdown> |
+| js-yaml | MIT | <https://github.com/nodeca/js-yaml> |
+| ws | MIT | <https://github.com/websockets/ws> |
+
+The packaged JavaScript dependency tree contains additional transitive components. Their package
+metadata and license files are retained in the packaged application where supplied. Electron's MIT
+license and Chromium's generated license inventory are shipped in the top level of the unpacked
+application payload.
+
+## Execute components
+
+| Component | License | Project |
+| --- | --- | --- |
+| Beholdd | Apache-2.0 | <https://github.com/exec-software/exec-beholdd> |
+| Displacer | MIT | Execute Software Displacer design library |
+
+The Beholdd binary and Displacer design tokens are built from the exact revisions recorded in their
+vendored manifests and in the generated release manifest. The canonical Apache License 2.0 text is
+published as `LICENSE-APACHE-2.0.txt`, embedded at `resources/licenses/Apache-2.0.txt` in both
+application payloads, and included at the root of the FUSE-free and standalone Beholdd archives.
+`BEHOLDD_THIRD_PARTY_LICENSES.txt` carries the complete license and attribution corpus for the exact
+71-package Rust runtime graph; its machine-readable manifest pins the source commit, Cargo lockfile,
+resolved graph, package licenses, input-file hashes, and bundle hash.
+
+## Optional model provisioned by the installer
+
+The model is not embedded in the Antimatter application archive. By default, `install.sh` downloads
+this pinned artifact directly from Hugging Face when it is absent:
+
+- Base model: Qwen/Qwen3-Coder-30B-A3B-Instruct
+- GGUF quantization: lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF, quantized by bartowski
+- License identifier: Apache-2.0
+- Revision: `e9eb3e611bdcd5842e021c014b392c70746da574`
+- Artifact identity: see `model-manifest.json`
+
+Model source, license, use restrictions, and attribution are available from the
+[upstream model card](https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct) and the
+[quantized repository](https://huggingface.co/lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF).
+The model can produce inaccurate or unsafe output; its output should be reviewed before use.
+
+## Complete license inventory
+
+Before promotion beyond alpha, generate and archive an SBOM and a machine-checked license inventory
+from the exact lockfile and packaged payload. This notice must not be treated as a substitute for
+including any full license or notice text required by a dependency's terms.

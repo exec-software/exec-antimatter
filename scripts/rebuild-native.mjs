@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 /**
  * Rebuilds the one native module against Electron's ABI.
@@ -25,6 +27,11 @@ try {
 }
 
 try {
+  // Keep Electron headers in a location that is writable in build sandboxes and CI. npm's
+  // default node-gyp cache is under the user's home directory, which is intentionally
+  // read-only in several supported build environments.
+  const nodeGypDevDir =
+    process.env.npm_config_devdir ?? join(tmpdir(), 'antimatter-node-gyp');
   execFileSync(
     'npm',
     [
@@ -35,7 +42,10 @@ try {
       '--dist-url=https://electronjs.org/headers',
       '--build-from-source',
     ],
-    { stdio: 'inherit' }
+    {
+      stdio: 'inherit',
+      env: { ...process.env, npm_config_devdir: nodeGypDevDir },
+    }
   );
   console.log(`[rebuild:native] node-pty rebuilt for Electron ${version}.`);
 } catch (error) {

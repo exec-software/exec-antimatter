@@ -1,10 +1,34 @@
 # Antimatter
 
-An open-source AI coding assistant that brings a ChatGPT-style interface to a multi-model,
-extensible workspace. Serve frontier models from multiple providers (OpenAI, Anthropic, Google,
-local) through a unified interface.
+A multi-model AI coding assistant that brings a ChatGPT-style interface to an extensible
+workspace. Serve frontier models from multiple providers (OpenAI, Anthropic, Google, local)
+through a unified interface.
 
 Built with Electron, Vite and React.
+
+## Linux alpha
+
+The first packaged release targets x86_64 systems running Ubuntu 22.04+, Debian 12+, or another
+GNU/Linux distribution with glibc 2.34 or newer. This alpha lives in a private repository, so an
+invited tester downloads its authenticated release assets with the GitHub CLI, inspects the
+installer, and runs it as their normal desktop user:
+
+```bash
+gh auth login
+antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
+gh release download v0.1.0-alpha.1 \
+  --repo bytetroll/exec-antimatter \
+  --dir "$antimatter_release_dir"
+chmod 755 "$antimatter_release_dir/install.sh"
+"$antimatter_release_dir/install.sh"
+```
+
+By default, the installer provisions the pinned Qwen3-Coder 30B A3B Instruct Q8_0 checkpoint so a
+fresh machine has a complete local inference path. That download is 32,483,934,528 bytes (about
+30.25 GiB), resumes after interruption, and is accepted only after its exact size and SHA-256 are
+verified. Add `--skip-model` to the final installer command when the machine will use an existing
+external inference source. See [the release guide](releases/README.md) for installation paths,
+local-package testing, integrity boundaries, and removal behavior.
 
 ## Features
 
@@ -18,8 +42,11 @@ Built with Electron, Vite and React.
 
 ## Getting Started
 
+Building from source requires Node.js 22.12 or newer.
+
 ```bash
 npm install
+npm run deps:sync  # requires sibling exec-beholdd and exec-displacer checkouts
 npm run dev
 ```
 
@@ -172,6 +199,8 @@ picks up the context window that server reports, and the orchestrator's `provide
 ```bash
 npm run build     # typecheck, bundle, package
 npm run package
+npm run release:linux  # verified Linux x86_64 alpha assets under releases/dist
+npm run release:publish # publish the exact assembled asset allowlist after tagging
 ```
 
 ## Version

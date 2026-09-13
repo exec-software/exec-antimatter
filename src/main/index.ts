@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { existsSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'path';
@@ -13,6 +13,7 @@ import * as beholdd from './beholdd';
 import * as envDebug from './environment/debug';
 import * as envExec from './environment/exec';
 import * as envFiles from './environment/files';
+import { isAllowedExternalUrl } from './externalLinks';
 import * as carbon from './carbon';
 import * as conversations from './conversations';
 import * as mcp from './mcp';
@@ -61,6 +62,7 @@ const providerManager = new ProviderManager();
 snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
 modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json'));
 carbon.useRoot(join(homedir(), '.antimatter', 'carbons'));
+carbon.migratePermissions();
 
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
@@ -98,7 +100,11 @@ async function createWindow() {
   window.webContents.on('destroyed', abortInteractiveTurns);
 
   window.webContents.setWindowOpenHandler((details) => {
-    require('electron').shell.openExternal(details.url);
+    if (isAllowedExternalUrl(details.url)) {
+      void shell.openExternal(details.url).catch((error) =>
+        console.error(`[window] could not open external URL ${details.url}:`, error)
+      );
+    }
     return { action: 'deny' };
   });
 

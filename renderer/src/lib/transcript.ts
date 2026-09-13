@@ -166,8 +166,13 @@ const argument = (args: Record<string, unknown>, ...names: string[]): string => 
   return '';
 };
 
+const bareToolName = (name: string): string => {
+  const segments = name.split('__');
+  return segments[segments.length - 1] || name;
+};
+
 const prettyToolName = (name: string): string => {
-  const bare = name.split('__').at(-1) || name;
+  const bare = bareToolName(name);
   const words = bare.replace(/[_-]+/g, ' ').trim();
   return words ? `${words[0].toUpperCase()}${words.slice(1)}` : 'Tool';
 };
@@ -175,7 +180,7 @@ const prettyToolName = (name: string): string => {
 /** A compact Codex-like description for a collapsed tool row. */
 export function toolActivitySummary(activity: ToolActivity): string {
   const args = parsedArguments(activity);
-  const bareName = activity.toolName.split('__').at(-1) || activity.toolName;
+  const bareName = bareToolName(activity.toolName);
   const path = argument(args, 'path', 'directory', 'cwd');
   const command = argument(args, 'command', 'cmd');
   const query = argument(args, 'query', 'text');

@@ -1,8 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { dump, load } from 'js-yaml';
 import type { AccessMode } from '../../api/types';
+import {
+  ensurePrivateDirectory,
+  migratePrivateDirectory,
+  migratePrivateFile,
+  writePrivateFileAtomic,
+} from '../privateState';
 import type { AgentDefinition } from './types';
 
 /**
@@ -70,6 +76,14 @@ function parse(path: string, builtin: boolean): AgentDefinition | null {
 
 export function list(): AgentDefinition[] {
   if (!existsSync(root)) return [];
+  const ownsDirectory = migratePrivateDirectory(root);
+  if (ownsDirectory) {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (entry.isFile() && (entry.name === '.seeded' || /\.ya?ml$/.test(entry.name))) {
+        migratePrivateFile(join(root, entry.name));
+      }
+    }
+  }
   return readdirSync(root)
     .filter((name) => /\.ya?ml$/.test(name))
     .map((name) => parse(join(root, name), false))
@@ -81,7 +95,7 @@ export const find = (id: string): AgentDefinition | null => list().find((agent) 
 
 export function save(agent: Omit<AgentDefinition, 'path' | 'builtin'>): AgentDefinition {
   const id = assertId(agent.id);
-  mkdirSync(root, { recursive: true });
+  ensurePrivateDirectory(root);
   const path = join(root, `${id}.yaml`);
 
   const document: Record<string, unknown> = {
@@ -98,9 +112,7 @@ export function save(agent: Omit<AgentDefinition, 'path' | 'builtin'>): AgentDef
   if (agent.model) document.model = agent.model;
   document.prompt = agent.prompt;
 
-  const temporary = `${path}.tmp`;
-  writeFileSync(temporary, dump(document, { lineWidth: 100, noRefs: true }));
-  renameSync(temporary, path);
+  writePrivateFileAtomic(path, dump(document, { lineWidth: 100, noRefs: true }));
   return parse(path, false)!;
 }
 
@@ -201,7 +213,7 @@ const STARTERS: Omit<AgentDefinition, 'path' | 'builtin'>[] = [
 
 /** Writes the starter agents on first run and leaves them alone after that. */
 export function ensureSeeded(): AgentDefinition[] {
-  mkdirSync(root, { recursive: true });
+  ensurePrivateDirectory(root);
   const present = new Set(list().map((agent) => agent.id));
   const marker = join(root, '.seeded');
 
@@ -209,7 +221,7 @@ export function ensureSeeded(): AgentDefinition[] {
     for (const starter of STARTERS) {
       if (!present.has(starter.id)) save(starter);
     }
-    writeFileSync(marker, `${new Date().toISOString()}\n`);
+    writePrivateFileAtomic(marker, `${new Date().toISOString()}\n`);
   }
   return list();
 }

@@ -1,0 +1,126 @@
+#!/usr/bin/env node
+
+/**
+ * Build the publishable Linux release without touching the live checkout's node_modules.
+ *
+ * A clean detached worktree fixes the source revision, `npm ci` fixes the JavaScript dependency
+ * tree, and the already verified internal binaries are copied in because release payloads under
+ * vendor/ are intentionally not Git-tracked. Artifacts reach releases/dist only after the inner
+ * assembler and every smoke test succeed.
+ */
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DIST = path.join(ROOT, 'releases', 'dist');
+const RELEASES = path.dirname(DIST);
+const run = (command, args, options = {}) =>
+  execFileSync(command, args, {
+    cwd: ROOT,
+    stdio: 'inherit',
+    env: process.env,
+    ...options,
+  });
+const capture = (command, args, options = {}) =>
+  execFileSync(command, args, { cwd: ROOT, encoding: 'utf8', ...options }).trim();
+
+if (process.platform !== 'linux' || process.arch !== 'x64') {
+  throw new Error(`Linux x86_64 release required; found ${process.platform}/${process.arch}`);
+}
+const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 12)) {
+  throw new Error(`Node.js 22.12 or newer is required; found ${process.versions.node}`);
+}
+
+const dirty = capture('git', ['status', '--porcelain', '--untracked-files=all']);
+if (dirty) {
+  if (process.env.ANTIMATTER_ALLOW_DIRTY_RELEASE !== '1') {
+    throw new Error('Release builds require a clean worktree; commit the reviewed release inputs first');
+  }
+  console.warn('[release] Running a disposable dirty-tree rehearsal without dependency isolation.');
+  run(process.execPath, ['scripts/build-release.mjs'], {
+    env: { ...process.env, ANTIMATTER_DIRTY_RELEASE_REHEARSAL: '1' },
+  });
+  process.exit(0);
+}
+
+const commit = capture('git', ['rev-parse', 'HEAD']);
+console.log(`=== Preparing isolated release worktree for ${commit}`);
+run(process.execPath, ['scripts/sync-deps.mjs', '--verify', 'beholdd', 'displacer']);
+
+const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'antimatter-release-worktree-'));
+const checkout = path.join(temporaryRoot, 'checkout');
+const nodeGypDevDir = path.join(temporaryRoot, 'node-gyp');
+let worktreeAdded = false;
+
+try {
+  run('git', ['worktree', 'add', '--detach', checkout, commit]);
+  worktreeAdded = true;
+
+  // Only configured, manifested payloads are copied. The inner verifier rejects any extra or
+  // changed file before packaging.
+  for (const name of ['beholdd', 'displacer']) {
+    const destination = path.join(checkout, 'vendor', name);
+    fs.rmSync(destination, { recursive: true, force: true });
+    fs.cpSync(path.join(ROOT, 'vendor', name), destination, { recursive: true });
+  }
+
+  const isolatedEnvironment = {
+    ...process.env,
+    ANTIMATTER_ISOLATED_RELEASE: '1',
+    npm_config_devdir: nodeGypDevDir,
+  };
+  console.log('\n=== Installing the exact lockfile in the isolated worktree');
+  run('npm', ['ci', '--include=dev', '--no-audit', '--no-fund'], {
+    cwd: checkout,
+    env: isolatedEnvironment,
+  });
+  capture('npm', ['ls', '--all'], { cwd: checkout, env: isolatedEnvironment });
+  console.log('verified installed npm dependency tree');
+
+  console.log('\n=== Assembling and testing the isolated release');
+  run(process.execPath, ['scripts/build-release.mjs'], {
+    cwd: checkout,
+    env: isolatedEnvironment,
+  });
+
+  const isolatedDist = path.join(checkout, 'releases', 'dist');
+  if (!fs.statSync(isolatedDist, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`isolated assembler did not create ${isolatedDist}`);
+  }
+
+  fs.mkdirSync(RELEASES, { recursive: true });
+  const stagedDist = path.join(RELEASES, `.dist-stage-${process.pid}-${randomUUID()}`);
+  const previousDist = path.join(RELEASES, `.dist-previous-${process.pid}-${randomUUID()}`);
+  fs.cpSync(isolatedDist, stagedDist, { recursive: true });
+  let hadPrevious = false;
+  try {
+    if (fs.existsSync(DIST)) {
+      fs.renameSync(DIST, previousDist);
+      hadPrevious = true;
+    }
+    fs.renameSync(stagedDist, DIST);
+    if (hadPrevious) fs.rmSync(previousDist, { recursive: true, force: true });
+  } catch (error) {
+    fs.rmSync(stagedDist, { recursive: true, force: true });
+    if (hadPrevious && !fs.existsSync(DIST) && fs.existsSync(previousDist)) {
+      fs.renameSync(previousDist, DIST);
+    }
+    throw error;
+  }
+
+  console.log(`\nVerified release copied to ${DIST}`);
+} finally {
+  if (worktreeAdded) {
+    try {
+      run('git', ['worktree', 'remove', '--force', checkout]);
+    } catch (error) {
+      console.warn(`[release] Could not unregister temporary worktree ${checkout}: ${error.message}`);
+    }
+  }
+  fs.rmSync(temporaryRoot, { recursive: true, force: true });
+}

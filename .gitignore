@@ -1,6 +1,8 @@
 node_modules/
 dist/
 release/
+releases/dist/
+releases/.dist-*/
 dist-electron/
 *.tsbuildinfo
 .test-dist-*/

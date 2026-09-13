@@ -16,6 +16,12 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { dump, load } from 'js-yaml';
+import {
+  ensurePrivateDirectory,
+  migratePrivateDirectory,
+  migratePrivateFile,
+  writePrivateFileAtomic,
+} from '../privateState';
 import { createItem, fromMarkdown, toMarkdown } from './markdown';
 import {
   idlePipeline,
@@ -68,7 +74,8 @@ const announce = (reason: string) => listener?.(reason);
 
 const defaultRoot = () => join(homedir(), '.antimatter', 'snitch');
 
-const writeAtomic = (path: string, contents: string) => {
+/** Custom Snitch roots may be shared with exec-snitch, so do not chmod their parent directories. */
+const writeExternalAtomic = (path: string, contents: string) => {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
   let descriptor: number | null = null;
@@ -89,7 +96,9 @@ const writeAtomic = (path: string, contents: string) => {
 };
 
 export function config(): StoreConfig {
+  const ownsDirectory = migratePrivateDirectory(dirname(configPath));
   if (!existsSync(configPath)) return { root: defaultRoot(), custom: false };
+  if (ownsDirectory) migratePrivateFile(configPath);
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as ConfigFile;
     const root = typeof parsed?.root === 'string' && parsed.root.trim() ? parsed.root.trim() : null;
@@ -102,12 +111,33 @@ export function config(): StoreConfig {
 
 export function setRoot(root: string | null): StoreConfig {
   const next: ConfigFile = { version: 1, root: root && root.trim() ? resolve(root.trim()) : null };
-  writeAtomic(configPath, `${JSON.stringify(next, null, 2)}\n`);
+  writePrivateFileAtomic(configPath, `${JSON.stringify(next, null, 2)}\n`);
   announce('root');
   return config();
 }
 
-const root = () => config().root;
+const root = () => {
+  const current = config();
+  if (!current.custom) migratePrivateDirectory(current.root);
+  return current.root;
+};
+
+const privateStore = (): boolean => !config().custom;
+
+const ensureStoreDirectory = (path: string): void => {
+  if (privateStore()) ensurePrivateDirectory(path);
+  else mkdirSync(path, { recursive: true });
+};
+
+const migrateStoreFile = (path: string): void => {
+  if (!privateStore()) return;
+  if (migratePrivateDirectory(dirname(path))) migratePrivateFile(path);
+};
+
+const writeStoreAtomic = (path: string, contents: string): void => {
+  if (privateStore()) writePrivateFileAtomic(path, contents);
+  else writeExternalAtomic(path, contents);
+};
 
 /** A project name is a file name, so anything that could walk out of the root is refused. */
 function assertName(name: string): string {
@@ -206,6 +236,7 @@ const hash = (input: string): number => {
 export function readProject(name: string): SnitchProject {
   const path = projectPath(name);
   if (!existsSync(path)) throw new Error(`No project named "${name}" in ${root()}.`);
+  migrateStoreFile(path);
 
   const raw = (load(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>;
   const now = new Date().toISOString();
@@ -234,12 +265,15 @@ export function readProject(name: string): SnitchProject {
 function readItems(project: SnitchProject, kind: ItemKind): SnitchItem[] {
   const dir = itemsDir(project, kind);
   if (!existsSync(dir)) return [];
+  const ownsDirectory = privateStore() && migratePrivateDirectory(dir);
 
   const items: SnitchItem[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     try {
-      const item = fromMarkdown(readFileSync(join(dir, entry.name), 'utf8'), kind);
+      const path = join(dir, entry.name);
+      if (ownsDirectory) migratePrivateFile(path);
+      const item = fromMarkdown(readFileSync(path, 'utf8'), kind);
       assertItemId(item.id);
       items.push(item);
     } catch (error) {
@@ -287,13 +321,13 @@ function writeProject(project: SnitchProject): void {
   // Only written when set, so a Snitch-authored project file stays as Snitch would write it.
   if (project.repo) document.repo = project.repo;
 
-  writeAtomic(project.path, dump(document, { lineWidth: 100, noRefs: true }));
+  writeStoreAtomic(project.path, dump(document, { lineWidth: 100, noRefs: true }));
 }
 
 function writeItem(project: SnitchProject, item: SnitchItem): void {
   const dir = itemsDir(project, item.kind);
-  mkdirSync(dir, { recursive: true });
-  writeAtomic(join(dir, `${assertItemId(item.id)}.md`), toMarkdown(item));
+  ensureStoreDirectory(dir);
+  writeStoreAtomic(join(dir, `${assertItemId(item.id)}.md`), toMarkdown(item));
 }
 
 export function listProjects(): ProjectSummary[] {
@@ -355,8 +389,8 @@ export function createProject(name: string, repo?: string | null): ProjectDetail
   };
 
   writeProject(project);
-  mkdirSync(itemsDir(project, 'issue'), { recursive: true });
-  mkdirSync(itemsDir(project, 'request'), { recursive: true });
+  ensureStoreDirectory(itemsDir(project, 'issue'));
+  ensureStoreDirectory(itemsDir(project, 'request'));
   announce('projects');
   return loadProject(clean);
 }

@@ -1,0 +1,191 @@
+# Antimatter Linux alpha releases
+
+These files define the user-local Linux x86_64 release for Antimatter `0.1.0-alpha.1`. The target
+platforms are Ubuntu 22.04 or newer and Debian 12 or newer with GNU libc 2.34 or newer. The
+installer refuses root and does not use `sudo`, a package manager, or system directories.
+It uses Bash, Python 3, GNU tar/coreutils, and either `curl` or `wget` for the model transfer. The
+GitHub CLI is required only when a release asset is not already beside the installer.
+
+## Install from the private GitHub release
+
+Invited testers must authenticate the GitHub CLI before downloading assets; anonymous release URLs
+for this private repository return `404`. Download the installer and all of its required sibling
+inputs locally rather than piping a network response into a shell:
+
+```bash
+gh auth login
+antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
+gh release download v0.1.0-alpha.1 \
+  --repo bytetroll/exec-antimatter \
+  --pattern install.sh \
+  --pattern uninstall.sh \
+  --pattern Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz \
+  --pattern SHA256SUMS \
+  --pattern beholdd.streaming.yaml \
+  --pattern co.antimatter.app.svg \
+  --dir "$antimatter_release_dir"
+chmod 755 "$antimatter_release_dir/install.sh"
+"$antimatter_release_dir/install.sh"
+```
+
+If `Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
+local assets are used. Otherwise the installer downloads them from the same GitHub release. The
+tarball is the preferred Linux payload: it contains the unpacked application and does not require
+AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
+session; the installer does not attempt an anonymous GitHub download.
+
+## Published assets
+
+| Asset | Purpose |
+| --- | --- |
+| `Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-0.1.0-alpha.1-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-0.1.0-alpha.1-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
+| `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
+| `beholdd.streaming.yaml`, `co.antimatter.app.svg` | Hash-pinned installer support files |
+| `model-manifest.json`, `release-manifest.json` | Exact model, source, build, dependency, ABI, and artifact provenance |
+| `SHA256SUMS` | Digest inventory covering every other published asset |
+| `LICENSE-APACHE-2.0.txt` | Full Apache License 2.0 text used by Beholdd and the default model |
+| `BEHOLDD_THIRD_PARTY_LICENSES.txt`, `BEHOLDD_THIRD_PARTY_LICENSES.manifest.json` | License corpus and inventory for Beholdd's exact 71-package Rust runtime graph |
+| `README.md`, `RELEASE_NOTES.md`, `THIRD_PARTY_NOTICES.md` | Installation, release, and dependency documentation |
+
+The default installation also downloads Qwen3-Coder 30B A3B Instruct Q8_0 from its pinned Hugging
+Face revision. The checkpoint is 32,483,934,528 bytes (about 30.25 GiB). Its exact size and SHA-256
+must match `model-manifest.json`; a failed verification never replaces the final model. Downloads
+use a `.part` file and resume on the next run.
+
+To install only the application and configure an inference source yourself from the download
+directory created above:
+
+```bash
+"$antimatter_release_dir/install.sh" --skip-model
+```
+
+`--skip-model` still creates the streaming Beholdd configuration when no configuration exists. It
+points at the standard model destination so a later completed model download becomes usable without
+rewriting the config.
+
+## Install or test a local package
+
+The release assembler places the installer, archive, and checksums together under `releases/dist`.
+Run the sibling installer there, or name an archive explicitly:
+
+```bash
+./install.sh --package ./Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz
+```
+
+The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
+different location can be selected with `--checksums PATH`. Isolated installer QA should use a
+temporary set of XDG directories and avoid the 32 GB download:
+
+```bash
+antimatter_qa_root=$(mktemp -d /tmp/antimatter-qa.XXXXXX)
+XDG_DATA_HOME="$antimatter_qa_root/data" \
+XDG_CONFIG_HOME="$antimatter_qa_root/config" \
+XDG_STATE_HOME="$antimatter_qa_root/state" \
+XDG_BIN_HOME="$antimatter_qa_root/bin" \
+./install.sh --skip-model --package ./Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz
+```
+
+The installer validates the archive layout before extracting, rejects all archive links and special
+files, stages the payload on the destination filesystem, and activates it with an atomic `current`
+symlink. Installing the identical version again re-hashes the complete installed payload. A changed
+regular-file payload is replaced from the verified archive; unsafe links, special files, foreign
+ownership, and cross-filesystem entries are rejected for manual inspection.
+
+## Installed locations
+
+All paths honor the XDG variables in effect while the installer runs:
+
+| Purpose | Default path |
+| --- | --- |
+| Versioned application | `~/.local/share/antimatter/releases/0.1.0-alpha.1` |
+| Active-version link | `~/.local/share/antimatter/current` |
+| Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
+| Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
+| Command-line launcher | `~/.local/bin/antimatter` |
+| Desktop entry | `~/.local/share/applications/co.antimatter.app.desktop` |
+| Scalable icon | `~/.local/share/icons/hicolor/scalable/apps/co.antimatter.app.svg` |
+| Install receipt | `~/.local/state/antimatter/install.json` |
+| Installed uninstaller | `~/.local/share/antimatter/uninstall.sh` |
+
+The generated launcher exports `BEHOLDD_HOME` before starting Antimatter. If either
+`config.v2.yaml` or `config.yaml` already exists there, the installer reports and preserves it
+byte-for-byte. A corrupt existing final model is also preserved and causes installation to stop;
+remove or relocate it yourself only after inspection.
+
+The validated profile requests a 14,000,000,000-byte runtime budget and keeps
+`allow_unsafe_storage: false`. The installer warns when Linux reports less available memory, and
+Beholdd can refuse a rotational, network, mixed, or unidentified model filesystem. Prefer a local
+SSD/NVMe volume with sufficient free memory and storage.
+
+To place the application and the large model on another mounted filesystem, set an absolute
+`XDG_DATA_HOME` before the first install. Run later upgrades and the uninstaller with the same XDG
+values.
+
+## Uninstall
+
+Quit Antimatter from its tray menu, then run:
+
+```bash
+~/.local/share/antimatter/uninstall.sh
+```
+
+The uninstaller never kills a process. It requires the mode-`0600` install receipt, reconstructs and
+checks each receipted payload manifest, and removes only those validated version directories plus
+installer-managed launch metadata. A changed payload is left in place until a verified reinstall
+repairs it. It deliberately preserves:
+
+- the downloaded model and any `.part` download;
+- Beholdd configuration;
+- Electron settings under `~/.config/Antimatter`;
+- conversations, carbons, agents, and workspaces under `~/.antimatter`; and
+- user projects or external Beholdd services.
+
+Delete preserved data manually only when you have verified the exact paths and no other install
+uses them.
+
+## Integrity boundary
+
+`install.sh` verifies the selected tarball against `SHA256SUMS`. Its configuration, icon, and
+uninstaller inputs are also pinned by SHA-256 inside the installer. The model is pinned to Hugging
+Face revision `e9eb3e611bdcd5842e021c014b392c70746da574`, exact size `32483934528`, and SHA-256
+`a4a0207f4653bfece73d9818c83acf714f5593525fe3aab7026347fd73090fcc`.
+
+For this alpha, `SHA256SUMS` is not a cryptographic publisher signature: a checksum downloaded from
+the same compromised origin as an artifact cannot establish provenance. Obtain assets only from the
+project's GitHub Releases page and compare release metadata before running them.
+
+## Maintainer assembly contract
+
+First build the internal projects from clean sibling checkouts with
+`node scripts/sync-deps.mjs --release beholdd displacer`; their exact commits and artifact hashes
+land in the tracked vendor manifests. Run `npm run licenses:beholdd` whenever Beholdd's commit or
+locked runtime graph changes, and review the generated attribution corpus. `npm run release:linux`
+then creates a detached worktree at the clean Antimatter `HEAD`, copies only those verified vendor
+payloads into it, runs a fresh `npm ci`, and publishes the result atomically to the ignored
+`releases/dist` directory after every check passes. The live development checkout and its
+`node_modules` remain untouched.
+
+The application archive has one top-level directory named
+`Antimatter-0.1.0-alpha.1-linux-x86_64` containing the unpacked Electron payload and an executable
+named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
+the exact asset allowlist. The tracked inputs in this directory remain separate from generated
+binaries so the release contract is reviewable without committing an application or model
+artifact.
+
+Before assembly, perform the shell syntax check without executing either lifecycle script:
+
+```bash
+bash -n releases/linux-x86_64/install.sh releases/linux-x86_64/uninstall.sh
+```
+
+`npm run release:verify` checks shell syntax, the sealed Beholdd license graph, and every duplicated
+installer version, repository, model identity, filename, size, and support-file hash. Assembly also
+checks the full test suite, packaged PTY and MCP execution, Beholdd health/model discovery,
+local-path leakage, normalized archive ownership and modes, the glibc 2.34 ABI ceiling,
+install/repair/idempotence, configuration preservation, and receipt-scoped uninstall.
+
+After reviewing the generated manifest and checksums, tag and push the assembled commit, then run
+`npm run release:publish`. The publisher refuses dirt, mismatched tags/commits, missing or extra
+assets, and failed checksums before creating the private GitHub prerelease.

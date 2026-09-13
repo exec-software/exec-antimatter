@@ -1,7 +1,8 @@
 import { app, safeStorage } from 'electron';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ProviderConfig } from '../api/types';
+import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 /** How Antimatter reaches a source. Every kind speaks the OpenAI-compatible HTTP API. */
 export type SourceKind = 'beholdd' | 'llama-cpp' | 'ollama' | 'openai';
@@ -51,10 +52,12 @@ const decryptKey = (stored: StoredSource): string => {
 const read = (): StoreFile => {
   if (cache) return cache;
   const file = storePath();
+  const ownsDirectory = migratePrivateDirectory(dirname(file));
   if (!existsSync(file)) {
     cache = { ...EMPTY, sources: [] };
     return cache;
   }
+  if (ownsDirectory) migratePrivateFile(file);
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as StoreFile;
     cache = parsed?.version === 1 && Array.isArray(parsed.sources) ? parsed : { ...EMPTY, sources: [] };
@@ -66,13 +69,9 @@ const read = (): StoreFile => {
 };
 
 const write = (next: StoreFile) => {
-  cache = next;
   const file = storePath();
-  mkdirSync(dirname(file), { recursive: true });
-  // Write then rename so an interrupted save never truncates the existing store.
-  const temporary = `${file}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temporary, file);
+  writePrivateFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+  cache = next;
 };
 
 const toSource = (stored: StoredSource): InferenceSource => {

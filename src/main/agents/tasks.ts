@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from '../privateState';
 import type { AgentActivity, Task, TaskSource, TaskState } from './types';
 
 /**
@@ -36,10 +37,12 @@ export const onChange = (callback: () => void): void => {
 
 const read = (): StoreFile => {
   if (cache) return cache;
+  const ownsDirectory = migratePrivateDirectory(dirname(configPath));
   if (!existsSync(configPath)) {
     cache = { version: 1, tasks: [] };
     return cache;
   }
+  if (ownsDirectory) migratePrivateFile(configPath);
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as StoreFile;
     cache = parsed?.version === 1 && Array.isArray(parsed.tasks) ? parsed : { version: 1, tasks: [] };
@@ -57,10 +60,7 @@ function write(next: StoreFile): void {
   const kept = finished.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0)).slice(0, KEEP_FINISHED);
 
   cache = { version: 1, tasks: [...live, ...kept] };
-  mkdirSync(dirname(configPath), { recursive: true });
-  const temporary = `${configPath}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(cache, null, 2)}\n`);
-  renameSync(temporary, configPath);
+  writePrivateFileAtomic(configPath, `${JSON.stringify(cache, null, 2)}\n`);
   listener?.();
 }
 

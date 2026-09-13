@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -58,4 +58,25 @@ test('carbon records an aborted approval as failed and interrupted, never declin
   assert.equal(entry.label, 'run_command — failed');
   assert.match(entry.body, /Interrupted while waiting for approval/);
   assert.doesNotMatch(entry.body, /declined/i);
+});
+
+test('carbon viewer rejects sibling-prefix paths and symbolic links', (t) => {
+  const previousRoot = carbon.location();
+  const base = mkdtempSync(join(tmpdir(), 'antimatter-carbon-boundary-'));
+  const root = join(base, 'carbons');
+  const sibling = join(base, 'carbons-private');
+  const secret = join(sibling, 'secret.md');
+  mkdirSync(root);
+  mkdirSync(sibling);
+  writeFileSync(secret, 'not a carbon\n');
+  symlinkSync(secret, join(root, 'linked.md'));
+  carbon.useRoot(root);
+  t.after(() => {
+    carbon.useRoot(previousRoot);
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  assert.throws(() => carbon.read(secret), /not a carbon/i);
+  assert.throws(() => carbon.read(join(root, 'linked.md')), /not a carbon/i);
+  assert.deepEqual(carbon.list(), []);
 });

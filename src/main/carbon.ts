@@ -1,6 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import {
+  migratePrivateDirectory,
+  migratePrivateFile,
+  writePrivateFileAtomic,
+} from './privateState';
 import type { ToolActivity } from './toolLoop';
 
 /**
@@ -65,6 +70,18 @@ export const useRoot = (path: string): void => {
   root = path;
 };
 
+/** Tighten carbons written by older builds once, when the application selects its state root. */
+export const migratePermissions = (): void => {
+  if (!migratePrivateDirectory(root)) return;
+  try {
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.md')) migratePrivateFile(join(root, entry.name));
+    }
+  } catch (error) {
+    console.warn(`[carbon] could not inspect existing carbons in ${root}:`, error);
+  }
+};
+
 export const location = (): string => root;
 
 /**
@@ -122,10 +139,7 @@ function render(carbon: Carbon): string {
 
 function flush(carbon: Carbon): void {
   try {
-    mkdirSync(root, { recursive: true });
-    const temporary = `${carbon.path}.tmp`;
-    writeFileSync(temporary, render(carbon));
-    renameSync(temporary, carbon.path);
+    writePrivateFileAtomic(carbon.path, render(carbon));
   } catch (error) {
     // A carbon is a record, never a dependency: failing to write one must not fail the turn.
     console.error('[carbon] could not write:', error);
@@ -198,10 +212,13 @@ export interface CarbonSummary {
 
 export function list(limit = 50): CarbonSummary[] {
   if (!existsSync(root)) return [];
-  return readdirSync(root)
-    .filter((name) => name.endsWith('.md'))
-    .map((name) => {
+  migratePrivateDirectory(root);
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+    .map((entry) => {
+      const name = entry.name;
       const path = join(root, name);
+      migratePrivateFile(path);
       const stats = statSync(path);
       let title = name;
       try {
@@ -219,6 +236,14 @@ export function list(limit = 50): CarbonSummary[] {
 
 export const read = (path: string): string => {
   // Only ever our own directory: a carbon viewer is not a file browser.
-  if (!path.startsWith(root)) throw new Error('That file is not a carbon.');
-  return readFileSync(path, 'utf8');
+  const resolvedRoot = resolve(root);
+  const resolvedPath = resolve(path);
+  const fromRoot = relative(resolvedRoot, resolvedPath);
+  if (!fromRoot || fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    throw new Error('That file is not a carbon.');
+  }
+  const stats = lstatSync(resolvedPath);
+  if (!stats.isFile() || stats.isSymbolicLink()) throw new Error('That file is not a carbon.');
+  migratePrivateFile(resolvedPath);
+  return readFileSync(resolvedPath, 'utf8');
 };

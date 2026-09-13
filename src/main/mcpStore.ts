@@ -1,7 +1,8 @@
 import { app } from 'electron';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 export interface McpServerConfig {
   id: string;
@@ -113,10 +114,12 @@ export function discoverBeholderServers(): McpServerConfig[] {
 const read = (): StoreFile => {
   if (cache) return cache;
   const file = storePath();
+  const ownsDirectory = migratePrivateDirectory(dirname(file));
   if (!existsSync(file)) {
     cache = { ...EMPTY, servers: [] };
     return cache;
   }
+  if (ownsDirectory) migratePrivateFile(file);
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as StoreFile;
     cache = parsed?.version === 1 && Array.isArray(parsed.servers) ? parsed : { ...EMPTY, servers: [] };
@@ -128,13 +131,9 @@ const read = (): StoreFile => {
 };
 
 const write = (next: StoreFile) => {
-  cache = next;
   const file = storePath();
-  mkdirSync(dirname(file), { recursive: true });
-  // Write then rename so an interrupted save never truncates the existing store.
-  const temporary = `${file}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temporary, file);
+  writePrivateFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+  cache = next;
 };
 
 export const list = (): McpServerConfig[] => read().servers;
