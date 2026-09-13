@@ -21,10 +21,16 @@ export interface FloatRect {
 }
 
 export interface LayoutState {
-  /** The docked window on screen for each anchor, or null when that side is collapsed. */
-  active: Record<ToolWindowAnchor, string | null>;
-  /** Docked extent per anchor: width for left and right, height for bottom. */
+  /**
+   * The docked windows on screen for each anchor, in order, or empty when that side is
+   * collapsed. More than one means the side is split between them — which is the point: a task
+   * list is worth nothing if watching it costs you sight of the agent it is listing.
+   */
+  active: Record<ToolWindowAnchor, string[]>;
+  /** Docked extent per anchor: width for left and right, height for top and bottom. */
   size: Record<ToolWindowAnchor, number>;
+  /** How a split anchor divides its extent — one weight per open window, in the same order. */
+  splits: Record<ToolWindowAnchor, number[]>;
   /** Floating window ids, bottom of the stack first. */
   floating: string[];
   geometry: Record<string, FloatRect>;
@@ -40,11 +46,19 @@ export const DOCK_LIMITS: Record<ToolWindowAnchor, { min: number; max: number }>
 };
 
 const DEFAULT_LAYOUT: LayoutState = {
-  active: { left: null, right: null, bottom: null, top: null },
+  active: { left: [], right: [], bottom: [], top: [] },
   size: { left: 280, right: 340, bottom: 240, top: 300 },
+  splits: { left: [], right: [], bottom: [], top: [] },
   floating: [],
   geometry: {},
 };
+
+/** A pane never shrinks below this, whichever way the anchor runs. */
+export const MIN_PANE_PX = 110;
+
+/** Layouts written before splitting stored one id per anchor; read those as a stack of one. */
+const asStack = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : typeof value === 'string' ? [value] : [];
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
@@ -53,9 +67,22 @@ function load(): LayoutState {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (!stored) return DEFAULT_LAYOUT;
     const parsed = JSON.parse(stored) as Partial<LayoutState>;
+    const active = { ...DEFAULT_LAYOUT.active };
+    for (const anchor of Object.keys(active) as ToolWindowAnchor[]) {
+      active[anchor] = asStack((parsed.active as Record<string, unknown> | undefined)?.[anchor]);
+    }
+    const splits = { ...DEFAULT_LAYOUT.splits };
+    for (const anchor of Object.keys(splits) as ToolWindowAnchor[]) {
+      const stored_ = (parsed.splits as Record<string, unknown> | undefined)?.[anchor];
+      // Weights that no longer match the stack are meaningless; fall back to an even split.
+      splits[anchor] = Array.isArray(stored_) && stored_.length === active[anchor].length
+        ? (stored_ as number[])
+        : active[anchor].map(() => 1);
+    }
     return {
-      active: { ...DEFAULT_LAYOUT.active, ...(parsed.active ?? {}) },
+      active,
       size: { ...DEFAULT_LAYOUT.size, ...(parsed.size ?? {}) },
+      splits,
       floating: Array.isArray(parsed.floating) ? parsed.floating : [],
       geometry: parsed.geometry ?? {},
     };
@@ -79,8 +106,12 @@ function defaultRect(definition: ToolWindowDef, taken: number): FloatRect {
 
 export interface ToolWindowLayout {
   layout: LayoutState;
-  /** The docked window for an anchor, when there is one and it is not floating. */
-  dockedAt(anchor: ToolWindowAnchor): ToolWindowDef | null;
+  /** The docked windows for an anchor, in order. Empty when that side is collapsed. */
+  dockedAt(anchor: ToolWindowAnchor): ToolWindowDef[];
+  /** The share of the anchor's extent each open window gets, same order as dockedAt. */
+  sharesAt(anchor: ToolWindowAnchor): number[];
+  /** Drags the divider between pane `index` and the one after it. */
+  setSplit(anchor: ToolWindowAnchor, index: number, weights: number[]): void;
   isOpen(id: string): boolean;
   isFloating(id: string): boolean;
   toggle(id: string): void;
@@ -107,19 +138,25 @@ export function useToolWindowLayout(): ToolWindowLayout {
   const isFloating = useCallback((id: string) => layout.floating.includes(id), [layout.floating]);
 
   const isOpen = useCallback(
-    (id: string) => layout.floating.includes(id) || Object.values(layout.active).includes(id),
+    (id: string) => layout.floating.includes(id) || Object.values(layout.active).some((stack) => stack.includes(id)),
     [layout]
   );
 
+  /** Takes a window out of whatever anchor holds it, keeping the other panes' weights. */
+  const detach = (state: LayoutState, id: string): LayoutState => {
+    const anchor = (Object.keys(state.active) as ToolWindowAnchor[]).find((key) => state.active[key].includes(id));
+    if (!anchor) return state;
+
+    const index = state.active[anchor].indexOf(id);
+    return {
+      ...state,
+      active: { ...state.active, [anchor]: state.active[anchor].filter((entry) => entry !== id) },
+      splits: { ...state.splits, [anchor]: state.splits[anchor].filter((_, position) => position !== index) },
+    };
+  };
+
   const close = useCallback((id: string) => {
-    setLayout((prev) => {
-      const anchor = (Object.keys(prev.active) as ToolWindowAnchor[]).find((key) => prev.active[key] === id);
-      return {
-        ...prev,
-        active: anchor ? { ...prev.active, [anchor]: null } : prev.active,
-        floating: prev.floating.filter((entry) => entry !== id),
-      };
-    });
+    setLayout((prev) => ({ ...detach(prev, id), floating: prev.floating.filter((entry) => entry !== id) }));
   }, []);
 
   const focus = useCallback((id: string) => {
@@ -138,10 +175,14 @@ export function useToolWindowLayout(): ToolWindowLayout {
       if (prev.floating.includes(id)) {
         return { ...prev, floating: prev.floating.filter((entry) => entry !== id) };
       }
-      const showing = prev.active[definition.anchor] === id;
+      // Already showing: put it away. Otherwise it joins the anchor, splitting it with whatever
+      // is already there rather than replacing it.
+      if (prev.active[definition.anchor].includes(id)) return detach(prev, id);
+
       return {
         ...prev,
-        active: { ...prev.active, [definition.anchor]: showing ? null : id },
+        active: { ...prev.active, [definition.anchor]: [...prev.active[definition.anchor], id] },
+        splits: { ...prev.splits, [definition.anchor]: [...prev.splits[definition.anchor], 1] },
         size: {
           ...prev.size,
           [definition.anchor]: definition.defaultSize
@@ -156,12 +197,16 @@ export function useToolWindowLayout(): ToolWindowLayout {
     const definition = findToolWindow(id);
     if (!definition) return;
 
-    setLayout((prev) => ({
-      ...prev,
-      active: { ...prev.active, [definition.anchor]: prev.active[definition.anchor] === id ? null : prev.active[definition.anchor] },
-      floating: prev.floating.includes(id) ? prev.floating : [...prev.floating, id],
-      geometry: prev.geometry[id] ? prev.geometry : { ...prev.geometry, [id]: defaultRect(definition, prev.floating.length) },
-    }));
+    setLayout((prev) => {
+      const without = detach(prev, id);
+      return {
+        ...without,
+        floating: without.floating.includes(id) ? without.floating : [...without.floating, id],
+        geometry: without.geometry[id]
+          ? without.geometry
+          : { ...without.geometry, [id]: defaultRect(definition, without.floating.length) },
+      };
+    });
   }, []);
 
   const dock = useCallback((id: string) => {
@@ -171,7 +216,8 @@ export function useToolWindowLayout(): ToolWindowLayout {
     setLayout((prev) => ({
       ...prev,
       floating: prev.floating.filter((entry) => entry !== id),
-      active: { ...prev.active, [definition.anchor]: id },
+      active: { ...prev.active, [definition.anchor]: [...prev.active[definition.anchor].filter((e) => e !== id), id] },
+      splits: { ...prev.splits, [definition.anchor]: [...prev.splits[definition.anchor], 1] },
     }));
   }, []);
 
@@ -207,13 +253,25 @@ export function useToolWindowLayout(): ToolWindowLayout {
   }, [toggle]);
 
   const dockedAt = useCallback(
+    (anchor: ToolWindowAnchor) =>
+      layout.active[anchor]
+        .filter((id) => !layout.floating.includes(id))
+        .map((id) => findToolWindow(id))
+        .filter((definition): definition is ToolWindowDef => !!definition),
+    [layout]
+  );
+
+  const sharesAt = useCallback(
     (anchor: ToolWindowAnchor) => {
-      const id = layout.active[anchor];
-      if (!id || layout.floating.includes(id)) return null;
-      return findToolWindow(id) ?? null;
+      const weights = layout.splits[anchor];
+      return layout.active[anchor].map((_, index) => weights[index] ?? 1);
     },
     [layout]
   );
+
+  const setSplit = useCallback((anchor: ToolWindowAnchor, _index: number, weights: number[]) => {
+    setLayout((prev) => ({ ...prev, splits: { ...prev.splits, [anchor]: weights } }));
+  }, []);
 
   const rect = useCallback(
     (id: string) => layout.geometry[id] ?? defaultRect(findToolWindow(id) ?? ({} as ToolWindowDef), 0),
@@ -221,7 +279,7 @@ export function useToolWindowLayout(): ToolWindowLayout {
   );
 
   return useMemo(
-    () => ({ layout, dockedAt, isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect }),
-    [layout, dockedAt, isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect]
+    () => ({ layout, dockedAt, sharesAt, setSplit, isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect }),
+    [layout, dockedAt, sharesAt, setSplit, isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect]
   );
 }

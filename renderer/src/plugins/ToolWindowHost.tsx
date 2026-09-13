@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { toolWindows } from './registry';
 import { beginDrag } from './drag';
 import { ToolWindowFrame } from './chrome';
-import { DOCK_LIMITS, type ToolWindowLayout } from './layout';
+import { DOCK_LIMITS, MIN_PANE_PX, type ToolWindowLayout } from './layout';
 import type { ToolWindowAnchor, ToolWindowDef } from './types';
 
 /**
@@ -89,16 +89,29 @@ interface DockProps {
   layout: ToolWindowLayout;
 }
 
-/** A docked tool window, with a grab edge that resizes it against its anchor. */
+/**
+ * The docked windows for one anchor, sharing its extent.
+ *
+ * More than one open at a time is the ordinary case, not a special mode: watching a queue is
+ * useless if it costs you sight of the thing being queued. Panes stack along the anchor and
+ * divide it by weight, with a divider between each pair that trades space between neighbours
+ * rather than reflowing the lot.
+ */
 export function Dock({ anchor, layout }: DockProps) {
   const startSize = useRef(0);
-  const definition = layout.dockedAt(anchor);
-  if (!definition) return null;
+  const startWeights = useRef<number[]>([]);
+  const paneBox = useRef<number>(0);
+
+  const windows = layout.dockedAt(anchor);
+  if (!windows.length) return null;
 
   const size = layout.layout.size[anchor];
   const vertical = anchor !== 'bottom';
+  const weights = layout.sharesAt(anchor);
+  const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
 
-  const resize = (event: ReactPointerEvent) => {
+  // The dock's own edge, against the main area.
+  const resizeDock = (event: ReactPointerEvent) => {
     startSize.current = size;
     beginDrag(event, ({ dx, dy }) => {
       const delta = anchor === 'left' ? dx : anchor === 'right' ? -dx : -dy;
@@ -106,29 +119,61 @@ export function Dock({ anchor, layout }: DockProps) {
     });
   };
 
-  const handle = vertical
+  /** The divider between two panes: what one gains the other gives up. */
+  const resizePane = (index: number) => (event: ReactPointerEvent) => {
+    startWeights.current = [...weights];
+    // Panes stack across the dock's extent, so that is what a weight is a share of.
+    paneBox.current = size;
+    beginDrag(event, ({ dx, dy }) => {
+      const moved = vertical ? dy : dx;
+      const span = Math.max(1, paneBox.current);
+      const before = startWeights.current[index];
+      const after = startWeights.current[index + 1];
+      const pair = before + after;
+      // Convert the pixels dragged into a share of the pair, and refuse to crush either.
+      const shift = (moved / span) * total;
+      const floor = (MIN_PANE_PX / span) * total;
+      const nextBefore = Math.min(Math.max(before + shift, floor), pair - floor);
+      const next = [...startWeights.current];
+      next[index] = nextBefore;
+      next[index + 1] = pair - nextBefore;
+      layout.setSplit(anchor, index, next);
+    });
+  };
+
+  const dockHandle = vertical
     ? `absolute inset-y-0 ${anchor === 'right' ? 'left-0' : 'right-0'} w-1 cursor-col-resize`
     : 'absolute inset-x-0 top-0 h-1 cursor-row-resize';
 
   return (
     <div
-      className={`relative flex shrink-0 ${vertical ? 'flex-row border-l' : 'flex-col border-t'} border-line`}
+      className={`relative flex shrink-0 flex-col ${
+        anchor === 'right' ? 'border-l' : anchor === 'left' ? 'border-r' : 'border-t'
+      } border-line`}
       style={vertical ? { width: size } : { height: size }}
     >
-      <div
-        onPointerDown={resize}
-        title={`Resize ${definition.title}`}
-        className={`${handle} z-10 transition hover:bg-primary/40`}
-      />
-      <ToolWindowFrame
-        definition={definition}
-        floating={false}
-        onFloat={() => layout.float(definition.id)}
-        onDock={() => layout.dock(definition.id)}
-        onClose={() => layout.close(definition.id)}
-      >
-        {definition.render({ floating: false, visible: true })}
-      </ToolWindowFrame>
+      <div onPointerDown={resizeDock} title="Resize" className={`${dockHandle} z-10 transition hover:bg-primary/40`} />
+
+      {windows.map((definition, index) => (
+        <div key={definition.id} className="flex min-h-0 min-w-0 flex-col" style={{ flexGrow: weights[index], flexBasis: 0 }}>
+          {index > 0 && (
+            <div
+              onPointerDown={resizePane(index - 1)}
+              title={`Resize ${windows[index - 1].title} and ${definition.title}`}
+              className="h-1 shrink-0 cursor-row-resize border-t border-line transition hover:bg-primary/40"
+            />
+          )}
+          <ToolWindowFrame
+            definition={definition}
+            floating={false}
+            onFloat={() => layout.float(definition.id)}
+            onDock={() => layout.dock(definition.id)}
+            onClose={() => layout.close(definition.id)}
+          >
+            {definition.render({ floating: false, visible: true })}
+          </ToolWindowFrame>
+        </div>
+      ))}
     </div>
   );
 }
@@ -147,7 +192,7 @@ const DROP_MS = 180;
 export function DropConsole({ layout }: { layout: ToolWindowLayout }) {
   const startSize = useRef(0);
   const definition = toolWindows().find((window) => window.anchor === 'top');
-  const open = !!definition && layout.layout.active.top === definition.id && !layout.isFloating(definition.id);
+  const open = !!definition && layout.layout.active.top.includes(definition.id) && !layout.isFloating(definition.id);
   // Nothing is rendered until the console is first opened; after that it is only ever moved.
   const [used, setUsed] = useState(open);
 
