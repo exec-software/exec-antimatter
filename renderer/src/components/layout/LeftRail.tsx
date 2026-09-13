@@ -1,5 +1,5 @@
 import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Settings, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
-import type { AppPage, PinnedConversation, Project, Thread } from '../../types';
+import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 import { FileTree } from '../../environment/FileTree';
 
@@ -23,6 +23,8 @@ interface Props {
   /** Opens a tool window by id, so a nav row can reveal a panel rather than change the page. */
   onOpenToolWindow: (id: string) => void;
   isToolWindowOpen: (id: string) => boolean;
+  /** Unsent text by conversation, so the list can show what was left mid-sentence. */
+  drafts: Record<string, Draft>;
 }
 
 /** The roster lives in a tool window, so this row reveals it instead of switching pages. */

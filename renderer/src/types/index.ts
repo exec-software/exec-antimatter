@@ -600,6 +600,21 @@ export interface Thread {
   modelId?: string;
 }
 
+/** A draft: what was typed into a conversation but not sent. */
+export interface Draft {
+  text: string;
+  attachments: Attachment[];
+}
+
+/** Everything about the chat side of the app that outlives the window. */
+export interface StoredConversations {
+  version: 1;
+  threads: Thread[];
+  activeThreadId: string | null;
+  pinned: PinnedConversation[];
+  drafts: Record<string, Draft>;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -753,6 +768,11 @@ declare global {
         cancelTask(taskId: string): Promise<AgentTask[]>;
         removeTask(taskId: string): Promise<AgentTask[]>;
         session(taskId: string): Promise<{ task: AgentTask; path: string | null; markdown: string | null } | null>;
+      };
+      conversations: {
+        load(): Promise<StoredConversations>;
+        save(next: Partial<StoredConversations>): Promise<StoredConversations>;
+        info(): Promise<{ path: string; bytes: number; threads: number }>;
       };
       carbon: {
         list(limit?: number): Promise<CarbonSummary[]>;

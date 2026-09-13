@@ -94,6 +94,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     pipeline: () => ipcRenderer.invoke('snitch:pipeline'),
   },
 
+  // Conversations, kept between runs: threads, selection, pins and unsent drafts
+  conversations: {
+    load: () => ipcRenderer.invoke('conversations:load'),
+    save: (next: unknown) => ipcRenderer.invoke('conversations:save', next),
+    info: () => ipcRenderer.invoke('conversations:info'),
+  },
+
   // Carbons: the on-disk record of what each turn sent and did
   carbon: {
     list: (limit?: number) => ipcRenderer.invoke('carbon:list', limit),

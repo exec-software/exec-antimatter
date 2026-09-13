@@ -21,6 +21,7 @@ import type {
   AppPage,
   Attachment,
   ContextReport,
+  Draft,
   Message,
   Model,
   PinnedConversation,
@@ -107,6 +108,13 @@ const toRequestContent = (message: Message) =>
 export default function App() {
   const [threads, setThreads] = useState<Thread[]>(() => [createNewThread(PROJECTS[0].id)]);
   const [activeThreadId, setActiveThreadId] = useState<string>(threads[0].id);
+  /** What has been typed into each conversation and not sent, by thread id. */
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  /**
+   * False until the stored conversations have been read. Saving before then would write the
+   * empty starting state over everything from last time.
+   */
+  const [hydrated, setHydrated] = useState(false);
   const [activeProjectId, setActiveProjectId] = useState(PROJECTS[0].id);
   const [pinned, setPinned] = useState<PinnedConversation[]>([]);
   const [threadSearch, setThreadSearch] = useState('');
@@ -262,6 +270,55 @@ export default function App() {
       })
       .catch(console.error);
   }, []);
+
+  /**
+   * Read last session's conversations once, on the way in.
+   *
+   * An empty thread with nothing typed into it is the one the app makes at startup, and restoring
+   * a pile of those is just clutter. An empty thread holding a draft is something else entirely —
+   * it is a thought someone left mid-sentence — so that one comes back.
+   */
+  useEffect(() => {
+    let cancelled = false;
+    window.electronAPI.conversations
+      .load()
+      .then((stored) => {
+        if (cancelled) return;
+        const storedDrafts = stored.drafts ?? {};
+        const kept = (stored.threads ?? []).filter(
+          (thread) => thread.messages.length > 0 || storedDrafts[thread.id]?.text
+        );
+        if (kept.length) {
+          setThreads(kept);
+          const chosen = kept.find((thread) => thread.id === stored.activeThreadId) ?? kept[0];
+          setActiveThreadId(chosen.id);
+          setActiveProjectId(chosen.projectId);
+        }
+        setPinned(stored.pinned ?? []);
+        setDrafts(storedDrafts);
+      })
+      .catch((error) => console.error('Could not read stored conversations:', error))
+      .finally(() => {
+        if (!cancelled) setHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  /**
+   * Write them back, a beat after they change. Every keystroke in a draft would otherwise be a
+   * file write; a short delay makes it one write per pause instead.
+   */
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      window.electronAPI.conversations
+        .save({ threads, activeThreadId, pinned, drafts })
+        .catch((error) => console.error('Could not save conversations:', error));
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, threads, activeThreadId, pinned, drafts]);
 
   useEffect(() => {
     refreshWorkspace();
@@ -643,6 +700,30 @@ export default function App() {
     handleSelectThread(thread.id);
   };
 
+  /**
+   * Records a draft against the conversation it was typed into.
+   *
+   * Stable, and it returns the previous state untouched when nothing changed. Neither is a
+   * nicety: an inline handler gets a new identity on every render, which restarted the
+   * composer's debounce before it could ever fire, and a fresh drafts object every 250ms
+   * restarted the save timer just as often — so nothing was written at all.
+   *
+   * The thread id comes from the composer rather than from state here, because at the moment a
+   * draft is flushed on the way out, the active conversation is already the next one.
+   */
+  const handleDraftChange = useCallback((threadId: string, draft: Draft) => {
+    setDrafts((prev) => {
+      const existing = prev[threadId];
+      if (!draft.text && draft.attachments.length === 0) {
+        if (!existing) return prev;
+        const { [threadId]: _removed, ...rest } = prev;
+        return rest;
+      }
+      if (existing && existing.text === draft.text && existing.attachments === draft.attachments) return prev;
+      return { ...prev, [threadId]: draft };
+    });
+  }, []);
+
   const renderConversation = (thread: Thread) => {
     const shared = { messages: thread.messages, isStreaming, pinnedMessageIds };
     switch (viewMode) {
@@ -681,6 +762,7 @@ export default function App() {
           onChangePage={setPage}
           onOpenToolWindow={toolWindows.toggle}
           isToolWindowOpen={toolWindows.isOpen}
+          drafts={drafts}
         />
 
         {/* Tool windows dock around the main area: left and right beside it, bottom beneath both. */}
@@ -740,7 +822,13 @@ export default function App() {
                   )}
 
                   <ChatComposer
+                    // Keyed by conversation: a switch remounts it, so the draft it restores and
+                    // the draft it reports can never belong to two different threads at once.
+                    key={activeThreadId}
                     ref={composerRef}
+                    threadId={activeThreadId}
+                    draft={drafts[activeThreadId]}
+                    onDraftChange={handleDraftChange}
                     onSubmit={handleSubmit}
                     disabled={isStreaming || providers.length === 0}
                     streaming={isStreaming}

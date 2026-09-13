@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Folder, MessageSquare, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
-import type { PinnedConversation, Project, Thread } from '../../types';
+import type { PinnedConversation, Project, Thread, Draft } from '../../types';
 
 interface Props {
   threads: Thread[];
@@ -16,15 +16,26 @@ interface Props {
   /** Asks to delete; the confirmation belongs to the shell, not to this row. */
   onDeleteThread: (id: string) => void;
   onRenameThread: (id: string, title: string) => void;
+  /** Unsent text, by thread. A conversation holding one is not an empty conversation. */
+  drafts: Record<string, Draft>;
 }
 
 const formatTime = (timestamp: number) =>
   new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-const lastMessagePreview = (thread: Thread) => {
+/**
+ * The line under a conversation's title.
+ *
+ * An unsent draft wins over the last message, because it is the thing you left unfinished and
+ * the reason you are coming back — and a conversation that is nothing *but* a draft used to read
+ * as "Empty thread", which is how you lose one.
+ */
+const preview = (thread: Thread, draft?: Draft) => {
+  if (draft?.text.trim()) return { text: draft.text.trim(), draft: true };
+
   const last = thread.messages[thread.messages.length - 1];
-  if (!last) return 'Empty thread';
-  return `${last.role === 'user' ? 'You' : 'Antimatter'}: ${last.content || '…'}`;
+  if (!last) return { text: 'Empty thread', draft: false };
+  return { text: `${last.role === 'user' ? 'You' : 'Antimatter'}: ${last.content || '…'}`, draft: false };
 };
 
 const rowClass = (isActive: boolean) =>
@@ -92,6 +103,7 @@ export default function Sidebar({
   onUnpin,
   onDeleteThread,
   onRenameThread,
+  drafts,
 }: Props) {
   /** The row being renamed in place, if any. */
   const [editing, setEditing] = useState<string | null>(null);
@@ -203,7 +215,15 @@ export default function Sidebar({
                           </span>
                           <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
                         </span>
-                        <span className="block truncate text-[11px] text-ink-3">{lastMessagePreview(thread)}</span>
+                        {(() => {
+                          const line = preview(thread, drafts[thread.id]);
+                          return (
+                            <span className="block truncate text-[11px] text-ink-3">
+                              {line.draft && <span className="text-primary">Draft · </span>}
+                              {line.text}
+                            </span>
+                          );
+                        })()}
                       </span>
                     </button>
                     <div className="absolute right-1.5 top-2 flex items-center gap-0.5 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">

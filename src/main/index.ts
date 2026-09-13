@@ -14,6 +14,7 @@ import * as envDebug from './environment/debug';
 import * as envExec from './environment/exec';
 import * as envFiles from './environment/files';
 import * as carbon from './carbon';
+import * as conversations from './conversations';
 import * as mcp from './mcp';
 import * as mcpStore from './mcpStore';
 import { compactionNotice, fitToBudget, promptBudget } from './context';
@@ -807,6 +808,15 @@ ipcMain.handle('env:debugEval', (_event, expression: string, frameId?: string) =
   envDebug.evaluate(expression, frameId)
 );
 ipcMain.handle('env:debugStop', () => envDebug.stop());
+
+// Conversations: the threads themselves, what is selected, what is pinned, and anything typed
+// but not sent. Saved here rather than in the renderer's storage so a conversation survives a
+// reload, a restart, and a look at the file.
+ipcMain.handle('conversations:load', () => conversations.load());
+ipcMain.handle('conversations:save', (_event, next: Parameters<typeof conversations.save>[0]) =>
+  conversations.save(next)
+);
+ipcMain.handle('conversations:info', () => conversations.info());
 
 // Snitch IPC handlers. Every mutating call answers with the whole project, because these are
 // small files and a partial update that disagrees with disk is worse than a slightly larger reply.

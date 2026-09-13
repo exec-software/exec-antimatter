@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { ArrowUp, Mic, Plus, Square } from 'lucide-react';
-import type { AccessSettings, Attachment, ProviderConfig } from '../../types';
+import type { AccessSettings, Attachment, Draft, ProviderConfig } from '../../types';
 import { AccessMenu } from './AccessMenu';
 import { AttachmentChip } from './AttachmentChip';
 import { ModelPicker } from './ModelPicker';
@@ -37,6 +37,12 @@ interface Props {
    * new message — the composer stays open so the thought does not have to wait for the model.
    */
   onSteer?: (text: string) => void;
+  /** The conversation this composer belongs to. Reported back with the draft, never inferred. */
+  threadId: string;
+  /** What this conversation was left holding, unsent. */
+  draft?: Draft;
+  /** Reports it back as it changes, so switching away does not throw it out. */
+  onDraftChange?: (threadId: string, draft: Draft) => void;
 }
 
 const MAX_ATTACHMENT_BYTES = 256 * 1024;
@@ -69,14 +75,46 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     workspaceConfirmed,
     onConfirmWorkspace,
     onSteer,
+    threadId,
+    draft,
+    onDraftChange,
   },
   ref
 ) {
-  const [message, setMessage] = useState('');
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // Seeded from the draft this conversation was left with. The composer is keyed by thread, so
+  // this runs again on every switch and there is no window where the two can be confused.
+  const [message, setMessage] = useState(() => draft?.text ?? '');
+  const [attachments, setAttachments] = useState<Attachment[]>(() => draft?.attachments ?? []);
   const [skippedNote, setSkippedNote] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  /**
+   * Hands the unsent text back up so it survives a switch away, a reload, and a restart.
+   *
+   * Debounced, and flushed on the way out: leaving the conversation is exactly the moment the
+   * draft matters, and it is also the moment the debounce would otherwise still be waiting.
+   */
+  const latest = useRef({ text: message, attachments });
+  latest.current = { text: message, attachments };
+
+  // Both paths below close over the thread this instance was rendered for, which is what makes
+  // the flush safe: the outgoing composer is never re-rendered with the incoming thread's id.
+  const report = useRef(onDraftChange);
+  report.current = onDraftChange;
+
+  useEffect(() => {
+    if (!onDraftChange) return;
+    const timer = window.setTimeout(() => onDraftChange(threadId, latest.current), 250);
+    return () => window.clearTimeout(timer);
+  }, [message, attachments, onDraftChange, threadId]);
+
+  useEffect(
+    () => () => {
+      report.current?.(threadId, latest.current);
+    },
+    [threadId]
+  );
 
   useImperativeHandle(
     ref,
@@ -115,6 +153,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     setMessage('');
     setAttachments([]);
     setSkippedNote('');
+    // Sent is not unsent: the conversation should not still be offering it back.
+    onDraftChange?.(threadId, { text: '', attachments: [] });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
