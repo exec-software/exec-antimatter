@@ -178,3 +178,54 @@
     animation: none !important;
   }
 }
+
+/*
+  The core.
+
+  Cherenkov is the floating assistant in the coding environment, and it is drawn as a reactor:
+  a containment ring that turns while it works, a core that heats from the teal of a reactor
+  pool to the orange of the rest of the app, and control rods that withdraw as power comes up.
+  The animations are all transform and opacity so a busy core costs nothing to draw.
+*/
+@keyframes core-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes core-breathe {
+  0%, 100% { opacity: 0.55; transform: scale(0.97); }
+  50% { opacity: 0.9; transform: scale(1.03); }
+}
+
+@keyframes core-flare {
+  0%, 100% { opacity: 0.75; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.09); }
+}
+
+.core-ring-idle { animation: core-spin 26s linear infinite; transform-origin: 50% 50%; }
+.core-ring-hot { animation: core-spin 3.2s linear infinite; transform-origin: 50% 50%; }
+.core-glow-idle { animation: core-breathe 4.5s ease-in-out infinite; transform-origin: 50% 50%; }
+.core-glow-hot { animation: core-flare 1.1s ease-in-out infinite; transform-origin: 50% 50%; }
+
+/* The breakpoint column: an empty slot shows a faint dot on hover, so it reads as clickable. */
+.cm-breakpoint-gutter .cm-gutterElement:hover::after {
+  content: '●';
+  color: rgb(var(--color-danger) / 0.35);
+  font-size: 11px;
+}
+
+/* The line the debugger stopped on, and any line something else jumped to. */
+@keyframes cm-reveal-flash {
+  from { background-color: rgb(var(--color-accent) / 0.28); }
+  to { background-color: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .core-ring-idle,
+  .core-ring-hot,
+  .core-glow-idle,
+  .core-glow-hot,
+  .cm-revealed-line {
+    animation: none;
+  }
+}

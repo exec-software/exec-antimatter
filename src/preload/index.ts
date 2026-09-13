@@ -126,6 +126,38 @@ contextBridge.exposeInMainWorld('electronAPI', {
     session: (taskId: string) => ipcRenderer.invoke('agents:session', taskId),
   },
 
+  // The coding environment: files, running, and the debugger
+  environment: {
+    open: (directory: string | null) => ipcRenderer.invoke('env:open', directory),
+    list: (directory: string) => ipcRenderer.invoke('env:list', directory),
+    read: (path: string) => ipcRenderer.invoke('env:read', path),
+    write: (path: string, text: string) => ipcRenderer.invoke('env:write', path, text),
+    create: (path: string, kind: 'file' | 'directory') => ipcRenderer.invoke('env:create', path, kind),
+    rename: (from: string, to: string) => ipcRenderer.invoke('env:rename', from, to),
+    remove: (path: string) => ipcRenderer.invoke('env:delete', path),
+    /** False when the file changed underneath us, so saving can ask before overwriting. */
+    unchanged: (path: string, modified: number) => ipcRenderer.invoke('env:unchanged', path, modified),
+
+    /** A guess at how to run this file, shown in the toolbar where it can be corrected. */
+    suggestCommand: (path: string) => ipcRenderer.invoke('env:suggestCommand', path),
+    run: (commandLine: string, label: string) => ipcRenderer.invoke('env:run', commandLine, label),
+    runState: () => ipcRenderer.invoke('env:runState'),
+    input: (data: string) => ipcRenderer.invoke('env:input', data),
+    resize: (cols: number, rows: number) => ipcRenderer.invoke('env:resize', cols, rows),
+    stop: () => ipcRenderer.invoke('env:stop'),
+
+    debuggable: (path: string) => ipcRenderer.invoke('env:debuggable', path),
+    debugStart: (path: string, breakpoints: unknown[]) => ipcRenderer.invoke('env:debugStart', path, breakpoints),
+    debugState: () => ipcRenderer.invoke('env:debugState'),
+    debugBreakpoints: (breakpoints: unknown[]) => ipcRenderer.invoke('env:debugBreakpoints', breakpoints),
+    resume: () => ipcRenderer.invoke('env:debugResume'),
+    stepOver: () => ipcRenderer.invoke('env:debugStepOver'),
+    stepInto: () => ipcRenderer.invoke('env:debugStepInto'),
+    stepOut: () => ipcRenderer.invoke('env:debugStepOut'),
+    evaluate: (expression: string, frameId?: string) => ipcRenderer.invoke('env:debugEval', expression, frameId),
+    debugStop: () => ipcRenderer.invoke('env:debugStop'),
+  },
+
   // Per-model context window and output ceiling
   profiles: {
     get: (providerId: string, modelId: string) => ipcRenderer.invoke('profiles:get', providerId, modelId),
@@ -207,6 +239,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
   onAgentContent: (callback: (chunk: { taskId: string; content: string }) => void) =>
     subscribe('agents:content', callback),
+
+  // Console output from a run or a debug session, and how it ended.
+  onEnvironmentOutput: (callback: (chunk: { data: string; source: 'run' | 'debug' }) => void) =>
+    subscribe('env:output', callback),
+  onEnvironmentExit: (callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void) =>
+    subscribe('env:exit', callback),
+  onDebugState: (callback: (state: unknown) => void) => subscribe('env:debug-state', callback),
+  /** The workspace moved because a directory was opened in the environment. */
+  onWorkspaceChanged: (callback: (change: { workspace: string; confirmed: boolean }) => void) =>
+    subscribe('mcp:workspace-changed', callback),
 
   // Terminal output, and the shell going away.
   onTerminalData: (callback: (chunk: { id: string; data: string }) => void) => subscribe('terminal:data', callback),

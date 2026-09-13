@@ -49,7 +49,7 @@ export interface Message {
 
 export type ViewMode = 'transcript' | 'atlas' | 'research' | 'code';
 
-export type AppPage = 'chat' | 'settings' | 'tools' | 'orchestrator';
+export type AppPage = 'chat' | 'settings' | 'tools' | 'orchestrator' | 'environment';
 
 export interface Model {
   id: string;
@@ -406,6 +406,67 @@ export interface CarbonSummary {
 }
 
 // ---------------------------------------------------------------------------
+// The coding environment
+// ---------------------------------------------------------------------------
+
+export interface FileEntry {
+  name: string;
+  /** Relative to the environment root, forward slashes. '' is the root itself. */
+  path: string;
+  kind: 'file' | 'directory';
+  size: number;
+  modified: number;
+}
+
+export interface FileContent {
+  path: string;
+  text: string;
+  size: number;
+  modified: number;
+  /** True when the bytes are not text; the editor shows a notice instead of mojibake. */
+  binary: boolean;
+}
+
+export interface RunState {
+  id: string;
+  spec: { command: string; args: string[]; cwd: string; label: string };
+  startedAt: number;
+  pid: number | null;
+  exit: { code: number; signal?: number } | null;
+}
+
+export interface DebugFrame {
+  id: string;
+  name: string;
+  file: string;
+  line: number;
+  column: number;
+}
+
+export interface DebugVariable {
+  name: string;
+  value: string;
+  type: string;
+}
+
+export interface Breakpoint {
+  file: string;
+  line: number;
+}
+
+export type DebugPhase = 'starting' | 'running' | 'paused' | 'stopped';
+
+export interface DebugState {
+  phase: DebugPhase;
+  reason: string | null;
+  frames: DebugFrame[];
+  variables: DebugVariable[];
+  /** Where breakpoints actually landed: V8 moves them to the next executable line. */
+  resolved: Breakpoint[];
+  error: string | null;
+}
+
+// ---------------------------------------------------------------------------
 // Agents and tasks
 // ---------------------------------------------------------------------------
 
@@ -652,6 +713,32 @@ declare global {
         acknowledge(name: string, itemId: string): Promise<PipelineEntry[]>;
         pipeline(): Promise<PipelineEntry[]>;
       };
+      environment: {
+        open(directory: string | null): Promise<{ root: string; entries: FileEntry[] }>;
+        list(directory: string): Promise<FileEntry[]>;
+        read(path: string): Promise<FileContent>;
+        write(path: string, text: string): Promise<FileContent>;
+        create(path: string, kind: 'file' | 'directory'): Promise<FileEntry>;
+        rename(from: string, to: string): Promise<FileEntry>;
+        remove(path: string): Promise<void>;
+        unchanged(path: string, modified: number): Promise<boolean>;
+        suggestCommand(path: string): Promise<string>;
+        run(commandLine: string, label: string): Promise<RunState>;
+        runState(): Promise<RunState | null>;
+        input(data: string): Promise<void>;
+        resize(cols: number, rows: number): Promise<void>;
+        stop(): Promise<void>;
+        debuggable(path: string): Promise<boolean>;
+        debugStart(path: string, breakpoints: Breakpoint[]): Promise<DebugState>;
+        debugState(): Promise<DebugState>;
+        debugBreakpoints(breakpoints: Breakpoint[]): Promise<Breakpoint[]>;
+        resume(): Promise<DebugState>;
+        stepOver(): Promise<DebugState>;
+        stepInto(): Promise<DebugState>;
+        stepOut(): Promise<DebugState>;
+        evaluate(expression: string, frameId?: string): Promise<string>;
+        debugStop(): Promise<void>;
+      };
       agents: {
         list(): Promise<AgentDefinition[]>;
         useSource(providerId: string, model: string): Promise<void>;
@@ -712,6 +799,10 @@ declare global {
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
       onSnitchChanged(callback: (change: { reason: string; at: number }) => void): () => void;
       onAgentsChanged(callback: (change: { at: number }) => void): () => void;
+      onEnvironmentOutput(callback: (chunk: { data: string; source: 'run' | 'debug' }) => void): () => void;
+      onEnvironmentExit(callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;
+      onDebugState(callback: (state: DebugState) => void): () => void;
+      onWorkspaceChanged(callback: (change: { workspace: string; confirmed: boolean }) => void): () => void;
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
       onAgentContent(callback: (chunk: { taskId: string; content: string }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;

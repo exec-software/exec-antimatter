@@ -15,7 +15,11 @@ export default defineConfig({
             rollupOptions: {
               // node-pty is a native module: bundling it would swallow the .node binary it
               // loads at runtime, so it stays a require() against node_modules.
-              external: ['electron', 'node-pty'],
+              //
+              // bufferutil and utf-8-validate are ws's optional native speedups. ws requires
+              // them inside a try/catch and falls back to its JavaScript path, so leaving them
+              // unresolved is correct — bundling refuses outright if they are not listed here.
+              external: ['electron', 'node-pty', 'bufferutil', 'utf-8-validate'],
             },
           },
         },

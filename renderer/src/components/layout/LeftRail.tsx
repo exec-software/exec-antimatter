@@ -1,6 +1,7 @@
-import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Settings, Waypoints, Wrench } from 'lucide-react';
+import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Settings, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
 import type { AppPage, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
+import { FileTree } from '../../environment/FileTree';
 
 interface Props {
   threads: Thread[];
@@ -43,14 +44,44 @@ export function LeftRail({
     `${rowClass} ${page === target ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-3/60 hover:text-ink'}`;
   const pageIcon = (target: AppPage) => (page === target ? 'text-primary' : 'text-ink-3');
 
+  const header = (
+    <div className="border-b border-line p-3">
+      <button
+        type="button"
+        onClick={() => onChangePage('chat')}
+        title={page === 'environment' ? 'Back to the agent view' : 'Antimatter'}
+        className="flex w-full items-center gap-2 rounded-md bg-primary px-3 py-2 text-surface-0 ring-1 ring-primary ring-offset-2 ring-offset-surface-2"
+      >
+        <Atom size={16} strokeWidth={2.5} />
+        <span className="wordmark text-base">Antimatter</span>
+      </button>
+    </div>
+  );
+
+  /**
+   * In the environment the sidebar is the file tree. It is the same rail — same width, same
+   * wordmark, same way back — so switching does not feel like landing in a different application.
+   */
+  if (page === 'environment') {
+    return (
+      <aside className="flex w-72 flex-col border-r border-line bg-surface-2">
+        {header}
+        <button
+          type="button"
+          onClick={() => onChangePage('chat')}
+          className="flex items-center gap-1.5 border-b border-line px-3 py-1.5 text-left text-xs text-ink-2 transition hover:bg-surface-3/60 hover:text-ink"
+        >
+          <MessagesSquare size={13} className="text-ink-3" />
+          Back to chat
+        </button>
+        <FileTree />
+      </aside>
+    );
+  }
+
   return (
     <aside className="flex w-72 flex-col border-r border-line bg-surface-2">
-      <div className="border-b border-line p-3">
-        <div className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-surface-0 ring-1 ring-primary ring-offset-2 ring-offset-surface-2">
-          <Atom size={16} strokeWidth={2.5} />
-          <span className="wordmark text-base">Antimatter</span>
-        </div>
-      </div>
+      {header}
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         <nav className="border-b border-line p-3">
@@ -77,6 +108,14 @@ export function LeftRail({
             <button className={`${rowClass} text-ink-2 hover:bg-surface-3/60 hover:text-ink`}>
               <Brain size={14} className="text-ink-3" />
               Memory
+            </button>
+            <button
+              onClick={() => onChangePage('environment')}
+              title="A file tree, an editor and a debugger, with the core floating over them"
+              className={pageRow('environment')}
+            >
+              <SquareTerminal size={14} className={pageIcon('environment')} />
+              Environment
             </button>
             <button onClick={() => onChangePage('tools')} className={pageRow('tools')}>
               <Wrench size={14} className={pageIcon('tools')} />

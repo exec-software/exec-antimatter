@@ -10,7 +10,7 @@ import { Terminal } from '@xterm/xterm';
  * session is never rebuilt, which is what makes hiding the panel free and reopening it instant.
  */
 
-const FONT_STACK =
+export const FONT_STACK =
   'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
 
 /**
@@ -18,7 +18,7 @@ const FONT_STACK =
  * own ink and accents where they fit; the rest are the conventional bright pairs, because
  * programs choose these by number and a reader expects red to look like red.
  */
-const THEME = {
+export const THEME = {
   background: '#0f0f0f',
   foreground: '#ece9e5',
   cursor: '#f2661a',

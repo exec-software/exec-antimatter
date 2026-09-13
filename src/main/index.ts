@@ -10,6 +10,9 @@ import * as router from './agents/router';
 import * as taskQueue from './agents/tasks';
 import type { NewTask } from './agents/tasks';
 import * as beholdd from './beholdd';
+import * as envDebug from './environment/debug';
+import * as envExec from './environment/exec';
+import * as envFiles from './environment/files';
 import * as carbon from './carbon';
 import * as mcp from './mcp';
 import * as mcpStore from './mcpStore';
@@ -634,6 +637,77 @@ ipcMain.handle('agents:session', (_event, taskId: string) => {
   return { task, path, markdown: carbon.contents(task.carbonId) ?? (path ? carbon.read(path) : null) };
 });
 
+/**
+ * The coding environment: a file tree, an editor, a run console and a debugger.
+ *
+ * Opening a directory here is a person choosing a working directory, so it is treated as one —
+ * the tool servers are pointed at it and it counts as confirmed. That is what makes the floating
+ * assistant useful: it is reading and writing the same tree you have open, not a different one.
+ */
+envExec.connect({
+  onData: (_id, data) => send('env:output', { data, source: 'run' }),
+  onExit: (_id, exit) => send('env:exit', { ...exit, source: 'run' }),
+});
+
+envDebug.connect({
+  onState: (state) => send('env:debug-state', state),
+  onData: (data) => send('env:output', { data, source: 'debug' }),
+  onExit: (exit) => send('env:exit', { ...exit, source: 'debug' }),
+});
+
+async function openEnvironment(directory: string | null): Promise<{ root: string; entries: envFiles.Entry[] }> {
+  const target = directory || mcpStore.workspace();
+  const root = envFiles.useRoot(target);
+
+  // Choosing a directory to work in is exactly the nomination the write guard waits for.
+  if (mcpStore.workspace() !== root || !mcpStore.workspaceConfirmed()) {
+    mcpStore.setWorkspace(root, true);
+    await mcp.shutdown();
+    await mcp.connectEnabled();
+    send('mcp:workspace-changed', { workspace: root, confirmed: true });
+  }
+
+  return { root, entries: envFiles.list('') };
+}
+
+ipcMain.handle('env:open', (_event, directory: string | null) => openEnvironment(directory));
+ipcMain.handle('env:list', (_event, directory: string) => envFiles.list(directory));
+ipcMain.handle('env:read', (_event, path: string) => envFiles.read(path));
+ipcMain.handle('env:write', (_event, path: string, text: string) => envFiles.write(path, text));
+ipcMain.handle('env:create', (_event, path: string, kind: 'file' | 'directory') => envFiles.create(path, kind));
+ipcMain.handle('env:rename', (_event, from: string, to: string) => envFiles.rename(from, to));
+ipcMain.handle('env:delete', (_event, path: string) => envFiles.remove(path));
+ipcMain.handle('env:unchanged', (_event, path: string, modified: number) => envFiles.unchangedSince(path, modified));
+
+ipcMain.handle('env:suggestCommand', (_event, path: string) => envExec.suggestCommand(path, envFiles.location()));
+
+ipcMain.handle('env:run', async (_event, commandLine: string, label: string) => {
+  const { command, args } = envExec.splitCommand(commandLine);
+  if (!command) throw new Error('There is no command to run.');
+  return envExec.start({ command, args, cwd: envFiles.location(), label });
+});
+ipcMain.handle('env:runState', () => envExec.current());
+ipcMain.handle('env:input', (_event, data: string) => envExec.write(data));
+ipcMain.handle('env:resize', (_event, cols: number, rows: number) => envExec.resize(cols, rows));
+ipcMain.handle('env:stop', () => envExec.stop());
+
+ipcMain.handle('env:debuggable', (_event, path: string) => envDebug.debuggable(path));
+ipcMain.handle('env:debugStart', (_event, path: string, breakpoints: envDebug.Breakpoint[]) =>
+  envDebug.start({ file: envFiles.within(path), root: envFiles.location(), breakpoints })
+);
+ipcMain.handle('env:debugState', () => envDebug.state());
+ipcMain.handle('env:debugBreakpoints', (_event, breakpoints: envDebug.Breakpoint[]) =>
+  envDebug.applyBreakpoints(breakpoints)
+);
+ipcMain.handle('env:debugResume', () => envDebug.resume());
+ipcMain.handle('env:debugStepOver', () => envDebug.stepOver());
+ipcMain.handle('env:debugStepInto', () => envDebug.stepInto());
+ipcMain.handle('env:debugStepOut', () => envDebug.stepOut());
+ipcMain.handle('env:debugEval', (_event, expression: string, frameId?: string) =>
+  envDebug.evaluate(expression, frameId)
+);
+ipcMain.handle('env:debugStop', () => envDebug.stop());
+
 // Snitch IPC handlers. Every mutating call answers with the whole project, because these are
 // small files and a partial update that disagrees with disk is worse than a slightly larger reply.
 ipcMain.handle('snitch:config', () => snitch.config());
@@ -840,6 +914,8 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   beholdd.stopOnQuit();
   terminal.shutdown();
+  envExec.shutdown();
+  void envDebug.stop();
   void mcp.shutdown();
 });
 

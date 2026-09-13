@@ -9,6 +9,8 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { ToolsPage } from './components/tools/ToolsPage';
 import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
+import { EnvironmentPage } from './environment/EnvironmentPage';
+import { Avatar } from './environment/avatar/Avatar';
 import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
@@ -696,6 +698,8 @@ export default function App() {
                 <ToolsPage onClose={() => setPage('chat')} />
               ) : page === 'orchestrator' ? (
                 <OrchestratorPage onClose={() => setPage('chat')} />
+              ) : page === 'environment' ? (
+                <EnvironmentPage onLeave={() => setPage('chat')} />
               ) : (
                 <>
                   <ChatHeader
@@ -767,6 +771,17 @@ export default function App() {
 
         <ToolStripe layout={toolWindows} />
         <FloatingLayer layout={toolWindows} />
+
+        {/* The core floats over the editor, and only there — it is a coding companion, not a mascot. */}
+        {page === 'environment' && (
+          <Avatar
+            source={{
+              providerId: resolvedProvider?.id ?? '',
+              model: selectedModel?.id ?? '',
+              accessMode: access.mode,
+            }}
+          />
+        )}
 
         {pendingDelete && (
           <ConfirmDialog
