@@ -85,17 +85,38 @@ export const tierOf = (toolName: string): ToolTier =>
 
 export type Decision = 'allow' | 'ask' | 'deny';
 
-export function decide(toolName: string, mode: AccessMode): Decision {
+export interface PolicyContext {
+  mode: AccessMode;
+  /**
+   * Whether a person nominated the directory the tools are pointed at.
+   *
+   * The tools always have *a* working directory — a leftover, a default, or one the
+   * orchestrator set for a run. A turn once rewrote this repository's README because the tools
+   * happened to be aimed at it and nobody had said so. Reading an unnominated directory is
+   * harmless; changing it is not, so writes wait for someone to say where they are.
+   */
+  workspaceConfirmed?: boolean;
+}
+
+export function decide(toolName: string, context: AccessMode | PolicyContext): Decision {
+  const { mode, workspaceConfirmed = true } = typeof context === 'string' ? { mode: context } : context;
   const tier = tierOf(toolName);
+
   if (ALWAYS_CONFIRM.has(toolName)) return 'ask';
   if (tier === 'read') return 'allow';
+  // Before permissions even come into it: a change needs a directory somebody chose.
+  if (!workspaceConfirmed) return 'deny';
   if (mode === 'read') return 'deny';
   if (mode === 'full') return 'allow';
   return 'ask';
 }
 
-export const denialReason = (toolName: string) =>
-  `Refused: ${toolName} would change things, and permissions are set to Read only. Switch to "Ask first" or "Full access" to let it run.`;
+export const denialReason = (toolName: string, workspaceConfirmed = true, workspace?: string) =>
+  workspaceConfirmed
+    ? `Refused: ${toolName} would change things, and permissions are set to Read only. Switch to "Ask first" or "Full access" to let it run.`
+    : `Refused: ${toolName} would change files in ${workspace ?? 'the current working directory'}, which nobody has chosen ` +
+      `as the working directory — it was inherited. Confirm it, or pick another, from the permissions menu beside the composer. ` +
+      `Reading is unaffected.`;
 
 /** OpenAI function names allow [a-zA-Z0-9_-]; our server ids contain dots. */
 const sanitize = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '_');

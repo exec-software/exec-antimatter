@@ -29,6 +29,9 @@ interface Props {
   onChangeAccess: (settings: AccessSettings) => void;
   /** The directory the tool servers are actually pointed at, chosen here or inherited. */
   workspace: string | null;
+  /** False while that directory was inherited rather than chosen; writes are refused. */
+  workspaceConfirmed: boolean;
+  onConfirmWorkspace: () => void;
   /**
    * Called instead of onSubmit while a turn is running. Typing during a turn is steering, not a
    * new message — the composer stays open so the thought does not have to wait for the model.
@@ -63,6 +66,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     access,
     onChangeAccess,
     workspace,
+    workspaceConfirmed,
+    onConfirmWorkspace,
     onSteer,
   },
   ref
@@ -182,7 +187,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             >
               <Plus size={17} />
             </button>
-            <AccessMenu settings={access} onChange={onChangeAccess} workspace={workspace} />
+            <AccessMenu
+                settings={access}
+                onChange={onChangeAccess}
+                workspace={workspace}
+                confirmed={workspaceConfirmed}
+                onConfirm={onConfirmWorkspace}
+              />
 
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <ModelPicker providers={providers} providerId={providerId} modelId={modelId} onSelect={onSelectModel} />

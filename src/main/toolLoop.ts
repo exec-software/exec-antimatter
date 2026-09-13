@@ -64,6 +64,13 @@ export interface ToolLoopOptions {
   maxRounds?: number;
   signal?: AbortSignal;
   steer?: Steering;
+  /**
+   * Whether the working directory was chosen by a person. Defaults to true, so an unattended
+   * run — whose workspace comes from configuration — is not blocked by an interactive guard.
+   */
+  workspaceConfirmed?: boolean;
+  /** Named in the refusal, so the message can say which directory it means. */
+  workspace?: string;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
   /** A steer message was taken up, so the transcript can show where it landed. */
@@ -141,10 +148,11 @@ async function runOne(
     args: JSON.stringify(args, null, 2),
     status: 'pending',
   };
-  const decision = decide(target.toolName, mode);
+  const confirmed = options.workspaceConfirmed ?? true;
+  const decision = decide(target.toolName, { mode, workspaceConfirmed: confirmed });
 
   if (decision === 'deny') {
-    const text = denialReason(target.toolName);
+    const text = denialReason(target.toolName, confirmed, options.workspace);
     onActivity({ ...base, status: 'denied', result: text });
     return text;
   }

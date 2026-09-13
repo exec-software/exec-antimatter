@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Eye, FolderLock, FolderOpen, Hand, ShieldAlert, type LucideIcon } from 'lucide-react';
+import { Check, Eye, FolderLock, FolderOpen, Hand, ShieldAlert, TriangleAlert, type LucideIcon } from 'lucide-react';
 import type { AccessMode, AccessSettings } from '../../types';
 
 interface Props {
@@ -12,6 +12,9 @@ interface Props {
    * repository nobody had nominated.
    */
   workspace: string | null;
+  /** False when the directory was inherited rather than chosen; writes are refused until it is. */
+  confirmed: boolean;
+  onConfirm: () => void;
 }
 
 const MODES: { id: AccessMode; label: string; description: string; icon: LucideIcon }[] = [
@@ -22,7 +25,7 @@ const MODES: { id: AccessMode; label: string; description: string; icon: LucideI
 
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
-export function AccessMenu({ settings, onChange, workspace }: Props) {
+export function AccessMenu({ settings, onChange, workspace, confirmed, onConfirm }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const mode = MODES.find((candidate) => candidate.id === settings.mode) ?? MODES[1];
@@ -62,14 +65,20 @@ export function AccessMenu({ settings, onChange, workspace }: Props) {
         title={
           `Permissions: ${mode.label}\n` +
           (effective
-            ? `Tools read and write inside: ${effective}${settings.directory ? '' : '  (inherited — not chosen here)'}`
+            ? `Tools work inside: ${effective}\n${
+                confirmed ? 'Confirmed as the working directory.' : 'Inherited, not chosen — writes are refused until you confirm it.'
+              }`
             : 'No working directory set.')
         }
         className={`flex h-8 min-w-0 max-w-[220px] items-center gap-1.5 rounded-lg px-2 text-xs transition hover:bg-surface-2 hover:text-ink ${
           open ? 'bg-surface-2 text-ink' : 'text-ink-2'
         }`}
       >
-        <FolderLock size={15} className={`shrink-0 ${settings.mode === 'full' ? 'text-danger' : 'text-ink-3'}`} />
+        {effective && !confirmed ? (
+          <TriangleAlert size={15} className="shrink-0 text-primary" />
+        ) : (
+          <FolderLock size={15} className={`shrink-0 ${settings.mode === 'full' ? 'text-danger' : 'text-ink-3'}`} />
+        )}
         <span className="truncate">{label}</span>
       </button>
 
@@ -86,9 +95,32 @@ export function AccessMenu({ settings, onChange, workspace }: Props) {
             className="flex w-full items-center gap-2 rounded-lg border border-line bg-surface-3 px-2.5 py-2 text-left text-xs text-ink transition hover:border-primary/60"
           >
             <FolderOpen size={14} className="shrink-0 text-primary" />
-            <span className="min-w-0 flex-1 truncate">{settings.directory ?? 'Choose a folder…'}</span>
-            {settings.directory && <span className="shrink-0 text-[11px] text-ink-3">Change</span>}
+            <span className="min-w-0 flex-1 truncate">{effective ?? 'Choose a folder…'}</span>
+            {effective && <span className="shrink-0 text-[11px] text-ink-3">Change</span>}
           </button>
+
+          {effective && !confirmed && (
+            // Inherited from somewhere else — a previous session, or an orchestrator run. Reading
+            // it is harmless; writing to a directory nobody nominated is how a README got lost.
+            <div className="mt-2 rounded-lg border border-primary/40 bg-primary/5 p-2">
+              <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-ink-2">
+                <TriangleAlert size={12} className="mt-0.5 shrink-0 text-primary" />
+                <span>
+                  Antimatter did not choose this directory — it was inherited. Reading works; anything that
+                  <strong className="font-medium text-ink"> changes files is refused</strong> until you say this is the
+                  right place.
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={onConfirm}
+                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-2 py-1.5 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong"
+              >
+                <Check size={12} />
+                Work here
+              </button>
+            </div>
+          )}
 
           <p className="mb-1.5 mt-3 text-[11px] font-medium uppercase tracking-wide text-ink-3">Permissions</p>
           <div role="radiogroup" aria-label="Permissions" className="grid grid-cols-1 gap-0.5">

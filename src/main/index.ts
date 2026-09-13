@@ -293,6 +293,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       runId,
       mode,
       signal: controller.signal,
+      // Interactive turns only: an unattended run's workspace comes from configuration.
+      workspaceConfirmed: mcpStore.workspaceConfirmed(),
+      workspace: mcpStore.workspace(),
       steer: {
         take: () => {
           const note = steer.queued;
@@ -575,10 +578,20 @@ ipcMain.handle('mcp:call', (_event, id: string, toolName: string, args: Record<s
 );
 
 ipcMain.handle('mcp:workspace', () => mcpStore.workspace());
+ipcMain.handle('mcp:workspaceState', () => ({
+  path: mcpStore.workspace(),
+  confirmed: mcpStore.workspaceConfirmed(),
+}));
+/** Accepts the inherited directory as the one to work in, without moving it. */
+ipcMain.handle('mcp:confirmWorkspace', () => {
+  mcpStore.confirmWorkspace();
+  return { path: mcpStore.workspace(), confirmed: true };
+});
 
 // Servers read the workspace path when they spawn, so reconnect them to pick up a new one.
-ipcMain.handle('mcp:setWorkspace', async (_event, directory: string | null) => {
-  const applied = mcpStore.setWorkspace(directory);
+ipcMain.handle('mcp:setWorkspace', async (_event, directory: string | null, confirmed = true) => {
+  // Choosing a directory in the UI is itself the confirmation.
+  const applied = mcpStore.setWorkspace(directory, confirmed);
   await mcp.shutdown();
   await mcp.connectEnabled();
   return applied;

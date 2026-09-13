@@ -49,7 +49,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     call: (id: string, toolName: string, args: Record<string, unknown>) =>
       ipcRenderer.invoke('mcp:call', id, toolName, args),
     workspace: () => ipcRenderer.invoke('mcp:workspace'),
-    setWorkspace: (directory: string | null) => ipcRenderer.invoke('mcp:setWorkspace', directory),
+    /** The directory in use, and whether anyone chose it. Writes are refused until they have. */
+    workspaceState: () => ipcRenderer.invoke('mcp:workspaceState'),
+    confirmWorkspace: () => ipcRenderer.invoke('mcp:confirmWorkspace'),
+    setWorkspace: (directory: string | null, confirmed = true) =>
+      ipcRenderer.invoke('mcp:setWorkspace', directory, confirmed),
     storeInfo: () => ipcRenderer.invoke('mcp:storeInfo'),
   },
 

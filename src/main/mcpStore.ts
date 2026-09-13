@@ -22,6 +22,16 @@ interface StoreFile {
   servers: McpServerConfig[];
   /** Set once the built-in server has been introduced, so we only migrate a store once. */
   adoptedBuiltin?: boolean;
+  /**
+   * The working directory a person actually nominated.
+   *
+   * The tool servers always have *a* workspace — a leftover from last time, a default, or one
+   * the orchestrator pointed them at for a run. None of those is the same as someone saying
+   * "yes, edit files here", and the difference is not academic: a turn once rewrote this
+   * repository's README because the tools were aimed at it and nobody had said so. Writes are
+   * refused until this matches the workspace in use.
+   */
+  confirmedWorkspace?: string | null;
 }
 
 const EMPTY: StoreFile = { version: 1, servers: [] };
@@ -152,12 +162,17 @@ export const workspace = (): string =>
 /**
  * Points every server's file tools at `directory`. The value is read when a server is
  * spawned, so callers must reconnect for this to take effect.
+ *
+ * `confirmed` says whether a person chose this directory. Picking one in the composer is a
+ * choice; the orchestrator aiming the tools at a workspace for an unattended run is not, and
+ * must not silently license the next interactive turn to write there.
  */
-export function setWorkspace(directory: string | null): string {
+export function setWorkspace(directory: string | null, confirmed = false): string {
   const next = directory || homedir();
   const current = read();
   write({
     ...current,
+    confirmedWorkspace: confirmed ? next : (current.confirmedWorkspace ?? null),
     servers: current.servers.map((server) => ({
       ...server,
       env: { ...(server.env ?? {}), [WORKSPACE_ENV]: next, [ANTIMATTER_WORKSPACE_ENV]: next },
@@ -165,6 +180,20 @@ export function setWorkspace(directory: string | null): string {
   });
   return next;
 }
+
+/** Records the current workspace as chosen, without moving it. */
+export function confirmWorkspace(): string {
+  const current = read();
+  const here = workspace();
+  write({ ...current, confirmedWorkspace: here });
+  return here;
+}
+
+/** True when the directory the tools are pointed at is the one somebody nominated. */
+export const workspaceConfirmed = (): boolean => {
+  const stored = read().confirmedWorkspace;
+  return !!stored && stored === workspace();
+};
 
 /**
  * Makes sure the store reflects what ships with this build: the built-in server is always
@@ -189,7 +218,9 @@ export function ensureSeeded(): McpServerConfig[] {
     .filter((server) => server.id !== BUILTIN_ID)
     .map((server) => (adopting ? { ...server, enabled: false } : server));
 
-  write({ version: 1, servers: [builtin, ...others], adoptedBuiltin: true });
+  // Spread the current file: this rebuilds the server list, not the whole store, and dropping
+  // confirmedWorkspace here would silently un-nominate the working directory on every launch.
+  write({ ...current, version: 1, servers: [builtin, ...others], adoptedBuiltin: true });
   return list();
 }
 

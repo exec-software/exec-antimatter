@@ -485,6 +485,12 @@ export interface AccessSettings {
   mode: AccessMode;
 }
 
+/** Where the tools point, and whether a person put them there. */
+export interface WorkspaceState {
+  path: string;
+  confirmed: boolean;
+}
+
 export type ActivityPhase = 'idle' | 'thinking' | 'streaming' | 'done' | 'error';
 
 export interface StreamStats {
@@ -537,7 +543,9 @@ declare global {
         setToolEnabled(id: string, toolName: string, enabled: boolean): Promise<McpServerStatus | null>;
         call(id: string, toolName: string, args: Record<string, unknown>): Promise<McpToolCallResult>;
         workspace(): Promise<string>;
-        setWorkspace(directory: string | null): Promise<string>;
+        workspaceState(): Promise<{ path: string; confirmed: boolean }>;
+        confirmWorkspace(): Promise<{ path: string; confirmed: boolean }>;
+        setWorkspace(directory: string | null, confirmed?: boolean): Promise<string>;
         storeInfo(): Promise<{ path: string }>;
       };
       orchestrator: {

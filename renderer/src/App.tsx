@@ -124,8 +124,15 @@ export default function App() {
   const [context, setContext] = useState<ContextReport | null>(null);
   /** Where the tool servers are pointed, which is not always a directory anyone chose here. */
   const [workspace, setWorkspace] = useState<string | null>(null);
-  /** A note typed during a turn: waiting for a gap, then briefly shown as picked up. */
-  const [steer, setSteer] = useState<{ note: string; delivered: boolean } | null>(null);
+  const [workspaceConfirmed, setWorkspaceConfirmed] = useState(true);
+  /**
+   * A note typed during a turn: waiting for a gap, then briefly shown as picked up.
+   *
+   * Keyed by the run it belongs to. Without that it can outlive its turn — a steer queued just
+   * as a turn ends leaves a bubble stranded over the next, empty conversation, offering to steer
+   * something that finished.
+   */
+  const [steer, setSteer] = useState<{ runId: string; note: string; delivered: boolean } | null>(null);
 
   const toolWindows = useToolWindowLayout();
 
@@ -236,17 +243,27 @@ export default function App() {
   useEffect(
     () =>
       window.electronAPI.onChatSteered(({ id }) => {
-        if (id !== streamingMessageIdRef.current) return;
-        setSteer((current) => (current ? { ...current, delivered: true } : null));
-        window.setTimeout(() => setSteer(null), 1800);
+        setSteer((current) => (current && current.runId === id ? { ...current, delivered: true } : current));
+        window.setTimeout(() => setSteer((current) => (current?.runId === id ? null : current)), 1800);
       }),
     []
   );
 
-  // Read the real working directory rather than assuming it matches what was picked here.
+  // Read the real working directory rather than assuming it matches what was picked here, and
+  // whether anyone actually chose it — writes are refused until someone has.
+  const refreshWorkspace = useCallback(() => {
+    window.electronAPI.mcp
+      .workspaceState()
+      .then(({ path, confirmed }) => {
+        setWorkspace(path);
+        setWorkspaceConfirmed(confirmed);
+      })
+      .catch(console.error);
+  }, []);
+
   useEffect(() => {
-    window.electronAPI.mcp.workspace().then(setWorkspace).catch(console.error);
-  }, [access.directory]);
+    refreshWorkspace();
+  }, [refreshWorkspace, access.directory]);
 
   // A keepalive from the source. Only meaningful for the turn in flight.
   useEffect(
@@ -459,20 +476,22 @@ export default function App() {
   /** Queues a note for the turn in flight, to land when the model is next between things. */
   const handleSteer = (text: string) => {
     const runId = streamingMessageIdRef.current;
-    if (!runId) return;
-    setSteer({ note: text, delivered: false });
+    // No run means the turn ended between the keystroke and the submit; send it as a message.
+    if (!runId) {
+      void handleSubmit(text, []);
+      return;
+    }
+    setSteer({ runId, note: text, delivered: false });
     window.electronAPI.chat.steer(runId, text, false).catch(console.error);
   };
 
   const handleSteerNow = () => {
-    const runId = streamingMessageIdRef.current;
-    if (!runId || !steer) return;
-    window.electronAPI.chat.steer(runId, steer.note, true).catch(console.error);
+    if (!steer) return;
+    window.electronAPI.chat.steer(steer.runId, steer.note, true).catch(console.error);
   };
 
   const handleCancelSteer = () => {
-    const runId = streamingMessageIdRef.current;
-    if (runId) window.electronAPI.chat.unsteer(runId).catch(console.error);
+    if (steer) window.electronAPI.chat.unsteer(steer.runId).catch(console.error);
     setSteer(null);
   };
 
@@ -487,6 +506,9 @@ export default function App() {
     setThreads((prev) => [next, ...prev]);
     setActiveThreadId(next.id);
     setStreamError('');
+    setSteer(null);
+    setStreamStats(IDLE_STATS);
+    setContext(null);
     setPage('chat');
     // Two empty conversations look identical, so opening one has to put the cursor where the
     // typing goes. Deferred a frame: the composer may have just been mounted by setPage.
@@ -524,6 +546,10 @@ export default function App() {
     setStreamError('');
     setIsStreaming(false);
     streamingMessageIdRef.current = null;
+    // None of this belongs to the conversation being opened.
+    setSteer(null);
+    setStreamStats(IDLE_STATS);
+    setContext(null);
     setPage('chat');
   };
 
@@ -680,7 +706,7 @@ export default function App() {
                 )}
                   </div>
 
-                  {steer && (
+                  {steer && isStreaming && steer.runId === streamingMessageIdRef.current && (
                     <div className="px-4">
                       <PendingSteer
                         note={steer.note}
@@ -709,6 +735,10 @@ export default function App() {
                     access={access}
                     onChangeAccess={setAccess}
                     workspace={workspace}
+                    workspaceConfirmed={workspaceConfirmed}
+                    onConfirmWorkspace={() => {
+                      window.electronAPI.mcp.confirmWorkspace().then(refreshWorkspace).catch(console.error);
+                    }}
                     onSteer={handleSteer}
                   />
                 </>
