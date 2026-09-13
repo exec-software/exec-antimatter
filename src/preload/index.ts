@@ -99,6 +99,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     list: (limit?: number) => ipcRenderer.invoke('carbon:list', limit),
     read: (path: string) => ipcRenderer.invoke('carbon:read', path),
     location: () => ipcRenderer.invoke('carbon:location'),
+    forThread: (threadId: string) => ipcRenderer.invoke('carbon:forThread', threadId),
+    /** Saves the whole conversation, tool calls included, as Markdown. */
+    export: (threadId: string, suggestedName: string) =>
+      ipcRenderer.invoke('carbon:export', threadId, suggestedName),
   },
 
   // Per-model context window and output ceiling
@@ -147,6 +151,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Listen for stream data coming from main process
   onStreamData: (callback: (data: { id: string; content: string }) => void) =>
     subscribe('chat:stream-data', callback),
+
+  // Which carbon a conversation is being written to.
+  onChatCarbon: (callback: (event: { threadId: string; id: string; path: string }) => void) =>
+    subscribe('chat:carbon', callback),
 
   // A queued steer was taken up by the model.
   onChatSteered: (callback: (event: { id: string; note: string; at: number }) => void) =>

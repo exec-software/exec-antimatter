@@ -9,6 +9,19 @@
   Colors are stored as R G B triplets so Tailwind's `/alpha` opacity
   modifiers work (e.g. bg-primary/10).
 */
+/*
+  The wordmark. USSR Stencil, SIL Open Font License — bundled rather than fetched, because an
+  Electron app has no business depending on a font CDN at runtime, and because the OFL permits
+  it. See assets/fonts/README.md for the terms and the designers.
+*/
+@font-face {
+  font-family: 'USSR Stencil';
+  src: url('./assets/fonts/ussr-stencil.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+}
+
 :root {
   color-scheme: dark;
 
@@ -112,6 +125,18 @@
   50% {
     transform: scale(1.45);
   }
+}
+
+/*
+  The wordmark, wherever the product names itself. The stencil face is doing the work, so the
+  tracking is opened up and the weight left alone — a stencil asked to be bold just fills in.
+  The fallbacks are heavy condensed faces, so a machine without the font still reads as a mark
+  rather than as body text.
+*/
+.wordmark {
+  font-family: 'USSR Stencil', 'Haettenschweiler', 'Impact', 'Arial Narrow Bold', sans-serif;
+  letter-spacing: 0.08em;
+  font-weight: 400;
 }
 
 /* The rotating line on the empty conversation: each one rises into place. */

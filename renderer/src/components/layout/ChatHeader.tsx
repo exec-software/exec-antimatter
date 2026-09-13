@@ -3,6 +3,7 @@ import { Gauge, Layers, Timer, Waves } from 'lucide-react';
 import { estimateTokens } from '../../lib/telemetry';
 import type { ContextReport, StreamStats, ViewMode } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
+import { CarbonBadge } from '../chat/CarbonBadge';
 import { ViewModeSwitch } from './ViewModeSwitch';
 
 interface Props {
@@ -11,6 +12,8 @@ interface Props {
   error: string;
   /** The window as it stood for the last turn; null before anything has been sent. */
   context: ContextReport | null;
+  /** The open conversation, for the carbon badge. */
+  thread: { id: string; title: string } | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
 }
@@ -59,7 +62,7 @@ const SOURCE_NOTE: Record<ContextReport['contextSource'], string> = {
   default: 'a conservative default; no window was reported or recognised',
 };
 
-export function ChatHeader({ stats, sessionStartedAt, error, context, viewMode, onChangeViewMode }: Props) {
+export function ChatHeader({ stats, sessionStartedAt, error, context, thread, viewMode, onChangeViewMode }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -136,6 +139,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, viewMode, 
             )}
           </span>
         )}
+        {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
         <ViewModeSwitch value={viewMode} onChange={onChangeViewMode} />
       </div>
 

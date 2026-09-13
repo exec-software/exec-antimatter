@@ -16,6 +16,7 @@ interface Props {
   onOpenPinned: (entry: PinnedConversation) => void;
   onUnpin: (id: string) => void;
   onDeleteThread: (id: string) => void;
+  onRenameThread: (id: string, title: string) => void;
   onNewThread: () => void;
   onChangePage: (page: AppPage) => void;
 }
@@ -37,7 +38,7 @@ export function LeftRail({ search, page, onSearchChange, onNewThread, onChangePa
       <div className="border-b border-line p-3">
         <div className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-surface-0 ring-1 ring-primary ring-offset-2 ring-offset-surface-2">
           <Atom size={16} strokeWidth={2.5} />
-          <span className="text-sm font-bold tracking-wide">Antimatter</span>
+          <span className="wordmark text-base">Antimatter</span>
         </div>
       </div>
 

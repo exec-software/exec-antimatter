@@ -19,7 +19,6 @@ import { join } from 'node:path';
 
 export interface CarbonMeta {
   threadId: string;
-  runId: string;
   model: string;
   sourceName: string;
   /** The directory the tool servers were pointed at. The single most useful line in the file. */
@@ -37,6 +36,8 @@ export interface CarbonEntry {
 }
 
 interface Carbon {
+  /** The conversation's own id; also the carbon's, so one names the other. */
+  id: string;
   path: string;
   startedAt: string;
   meta: CarbonMeta;
@@ -68,7 +69,7 @@ const fence = (body: string): string => {
 function render(carbon: Carbon): string {
   const { meta } = carbon;
   const lines = [
-    `# Carbon — ${meta.threadId}`,
+    `# Carbon — ${carbon.id}`,
     '',
     `- **started:** ${carbon.startedAt}`,
     `- **updated:** ${new Date().toISOString()}`,
@@ -102,37 +103,59 @@ function flush(carbon: Carbon): void {
   }
 }
 
-export function start(meta: CarbonMeta): string {
-  const startedAt = new Date().toISOString();
-  const path = join(root, `carbon-${stamp(new Date())}_${Math.floor(Math.random() * 1_000_000)}.md`);
-  const carbon: Carbon = { path, startedAt, meta, entries: [] };
-  open.set(meta.runId, carbon);
+/**
+ * Opens the conversation's carbon, or returns the one it already has.
+ *
+ * One file per conversation rather than per turn. A turn is not a unit anyone wants to read: the
+ * question is always "what happened in this chat", and the answer should not be spread across
+ * nine files that have to be reassembled in timestamp order.
+ */
+export function ensure(meta: CarbonMeta): { id: string; path: string } {
+  const existing = open.get(meta.threadId);
+  if (existing) {
+    // Later turns may use a different model or directory; the header tracks the latest.
+    existing.meta = { ...existing.meta, ...meta };
+    flush(existing);
+    return { id: existing.id, path: existing.path };
+  }
+
+  const carbon: Carbon = {
+    id: meta.threadId,
+    path: join(root, `carbon-${stamp(new Date())}_${meta.threadId.slice(0, 8)}.md`),
+    startedAt: new Date().toISOString(),
+    meta,
+    entries: [],
+  };
+  open.set(meta.threadId, carbon);
   flush(carbon);
-  return path;
+  return { id: carbon.id, path: carbon.path };
 }
 
-export function add(runId: string, entry: CarbonEntry): void {
-  const carbon = open.get(runId);
+export function add(threadId: string, entry: CarbonEntry): void {
+  const carbon = open.get(threadId);
   if (!carbon) return;
   carbon.entries.push({ ...entry, body: clip(entry.body) });
   flush(carbon);
 }
 
-export function update(runId: string, patch: Partial<CarbonMeta>): void {
-  const carbon = open.get(runId);
+export function update(threadId: string, patch: Partial<CarbonMeta>): void {
+  const carbon = open.get(threadId);
   if (!carbon) return;
   carbon.meta = { ...carbon.meta, ...patch };
   flush(carbon);
 }
 
-/** Closes the run out. The file stays; only the handle is released. */
-export function finish(runId: string, note?: string): string | null {
-  const carbon = open.get(runId);
-  if (!carbon) return null;
-  if (note) carbon.entries.push({ kind: 'note', label: 'note', body: note });
-  flush(carbon);
-  open.delete(runId);
-  return carbon.path;
+/** Marks the end of one turn. The carbon stays open: the conversation is not over. */
+export function note(threadId: string, text: string): void {
+  add(threadId, { kind: 'note', label: 'note', body: text });
+}
+
+export const pathFor = (threadId: string): string | null => open.get(threadId)?.path ?? null;
+
+/** The whole conversation as Markdown, ready to be written wherever the user wants it. */
+export function contents(threadId: string): string | null {
+  const carbon = open.get(threadId);
+  return carbon ? render(carbon) : null;
 }
 
 export interface CarbonSummary {

@@ -32,6 +32,8 @@ export interface ChatRequest {
   model: string;
   providerId: string;
   requestId?: string;
+  /** The conversation this turn belongs to, so its carbon is one file rather than nine. */
+  threadId?: string;
   temperature?: number;
   maxTokens?: number;
   tools?: ToolDefinition[];

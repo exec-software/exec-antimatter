@@ -73,7 +73,7 @@ export function EmptyState({ seed, hasSources, workspace }: Props) {
     <div className="absolute inset-0 flex items-center justify-center p-6">
       <div className="max-w-md text-center">
         <Sparkles size={28} className="mx-auto mb-3 text-primary" />
-        <h2 className="text-xl font-medium text-ink">Antimatter</h2>
+        <h2 className="wordmark text-2xl text-ink">Antimatter</h2>
 
         {hasSources ? (
           // Keyed on the index so each line remounts and plays its entrance.

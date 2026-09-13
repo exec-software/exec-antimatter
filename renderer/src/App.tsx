@@ -415,6 +415,8 @@ export default function App() {
       model: selectedModel.id,
       providerId: selectedProvider.id,
       requestId: assistantMessageId,
+      // Names the carbon, so a conversation is one file rather than one per turn.
+      threadId: activeThreadId,
       // No maxTokens: the main process resolves it from the model's own profile, so a big
       // model is not capped to a small one's ceiling.
       accessMode: access.mode,
@@ -471,6 +473,14 @@ export default function App() {
         )
       );
     }
+  };
+
+  /**
+   * Renames a conversation. The title is otherwise derived from the first message, which is a
+   * reasonable guess and a poor name once the conversation has gone somewhere else.
+   */
+  const handleRenameThread = (threadId: string, title: string) => {
+    setThreads((prev) => prev.map((thread) => (thread.id === threadId ? { ...thread, title } : thread)));
   };
 
   /** Queues a note for the turn in flight, to land when the model is next between things. */
@@ -664,6 +674,7 @@ export default function App() {
           onOpenPinned={handleOpenPinned}
           onUnpin={handleUnpin}
           onDeleteThread={(id) => setPendingDelete(threads.find((thread) => thread.id === id) ?? null)}
+          onRenameThread={handleRenameThread}
           onNewThread={handleNewThread}
           onChangePage={setPage}
         />
@@ -690,6 +701,7 @@ export default function App() {
                     sessionStartedAt={sessionStartedAt}
                     error={streamError}
                     context={context}
+                    thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
                     viewMode={viewMode}
                     onChangeViewMode={handleChangeViewMode}
                   />

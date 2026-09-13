@@ -580,6 +580,8 @@ declare global {
         list(limit?: number): Promise<CarbonSummary[]>;
         read(path: string): Promise<string>;
         location(): Promise<string>;
+        forThread(threadId: string): Promise<{ id: string; path: string | null }>;
+        export(threadId: string, suggestedName: string): Promise<{ saved: boolean; path?: string; reason?: string }>;
       };
       profiles: {
         get(providerId: string, modelId: string): Promise<ModelProfile>;
@@ -611,6 +613,7 @@ declare global {
       onStreamData(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
       onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;
+      onChatCarbon(callback: (event: { threadId: string; id: string; path: string }) => void): () => void;
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;
       onToolApproval(callback: (request: ToolActivity) => void): () => void;
       onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;

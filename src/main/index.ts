@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron';
+import { writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'path';
 import { ProviderManager } from '../api/providers';
@@ -253,9 +254,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     ];
   }
   const sourceName = providerManager.listProviders().find((entry) => entry.id === request.providerId)?.name ?? request.providerId;
-  carbon.start({
-    threadId: runId,
-    runId,
+  const carbonKey = request.threadId ?? runId;
+  const record = carbon.ensure({
+    threadId: carbonKey,
     model: request.model,
     sourceName,
     // The line that would have answered "it says it wrote files and I cannot find them".
@@ -264,9 +265,10 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     contextTokens: profile.contextTokens,
     compacted: fit.compacted,
   });
-  for (const message of messages) {
-    carbon.add(runId, { kind: message.role === 'assistant' ? 'assistant' : 'user', label: message.role, body: message.content ?? '' });
-  }
+  send('chat:carbon', { threadId: carbonKey, id: record.id, path: record.path });
+  // Only what this turn adds: earlier turns are already in the file.
+  const asked = request.messages[request.messages.length - 1];
+  if (asked) carbon.add(carbonKey, { kind: 'user', label: 'user', body: asked.content ?? '' });
 
   send('chat:context', {
     runId,
@@ -314,7 +316,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       },
       onSteer: (note) => {
         send('chat:steered', { id: runId, note, at: Date.now() });
-        carbon.add(runId, { kind: 'note', label: 'steered', body: note });
+        carbon.add(carbonKey, { kind: 'note', label: 'steered', body: note });
       },
       onContent: (content) => send('chat:stream-data', { id: runId, content }),
       // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
@@ -324,7 +326,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
         send('tools:activity', { ...activity, requestId: activity.runId });
         // Only the settled states: a carbon wants what a tool did, not every transition.
         if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
-          carbon.add(runId, {
+          carbon.add(carbonKey, {
             kind: 'tool',
             label: `${activity.toolName} — ${activity.status}`,
             body: `arguments:\n${activity.args}\n\nresult:\n${activity.result ?? '(nothing)'}`,
@@ -334,8 +336,8 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       requestApproval: (activity) => askPermission({ ...activity, requestId: activity.runId }),
     });
 
-    carbon.add(runId, { kind: 'assistant', label: 'assistant', body: result.content || '(no text)' });
-    carbon.finish(runId, `${result.rounds} round(s), ${result.toolCalls} tool call(s).`);
+    carbon.add(carbonKey, { kind: 'assistant', label: 'assistant', body: result.content || '(no text)' });
+    carbon.note(carbonKey, `${result.rounds} round(s), ${result.toolCalls} tool call(s).`);
 
     if (result.stoppedAtLimit) {
       send('chat:stream-data', {
@@ -347,11 +349,11 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     // A turn the user stopped is not a failure to report as one; whatever it had already
     // written stays on screen, with a line saying why it ends there.
     if (controller.signal.aborted) {
-      carbon.finish(runId, 'Stopped by the user.');
+      carbon.note(carbonKey, 'Stopped by the user.');
       send('chat:stream-data', { id: runId, content: '\n\n_Stopped._' });
       return;
     }
-    carbon.finish(runId, `Failed: ${(error as Error).message}`);
+    carbon.note(carbonKey, `Failed: ${(error as Error).message}`);
     throw error;
   } finally {
     runningTurns.delete(runId);
@@ -551,6 +553,29 @@ ipcMain.handle('snitch:pipeline', () => pipeline.snapshot());
 ipcMain.handle('carbon:list', (_event, limit?: number) => carbon.list(limit ?? 50));
 ipcMain.handle('carbon:read', (_event, path: string) => carbon.read(path));
 ipcMain.handle('carbon:location', () => carbon.location());
+ipcMain.handle('carbon:forThread', (_event, threadId: string) => ({
+  id: threadId,
+  path: carbon.pathFor(threadId),
+}));
+
+/** Writes the whole conversation — every message and every tool call — wherever you choose. */
+ipcMain.handle('carbon:export', async (_event, threadId: string, suggestedName: string) => {
+  const text = carbon.contents(threadId);
+  if (!text) return { saved: false, reason: 'This conversation has no carbon yet — send a message first.' };
+
+  const options = {
+    title: 'Export conversation',
+    defaultPath: join(app.getPath('downloads'), suggestedName || `${threadId.slice(0, 8)}.md`),
+    filters: [{ name: 'Markdown', extensions: ['md'] }],
+  };
+  const result = mainWindow
+    ? await dialog.showSaveDialog(mainWindow, options)
+    : await dialog.showSaveDialog(options);
+  if (result.canceled || !result.filePath) return { saved: false };
+
+  writeFileSync(result.filePath, text);
+  return { saved: true, path: result.filePath };
+});
 
 // MCP IPC handlers
 ipcMain.handle('mcp:list', () => mcp.statuses());
