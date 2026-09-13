@@ -10,8 +10,28 @@ import { buildToolset, decide, denialReason, tierOf, type ToolTarget } from './t
  * has nobody to answer, so approval arrives here as a resolver the caller supplies.
  */
 
-/** How many times the model may call tools and be asked again before we stop. */
-export const MAX_TOOL_ROUNDS = 8;
+/**
+ * The ceiling on tool rounds — a safety net, not the place a turn is expected to end.
+ *
+ * It used to be 8, which is roughly the length of "set the project up", and a real task is
+ * longer than that. A turn asked to build something would be cut off mid-way with its last tool
+ * call still warm, and nothing said so except a line at the end of the reply; the model looked
+ * like it had given up when it had in fact been stopped.
+ *
+ * A turn now ends when the model answers without calling a tool (it is finished), or when it is
+ * demonstrably going in circles. This number is what is left: the backstop for the case neither
+ * of those catches.
+ */
+export const MAX_TOOL_ROUNDS = 64;
+
+/**
+ * The same call, with the same arguments, this many times in a row means it is stuck. Two in a
+ * row is ordinary — reading a file again after an edit, retrying a command. Three identical
+ * calls with nothing in between is a loop, and no number of further rounds will break it.
+ */
+const REPEAT_LIMIT = 3;
+
+export type StopReason = 'finished' | 'limit' | 'stalled';
 
 export interface ToolActivity {
   /** Identifies the run these events belong to: a chat message id, or an agent session id. */
@@ -72,6 +92,15 @@ export interface ToolLoopOptions {
   /** Named in the refusal, so the message can say which directory it means. */
   workspace?: string;
   /**
+   * Trims the conversation back into the model's window between rounds.
+   *
+   * A long agentic turn grows its own context: every tool result is another message, and a few
+   * directory listings will fill a window that the opening question fitted into easily. Without
+   * this, raising the round ceiling just moves the failure from "stopped early" to "the server
+   * refused a prompt that was too long".
+   */
+  fit?(messages: Message[]): Message[];
+  /**
    * Narrows which tools are offered at all, by their bare name. An agent with a short allowlist
    * sees a short toolset, which is the difference between a specialist and a generalist holding
    * back. It can only ever subtract: the policy still gates whatever survives.
@@ -102,6 +131,16 @@ export interface ToolLoopResult {
   toolCalls: number;
   /** True when the round limit ended the loop rather than the model finishing. */
   stoppedAtLimit: boolean;
+  /** Why it ended, so the caller can say something more useful than "stopped". */
+  reason: StopReason;
+  /**
+   * The conversation as the model actually saw it, tool calls and results included.
+   *
+   * The renderer's copy of a thread holds prose only, so a turn that continues an earlier one
+   * would otherwise start blind — able to read what it said it did, but not what it did. Handing
+   * this back lets the caller keep it and carry on from it.
+   */
+  transcript: Message[];
 }
 
 /** One signal that fires when either of its inputs does; either may be absent. */
@@ -201,6 +240,9 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
   let content = '';
   let toolCalls = 0;
   let steered = 0;
+  /** The last few call signatures, for noticing when it is going round in circles. */
+  const recent: string[] = [];
+  let stalled = false;
 
   /** Adds a queued steer to the conversation. Returns false when there was nothing waiting. */
   const absorbSteer = (): boolean => {
@@ -218,6 +260,15 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
     // The boundary: anything typed while the last round ran joins the conversation here.
     absorbSteer();
     options.steer?.rearm();
+
+    // Keep the turn inside the model's window as its own tool results accumulate.
+    if (options.fit) {
+      const fitted = options.fit(messages);
+      if (fitted.length !== messages.length) {
+        messages.length = 0;
+        messages.push(...fitted);
+      }
+    }
 
     let result: StreamResult;
     let roundContent = '';
@@ -249,7 +300,9 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
         if (result.content.trim()) messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
         continue;
       }
-      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false };
+      // No tool calls means it has said its piece. This is the ordinary end of a turn.
+      if (result.content.trim()) messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'finished', transcript: messages };
     }
 
     messages.push({
@@ -269,8 +322,17 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
       toolCalls += 1;
 
       messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
+
+      // Same tool, same arguments, three times running: it is not going to get anywhere.
+      recent.push(`${call.function.name}(${call.function.arguments})`);
+      if (recent.length > REPEAT_LIMIT) recent.shift();
+      if (recent.length === REPEAT_LIMIT && recent.every((entry) => entry === recent[0])) stalled = true;
+    }
+
+    if (stalled) {
+      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'stalled', transcript: messages };
     }
   }
 
-  return { content, rounds: maxRounds, toolCalls, stoppedAtLimit: true };
+  return { content, rounds: maxRounds, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages };
 }

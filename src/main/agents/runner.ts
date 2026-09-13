@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AccessMode } from '../../api/types';
 import * as carbon from '../carbon';
+import { fitToBudget } from '../context';
 import { runToolLoop, type StreamingProvider, type ToolActivity } from '../toolLoop';
 import * as registry from './registry';
 import * as tasks from './tasks';
@@ -25,6 +26,8 @@ export interface ProviderChoice {
   providerId: string;
   model: string;
   maxOutputTokens: number;
+  /** What is left of the window for the prompt, so a long run can be trimmed back into it. */
+  budgetTokens: number;
   sourceName: string;
 }
 
@@ -136,6 +139,8 @@ async function runOne(task: Task): Promise<void> {
       signal: controller.signal,
       workspaceConfirmed: chosen,
       workspace,
+      // Agents run many rounds by design; their own tool results would otherwise overflow.
+      fit: (conversation) => fitToBudget(conversation, choice.budgetTokens).messages,
       toolFilter: allowed.size ? (name) => allowed.has(name) : undefined,
       onContent: (chunk) => deps!.onContent(task.id, chunk),
       onActivity: (activity) => {
@@ -156,16 +161,25 @@ async function runOne(task: Task): Promise<void> {
       },
     });
 
+    // Why it ended matters to whoever reads the task later: out of rounds is not the same
+    // failure as going round in circles, and neither is the same as finishing.
+    const ending =
+      result.reason === 'finished'
+        ? null
+        : result.reason === 'stalled'
+          ? 'it kept repeating the same tool call'
+          : `it reached its ${agent.maxRounds}-round ceiling with work still to do`;
+
     carbon.add(sessionId, { kind: 'assistant', body: result.content });
     carbon.note(
       sessionId,
-      `${result.rounds} round(s), ${result.toolCalls} tool call(s)${result.stoppedAtLimit ? ', stopped at the round limit' : ''}.`
+      `${result.rounds} round(s), ${result.toolCalls} tool call(s)${ending ? `; ended because ${ending}` : ''}.`
     );
     tasks.settle(task.id, {
-      ok: !result.stoppedAtLimit,
+      ok: result.reason === 'finished',
       carbonId: record.id,
       summary: `${result.rounds} round(s), ${result.toolCalls} tool call(s)`,
-      error: result.stoppedAtLimit ? `gave up after ${agent.maxRounds} rounds` : undefined,
+      error: ending ?? undefined,
     });
   } catch (error) {
     const message = (error as Error).message || String(error);

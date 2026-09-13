@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'path';
 import { ProviderManager } from '../api/providers';
-import type { AccessMode, ChatRequest } from '../api/types';
+import type { AccessMode, ChatRequest, Message } from '../api/types';
 import * as agentRunner from './agents/runner';
 import * as agents from './agents/registry';
 import * as router from './agents/router';
@@ -18,7 +18,7 @@ import * as mcp from './mcp';
 import * as mcpStore from './mcpStore';
 import { compactionNotice, fitToBudget, promptBudget } from './context';
 import * as modelProfiles from './modelProfiles';
-import { MAX_TOOL_ROUNDS, runToolLoop, type ToolActivity } from './toolLoop';
+import { runToolLoop, type ToolActivity } from './toolLoop';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
 import { createRunner } from './orchestrator/runner';
@@ -249,6 +249,49 @@ ipcMain.handle('chat:steer-cancel', (_event, runId: string) => {
  */
 let lastUsed: { providerId: string; model: string } | null = null;
 
+/**
+ * The last turn's full transcript, per conversation.
+ *
+ * A thread in the renderer holds prose: what was asked and what was answered. It does not hold
+ * the tool calls or their results, because those are shown as activity rather than stored as
+ * messages. So a turn that continues an earlier one would see the model's account of what it
+ * did and none of what it actually did — which, after a turn that ran out of rounds, is exactly
+ * the history it most needs.
+ *
+ * Keeping the expanded list here is enough: when the next request's visible history is one this
+ * transcript already contains, the turn resumes from the real thing instead of the summary of it.
+ */
+const transcripts = new Map<string, Message[]>();
+/** Enough for the conversations anyone has open; the oldest is dropped rather than growing. */
+const MAX_TRANSCRIPTS = 8;
+
+function rememberTranscript(threadId: string, messages: Message[]): void {
+  transcripts.delete(threadId);
+  transcripts.set(threadId, messages);
+  while (transcripts.size > MAX_TRANSCRIPTS) {
+    const oldest = transcripts.keys().next().value;
+    if (oldest === undefined) break;
+    transcripts.delete(oldest);
+  }
+}
+
+/**
+ * Whether this request carries on from the transcript we kept, matched by message id: every
+ * message the renderer sent but the last must be one the transcript already has. A conversation
+ * that was edited, or a different one entirely, will not match and gets the ordinary path.
+ */
+function resumeFrom(threadId: string | undefined, incoming: Message[]): Message[] | null {
+  if (!threadId || incoming.length < 2) return null;
+  const kept = transcripts.get(threadId);
+  if (!kept?.length) return null;
+
+  const known = new Set(kept.map((message) => message.id));
+  const history = incoming.slice(0, -1);
+  if (!history.every((message) => known.has(message.id))) return null;
+
+  return [...kept, incoming[incoming.length - 1]];
+}
+
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -261,7 +304,12 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   // is what makes it a rolling window rather than a truncation that happened once.
   const profile = profileFor(request.providerId, request.model);
   const useTools = request.useTools !== false;
-  const fit = fitToBudget(request.messages, promptBudget(profile, useTools));
+  const budget = promptBudget(profile, useTools);
+
+  // Pick up where the last turn left off, tool results and all, when this is the same thread
+  // carrying on. Otherwise the conversation is what the renderer sent.
+  const resumed = resumeFrom(request.threadId, request.messages);
+  const fit = fitToBudget(resumed ?? request.messages, budget);
 
   let messages = fit.messages;
   if (fit.compacted > 0) {
@@ -317,6 +365,8 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       // Interactive turns only: an unattended run's workspace comes from configuration.
       workspaceConfirmed: mcpStore.workspaceConfirmed(),
       workspace: mcpStore.workspace(),
+      // A long turn accumulates its own context; keep it inside the window between rounds.
+      fit: (conversation) => fitToBudget(conversation, budget).messages,
       steer: {
         take: () => {
           const note = steer.queued;
@@ -356,12 +406,32 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     });
 
     carbon.add(carbonKey, { kind: 'assistant', label: 'assistant', body: result.content || '(no text)' });
-    carbon.note(carbonKey, `${result.rounds} round(s), ${result.toolCalls} tool call(s).`);
+    carbon.note(
+      carbonKey,
+      `${result.rounds} round(s), ${result.toolCalls} tool call(s); ended because it ${
+        result.reason === 'finished' ? 'finished' : result.reason === 'stalled' ? 'was repeating itself' : 'hit the round ceiling'
+      }.`
+    );
 
-    if (result.stoppedAtLimit) {
+    // Keep the expanded conversation so "carry on" is a real continuation and not a fresh start
+    // working from the model's own account of what it did.
+    rememberTranscript(carbonKey, result.transcript);
+
+    // Say which of the three ways it ended, and what to do about it. A turn that was cut off
+    // reads exactly like one that gave up unless this is spelled out.
+    if (result.reason === 'limit') {
       send('chat:stream-data', {
         id: runId,
-        content: `\n\n_Stopped after ${MAX_TOOL_ROUNDS} rounds of tool calls._`,
+        content:
+          `\n\n_Paused after ${result.rounds} rounds of tool calls — the ceiling, not the end of the job. ` +
+          `Say "continue" and it picks up with every tool result from this turn still in front of it._`,
+      });
+    } else if (result.reason === 'stalled') {
+      send('chat:stream-data', {
+        id: runId,
+        content:
+          `\n\n_Stopped: the same tool call was repeating with no change, ${result.rounds} rounds in. ` +
+          `Something it needs is not where it is looking — say what, and it can carry on._`,
       });
     }
   } catch (error) {
@@ -544,12 +614,14 @@ const agentProvider = (providerName: string | null, model: string | null) => {
   const chosenModel = model ?? inherited ?? chosen.models[0]?.id;
   if (!provider || !chosenModel) return null;
 
+  const profile = profileFor(chosen.id, chosenModel);
   return {
     provider,
     providerId: chosen.id,
     model: chosenModel,
     sourceName: chosen.name,
-    maxOutputTokens: profileFor(chosen.id, chosenModel).maxOutputTokens,
+    maxOutputTokens: profile.maxOutputTokens,
+    budgetTokens: promptBudget(profile, true),
   };
 };
 
