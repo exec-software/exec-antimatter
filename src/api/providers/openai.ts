@@ -8,6 +8,26 @@ interface PartialToolCall {
   arguments: string;
 }
 
+/** Some compatible servers return parsed arguments in a final message instead of JSON text. */
+function wireArguments(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value === undefined || value === null) return '';
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/** Turns an OpenAI error envelope into the useful part of the message. */
+function responseError(payload: any): string | null {
+  if (!payload?.error) return null;
+  const error = payload.error;
+  const message = typeof error === 'string' ? error : error.message || JSON.stringify(error);
+  const code = typeof error === 'object' && error?.code ? ` (${error.code})` : '';
+  return `${message}${code}`;
+}
+
 export class OpenAICompatibleProvider extends BaseProvider {
   private endpoint(): string {
     return `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -79,9 +99,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return response;
   }
 
-  override async chat(chatRequest: ChatRequest): Promise<string> {
-    const response = await this.post(this.body(chatRequest, false));
+  override async chat(chatRequest: ChatRequest, signal?: AbortSignal): Promise<string> {
+    const response = await this.post(this.body(chatRequest, false), signal);
     const data = await response.json();
+    const error = responseError(data);
+    if (error) throw new Error(`${this.config.name} request failed: ${error}`);
     return data.choices?.[0]?.message?.content ?? '';
   }
 
@@ -93,80 +115,135 @@ export class OpenAICompatibleProvider extends BaseProvider {
   ): Promise<StreamResult> {
     const response = await this.post(this.body(chatRequest, true), signal);
 
+    const partials: PartialToolCall[] = [];
+    let content = '';
+
+    /** Applies either a streamed delta or a complete message from a compatible server. */
+    const applyPayload = (payload: any): void => {
+      const error = responseError(payload);
+      if (error) throw new Error(`${this.config.name} stream failed: ${error}`);
+
+      const choice = payload?.choices?.[0];
+      const packet = choice?.delta ?? choice?.message;
+      if (!packet) return;
+
+      if (typeof packet.content === 'string' && packet.content) {
+        content += packet.content;
+        callback({ id: chatRequest.requestId ?? chatRequest.model, content: packet.content });
+      }
+
+      const calls = Array.isArray(packet.tool_calls) ? packet.tool_calls : [];
+      calls.forEach((part: any, position: number) => {
+        // Streamed calls carry an index; complete assistant messages ordinarily do not.
+        const index = Number.isInteger(part?.index) ? part.index : position;
+        const existing = (partials[index] ??= { id: '', name: '', arguments: '' });
+        if (part?.id) existing.id = String(part.id);
+        if (part?.function?.name) existing.name = String(part.function.name);
+
+        const args = wireArguments(part?.function?.arguments);
+        if (args) {
+          // A complete message contains the whole value. Deltas contain fragments to append.
+          existing.arguments = choice?.delta ? `${existing.arguments}${args}` : args;
+        }
+      });
+    };
+
+    // A few OpenAI-compatible servers accept `stream: true` but still return one ordinary JSON
+    // completion. Treat that as a one-frame stream instead of silently producing an empty reply.
+    if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+      const payload = await response.json();
+      applyPayload(payload);
+      return { content, toolCalls: this.finishToolCalls(partials) };
+    }
+
     const reader = response.body?.getReader();
     if (!reader) throw new Error(`${this.config.name} returned no response body`);
 
     const decoder = new TextDecoder();
-    const partials: PartialToolCall[] = [];
     let buffer = '';
-    let content = '';
     let done = false;
+    let parsedFrames = 0;
+    let malformedFrames = 0;
+
+    /** Processes one physical SSE line. True means the [DONE] sentinel was reached. */
+    const processLine = (line: string): boolean => {
+      const trimmed = line.trim();
+
+      // `: keep-alive` and friends. An SSE comment is the server saying it is still working,
+      // which during a tool generation is the only thing it will say for a long while.
+      if (trimmed.startsWith(':')) {
+        onAlive?.();
+        return false;
+      }
+
+      // The space after the colon is optional in SSE. Some compatible servers omit it.
+      if (!trimmed.startsWith('data:')) return false;
+
+      // Any frame at all is a sign of life, including the opening one that carries only a role.
+      onAlive?.();
+      const data = trimmed.slice(5).trimStart();
+      if (data === '[DONE]') return true;
+      if (!data) return false;
+
+      let payload: any;
+      try {
+        payload = JSON.parse(data);
+      } catch {
+        // One malformed frame must not discard the rest of an otherwise valid stream.
+        malformedFrames += 1;
+        return false;
+      }
+
+      // Keep this outside the JSON parse catch: a real SSE error must reach the caller rather
+      // than being mistaken for malformed JSON and then reported as a successful empty answer.
+      parsedFrames += 1;
+      applyPayload(payload);
+      return false;
+    };
+
+    const processBuffer = (flush = false): void => {
+      const lines = buffer.split('\n');
+      buffer = flush ? '' : (lines.pop() ?? '');
+      for (const line of lines) {
+        if (processLine(line)) {
+          done = true;
+          break;
+        }
+      }
+    };
 
     try {
       while (!done) {
         if (signal?.aborted) throw new Error('the turn was stopped');
         const { done: finished, value } = await reader.read();
-        if (finished) break;
+        if (finished) {
+          // Flush a possibly unterminated final frame and any buffered multi-byte character.
+          buffer += decoder.decode();
+          processBuffer(true);
+          break;
+        }
 
         buffer += decoder.decode(value, { stream: true });
-
-        // Process SSE lines
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-
-          // `: keep-alive` and friends. An SSE comment is the server saying it is still working,
-          // which during a tool generation is the only thing it will say for a long while.
-          if (trimmed.startsWith(':')) {
-            onAlive?.();
-            continue;
-          }
-          if (!trimmed.startsWith('data: ')) continue;
-
-          // Any frame at all is a sign of life, including the opening one that carries only a role.
-          onAlive?.();
-          const data = trimmed.slice(6);
-          if (data === '[DONE]') {
-            done = true;
-            break;
-          }
-
-          try {
-            const parsed = JSON.parse(data);
-            const delta = parsed.choices?.[0]?.delta;
-
-            if (delta?.content) {
-              content += delta.content;
-              callback({ id: chatRequest.requestId ?? chatRequest.model, content: delta.content });
-            }
-
-            // Tool calls arrive in fragments keyed by index; the name lands once, arguments accumulate.
-            for (const part of delta?.tool_calls ?? []) {
-              const index = part.index ?? 0;
-              const existing = (partials[index] ??= { id: '', name: '', arguments: '' });
-              if (part.id) existing.id = part.id;
-              if (part.function?.name) existing.name = part.function.name;
-              if (part.function?.arguments) existing.arguments += part.function.arguments;
-            }
-          } catch {
-            // Skip malformed JSON
-          }
-        }
+        processBuffer();
       }
     } finally {
       reader.releaseLock();
     }
 
-    const toolCalls: ToolCall[] = partials
+    if (malformedFrames > 0 && parsedFrames === 0) {
+      throw new Error(`${this.config.name} returned only malformed streaming data.`);
+    }
+
+    return { content, toolCalls: this.finishToolCalls(partials) };
+  }
+
+  private finishToolCalls(partials: PartialToolCall[]): ToolCall[] {
+    return partials
       .filter((partial) => partial && partial.name)
       .map((partial, index) => ({
         id: partial.id || `call_${index}`,
         type: 'function' as const,
         function: { name: partial.name, arguments: partial.arguments || '{}' },
       }));
-
-    return { content, toolCalls };
   }
 }

@@ -1,4 +1,5 @@
 import type { AgentTask, TaskSource, TaskState } from '../../types';
+import { formatElapsedSeconds } from '../../lib/duration';
 
 /** Shared labels and colours, so a task looks the same in both panels. */
 
@@ -38,8 +39,7 @@ export function elapsed(task: AgentTask): string {
   if (!task.startedAt) return '';
   const end = task.state === 'running' ? Date.now() : task.finishedAt ?? task.startedAt;
   const seconds = Math.max(0, Math.round((end - task.startedAt) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  return formatElapsedSeconds(seconds);
 }
 
 /** The one line under a task: who ran it, how it got here, and how it went. */

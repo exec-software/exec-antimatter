@@ -6,6 +6,8 @@
 export interface ToolContext {
   /** Absolute path every file operation is confined to. */
   workspace: string;
+  /** Fires when the client cancels the MCP request. Long-running tools should stop promptly. */
+  signal?: AbortSignal;
 }
 
 export interface JsonSchema {

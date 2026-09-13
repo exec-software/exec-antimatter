@@ -19,8 +19,150 @@ export interface Tracker {
   fetchIssueStatesByIds(ids: string[]): Promise<Map<string, string>>;
 }
 
+export const LINEAR_PAGE_SIZE = 50;
+export const LINEAR_TIMEOUT_MS = 30_000;
+
+/** Kept injectable so the adapter can be tested without contacting Linear. */
+export type LinearTransport = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+export interface LinearTrackerOptions {
+  transport?: LinearTransport;
+  /** The production default is fixed by the Symphony spec; tests may shorten it. */
+  timeoutMs?: number;
+}
+
+/**
+ * Kept separate from the transport code because Linear's schema is the part most likely to drift.
+ * The inverse `blocks` relations point from the blocked issue back to the issue blocking it.
+ */
+export const LINEAR_ISSUES_BY_STATES_QUERY = `
+query SymphonyIssuesByStates(
+  $projectSlug: String!
+  $stateNames: [String!]!
+  $first: Int!
+  $relationFirst: Int!
+  $after: String
+) {
+  issues(
+    filter: {
+      project: { slugId: { eq: $projectSlug } }
+      state: { name: { in: $stateNames } }
+    }
+    first: $first
+    after: $after
+  ) {
+    nodes {
+      id
+      identifier
+      title
+      description
+      priority
+      state { name }
+      branchName
+      url
+      labels { nodes { name } }
+      inverseRelations(first: $relationFirst) {
+        nodes {
+          type
+          issue {
+            id
+            identifier
+            state { name }
+          }
+        }
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+      }
+      createdAt
+      updatedAt
+    }
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+  }
+}`;
+
+export const LINEAR_ISSUE_RELATIONS_QUERY = `
+query SymphonyIssueRelations($issueId: String!, $first: Int!, $after: String) {
+  issue(id: $issueId) {
+    inverseRelations(first: $first, after: $after) {
+      nodes {
+        type
+        issue {
+          id
+          identifier
+          state { name }
+        }
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+    }
+  }
+}`;
+
+export const LINEAR_ISSUE_STATES_QUERY = `
+query SymphonyIssueStates($issueIds: [ID!]!, $projectSlug: String!, $first: Int!) {
+  issues(
+    filter: { id: { in: $issueIds }, project: { slugId: { eq: $projectSlug } } }
+    first: $first
+  ) {
+    nodes {
+      id
+      state { name }
+    }
+  }
+}`;
+
 const asString = (value: unknown): string | null =>
   typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+const connectionNodes = (value: unknown): unknown[] | null => {
+  const connection = asRecord(value);
+  return connection && Array.isArray(connection.nodes) ? connection.nodes : null;
+};
+
+const linearState = (value: unknown): string | null => {
+  if (typeof value === 'string') return asString(value);
+  return asString(asRecord(value)?.name);
+};
+
+const linearLabels = (value: unknown): string[] => {
+  const nodes = connectionNodes(value);
+  if (!nodes) return [];
+  const labels = nodes
+    .map((node) => asString(asRecord(node)?.name)?.toLowerCase() ?? null)
+    .filter((name): name is string => name !== null);
+  return [...new Set(labels)];
+};
+
+const linearBlockers = (value: unknown): BlockerRef[] => {
+  const nodes = connectionNodes(value);
+  if (!nodes) return [];
+
+  return nodes.flatMap((node) => {
+    const relation = asRecord(node);
+    if (asString(relation?.type)?.toLowerCase() !== 'blocks') return [];
+
+    // `issue` is the blocker on an inverse `blocks` relation. The fallbacks make normalization
+    // tolerant of equivalent payload shapes returned by compatible Linear proxies.
+    const blocker = asRecord(relation?.issue ?? relation?.sourceIssue ?? relation?.relatedIssue);
+    return [
+      {
+        id: asString(blocker?.id),
+        identifier: asString(blocker?.identifier),
+        state: linearState(blocker?.state),
+      },
+    ];
+  });
+};
 
 /** §11.3 — priority is an integer or nothing; "2" and 2.7 are not priorities. */
 const asPriority = (value: unknown): number | null =>
@@ -72,6 +214,19 @@ export function normalizeIssue(raw: unknown): Issue | null {
     createdAt: asTimestamp(record.createdAt ?? record.created_at),
     updatedAt: asTimestamp(record.updatedAt ?? record.updated_at),
   };
+}
+
+/** Converts Linear's nested connection payload into the tracker-neutral issue model. */
+export function normalizeLinearIssue(raw: unknown): Issue | null {
+  const record = asRecord(raw);
+  if (!record) return null;
+
+  return normalizeIssue({
+    ...record,
+    state: linearState(record.state),
+    labels: linearLabels(record.labels),
+    blockedBy: linearBlockers(record.inverseRelations),
+  });
 }
 
 /**
@@ -128,32 +283,246 @@ class FileTracker implements Tracker {
   }
 }
 
-/**
- * §11.2 — the Linear adapter. Its queries are specified in detail, but none of it can be
- * exercised without a token, so it refuses clearly rather than shipping untested GraphQL that
- * looks like it works.
- */
-class LinearTracker implements Tracker {
-  constructor(private readonly config: ServiceConfig) {}
+interface LinearPage {
+  nodes: unknown[];
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
 
-  private refuse(): never {
-    throw new OrchestratorError(
-      'missing_tracker_api_key',
-      `The Linear tracker is not implemented yet. Set tracker.kind to "file" to run the orchestrator locally, ` +
-        `or supply LINEAR_API_KEY and project_slug (endpoint ${this.config.tracker.endpoint}) once it lands.`
-    );
+/** §11.2 — Linear GraphQL tracker with bounded requests and complete issue pagination. */
+export class LinearTracker implements Tracker {
+  private readonly transport: LinearTransport;
+  private readonly timeoutMs: number;
+
+  constructor(
+    private readonly config: ServiceConfig,
+    options: LinearTrackerOptions = {}
+  ) {
+    this.transport = options.transport ?? fetch;
+    this.timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : LINEAR_TIMEOUT_MS;
+  }
+
+  private credentials(): { apiKey: string; projectSlug: string } {
+    const apiKey = this.config.tracker.apiKey;
+    if (!apiKey) {
+      throw new OrchestratorError('missing_tracker_api_key', 'tracker.api_key is required for the Linear tracker.');
+    }
+    const projectSlug = this.config.tracker.projectSlug;
+    if (!projectSlug) {
+      throw new OrchestratorError('missing_tracker_project_slug', 'tracker.project_slug is required for the Linear tracker.');
+    }
+    return { apiKey, projectSlug };
+  }
+
+  private async request(query: string, variables: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { apiKey } = this.credentials();
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const timedOut = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(
+          new OrchestratorError(
+            'linear_api_request',
+            `Linear request timed out after ${this.timeoutMs} ms (${this.config.tracker.endpoint}).`
+          )
+        );
+      }, this.timeoutMs);
+    });
+
+    try {
+      const operation = (async () => {
+        const response = await this.transport(this.config.tracker.endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ query, variables }),
+          signal: controller.signal,
+        });
+        return { response, text: await response.text() };
+      })();
+
+      const { response, text } = await Promise.race([operation, timedOut]);
+      if (response.status !== 200) {
+        throw new OrchestratorError(
+          'linear_api_status',
+          `Linear returned HTTP ${response.status}${text.trim() ? `: ${text.trim().slice(0, 500)}` : ''}`
+        );
+      }
+
+      let payload: unknown;
+      try {
+        payload = JSON.parse(text);
+      } catch (error) {
+        throw new OrchestratorError(
+          'linear_unknown_payload',
+          `Linear returned invalid JSON: ${(error as Error).message}`
+        );
+      }
+
+      const envelope = asRecord(payload);
+      if (!envelope) {
+        throw new OrchestratorError('linear_unknown_payload', 'Linear response was not an object.');
+      }
+      if (Array.isArray(envelope.errors) && envelope.errors.length) {
+        const messages = envelope.errors.map((entry) => asString(asRecord(entry)?.message) ?? 'unknown GraphQL error');
+        throw new OrchestratorError('linear_graphql_errors', `Linear GraphQL error: ${messages.join('; ')}`);
+      }
+
+      const data = asRecord(envelope.data);
+      if (!data) {
+        throw new OrchestratorError('linear_unknown_payload', 'Linear response did not contain a data object.');
+      }
+      return data;
+    } catch (error) {
+      if (error instanceof OrchestratorError) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      throw new OrchestratorError('linear_api_request', `Linear request failed: ${message}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private pageFrom(data: Record<string, unknown>): LinearPage {
+    const connection = asRecord(data.issues);
+    const nodes = connectionNodes(connection);
+    const pageInfo = asRecord(connection?.pageInfo);
+    if (!connection || !nodes || !pageInfo || typeof pageInfo.hasNextPage !== 'boolean') {
+      throw new OrchestratorError('linear_unknown_payload', 'Linear issues connection was malformed.');
+    }
+
+    return {
+      nodes,
+      hasNextPage: pageInfo.hasNextPage,
+      endCursor: asString(pageInfo.endCursor),
+    };
+  }
+
+  /** Complete a relation connection whose first 50 entries were embedded in the issue page. */
+  private async withCompleteRelations(raw: unknown): Promise<unknown> {
+    const issue = asRecord(raw);
+    const connection = asRecord(issue?.inverseRelations);
+    const nodes = connectionNodes(connection);
+    const pageInfo = asRecord(connection?.pageInfo);
+    if (!issue || !connection || !nodes || pageInfo?.hasNextPage !== true) return raw;
+
+    const issueId = asString(issue.id);
+    if (!issueId) throw new OrchestratorError('linear_unknown_payload', 'Linear relation page had no issue id.');
+    const allNodes = [...nodes];
+    const seenCursors = new Set<string>();
+    let after = asString(pageInfo.endCursor);
+    if (!after) {
+      throw new OrchestratorError(
+        'linear_missing_end_cursor',
+        `Linear reported more blocker relations for ${issueId} without an end cursor.`
+      );
+    }
+
+    for (;;) {
+      if (seenCursors.has(after)) {
+        throw new OrchestratorError(
+          'linear_missing_end_cursor',
+          `Linear repeated blocker-relation cursor ${after} for ${issueId}.`
+        );
+      }
+      seenCursors.add(after);
+      const data = await this.request(LINEAR_ISSUE_RELATIONS_QUERY, {
+        issueId,
+        first: LINEAR_PAGE_SIZE,
+        after,
+      });
+      const nextIssue = asRecord(data.issue);
+      const nextConnection = asRecord(nextIssue?.inverseRelations);
+      const nextNodes = connectionNodes(nextConnection);
+      const nextPageInfo = asRecord(nextConnection?.pageInfo);
+      if (!nextConnection || !nextNodes || !nextPageInfo || typeof nextPageInfo.hasNextPage !== 'boolean') {
+        throw new OrchestratorError('linear_unknown_payload', 'Linear blocker-relation connection was malformed.');
+      }
+      allNodes.push(...nextNodes);
+      if (!nextPageInfo.hasNextPage) break;
+      after = asString(nextPageInfo.endCursor);
+      if (!after) {
+        throw new OrchestratorError(
+          'linear_missing_end_cursor',
+          `Linear reported more blocker relations for ${issueId} without an end cursor.`
+        );
+      }
+    }
+
+    return { ...issue, inverseRelations: { ...connection, nodes: allNodes, pageInfo: { hasNextPage: false, endCursor: null } } };
+  }
+
+  private async fetchMatching(states: string[]): Promise<Issue[]> {
+    if (!states.length) return [];
+    const { projectSlug } = this.credentials();
+    const issues: Issue[] = [];
+    const seenCursors = new Set<string>();
+    let after: string | null = null;
+
+    for (;;) {
+      const data = await this.request(LINEAR_ISSUES_BY_STATES_QUERY, {
+        projectSlug,
+        stateNames: states,
+        first: LINEAR_PAGE_SIZE,
+        relationFirst: LINEAR_PAGE_SIZE,
+        after,
+      });
+      const page = this.pageFrom(data);
+      const completeNodes = await Promise.all(page.nodes.map((node) => this.withCompleteRelations(node)));
+      for (const node of completeNodes) {
+        const issue = normalizeLinearIssue(node);
+        if (issue) issues.push(issue);
+      }
+
+      if (!page.hasNextPage) return issues;
+      if (!page.endCursor || seenCursors.has(page.endCursor)) {
+        throw new OrchestratorError(
+          'linear_missing_end_cursor',
+          'Linear reported another issue page but did not provide a new end cursor.'
+        );
+      }
+      seenCursors.add(page.endCursor);
+      after = page.endCursor;
+    }
   }
 
   async fetchCandidateIssues(): Promise<Issue[]> {
-    this.refuse();
+    return this.fetchMatching(this.config.tracker.activeStates);
   }
 
-  async fetchIssuesByStates(): Promise<Issue[]> {
-    this.refuse();
+  async fetchIssuesByStates(states: string[]): Promise<Issue[]> {
+    return this.fetchMatching(states);
   }
 
-  async fetchIssueStatesByIds(): Promise<Map<string, string>> {
-    this.refuse();
+  async fetchIssueStatesByIds(ids: string[]): Promise<Map<string, string>> {
+    const { projectSlug } = this.credentials();
+    const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+    const states = new Map<string, string>();
+
+    for (let offset = 0; offset < unique.length; offset += LINEAR_PAGE_SIZE) {
+      const issueIds = unique.slice(offset, offset + LINEAR_PAGE_SIZE);
+      const data = await this.request(LINEAR_ISSUE_STATES_QUERY, {
+        issueIds,
+        projectSlug,
+        first: issueIds.length,
+      });
+      const nodes = connectionNodes(asRecord(data.issues));
+      if (!nodes) {
+        throw new OrchestratorError('linear_unknown_payload', 'Linear issue-state connection was malformed.');
+      }
+
+      for (const node of nodes) {
+        const record = asRecord(node);
+        const id = asString(record?.id);
+        const state = linearState(record?.state);
+        if (id && state) states.set(id, state);
+      }
+    }
+
+    return states;
   }
 }
 

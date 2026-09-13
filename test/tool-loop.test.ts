@@ -1,0 +1,439 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { ChatRequest, StreamResult } from '../src/api/types';
+import { runToolLoop, type StreamingProvider, type ToolRuntime } from '../src/main/toolLoop';
+
+const request: ChatRequest = {
+  messages: [{ id: 'user', role: 'user', content: 'Use bash.' }],
+  model: 'test',
+  providerId: 'test',
+  useTools: true,
+};
+
+function fixture(results: StreamResult[]) {
+  const requests: ChatRequest[] = [];
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const provider: StreamingProvider = {
+    async stream(next, callback) {
+      requests.push(next);
+      const result = results.shift();
+      if (!result) throw new Error('provider script exhausted');
+      if (result.content) callback({ id: 'chunk', content: result.content });
+      return result;
+    },
+  };
+  const runtime: ToolRuntime = {
+    enabledTools: () => [
+      {
+        serverId: 'antimatter',
+        serverName: 'Antimatter tools',
+        tool: {
+          name: 'run_command',
+          description: 'Run Bash.',
+          inputSchema: { type: 'object', properties: { command: { type: 'string' } } },
+          enabled: true,
+        },
+      },
+    ],
+    async callTool(_server, name, args) {
+      calls.push({ name, args });
+      return { ok: true, text: 'exit 0' };
+    },
+  };
+  return { provider, runtime, requests, calls };
+}
+
+const call = {
+  id: 'call-1',
+  type: 'function' as const,
+  function: { name: 'antimatter__run_command', arguments: '{"command":"pwd"}' },
+};
+
+test('ordinary auto-selection may finish without a tool', async () => {
+  const f = fixture([{ content: 'An explanation.', toolCalls: [] }]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  assert.equal(result.rounds, 1);
+  assert.equal(result.toolCalls, 0);
+});
+
+test('an explicit required tool gets one corrective retry and then really runs', async () => {
+  const f = fixture([
+    { content: "I'll run it now.", toolCalls: [] },
+    { content: '', toolCalls: [call] },
+    { content: 'The command exited successfully.', toolCalls: [] },
+  ]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    requiredTool: 'run_command',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.rounds, 3);
+  assert.equal(result.toolCalls, 1);
+  assert.deepEqual(f.calls, [{ name: 'run_command', args: { command: 'pwd' } }]);
+  assert.match(
+    f.requests[1].messages.find((message) => message.id.startsWith('required_tool_'))?.content ?? '',
+    /Call antimatter__run_command now/
+  );
+});
+
+test('two prose-only responses fail instead of recording imaginary work', async () => {
+  const f = fixture([
+    { content: "I'll run it.", toolCalls: [] },
+    { content: 'Done.', toolCalls: [] },
+  ]);
+  await assert.rejects(
+    runToolLoop({
+      provider: f.provider,
+      toolRuntime: f.runtime,
+      request,
+      runId: 'run',
+      mode: 'full',
+      requiredTool: 'run_command',
+      onContent: () => undefined,
+      onActivity: () => undefined,
+      requestApproval: async () => true,
+    }),
+    /no required run_command tool call/
+  );
+  assert.equal(f.calls.length, 0);
+});
+
+test('a hallucinated tool name does not satisfy the real-tool requirement', async () => {
+  const f = fixture([
+    {
+      content: '',
+      toolCalls: [
+        {
+          id: 'fake-call',
+          type: 'function',
+          function: { name: 'imaginary__shell', arguments: '{}' },
+        },
+      ],
+    },
+    { content: 'Everything is complete.', toolCalls: [] },
+    { content: 'Still complete.', toolCalls: [] },
+  ]);
+
+  await assert.rejects(
+    runToolLoop({
+      provider: f.provider,
+      toolRuntime: f.runtime,
+      request,
+      runId: 'run',
+      mode: 'full',
+      requireToolCall: true,
+      onContent: () => undefined,
+      onActivity: () => undefined,
+      requestApproval: async () => true,
+    }),
+    /no tool call after a corrective retry/
+  );
+  assert.equal(f.calls.length, 0);
+});
+
+test('a mandatory-tool run fails before inference when no eligible tools are connected', async () => {
+  let streamed = false;
+  const runtime: ToolRuntime = {
+    enabledTools: () => [],
+    callTool: async () => ({ ok: false, text: 'unreachable' }),
+  };
+  const provider: StreamingProvider = {
+    async stream() {
+      streamed = true;
+      return { content: '', toolCalls: [] };
+    },
+  };
+
+  await assert.rejects(
+    runToolLoop({
+      provider,
+      toolRuntime: runtime,
+      request,
+      runId: 'run',
+      mode: 'full',
+      requireToolCall: true,
+      onContent: () => undefined,
+      onActivity: () => undefined,
+      requestApproval: async () => true,
+    }),
+    /no eligible tools are connected and enabled/
+  );
+  assert.equal(streamed, false);
+});
+
+test('isolated-runtime connection failures are surfaced without spending an inference request', async () => {
+  let streamed = false;
+  const activities: string[] = [];
+  const runtime: ToolRuntime = {
+    enabledTools: () => [],
+    connectionErrors: () => [
+      { serverId: 'broken', serverName: 'Broken tools', message: 'spawn ENOENT' },
+    ],
+    callTool: async () => ({ ok: false, text: 'unreachable', attempted: false }),
+  };
+  const provider: StreamingProvider = {
+    async stream() {
+      streamed = true;
+      return { content: '', toolCalls: [] };
+    },
+  };
+
+  await assert.rejects(
+    runToolLoop({
+      provider,
+      toolRuntime: runtime,
+      request,
+      runId: 'run',
+      mode: 'full',
+      requireToolCall: true,
+      workspace: '/workspace',
+      onContent: () => undefined,
+      onActivity: (activity) => activities.push(`${activity.toolName}:${activity.result}`),
+      requestApproval: async () => true,
+    }),
+    /Broken tools: spawn ENOENT/
+  );
+  assert.equal(streamed, false);
+  assert.deepEqual(activities, ['connect:spawn ENOENT']);
+});
+
+test('transcript checkpoints keep a tool request paired with its result when the next stream fails', async () => {
+  const f = fixture([{ content: '', toolCalls: [call] }]);
+  const checkpoints: ChatRequest['messages'][] = [];
+
+  await assert.rejects(
+    runToolLoop({
+      provider: f.provider,
+      toolRuntime: f.runtime,
+      request,
+      runId: 'run',
+      mode: 'full',
+      onContent: () => undefined,
+      onActivity: () => undefined,
+      onTranscript: (messages) => checkpoints.push(messages),
+      requestApproval: async () => true,
+    }),
+    /provider script exhausted/
+  );
+
+  const final = checkpoints.at(-1) ?? [];
+  const assistant = final.find((message) => message.toolCalls?.some((entry) => entry.id === call.id));
+  const tool = final.find((message) => message.role === 'tool' && message.toolCallId === call.id);
+  assert.ok(assistant);
+  assert.ok(tool);
+  assert.equal(tool.content, 'exit 0');
+});
+
+test('cancellation on the last tool of the last round is cancellation, not the round limit', async () => {
+  const controller = new AbortController();
+  const f = fixture([{ content: '', toolCalls: [call] }]);
+  f.runtime.callTool = async () => {
+    controller.abort();
+    return { ok: false, text: 'aborted' };
+  };
+
+  await assert.rejects(
+    runToolLoop({
+      provider: f.provider,
+      toolRuntime: f.runtime,
+      request,
+      runId: 'run',
+      mode: 'full',
+      maxRounds: 1,
+      signal: controller.signal,
+      onContent: () => undefined,
+      onActivity: () => undefined,
+      requestApproval: async () => true,
+    }),
+    /run was cancelled/
+  );
+});
+
+test('approval waits are cancellable and their ids are scoped to the run', async () => {
+  const controller = new AbortController();
+  const f = fixture([{ content: '', toolCalls: [call] }]);
+  let approvalId: string | undefined;
+  const activities: Array<{ status: string; awaitingApproval?: boolean; result?: string }> = [];
+  const running = runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run-a',
+    mode: 'ask',
+    signal: controller.signal,
+    onContent: () => undefined,
+    onActivity: (activity) => {
+      if (activity.awaitingApproval) approvalId = activity.approvalId;
+      activities.push({
+        status: activity.status,
+        awaitingApproval: activity.awaitingApproval,
+        result: activity.result,
+      });
+    },
+    requestApproval: async () => new Promise<boolean>(() => {}),
+  });
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(approvalId, 'run-a:0:0:call-1');
+  controller.abort();
+  await assert.rejects(running, /run was cancelled/);
+  assert.deepEqual(
+    activities.map(({ status, awaitingApproval }) => ({ status, awaitingApproval })),
+    [
+      { status: 'pending', awaitingApproval: true },
+      { status: 'failed', awaitingApproval: false },
+    ]
+  );
+  assert.match(activities[1].result ?? '', /Interrupted while waiting for approval/);
+  assert.doesNotMatch(activities[1].result ?? '', /declined/i);
+  assert.equal(f.calls.length, 0);
+});
+
+test('an explicit approval refusal remains a declined tool event', async () => {
+  const f = fixture([{ content: '', toolCalls: [call] }]);
+  const activities: Array<{ status: string; awaitingApproval?: boolean; result?: string }> = [];
+
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run-a',
+    mode: 'ask',
+    maxRounds: 1,
+    onContent: () => undefined,
+    onActivity: (activity) => {
+      activities.push({
+        status: activity.status,
+        awaitingApproval: activity.awaitingApproval,
+        result: activity.result,
+      });
+    },
+    requestApproval: async () => false,
+  });
+
+  assert.equal(result.reason, 'limit');
+  assert.deepEqual(
+    activities.map(({ status, awaitingApproval }) => ({ status, awaitingApproval })),
+    [
+      { status: 'pending', awaitingApproval: true },
+      { status: 'denied', awaitingApproval: false },
+    ]
+  );
+  assert.match(activities[1].result ?? '', /was declined/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('renderer-loss cancellation cannot masquerade as a declined approval', async () => {
+  const controller = new AbortController();
+  const f = fixture([{ content: '', toolCalls: [call] }]);
+  const activities: Array<{ status: string; awaitingApproval?: boolean; result?: string }> = [];
+  const running = runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run-reload',
+    mode: 'ask',
+    signal: controller.signal,
+    onContent: () => undefined,
+    onActivity: (activity) => {
+      activities.push({
+        status: activity.status,
+        awaitingApproval: activity.awaitingApproval,
+        result: activity.result,
+      });
+    },
+    // Mirrors the interactive main-process adapter, which resolves its boolean wait when the
+    // renderer-owned signal aborts. The loop must still distinguish that from a clicked Decline.
+    requestApproval: async (_activity, signal) =>
+      new Promise<boolean>((resolve) => {
+        const interrupted = () => resolve(false);
+        if (signal?.aborted) interrupted();
+        else signal?.addEventListener('abort', interrupted, { once: true });
+      }),
+  });
+
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  controller.abort('antimatter:renderer-lost');
+  await assert.rejects(running, /run was cancelled/);
+  assert.deepEqual(
+    activities.map(({ status, awaitingApproval }) => ({ status, awaitingApproval })),
+    [
+      { status: 'pending', awaitingApproval: true },
+      { status: 'failed', awaitingApproval: false },
+    ]
+  );
+  assert.match(activities[1].result ?? '', /Interrupted while waiting for approval/);
+  assert.doesNotMatch(activities[1].result ?? '', /declined/i);
+  assert.equal(f.calls.length, 0);
+});
+
+test('reused provider fallback call ids still create distinct approval occurrences', async () => {
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: '', toolCalls: [call] },
+  ]);
+  const approvals: string[] = [];
+
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run-a',
+    mode: 'ask',
+    maxRounds: 2,
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async (activity) => {
+      approvals.push(activity.approvalId ?? '');
+      return false;
+    },
+  });
+
+  assert.equal(result.reason, 'limit');
+  assert.deepEqual(approvals, ['run-a:0:0:call-1', 'run-a:1:0:call-1']);
+});
+
+test('a tool server lost between rounds is removed from the next inference request', async () => {
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: 'The first call completed.', toolCalls: [] },
+  ]);
+  const definitions = f.runtime.enabledTools();
+  let connected = true;
+  f.runtime.enabledTools = () => (connected ? definitions : []);
+  f.runtime.callTool = async () => {
+    connected = false;
+    return { ok: true, text: 'exit 0', attempted: true };
+  };
+
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'finished');
+  assert.equal(f.requests[0].tools?.length, 1);
+  assert.equal(f.requests[1].tools, undefined);
+});

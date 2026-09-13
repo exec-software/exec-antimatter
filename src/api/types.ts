@@ -32,6 +32,12 @@ export interface ChatRequest {
   model: string;
   providerId: string;
   requestId?: string;
+  /**
+   * Id of the assistant row that will display this response. It need not be the request id
+   * (the floating environment assistant uses different ids), so transcript continuity must not
+   * infer one from the other.
+   */
+  responseMessageId?: string;
   /** The conversation this turn belongs to, so its carbon is one file rather than nine. */
   threadId?: string;
   temperature?: number;

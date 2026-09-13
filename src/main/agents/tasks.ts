@@ -128,9 +128,9 @@ export function remove(id: string): void {
 /** The next task that should run, or null when the queue is idle or everything is waiting. */
 export function claim(): Task | null {
   const now = Date.now();
-  const ready = list().find(
-    (task) => task.state === 'queued' && (task.dueAt === null || task.dueAt <= now)
-  );
+  const ready = read()
+    .tasks.filter((task) => task.state === 'queued' && (task.dueAt === null || task.dueAt <= now))
+    .sort((a, b) => (a.dueAt ?? a.createdAt) - (b.dueAt ?? b.createdAt) || a.createdAt - b.createdAt)[0];
   if (!ready) return null;
   return update(ready.id, { state: 'running', startedAt: now, error: null });
 }
@@ -142,11 +142,14 @@ export function claim(): Task | null {
 export function settle(id: string, outcome: { ok: boolean; summary?: string; error?: string; carbonId?: string }): void {
   const task = find(id);
   if (!task) return;
+  // Cancellation and shutdown/recovery are authoritative terminal transitions. A late provider
+  // rejection from the run they interrupted must not overwrite them.
+  if (task.state !== 'running') return;
 
   const repeats = /^every (\d+)m$/.exec(task.schedule ?? '');
   const finishedAt = Date.now();
 
-  if (repeats && task.state !== 'cancelled') {
+  if (repeats) {
     update(id, {
       state: 'queued',
       finishedAt,
@@ -171,6 +174,19 @@ export function cancel(id: string): void {
   const task = find(id);
   if (!task || task.state === 'done' || task.state === 'failed') return;
   update(id, { state: 'cancelled', finishedAt: Date.now(), schedule: null, dueAt: null });
+}
+
+/** Put work interrupted by an app exit back at the front of the queue. */
+export function requeueRunning(reason = 'Interrupted when Antimatter stopped; queued to resume.'): number {
+  const current = read();
+  let count = 0;
+  const next = current.tasks.map((task) => {
+    if (task.state !== 'running') return task;
+    count += 1;
+    return { ...task, state: 'queued' as const, startedAt: null, dueAt: Date.now(), error: reason };
+  });
+  if (count) write({ ...current, tasks: next });
+  return count;
 }
 
 export const counts = (): Record<TaskState, number> => {

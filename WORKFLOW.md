@@ -34,9 +34,9 @@ hooks:
   timeout_ms: 60000
 
 agent:
-  # Deliberately 1. Antimatter's built-in MCP server reads one workspace path from its
-  # environment, so two concurrent agents would share a workspace and overwrite each other.
-  # Raise this once the tool server takes a per-call workspace.
+  # Deliberately 1. Each Antimatter run now owns isolated MCP processes, but Snitch stages work
+  # directly in a project's live checkout. Two issues for the same project could still edit that
+  # checkout concurrently, so the scheduler rejects a higher limit for this tracker.
   max_concurrent_agents: 1
   max_turns: 20
   max_retry_backoff_ms: 300000
@@ -56,6 +56,9 @@ codex:
   # The name must match a source in Settings; change it there and change it here.
   provider: beholdd GPU (Vulkan)
   model: qwen3-coder-30b
+  # Orchestrated runs have no person sitting at an approval dialog. Refusing command execution
+  # here makes an unattended coding agent incapable of building or testing its own change.
+  approval_policy: never
   turn_timeout_ms: 3600000
   read_timeout_ms: 5000
   stall_timeout_ms: 300000
@@ -89,7 +92,7 @@ problem over a rewrite.
 2. Make the change. Write whole files with write_file, or replace exact strings with edit_file.
 3. Verify what you can with the tools you actually have. Read your files back and check the
    logic by eye. If the issue states an acceptance check, make the code satisfy it exactly.
-   Command execution may be refused; if it is, say so rather than claiming you ran anything.
+   Run relevant builds and tests yourself; report their real output rather than inventing it.
 4. Report honestly. If a step failed, say so and show the output. If you skipped something, say
    that too. Do not describe work you did not do.
 
@@ -98,5 +101,6 @@ problem over a rewrite.
 Stop when the change is made and verified, or when you are blocked on something only a human
 can decide. Say which of the two it is.
 
-Producing no files at all is a failure, not a completion: if you find yourself explaining what
-you would write, write it instead.
+During a fixing stage, producing no change at all is a failure, not a completion: if you find
+yourself explaining what you would write, write it instead. A QA stage is read-only unless its
+stage-specific instructions explicitly say otherwise.

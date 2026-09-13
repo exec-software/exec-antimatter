@@ -5,6 +5,7 @@ import * as mcp from '../mcp';
 import { fitToBudget } from '../context';
 import { withSituation } from '../prompt';
 import { runToolLoop, type StreamingProvider, type ToolActivity } from '../toolLoop';
+import { allowedUnattended } from '../toolPolicy';
 import * as registry from './registry';
 import * as tasks from './tasks';
 import type { AgentDefinition, Task } from './types';
@@ -18,9 +19,8 @@ import type { AgentDefinition, Task } from './types';
  * openable afterwards — there is no separate log format to invent, and a run that finished
  * yesterday reads exactly like a chat.
  *
- * One at a time. The tool servers share a single workspace, so two agents in different
- * directories would quietly work in whichever was pointed at last. The queue is the fix, not a
- * limitation to work around: the same reason WORKFLOW.md pins max_concurrent_agents to 1.
+ * Queue tasks run one at a time, while every run owns an isolated workspace-bound tool runtime.
+ * That keeps a background task independent from interactive chat and orchestrator workers.
  */
 
 export interface ProviderChoice {
@@ -36,8 +36,6 @@ export interface ProviderChoice {
 export interface RunnerDeps {
   /** Resolves the agent's preferred source and model, falling back to whatever chat would use. */
   resolveProvider(providerName: string | null, model: string | null): ProviderChoice | null;
-  /** Points the tool servers at a directory for the duration of the run. */
-  useWorkspace(path: string): Promise<void>;
   /** The workspace to use when neither the task nor the agent names one. */
   defaultWorkspace(): string;
   /** Whether that inherited workspace is one a person actually nominated. */
@@ -51,10 +49,12 @@ export interface RunnerDeps {
 
 let deps: RunnerDeps | null = null;
 let pumping = false;
+let shuttingDown = false;
 const cancels = new Map<string, AbortController>();
 
 export function configure(next: RunnerDeps): void {
   deps = next;
+  shuttingDown = false;
   tasks.onChange(() => next.onChange());
 }
 
@@ -64,6 +64,14 @@ export const busy = (): boolean => pumping;
 export function stop(taskId: string): void {
   cancels.get(taskId)?.abort();
   tasks.cancel(taskId);
+}
+
+/** Abort live work and make it resumable on the next launch instead of stranding `running`. */
+export function shutdown(): void {
+  shuttingDown = true;
+  for (const controller of cancels.values()) controller.abort();
+  cancels.clear();
+  tasks.requeueRunning();
 }
 
 /** The brief the model actually receives: who it is, then what it was asked for. */
@@ -99,8 +107,6 @@ async function runOne(task: Task): Promise<void> {
   // agent must not be the way a turn gets to write somewhere nobody chose.
   const workspace = task.workspace || deps.defaultWorkspace();
   const chosen = !!task.workspace || deps.defaultWorkspaceConfirmed();
-  await deps.useWorkspace(workspace);
-
   const mode: AccessMode = agent.access;
 
   // A carbon per run, keyed by its own id: two runs of a scheduled task are two sessions.
@@ -117,22 +123,29 @@ async function runOne(task: Task): Promise<void> {
   const controller = new AbortController();
   cancels.set(task.id, controller);
   const allowed = new Set(agent.tools);
-
-  const prompt = compose(agent, task, workspace);
-  // The same grounding interactive chat gets: an unattended agent that decides it cannot run
-  // commands fails the task and leaves a transcript that reads like a refusal.
-  const system = withSituation(null, {
-    workspace,
-    workspaceConfirmed: chosen,
-    mode,
-    tools: allowed.size ? [...allowed] : mcp.enabledTools().map((entry) => entry.tool.name),
-  });
-
-  carbon.add(sessionId, { kind: 'system', body: system });
-  carbon.add(sessionId, { kind: 'user', body: prompt });
-  tasks.update(task.id, { carbonId: record.id });
+  const toolFilter = allowed.size ? (name: string) => allowed.has(name) : allowedUnattended;
+  let runtime: mcp.WorkspaceRuntime | null = null;
 
   try {
+    runtime = await mcp.createWorkspaceRuntime(workspace, controller.signal);
+    const offeredToolNames = runtime
+      .enabledTools()
+      .map((entry) => entry.tool.name)
+      .filter(toolFilter);
+    const prompt = compose(agent, task, workspace);
+    // The same grounding interactive chat gets: an unattended agent that decides it cannot run
+    // commands fails the task and leaves a transcript that reads like a refusal.
+    const system = withSituation(null, {
+      workspace,
+      workspaceConfirmed: chosen,
+      mode,
+      tools: offeredToolNames,
+    });
+
+    carbon.add(sessionId, { kind: 'system', body: system });
+    carbon.add(sessionId, { kind: 'user', body: prompt });
+    tasks.update(task.id, { carbonId: record.id });
+
     const result = await runToolLoop({
       provider: choice.provider,
       request: {
@@ -156,7 +169,9 @@ async function runOne(task: Task): Promise<void> {
       workspace,
       // Agents run many rounds by design; their own tool results would otherwise overflow.
       fit: (conversation) => fitToBudget(conversation, choice.budgetTokens).messages,
-      toolFilter: allowed.size ? (name) => allowed.has(name) : undefined,
+      toolFilter,
+      toolRuntime: runtime,
+      requireToolCall: true,
       onContent: (chunk) => deps!.onContent(task.id, chunk),
       onActivity: (activity) => {
         if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
@@ -201,6 +216,7 @@ async function runOne(task: Task): Promise<void> {
     carbon.note(sessionId, `failed: ${message}`);
     tasks.settle(task.id, { ok: false, carbonId: record.id, error: message });
   } finally {
+    await runtime?.shutdown();
     cancels.delete(task.id);
   }
 }
@@ -210,12 +226,13 @@ async function runOne(task: Task): Promise<void> {
  * a second caller returns immediately rather than starting a second worker.
  */
 export async function pump(): Promise<void> {
-  if (pumping || !deps) return;
+  if (pumping || !deps || shuttingDown) return;
   pumping = true;
   deps.onChange();
 
   try {
     for (;;) {
+      if (shuttingDown) break;
       const task = tasks.claim();
       if (!task) break;
       try {

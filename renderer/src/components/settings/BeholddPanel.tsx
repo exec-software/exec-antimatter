@@ -86,21 +86,30 @@ export function BeholddPanel({ onUseAsSource }: Props) {
   };
 
   const running = status?.running ?? false;
+  const ready = status?.ready ?? false;
+  const owned = status?.ownership === 'app';
+  const external = status?.ownership === 'external';
   const manifest = info?.manifest ?? null;
 
   return (
     <div className="rounded-xl border border-line bg-surface-2 p-4">
       <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
-        <AtomIndicator phase={running ? 'streaming' : 'idle'} size={16} />
+        <AtomIndicator phase={ready ? 'streaming' : running ? 'thinking' : 'idle'} size={16} />
         Local beholdd server
       </h3>
 
       {info && !info.installed ? (
-        <p className="mt-2 flex items-start gap-2 text-xs text-danger">
-          <TriangleAlert size={14} className="mt-0.5 shrink-0" />
-          Not vendored yet. Run <code className="font-mono">npm run deps:sync</code> to cut a release build and copy it to{' '}
-          <code className="font-mono">{info.binaryPath}</code>.
-        </p>
+        external ? (
+          <p className="mt-2 text-xs text-ink-3">
+            Using a server that was already running. The bundled binary is not installed in this build.
+          </p>
+        ) : (
+          <p className="mt-2 flex items-start gap-2 text-xs text-danger">
+            <TriangleAlert size={14} className="mt-0.5 shrink-0" />
+            Not vendored yet. Run <code className="font-mono">npm run deps:sync</code> to cut a release build and copy it to{' '}
+            <code className="font-mono">{info.binaryPath}</code>.
+          </p>
+        )
       ) : (
         <p className="mt-1 text-xs text-ink-3">
           {manifest ? (
@@ -151,32 +160,42 @@ export function BeholddPanel({ onUseAsSource }: Props) {
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={running ? stop : start}
-          disabled={busy || (info ? !info.installed : true)}
-          className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
-            running
-              ? 'border border-danger/40 text-danger hover:bg-danger/10'
-              : 'bg-primary text-surface-0 hover:bg-primary-strong'
-          }`}
-        >
-          {running ? <CircleStop size={13} /> : <Play size={13} />}
-          {running ? 'Stop server' : 'Connect'}
-        </button>
+        {!external && (
+          <button
+            type="button"
+            onClick={owned ? stop : start}
+            disabled={busy || (!owned && (info ? !info.installed : true))}
+            className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+              owned
+                ? 'border border-danger/40 text-danger hover:bg-danger/10'
+                : 'bg-primary text-surface-0 hover:bg-primary-strong'
+            }`}
+          >
+            {owned ? <CircleStop size={13} /> : <Play size={13} />}
+            {owned ? 'Stop server' : 'Connect'}
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={reconnect}
-          disabled={busy || (info ? !info.installed : true)}
-          title="Stop the server and start it again"
-          className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40"
-        >
-          <RotateCw size={13} />
-          Reconnect
-        </button>
+        {owned && (
+          <button
+            type="button"
+            onClick={reconnect}
+            disabled={busy}
+            title="Stop the server and start it again"
+            className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40"
+          >
+            <RotateCw size={13} />
+            Reconnect
+          </button>
+        )}
 
-        {running && status?.port && (
+        {external && (
+          <span className="rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-2">
+            Externally managed
+          </span>
+        )}
+
+        {ready && status?.port && (
           <button
             type="button"
             onClick={() => onUseAsSource({ kind: 'beholdd', baseUrl: `http://${status.host}:${status.port}/v1` })}
@@ -188,25 +207,29 @@ export function BeholddPanel({ onUseAsSource }: Props) {
         )}
 
         <span className="text-[11px] text-ink-3">
-          {running
-            ? `running · pid ${status?.pid} · ${status?.host}:${status?.port}`
-            : status?.lastExit
-              ? `last exit: code ${status.lastExit.code ?? 'null'}${status.lastExit.signal ? ` (${status.lastExit.signal})` : ''}`
-              : 'stopped'}
+          {external
+            ? `ready · external · ${status?.host}:${status?.port}`
+            : owned
+              ? `${ready ? 'ready' : 'starting'} · pid ${status?.pid} · ${status?.host}:${status?.port}`
+              : status?.lastExit
+                ? `last exit: code ${status.lastExit.code ?? 'null'}${status.lastExit.signal ? ` (${status.lastExit.signal})` : ''}`
+                : 'stopped'}
         </span>
       </div>
 
       {/* Measured on an AMD Ryzen AI MAX+ 395: 0.85 tok/s here against 50 tok/s on a Vulkan
           build of the same model. Worth saying out loud, because the difference does not look
           like a configuration problem from the chat window — it looks like a hang. */}
-      <p className="mt-2 flex items-start gap-1.5 text-[11px] text-ink-3">
-        <Cpu size={12} className="mt-0.5 shrink-0" />
-        <span>
-          This bundled build executes on the CPU only — its own serving notes say so, and there is no GPU path in it.
-          For a GPU-backed engine, add that server as its own source in Settings; a Vulkan build of the same
-          checkpoint runs roughly sixty times faster on this machine.
-        </span>
-      </p>
+      {!external && (
+        <p className="mt-2 flex items-start gap-1.5 text-[11px] text-ink-3">
+          <Cpu size={12} className="mt-0.5 shrink-0" />
+          <span>
+            This bundled build executes on the CPU only — its own serving notes say so, and there is no GPU path in it.
+            For a GPU-backed engine, add that server as its own source in Settings; a Vulkan build of the same
+            checkpoint runs roughly sixty times faster on this machine.
+          </span>
+        </p>
+      )}
 
       {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
 

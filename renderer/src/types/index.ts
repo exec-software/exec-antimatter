@@ -15,8 +15,14 @@ export type ToolStatus = 'pending' | 'running' | 'done' | 'failed' | 'denied';
 /** One tool call the model made during a turn, as it progresses. */
 export interface ToolActivity {
   callId: string;
+  /** App-owned occurrence id; unlike provider fallback call ids, unique within a run. */
+  activityId?: string;
+  /** Run-scoped approval key; provider call ids alone can collide across simultaneous turns. */
+  approvalId?: string;
   /** The assistant message this call belongs to. */
   requestId: string;
+  /** UTF-16 offset in the assistant text where this tool occurrence began. */
+  contentOffset?: number;
   serverId: string;
   serverName: string;
   toolName: string;
@@ -133,6 +139,7 @@ export interface OrchestratorRetry {
 }
 
 export interface OrchestratorSnapshot {
+  active: boolean;
   running: OrchestratorRun[];
   retrying: OrchestratorRetry[];
   totals: { inputTokens: number; outputTokens: number; totalTokens: number; secondsRunning: number };
@@ -581,6 +588,8 @@ export interface BeholddInfo {
 
 export interface BeholddStatus {
   running: boolean;
+  ready: boolean;
+  ownership: 'app' | 'external' | null;
   pid: number | null;
   startedAt: number | null;
   host: string | null;
@@ -683,7 +692,7 @@ declare global {
         unsteer(runId: string): Promise<boolean>;
       };
       tools: {
-        approve(callId: string, approved: boolean): Promise<boolean>;
+        approve(approvalId: string, approved: boolean): Promise<boolean>;
       };
       mcp: {
         list(): Promise<McpServerStatus[]>;

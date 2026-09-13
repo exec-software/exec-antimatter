@@ -15,7 +15,7 @@ export abstract class BaseProvider {
     return this.config.models;
   }
 
-  abstract chat(request: ChatRequest): Promise<string>;
+  abstract chat(request: ChatRequest, signal?: AbortSignal): Promise<string>;
   abstract stream(
     request: ChatRequest,
     callback: StreamCallback,

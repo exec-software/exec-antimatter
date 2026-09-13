@@ -224,6 +224,10 @@ export function validateForDispatch(config: ServiceConfig): string[] {
     if (!config.tracker.projectSlug) problems.push('tracker.project_slug is required for the linear tracker');
   }
 
+  if (config.tracker.kind === 'snitch' && config.agent.maxConcurrentAgents > 1) {
+    problems.push('the snitch tracker uses live project checkouts, so agent.max_concurrent_agents must be 1');
+  }
+
   if (!config.workspaceRoot) problems.push('workspace.root resolved to an empty path');
 
   return problems;

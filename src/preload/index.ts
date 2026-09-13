@@ -32,8 +32,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Tool calls the model makes during a chat
   tools: {
-    approve: (callId: string, approved: boolean): Promise<boolean> =>
-      ipcRenderer.invoke('tools:approve', callId, approved),
+    approve: (approvalId: string, approved: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('tools:approve', approvalId, approved),
   },
 
   // MCP tool servers

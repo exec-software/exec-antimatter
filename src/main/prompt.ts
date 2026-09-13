@@ -61,7 +61,7 @@ const MODE_BLOCK: Record<AccessMode, string[]> = {
 };
 
 /** Named because the model should know these exist rather than guess at what it has. */
-const HIGHLIGHTS = ['run_command', 'read_file', 'write_file', 'edit_file', 'list_directory', 'search_text'];
+const HIGHLIGHTS = ['run_command', 'open_path', 'read_file', 'write_file', 'edit_file', 'list_directory', 'search_text'];
 
 export function systemPrompt(situation: Situation): string {
   const { workspace, workspaceConfirmed, mode, tools } = situation;

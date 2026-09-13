@@ -1,6 +1,6 @@
-import { readdirSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 /**
  * The tree the tools may touch. Antimatter sets this when the user picks a working
@@ -9,14 +9,52 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 export const workspaceRoot = (): string =>
   resolve(process.env.ANTIMATTER_WORKSPACE || process.env.CODING_WORKSPACE_PATH || homedir());
 
+const containedBy = (root: string, target: string): boolean =>
+  target === root || target.startsWith(root + sep);
+
+/** `existsSync` follows links, so a broken symlink would otherwise look like a new path. */
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/**
+ * Returns the path itself when it exists, or the closest existing parent for a path a write is
+ * about to create. Resolving that ancestor catches a symlink in any already-present component.
+ */
+function nearestExisting(path: string): string {
+  let cursor = path;
+  while (!entryExists(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) return cursor;
+    cursor = parent;
+  }
+  return cursor;
+}
+
 /**
  * Resolves `candidate` and refuses anything outside the workspace. Every tool that touches
  * the filesystem goes through here, so "../../.ssh/id_rsa" cannot be read by asking nicely.
  */
 export function insideWorkspace(root: string, candidate: string): string {
-  const target = isAbsolute(candidate) ? resolve(candidate) : resolve(root, candidate);
-  if (target !== root && !target.startsWith(root + sep)) {
+  const absoluteRoot = resolve(root);
+  const target = isAbsolute(candidate) ? resolve(candidate) : resolve(absoluteRoot, candidate);
+  if (!containedBy(absoluteRoot, target)) {
     throw new Error(`Refused: "${candidate}" is outside the workspace (${root}).`);
+  }
+
+  // Lexical containment is insufficient: `workspace/link/file` may resolve through `link` to a
+  // directory outside the workspace. Existing targets are checked directly; new targets are
+  // checked through the nearest ancestor that already exists.
+  const realRoot = realpathSync(absoluteRoot);
+  const realAnchor = realpathSync(nearestExisting(target));
+  if (!containedBy(realRoot, realAnchor)) {
+    throw new Error(`Refused: "${candidate}" resolves outside the workspace (${root}).`);
   }
   return target;
 }

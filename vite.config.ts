@@ -1,7 +1,33 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import electron from 'vite-plugin-electron';
+import electron, { startup as pluginElectronStartup } from 'vite-plugin-electron';
 import renderer from 'vite-plugin-electron-renderer';
+import electronExecutable from 'electron';
+import { DevElectronProcess } from './src/main/devElectronProcess';
+
+// If this config is hot-reloaded after the plugin's default launcher ran, remove
+// its broad process-exit tree killer before adopting that existing child below.
+process.removeListener('exit', pluginElectronStartup.exit);
+
+// Keep one owner across Vite config reloads. vite-plugin-electron's default
+// restart walks children of the Vite process and can kill sibling esbuild
+// services; our owner launches Electron in an isolated process group instead.
+const devGlobal = globalThis as typeof globalThis & {
+  __antimatterElectronDevProcess?: DevElectronProcess;
+};
+const devElectron =
+  devGlobal.__antimatterElectronDevProcess ??
+  (devGlobal.__antimatterElectronDevProcess = new DevElectronProcess({
+    // Electron's ambient application typings obscure the package's Node-side
+    // default export, which is the executable path used by dev tooling.
+    executable: electronExecutable as unknown as string,
+  }));
+
+function restartElectron(reason: string): void {
+  void devElectron.restart(reason).catch((error: unknown) => {
+    console.error('[electron-dev] Could not restart Electron:', error);
+  });
+}
 
 export default defineConfig({
   plugins: [
@@ -9,6 +35,9 @@ export default defineConfig({
     electron([
       {
         entry: '../../src/main/index.ts',
+        onstart() {
+          restartElectron('main process rebuilt');
+        },
         vite: {
           build: {
             outDir: '../../dist-electron/main',
@@ -27,7 +56,11 @@ export default defineConfig({
       {
         entry: '../../src/preload/index.ts',
         onstart(args) {
-          args.reload();
+          // Any watcher can finish the initial parallel build last. Only ask the
+          // plugin to reload after our own tracked Electron child exists, or its
+          // fallback would invoke the unsafe default startup helper.
+          if (devElectron.isRunning()) args.reload();
+          else restartElectron('initial build completed in preload');
         },
         vite: {
           build: {
@@ -42,6 +75,9 @@ export default defineConfig({
         // Antimatter's own MCP server. It runs as its own process, spawned by the main process,
         // so it is bundled separately and never imports electron.
         entry: '../../mcp/server.ts',
+        onstart() {
+          restartElectron('MCP process rebuilt');
+        },
         vite: {
           build: {
             outDir: '../../dist-electron/mcp',
@@ -52,10 +88,24 @@ export default defineConfig({
         },
       },
     ]),
+    {
+      name: 'antimatter-electron-dev-cleanup',
+      apply: 'serve',
+      configureServer(server) {
+        server.httpServer?.once('close', () => {
+          void devElectron.stop().catch((error: unknown) => {
+            console.error('[electron-dev] Could not stop Electron:', error);
+          });
+        });
+      },
+    },
     renderer(),
   ],
   root: 'renderer/src',
   build: {
-    outDir: 'dist-electron',
+    // Keep renderer output beside main/preload/MCP. A path relative to renderer/src used to
+    // build successfully into renderer/src/dist-electron, which electron-builder never packed.
+    outDir: '../../dist-electron/renderer',
+    emptyOutDir: true,
   },
 });

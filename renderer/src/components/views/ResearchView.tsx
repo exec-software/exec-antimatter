@@ -1,6 +1,13 @@
 import { Fragment, useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, ClipboardCopy, Pin, Sparkles, User } from 'lucide-react';
-import { describeTurn, formatClock, formatSeconds, isAwaitingReply, type TurnTelemetry } from '../../lib/telemetry';
+import {
+  describeTurn,
+  formatClock,
+  formatSeconds,
+  isActiveReply,
+  isAwaitingReply,
+  type TurnTelemetry,
+} from '../../lib/telemetry';
 import { useFollowScroll } from '../../lib/useFollowScroll';
 import type { Message } from '../../types';
 import { MessageBody } from '../chat/MessageBody';
@@ -42,6 +49,7 @@ interface Row {
   message: Message;
   turn: TurnTelemetry;
   pending: boolean;
+  active: boolean;
 }
 
 interface SortState {
@@ -206,6 +214,7 @@ export function ResearchView({ messages, isStreaming, pinnedMessageIds }: Props)
     message,
     turn: describeTurn(message, index, now),
     pending: isAwaitingReply(message, index === messages.length - 1, isStreaming),
+    active: isActiveReply(message, index === messages.length - 1, isStreaming),
   }));
 
   const sortColumn = COLUMNS.find((column) => column.key === sort.key) ?? INDEX_COLUMN;
@@ -292,7 +301,7 @@ export function ResearchView({ messages, isStreaming, pinnedMessageIds }: Props)
           </thead>
 
           <tbody>
-            {sorted.map(({ message, turn, pending }) => {
+            {sorted.map(({ message, turn, pending, active }) => {
               const expanded = expandedId === message.id;
               const isUser = turn.role === 'user';
               const rail = isUser ? 'border-l-ink-3/60' : turn.failed ? 'border-l-danger' : 'border-l-accent';
@@ -353,7 +362,7 @@ export function ResearchView({ messages, isStreaming, pinnedMessageIds }: Props)
                   {expanded && (
                     <tr className="bg-surface-2/40">
                       <td colSpan={COLUMN_COUNT} className="whitespace-normal border-b border-line px-4 py-3 font-sans">
-                        <MessageBody message={message} isPending={pending} />
+                        <MessageBody message={message} isActive={active} />
                       </td>
                     </tr>
                   )}

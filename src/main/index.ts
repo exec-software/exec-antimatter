@@ -1,5 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron';
-import { writeFileSync } from 'node:fs';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Tray, type OpenDialogOptions } from 'electron';
+import { existsSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'path';
 import { ProviderManager } from '../api/providers';
@@ -16,11 +16,13 @@ import * as envFiles from './environment/files';
 import * as carbon from './carbon';
 import * as conversations from './conversations';
 import * as mcp from './mcp';
+import { withMcpControl, withMcpWorkspace } from './mcpLease';
 import * as mcpStore from './mcpStore';
 import { compactionNotice, fitToBudget, promptBudget } from './context';
 import { withSituation, type Situation } from './prompt';
 import * as modelProfiles from './modelProfiles';
 import { runToolLoop, type ToolActivity } from './toolLoop';
+import { explicitlyRequiredTool } from './toolIntent';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
 import { createRunner } from './orchestrator/runner';
@@ -33,14 +35,26 @@ import { decodeIssueId, Pipeline } from './snitch/pipeline';
 import * as snitch from './snitch/store';
 import * as sourceStore from './sourceStore';
 import * as terminal from './terminal';
+import * as transcriptCache from './transcripts';
 import type { InferenceSource } from './sourceStore';
 import { Sampler } from './vitals/sampler';
 
 // Disable GPU acceleration for performance
 app.disableHardwareAcceleration();
 
+// All scheduler claims and MCP workspace leases are process-local. A second Antimatter process
+// would therefore be a second authority over the same durable queues and repositories, so keep
+// one desktop instance and focus it when another launch is attempted.
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
+
 let mainWindow: BrowserWindow | null = null;
-const providerManager = ProviderManager.fromConfigs(sourceStore.list());
+let tray: Tray | null = null;
+let quitting = false;
+let desktopReady = false;
+// safeStorage is unavailable while Electron is still importing the main module. Populate this
+// registry inside app.whenReady(), before the renderer can ask for its source list.
+const providerManager = new ProviderManager();
 
 // Where the projects root is remembered. The projects themselves live wherever it points,
 // which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
@@ -53,7 +67,7 @@ const send = (channel: string, payload: unknown) => {
 };
 
 async function createWindow() {
-  mainWindow = new BrowserWindow({
+  const window = new BrowserWindow({
     width: 1200,
     height: 800,
     minWidth: 640,
@@ -66,21 +80,86 @@ async function createWindow() {
       sandbox: false,
     },
   });
+  mainWindow = window;
 
-  if (process.env.VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
-  } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/dist-electron/index.html'));
-  }
+  // A live interactive turn belongs to this renderer: it owns the visible response row and any
+  // approval prompt. If that renderer reloads or crashes, continuing would strand approvals and
+  // let a replacement UI mistake the run for restorable history. Ordinary window close only
+  // hides the window, so it deliberately does not take this path.
+  let rendererLoaded = false;
+  window.webContents.on('did-finish-load', () => {
+    rendererLoaded = true;
+  });
+  window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (rendererLoaded && isMainFrame && !isInPlace) abortInteractiveTurns();
+    if (isMainFrame && !isInPlace) rendererLoaded = false;
+  });
+  window.webContents.on('render-process-gone', abortInteractiveTurns);
+  window.webContents.on('destroyed', abortInteractiveTurns);
 
-  mainWindow.webContents.setWindowOpenHandler((details) => {
+  window.webContents.setWindowOpenHandler((details) => {
     require('electron').shell.openExternal(details.url);
     return { action: 'deny' };
   });
 
-  mainWindow.on('closed', () => {
-    mainWindow = null;
+  // Closing a desktop chat window backgrounds the application. The tray's Quit action is the
+  // explicit boundary that tears down agents, terminals, MCP servers and our Beholdd child.
+  window.on('close', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    window.hide();
   });
+
+  window.on('closed', () => {
+    if (mainWindow === window) mainWindow = null;
+  });
+
+  if (process.env.VITE_DEV_SERVER_URL) {
+    await window.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else {
+    await window.loadFile(join(__dirname, '../renderer/index.html'));
+  }
+}
+
+function showMainWindow(): void {
+  if (!desktopReady) return;
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) {
+    void createWindow().catch((error) => console.error('[window] could not create the main window:', error));
+    return;
+  }
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+function createTray(): void {
+  if (tray) return;
+
+  // nativeImage does not decode SVG data URLs on Linux, so keep the tiny 36px atom as PNG data.
+  const iconData =
+    'iVBORw0KGgoAAAANSUhEUgAAACQAAAAkCAYAAADhAJiYAAABYElEQVR4nO2Xwa3CMAyGMwJHWAGJjWAGNuDKHg8JBJO8Oz3CoSd2gBQ/VXKfLGMcG6Ulh/5SJBR+x5+cNnVCGDVqQAFADQARAC4G7xW9dR8gE5D1FLzPN95JTqCUfgBglzLlgql4VZQqcF/D5s45gGjySOanCsyM+CKFzA20ZP/x6rWqmGfZJ9CKzC+UCi2GAqpx8GdDUkP8WYGiktSraEj5FsRShU/VeEAs506nexuzuW3n7cD4hyPeBCRJPHcQ5Hdz2wKO9vfcs0YKhgftcX4trHViMP9QAHAU/Gtc68BBTdVJVQ6rw2G68VIlT66igfiWHZQtOypbdhL83Zbt2bx+NgkLwdce6uB/7R/h9bW/O+KTPBSsjINRACvj00GAivu4iv2Qo/1YDQIUCmnQaAs7Uyo0Jb7sLeyZJWscTT73VYaUJqiUdngVUpUFJpR4USTJuqv01eC99HaVHjVK0R+wph+HkItSkQAAAABJRU5ErkJggg==';
+  const icon = nativeImage
+    .createFromDataURL(`data:image/png;base64,${iconData}`)
+    .resize({ width: 18, height: 18 });
+  if (process.platform === 'darwin') icon.setTemplateImage(true);
+
+  tray = new Tray(icon);
+  tray.setToolTip('Antimatter');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Show Antimatter', click: showMainWindow },
+      { type: 'separator' },
+      {
+        label: 'Quit',
+        click: () => {
+          quitting = true;
+          app.quit();
+        },
+      },
+    ])
+  );
+  tray.on('click', showMainWindow);
 }
 
 // Inference source IPC handlers
@@ -140,9 +219,10 @@ ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
  * because losing the tail of a conversation is worse than losing its middle.
  */
 async function summarizeDropped(
-  provider: { chat(request: ChatRequest): Promise<string> },
+  provider: { chat(request: ChatRequest, signal?: AbortSignal): Promise<string> },
   profile: ReturnType<typeof profileFor>,
-  dropped: ChatRequest['messages']
+  dropped: ChatRequest['messages'],
+  signal?: AbortSignal
 ): Promise<string | undefined> {
   const transcript = dropped
     .map((message) => `${message.role}: ${message.content}`)
@@ -151,44 +231,80 @@ async function summarizeDropped(
   if (!transcript.trim()) return undefined;
 
   try {
-    const summary = await provider.chat({
-      messages: [
-        {
-          id: 'compaction',
-          role: 'user',
-          content:
-            `Summarize this earlier part of a conversation so it can replace the original and ` +
-            `still be worked from. Keep decisions, file names, identifiers, and anything left ` +
-            `unfinished. Drop pleasantries. Write prose, no preamble.\n\n${transcript}`,
-        },
-      ],
-      model: profile.modelId,
-      providerId: '',
-      maxTokens: Math.min(512, profile.maxOutputTokens),
-      useTools: false,
-    });
+    const summary = await provider.chat(
+      {
+        messages: [
+          {
+            id: 'compaction',
+            role: 'user',
+            content:
+              `Summarize this earlier part of a conversation so it can replace the original and ` +
+              `still be worked from. Keep decisions, file names, identifiers, and anything left ` +
+              `unfinished. Drop pleasantries. Write prose, no preamble.\n\n${transcript}`,
+          },
+        ],
+        model: profile.modelId,
+        providerId: '',
+        maxTokens: Math.min(512, profile.maxOutputTokens),
+        useTools: false,
+      },
+      signal
+    );
     return summary.trim() || undefined;
   } catch (error) {
+    if (signal?.aborted) throw error;
     console.error('[context] could not summarize the dropped messages:', error);
     return undefined;
   }
 }
 
-/** Approvals in flight, keyed by the call the renderer was asked about. */
-const pendingApprovals = new Map<string, (approved: boolean) => void>();
+interface PendingApproval {
+  runId: string;
+  settle(approved: boolean): void;
+}
 
-function askPermission(payload: Record<string, unknown> & { callId: string }): Promise<boolean> {
+/** Approvals in flight, keyed by a run-scoped id rather than a provider-owned call id. */
+const pendingApprovals = new Map<string, PendingApproval>();
+
+function askPermission(
+  payload: Record<string, unknown> & { callId: string; approvalId?: string; runId?: string },
+  signal?: AbortSignal
+): Promise<boolean> {
+  const runId = payload.runId ?? String(payload.requestId ?? 'unknown-run');
+  const approvalId = payload.approvalId ?? `${runId}:${payload.callId}`;
+
   return new Promise((resolve) => {
-    pendingApprovals.set(payload.callId, resolve);
-    send('tools:approval-request', payload);
+    let settled = false;
+    const onAbort = () => finish(false);
+    const finish = (approved: boolean) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      if (pendingApprovals.get(approvalId)?.settle === finish) pendingApprovals.delete(approvalId);
+      resolve(approved);
+    };
+
+    // A broken provider should not be able to strand an older prompt by reusing its call id.
+    pendingApprovals.get(approvalId)?.settle(false);
+    pendingApprovals.set(approvalId, { runId, settle: finish });
+    if (signal?.aborted) finish(false);
+    else {
+      signal?.addEventListener('abort', onAbort, { once: true });
+      send('tools:approval-request', { ...payload, approvalId });
+    }
   });
 }
 
-ipcMain.handle('tools:approve', (_event, callId: string, approved: boolean) => {
-  const resolve = pendingApprovals.get(callId);
-  pendingApprovals.delete(callId);
-  resolve?.(approved);
-  return true;
+function settleApprovalsForRun(runId: string): void {
+  for (const pending of [...pendingApprovals.values()]) {
+    if (pending.runId === runId) pending.settle(false);
+  }
+}
+
+ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) => {
+  const pending = pendingApprovals.get(approvalId);
+  pending?.settle(approved);
+  return !!pending;
 });
 
 /**
@@ -200,6 +316,22 @@ ipcMain.handle('tools:approve', (_event, callId: string, approved: boolean) => {
  * nobody will read.
  */
 const runningTurns = new Map<string, AbortController>();
+const RENDERER_LOST_ABORT = 'antimatter:renderer-lost';
+
+/** A replacement renderer cannot safely inherit another renderer's prompts or stream sinks. */
+function abortInteractiveTurns(): void {
+  for (const controller of runningTurns.values()) controller.abort(RENDERER_LOST_ABORT);
+}
+interface RunningTurnCarbon {
+  carbonKey: string;
+  /** Visible assistant text accumulated so far. */
+  partial: string;
+  /** Prefix already written before tool entries, so shutdown never duplicates it. */
+  flushedContentLength: number;
+}
+
+/** Carbon state for each live turn, so an orderly app exit can preserve interrupted work. */
+const runningTurnCarbons = new Map<string, RunningTurnCarbon>();
 
 /**
  * Messages typed while a turn is running.
@@ -251,55 +383,12 @@ ipcMain.handle('chat:steer-cancel', (_event, runId: string) => {
  */
 let lastUsed: { providerId: string; model: string } | null = null;
 
-/**
- * The last turn's full transcript, per conversation.
- *
- * A thread in the renderer holds prose: what was asked and what was answered. It does not hold
- * the tool calls or their results, because those are shown as activity rather than stored as
- * messages. So a turn that continues an earlier one would see the model's account of what it
- * did and none of what it actually did — which, after a turn that ran out of rounds, is exactly
- * the history it most needs.
- *
- * Keeping the expanded list here is enough: when the next request's visible history is one this
- * transcript already contains, the turn resumes from the real thing instead of the summary of it.
- */
-const transcripts = new Map<string, Message[]>();
-/** Enough for the conversations anyone has open; the oldest is dropped rather than growing. */
-const MAX_TRANSCRIPTS = 8;
-
-function rememberTranscript(threadId: string, messages: Message[]): void {
-  transcripts.delete(threadId);
-  transcripts.set(threadId, messages);
-  while (transcripts.size > MAX_TRANSCRIPTS) {
-    const oldest = transcripts.keys().next().value;
-    if (oldest === undefined) break;
-    transcripts.delete(oldest);
-  }
-}
-
-/**
- * Whether this request carries on from the transcript we kept, matched by message id: every
- * message the renderer sent but the last must be one the transcript already has. A conversation
- * that was edited, or a different one entirely, will not match and gets the ordinary path.
- */
-function resumeFrom(threadId: string | undefined, incoming: Message[]): Message[] | null {
-  if (!threadId || incoming.length < 2) return null;
-  const kept = transcripts.get(threadId);
-  if (!kept?.length) return null;
-
-  const known = new Set(kept.map((message) => message.id));
-  const history = incoming.slice(0, -1);
-  if (!history.every((message) => known.has(message.id))) return null;
-
-  return [...kept, incoming[incoming.length - 1]];
-}
-
 /** The facts a turn needs about its own surroundings, read fresh rather than trusted from the renderer. */
-const situation = (mode: AccessMode, useTools: boolean): Situation => ({
-  workspace: mcpStore.workspace(),
-  workspaceConfirmed: mcpStore.workspaceConfirmed(),
+const situation = (mode: AccessMode, tools: string[], workspace: string, workspaceConfirmed: boolean): Situation => ({
+  workspace,
+  workspaceConfirmed,
   mode,
-  tools: useTools ? mcp.enabledTools().map((entry) => entry.tool.name) : [],
+  tools,
 });
 
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
@@ -315,20 +404,95 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const profile = profileFor(request.providerId, request.model);
   const useTools = request.useTools !== false;
   const budget = promptBudget(profile, useTools);
+  const workspace = mcpStore.workspace();
+  const workspaceConfirmed = mcpStore.workspaceConfirmed();
 
   // Pick up where the last turn left off, tool results and all, when this is the same thread
   // carrying on. Otherwise the conversation is what the renderer sent.
-  const resumed = resumeFrom(request.threadId, request.messages);
+  const resumed = transcriptCache.resume(request.threadId, request.messages);
   const conversation = resumed ?? request.messages;
+  const carbonKey = request.threadId ?? runId;
+  const source = providerManager.listProviders().find((entry) => entry.id === request.providerId);
+  const sourceName = source?.name ?? request.providerId;
+  const asked = request.messages[request.messages.length - 1];
+  const visibleAliases = [
+    ...request.messages.map((message) => message.id),
+    request.responseMessageId ?? request.requestId ?? runId,
+  ];
+
+  const controller = new AbortController();
+  runningTurns.set(runId, controller);
+  const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
+  steering.set(runId, steer);
+  let runtime: mcp.WorkspaceRuntime | null = null;
+  let partialTranscript: Message[] | null = [...conversation];
+  let streamedContent = '';
+  // Text and tool progress travel over separate IPC channels. Anchor each tool occurrence to
+  // the amount of assistant text already emitted the first time we see it, then reuse that
+  // anchor for pending/running/completed updates so the renderer can rebuild true chronology.
+  const toolContentOffsets = new Map<string, number>();
+  const positionToolActivity = (activity: ToolActivity) => {
+    const key = activity.activityId ?? activity.callId;
+    let contentOffset = toolContentOffsets.get(key);
+    if (contentOffset === undefined) {
+      contentOffset = streamedContent.length;
+      toolContentOffsets.set(key, contentOffset);
+    }
+    return { ...activity, contentOffset };
+  };
+  runningTurnCarbons.set(runId, { carbonKey, partial: '', flushedContentLength: 0 });
+  let carbonAssistantEntries = 0;
+  const flushCarbonText = (label = 'assistant'): boolean => {
+    const progress = runningTurnCarbons.get(runId);
+    if (!progress) return false;
+    const body = progress.partial.slice(progress.flushedContentLength);
+    progress.flushedContentLength = progress.partial.length;
+    if (!body.trim()) return false;
+    carbon.add(carbonKey, { kind: 'assistant', label, body });
+    carbonAssistantEntries += 1;
+    return true;
+  };
+  let carbonTurnStarted = false;
+  let dispatchedAt = 0;
+  const beginCarbonTurn = (compacted: number, systemPrompt?: string): void => {
+    if (carbonTurnStarted) return;
+    const record = carbon.ensure({
+      threadId: carbonKey,
+      model: request.model,
+      sourceName,
+      sourceUrl: carbon.publicEndpoint(source?.baseUrl ?? ''),
+      workspace,
+      accessMode: mode,
+      contextTokens: profile.contextTokens,
+      compacted,
+    });
+    send('chat:carbon', { threadId: carbonKey, id: record.id, path: record.path });
+    if (request.messages.length === 1 && systemPrompt) {
+      carbon.add(carbonKey, { kind: 'system', label: 'system', body: systemPrompt });
+    }
+    if (asked) carbon.add(carbonKey, { kind: 'user', label: 'user', body: asked.content ?? '' });
+    carbonTurnStarted = true;
+  };
+
+  try {
+    runtime = useTools ? await mcp.createWorkspaceRuntime(workspace, controller.signal) : null;
+    const toolNames = runtime?.enabledTools().map((entry) => entry.tool.name) ?? [];
 
   /**
    * One system message, at the front, saying where the model is and that its tools are real.
    * A caller that brought its own brief — the floating assistant does — keeps it; the two are
    * joined rather than one replacing the other.
    */
-  const own = conversation.find((message) => message.role === 'system')?.content ?? null;
+  // Only the caller owns this brief. A resumed transcript already contains Antimatter's previous
+  // grounding; feeding that back through withSituation would nest another full system prompt on
+  // every turn.
+  const own = request.messages.find((message) => message.role === 'system')?.content ?? null;
   const grounded: Message[] = [
-    { id: 'system', role: 'system', content: withSituation(own, situation(mode, useTools)) },
+    {
+      id: 'system',
+      role: 'system',
+      content: withSituation(own, situation(mode, toolNames, workspace, workspaceConfirmed)),
+    },
     ...conversation.filter((message) => message.role !== 'system'),
   ];
 
@@ -336,35 +500,26 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
 
   let messages = fit.messages;
   if (fit.compacted > 0) {
-    const summary = profile.compaction === 'summarize' ? await summarizeDropped(provider, profile, fit.dropped) : undefined;
+    const summary =
+      profile.compaction === 'summarize'
+        ? await summarizeDropped(provider, profile, fit.dropped, controller.signal)
+        : undefined;
     messages = [
       ...fit.messages.slice(0, fit.headCount),
       compactionNotice(fit.compacted, summary),
       ...fit.messages.slice(fit.headCount),
     ];
   }
-  const sourceName = providerManager.listProviders().find((entry) => entry.id === request.providerId)?.name ?? request.providerId;
-  const carbonKey = request.threadId ?? runId;
-  const record = carbon.ensure({
-    threadId: carbonKey,
-    model: request.model,
-    sourceName,
-    // The line that would have answered "it says it wrote files and I cannot find them".
-    workspace: mcpStore.workspace(),
-    accessMode: mode,
-    contextTokens: profile.contextTokens,
-    compacted: fit.compacted,
-  });
-  send('chat:carbon', { threadId: carbonKey, id: record.id, path: record.path });
-  // The prompt the model was given, recorded once per conversation: when a turn behaves oddly,
-  // what it was told about itself is the first thing worth being able to read.
-  if (request.messages.length === 1) {
-    carbon.add(carbonKey, { kind: 'system', label: 'system', body: grounded[0].content });
-  }
-
-  // Only what this turn adds: earlier turns are already in the file.
-  const asked = request.messages[request.messages.length - 1];
-  if (asked) carbon.add(carbonKey, { kind: 'user', label: 'user', body: asked.content ?? '' });
+  // The line that would have answered "it says it wrote files and I cannot find them" lives in
+  // the carbon header. The prompt is recorded once per conversation, after tool discovery has
+  // made it the exact prompt the model will receive.
+  beginCarbonTurn(fit.compacted, grounded[0].content);
+  dispatchedAt = Date.now();
+  carbon.note(
+    carbonKey,
+    `Dispatched at ${new Date(dispatchedAt).toISOString()} to ${sourceName}; waiting for the source stream.`
+  );
+  let sawSourceHeartbeat = false;
 
   send('chat:context', {
     runId,
@@ -378,13 +533,6 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     summarized: fit.compacted > 0 && profile.compaction === 'summarize',
   });
 
-  const controller = new AbortController();
-  runningTurns.set(runId, controller);
-
-  const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
-  steering.set(runId, steer);
-
-  try {
     const result = await runToolLoop({
       provider,
       request: { ...request, messages, maxTokens: profile.maxOutputTokens },
@@ -392,8 +540,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       mode,
       signal: controller.signal,
       // Interactive turns only: an unattended run's workspace comes from configuration.
-      workspaceConfirmed: mcpStore.workspaceConfirmed(),
-      workspace: mcpStore.workspace(),
+      workspaceConfirmed,
+      workspace,
+      toolRuntime: runtime ?? undefined,
       // A long turn accumulates its own context; keep it inside the window between rounds.
       fit: (conversation) => fitToBudget(conversation, budget).messages,
       steer: {
@@ -416,25 +565,51 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
         send('chat:steered', { id: runId, note, at: Date.now() });
         carbon.add(carbonKey, { kind: 'note', label: 'steered', body: note });
       },
-      onContent: (content) => send('chat:stream-data', { id: runId, content }),
+      onContent: (content) => {
+        streamedContent += content;
+        const progress = runningTurnCarbons.get(runId);
+        if (progress) progress.partial = streamedContent;
+        send('chat:stream-data', { id: runId, content });
+      },
+      onTranscript: (messages) => {
+        partialTranscript = messages;
+      },
       // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
-      onAlive: () => send('chat:alive', { id: runId, at: Date.now() }),
+      // Preserve the first one in the carbon: otherwise an interrupted slow turn looks exactly
+      // like a request that never reached its source.
+      onAlive: () => {
+        const at = Date.now();
+        if (!sawSourceHeartbeat) {
+          sawSourceHeartbeat = true;
+          carbon.note(
+            carbonKey,
+            `Source stream opened after ${Math.max(0, at - dispatchedAt)} ms; inference is active and has not produced visible output yet.`
+          );
+        }
+        send('chat:alive', { id: runId, at });
+      },
       // The renderer keys activity by the message it belongs to.
       onActivity: (activity: ToolActivity) => {
-        send('tools:activity', { ...activity, requestId: activity.runId });
+        const positioned = positionToolActivity(activity);
+        send('tools:activity', { ...positioned, requestId: activity.runId });
         // Only the settled states: a carbon wants what a tool did, not every transition.
         if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
-          carbon.add(carbonKey, {
-            kind: 'tool',
-            label: `${activity.toolName} — ${activity.status}`,
-            body: `arguments:\n${activity.args}\n\nresult:\n${activity.result ?? '(nothing)'}`,
-          });
+          // Preserve the same prose → action → prose order shown in the transcript. A tool-loop
+          // round cannot emit more assistant text while its tools are executing, so settling the
+          // first call at this boundary is a stable place to flush the preceding span.
+          flushCarbonText();
+          carbon.add(carbonKey, carbon.toolActivityEntry(activity));
         }
       },
-      requestApproval: (activity) => askPermission({ ...activity, requestId: activity.runId }),
+      requestApproval: (activity, signal) =>
+        askPermission({ ...positionToolActivity(activity), requestId: activity.runId }, signal),
+      requiredTool: explicitlyRequiredTool(asked?.content ?? ''),
     });
 
-    carbon.add(carbonKey, { kind: 'assistant', label: 'assistant', body: result.content || '(no text)' });
+    flushCarbonText();
+    if (carbonAssistantEntries === 0) {
+      carbon.add(carbonKey, { kind: 'assistant', label: 'assistant', body: '(no text)' });
+    }
     carbon.note(
       carbonKey,
       `${result.rounds} round(s), ${result.toolCalls} tool call(s); ended because it ${
@@ -444,7 +619,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
 
     // Keep the expanded conversation so "carry on" is a real continuation and not a fresh start
     // working from the model's own account of what it did.
-    rememberTranscript(carbonKey, result.transcript);
+    transcriptCache.remember(carbonKey, result.transcript, visibleAliases);
 
     // Say which of the three ways it ended, and what to do about it. A turn that was cut off
     // reads exactly like one that gave up unless this is spelled out.
@@ -464,18 +639,38 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       });
     }
   } catch (error) {
+    if (!carbonTurnStarted) {
+      // Workspace/tool startup can fail before an inference request exists. That is still a real
+      // user turn worth diagnosing, so open its carbon rather than letting every note no-op.
+      beginCarbonTurn(0);
+      carbon.note(carbonKey, `Preflight failed before dispatch to ${sourceName}.`);
+    }
+    if (partialTranscript) transcriptCache.remember(carbonKey, partialTranscript, visibleAliases);
+    flushCarbonText('assistant — partial');
     // A turn the user stopped is not a failure to report as one; whatever it had already
     // written stays on screen, with a line saying why it ends there.
     if (controller.signal.aborted) {
-      carbon.note(carbonKey, 'Stopped by the user.');
-      send('chat:stream-data', { id: runId, content: '\n\n_Stopped._' });
+      const rendererLost = controller.signal.reason === RENDERER_LOST_ABORT;
+      carbon.note(
+        carbonKey,
+        rendererLost
+          ? 'Stopped because the conversation renderer reloaded or exited.'
+          : 'Stopped by the user.'
+      );
+      send('chat:stream-data', {
+        id: runId,
+        content: rendererLost ? '\n\n_Stopped because the conversation view reloaded._' : '\n\n_Stopped._',
+      });
       return;
     }
     carbon.note(carbonKey, `Failed: ${(error as Error).message}`);
     throw error;
   } finally {
+    settleApprovalsForRun(runId);
     runningTurns.delete(runId);
+    runningTurnCarbons.delete(runId);
     steering.delete(runId);
+    await runtime?.shutdown();
   }
 });
 
@@ -484,14 +679,35 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
  * WORKFLOW.md at the project root is the policy, the tracker comes from that file, and a turn
  * runs through our provider and tool loop rather than a separate agent subprocess.
  */
-const workflowPath = () => join(app.getAppPath(), 'WORKFLOW.md');
+const workflowPath = () => {
+  const explicit = process.env.ANTIMATTER_WORKFLOW_PATH?.trim();
+  if (explicit) return explicit;
+  const local = join(process.cwd(), 'WORKFLOW.md');
+  return existsSync(local)
+    ? local
+    : join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'WORKFLOW.md');
+};
 
 /** Re-read on every tick, so a workflow fixed on disk recovers without a restart (§6.2). */
 const loadWorkflowSnapshot = (): WorkflowSnapshot => {
   const definition = loadWorkflow(workflowPath());
   // Relative paths in the workflow resolve beside the workflow file, not beside the process.
   const config = readConfig(definition, dirname(definition.path));
-  return { config, promptTemplate: definition.promptTemplate, problems: validateForDispatch(config) };
+  const problems = validateForDispatch(config);
+  const sources = providerManager.listProviders();
+  const source = config.runner.providerId
+    ? sources.find((entry) => entry.id === config.runner.providerId || entry.name === config.runner.providerId)
+    : sources[0];
+  if (!source) {
+    problems.push(
+      config.runner.providerId
+        ? `codex.provider "${config.runner.providerId}" is not a configured inference source`
+        : 'no inference source is configured for the orchestrator'
+    );
+  } else if (!config.runner.model && !source.models[0]?.id) {
+    problems.push(`inference source "${source.name}" has no model for the orchestrator`);
+  }
+  return { config, promptTemplate: definition.promptTemplate, problems };
 };
 
 /**
@@ -503,12 +719,14 @@ const loadWorkflowSnapshot = (): WorkflowSnapshot => {
  * WORKFLOW.md and the Fix button in the Snitch tool window feeds this loop.
  */
 let wakeTimer: ReturnType<typeof setTimeout> | null = null;
+let orchestratorAutoWakeEnabled = true;
 
 /** A dispatch or a stage change means there is new work; poll soon rather than at the cadence. */
 const wakeOrchestrator = () => {
-  if (wakeTimer) return;
+  if (!orchestratorAutoWakeEnabled || wakeTimer) return;
   wakeTimer = setTimeout(() => {
     wakeTimer = null;
+    if (!orchestratorAutoWakeEnabled) return;
     // start() is idempotent and ticks on the way in; the extra tick covers the running case.
     void orchestrator
       .start()
@@ -544,15 +762,16 @@ const orchestratorRunner = createRunner({
     const model = config.runner.model ?? chosen.models[0]?.id;
     if (!model) throw new Error(`Source ${chosen.name} lists no models; refresh it in Settings.`);
 
-    return { provider, providerId: chosen.id, model, maxOutputTokens: profileFor(chosen.id, model).maxOutputTokens };
+    const profile = profileFor(chosen.id, model);
+    return {
+      provider,
+      providerId: chosen.id,
+      model,
+      maxOutputTokens: profile.maxOutputTokens,
+      budgetTokens: promptBudget(profile, true),
+    };
   },
-  // Tool servers read their workspace when they spawn, so this reconnects them.
-  useWorkspace: async (path) => {
-    mcpStore.setWorkspace(path);
-    await mcp.shutdown();
-    await mcp.connectEnabled();
-  },
-  onActivity: (activity) => send('orchestrator:activity', activity),
+  onActivity: (activity) => send('orchestrator:activity', { ...activity, requestId: activity.runId }),
   onContent: (runId, content) => send('orchestrator:content', { runId, content }),
   // Snitch items move through their stages on the back of these; anything else ignores them.
   onTurnStart: (issue) => pipeline.onTurnStart(issue.id),
@@ -592,11 +811,30 @@ const orchestrator = new Orchestrator({
   },
 });
 
+let watchedWorkflow: string | null = null;
+
+function watchWorkflow(): void {
+  const path = workflowPath();
+  if (watchedWorkflow === path) return;
+  if (watchedWorkflow) unwatchFile(watchedWorkflow);
+  watchedWorkflow = path;
+  watchFile(path, { interval: 750 }, (current, previous) => {
+    if (current.mtimeMs === previous.mtimeMs && current.size === previous.size) return;
+    void orchestrator.workflowChanged().catch((error: Error) =>
+      console.error('[symphony] workflow reload failed:', error)
+    );
+  });
+}
+
 ipcMain.handle('orchestrator:start', async () => {
+  orchestratorAutoWakeEnabled = true;
   await orchestrator.start();
   return orchestrator.snapshot();
 });
 ipcMain.handle('orchestrator:stop', async () => {
+  orchestratorAutoWakeEnabled = false;
+  if (wakeTimer) clearTimeout(wakeTimer);
+  wakeTimer = null;
   await orchestrator.stop();
   return orchestrator.snapshot();
 });
@@ -656,13 +894,6 @@ const agentProvider = (providerName: string | null, model: string | null) => {
 
 agentRunner.configure({
   resolveProvider: agentProvider,
-  useWorkspace: async (path) => {
-    // An agent's directory comes from its task, not from a person, so it is never confirmed:
-    // writes still go through the same guard interactive chat does.
-    mcpStore.setWorkspace(path);
-    await mcp.shutdown();
-    await mcp.connectEnabled();
-  },
   defaultWorkspace: () => mcpStore.workspace(),
   defaultWorkspaceConfirmed: () => mcpStore.workspaceConfirmed(),
   onActivity: (activity) => send('agents:activity', activity),
@@ -762,9 +993,11 @@ async function openEnvironment(directory: string | null): Promise<{ root: string
 
   // Choosing a directory to work in is exactly the nomination the write guard waits for.
   if (mcpStore.workspace() !== root || !mcpStore.workspaceConfirmed()) {
-    mcpStore.setWorkspace(root, true);
-    await mcp.shutdown();
-    await mcp.connectEnabled();
+    await withMcpControl(async () => {
+      mcpStore.setWorkspace(root, true);
+      await mcp.shutdown();
+      await mcp.connectEnabled();
+    });
     send('mcp:workspace-changed', { workspace: root, confirmed: true });
   }
 
@@ -893,14 +1126,16 @@ ipcMain.handle('carbon:export', async (_event, threadId: string, suggestedName: 
 
 // MCP IPC handlers
 ipcMain.handle('mcp:list', () => mcp.statuses());
-ipcMain.handle('mcp:connect', (_event, id: string) => mcp.connect(id));
-ipcMain.handle('mcp:disconnect', (_event, id: string) => mcp.disconnect(id));
-ipcMain.handle('mcp:connectEnabled', () => mcp.connectEnabled());
-ipcMain.handle('mcp:refresh', (_event, id: string) => mcp.refresh(id));
+ipcMain.handle('mcp:connect', (_event, id: string) => withMcpControl(() => mcp.connect(id)));
+ipcMain.handle('mcp:disconnect', (_event, id: string) => withMcpControl(() => mcp.disconnect(id)));
+ipcMain.handle('mcp:connectEnabled', () => withMcpControl(() => mcp.connectEnabled()));
+ipcMain.handle('mcp:refresh', (_event, id: string) => withMcpControl(() => mcp.refresh(id)));
 
 ipcMain.handle('mcp:setEnabled', async (_event, id: string, enabled: boolean) => {
-  mcpStore.update(id, { enabled });
-  return enabled ? mcp.connect(id) : mcp.disconnect(id);
+  return withMcpControl(async () => {
+    mcpStore.update(id, { enabled });
+    return enabled ? mcp.connect(id) : mcp.disconnect(id);
+  });
 });
 
 ipcMain.handle('mcp:setToolEnabled', (_event, id: string, toolName: string, enabled: boolean) => {
@@ -913,7 +1148,7 @@ ipcMain.handle('mcp:setToolEnabled', (_event, id: string, toolName: string, enab
 });
 
 ipcMain.handle('mcp:call', (_event, id: string, toolName: string, args: Record<string, unknown>) =>
-  mcp.callTool(id, toolName, args ?? {})
+  withMcpWorkspace(mcpStore.workspace(), () => mcp.callTool(id, toolName, args ?? {}))
 );
 
 ipcMain.handle('mcp:workspace', () => mcpStore.workspace());
@@ -929,11 +1164,13 @@ ipcMain.handle('mcp:confirmWorkspace', () => {
 
 // Servers read the workspace path when they spawn, so reconnect them to pick up a new one.
 ipcMain.handle('mcp:setWorkspace', async (_event, directory: string | null, confirmed = true) => {
-  // Choosing a directory in the UI is itself the confirmation.
-  const applied = mcpStore.setWorkspace(directory, confirmed);
-  await mcp.shutdown();
-  await mcp.connectEnabled();
-  return applied;
+  return withMcpControl(async () => {
+    // Choosing a directory in the UI is itself the confirmation.
+    const applied = mcpStore.setWorkspace(directory, confirmed);
+    await mcp.shutdown();
+    await mcp.connectEnabled();
+    return applied;
+  });
 });
 
 ipcMain.handle('mcp:storeInfo', () => ({ path: mcpStore.storeLocation() }));
@@ -959,7 +1196,7 @@ ipcMain.handle('vitals:sample', () => sampler.sample());
 
 // Local beholdd server IPC handlers
 ipcMain.handle('beholdd:info', () => beholdd.info());
-ipcMain.handle('beholdd:status', () => beholdd.status());
+ipcMain.handle('beholdd:status', () => beholdd.inspectStatus());
 ipcMain.handle('beholdd:start', (_event, options: { configPath?: string; host?: string; port?: number }) =>
   beholdd.start(options ?? {})
 );
@@ -1008,20 +1245,83 @@ ipcMain.handle('workspace:choose-file', async (_event, options?: { title?: strin
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 
-app.whenReady().then(async () => {
-  await createWindow();
-  // Adopt whatever MCP servers are installed on first run, then bring the enabled ones up.
-  mcpStore.ensureSeeded();
-  mcp.connectEnabled().catch((error) => console.error('[mcp] initial connect failed:', error));
+if (primaryInstance) {
+  app.on('second-instance', () => {
+    showMainWindow();
+  });
+
+  app.whenReady().then(async () => {
+    const configuredSources = sourceStore.list();
+    configuredSources.forEach((source) => providerManager.addConfig(source));
+    // The bundled server is Antimatter's zero-configuration inference source. Bring its HTTP
+    // listener up before exposing the composer, so the first message cannot beat server startup.
+    const localStatus = await beholdd.start({}).catch((error) => {
+      console.error('[beholdd] automatic startup failed:', error);
+      return null;
+    });
+
+    // A new profile should be able to send its first message without visiting Settings. Never
+    // rewrite an existing source list, and describe a listener we adopted rather than spawned as
+    // external so neither the UI nor the user mistakes it for an app-owned process.
+    if (configuredSources.length === 0 && localStatus?.ready) {
+      const baseUrl = `http://${beholdd.DEFAULT_HOST}:${beholdd.DEFAULT_PORT}/v1`;
+      const discovered = await probeSource(baseUrl);
+      if (discovered.ok && discovered.models.length > 0) {
+        const owned = localStatus.ownership === 'app';
+        const seeded = sourceStore.save({
+          id: owned ? 'bundled-beholdd' : 'local-beholdd-external',
+          name: owned ? 'beholdd (bundled CPU)' : 'beholdd (external local server)',
+          kind: 'beholdd',
+          apiKey: '',
+          baseUrl,
+          models: discovered.models.map(({ id, name, contextWindow }) => ({ id, name, contextWindow })),
+          supportsStreaming: true,
+          createdAt: Date.now(),
+        });
+        providerManager.addConfig(seeded);
+      } else {
+        console.error(
+          '[beholdd] bundled endpoint could not be seeded:',
+          discovered.error ?? 'the configured server exposes no models'
+        );
+      }
+    }
+    desktopReady = true;
+    createTray();
+    await createWindow();
+    // Adopt whatever MCP servers are installed on first run, then bring the enabled ones up.
+    mcpStore.ensureSeeded();
+    watchWorkflow();
+    await withMcpControl(() => mcp.connectEnabled()).catch((error) =>
+      console.error('[mcp] initial connect failed:', error)
+    );
+    taskQueue.requeueRunning();
+    agentRunner.tick();
+  });
+}
+
+app.on('before-quit', () => {
+  quitting = true;
 });
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+// If a renderer is destroyed unexpectedly, the tray still owns the desktop application and can
+// create a replacement window. Ordinary window closes are intercepted above and never reach here.
+app.on('window-all-closed', () => {});
 
 app.on('will-quit', () => {
+  for (const { carbonKey, partial, flushedContentLength } of runningTurnCarbons.values()) {
+    const unflushed = partial.slice(flushedContentLength);
+    if (unflushed.trim()) {
+      carbon.add(carbonKey, { kind: 'assistant', label: 'assistant — partial', body: unflushed });
+    }
+    carbon.note(carbonKey, 'Antimatter exited while this turn was still running; the inference result is incomplete.');
+  }
+  runningTurnCarbons.clear();
+  tray?.destroy();
+  tray = null;
+  if (watchedWorkflow) unwatchFile(watchedWorkflow);
+  agentRunner.shutdown();
+  void orchestrator.stop();
   beholdd.stopOnQuit();
   terminal.shutdown();
   envExec.shutdown();
@@ -1030,7 +1330,5 @@ app.on('will-quit', () => {
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
-  }
+  showMainWindow();
 });

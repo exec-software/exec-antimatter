@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Gauge, Layers, Timer, Waves } from 'lucide-react';
+import { formatElapsedMilliseconds, formatElapsedSeconds } from '../../lib/duration';
+import { isBundledCpuSource } from '../../lib/inferenceUx';
 import { estimateTokens } from '../../lib/telemetry';
-import type { ContextReport, StreamStats, ViewMode } from '../../types';
+import type { ContextReport, ProviderConfig, StreamStats, ViewMode } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 import { CarbonBadge } from '../chat/CarbonBadge';
 import { ViewModeSwitch } from './ViewModeSwitch';
@@ -14,6 +16,8 @@ interface Props {
   context: ContextReport | null;
   /** The open conversation, for the carbon badge. */
   thread: { id: string; title: string } | null;
+  /** The source handling the current turn, used only for honest performance guidance. */
+  source: ProviderConfig | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
 }
@@ -33,14 +37,6 @@ const PHASE_CLASS = {
   done: 'text-ink-2',
   error: 'text-danger',
 } as const;
-
-const formatDuration = (milliseconds: number) => {
-  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = String(Math.floor((totalSeconds % 3600) / 60)).padStart(2, '0');
-  const seconds = String(totalSeconds % 60).padStart(2, '0');
-  return hours ? `${hours}:${minutes}:${seconds}` : `${minutes}:${seconds}`;
-};
 
 function useNow(intervalMs: number) {
   const [now, setNow] = useState(() => Date.now());
@@ -62,7 +58,7 @@ const SOURCE_NOTE: Record<ContextReport['contextSource'], string> = {
   default: 'a conservative default; no window was reported or recognised',
 };
 
-export function ChatHeader({ stats, sessionStartedAt, error, context, thread, viewMode, onChangeViewMode }: Props) {
+export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -80,8 +76,19 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, vi
    * a turn that is working and one that has died.
    */
   const silentFor = active && stats.lastAliveAt ? (now - stats.lastAliveAt) / 1000 : null;
+  const recentlyAlive = silentFor !== null && silentFor < 20;
+  const phaseLabel =
+    stats.phase === 'thinking'
+      ? recentlyAlive
+        ? 'Source working'
+        : stats.lastAliveAt
+          ? 'Waiting'
+          : 'Connecting'
+      : PHASE_LABEL[stats.phase];
+  const slowBundledTurn =
+    stats.phase === 'thinking' && turnSeconds >= 60 && !!source && isBundledCpuSource(source);
   const rateTitle = stats.firstTokenAt
-    ? `≈${tokens} tokens · first token after ${((stats.firstTokenAt - stats.startedAt) / 1000).toFixed(1)}s`
+    ? `≈${tokens} tokens · first token after ${formatElapsedSeconds((stats.firstTokenAt - stats.startedAt) / 1000)}`
     : 'Tokens per second for the latest reply';
 
   return (
@@ -91,10 +98,10 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, vi
         <h1 className="sr-only">Antimatter</h1>
         <span className="flex min-w-[112px] items-baseline gap-1.5 text-xs font-medium tabular-nums">
           <span role="status" className={PHASE_CLASS[stats.phase]}>
-            {PHASE_LABEL[stats.phase]}
+            {phaseLabel}
           </span>
           {stats.phase !== 'idle' && stats.phase !== 'error' && (
-            <span className="text-ink-3">{turnSeconds.toFixed(1)}s</span>
+            <span className="text-ink-3">{formatElapsedSeconds(turnSeconds)}</span>
           )}
         </span>
         <span aria-hidden="true" className="h-4 w-px bg-line" />
@@ -105,7 +112,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, vi
         </span>
         <span className="flex items-center gap-1.5 text-xs tabular-nums text-ink" title="Session time">
           <Timer size={13} className="text-ink-3" />
-          {formatDuration(now - sessionStartedAt)}
+          {formatElapsedMilliseconds(now - sessionStartedAt)}
         </span>
         {silentFor !== null && !stats.firstTokenAt && (
           <span
@@ -117,7 +124,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, vi
             }
           >
             <Waves size={13} className={silentFor < 20 ? 'text-accent' : 'text-danger'} />
-            {silentFor < 20 ? 'alive' : `quiet ${Math.round(silentFor)}s`}
+            {silentFor < 20 ? 'alive' : `quiet ${formatElapsedSeconds(silentFor)}`}
           </span>
         )}
         {context && (
@@ -142,6 +149,13 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, vi
         {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
         <ViewModeSwitch value={viewMode} onChange={onChangeViewMode} />
       </div>
+
+      {slowBundledTurn && (
+        <p className="mt-2 text-[11px] text-ink-3">
+          Bundled CPU inference can take minutes before showing output. Beholdd validates a complete tool call before
+          revealing it; {recentlyAlive ? 'the source is still sending heartbeats.' : 'watch the heartbeat indicator above.'}
+        </p>
+      )}
 
       {error && <p className="mt-2 text-xs text-danger">{error}</p>}
     </header>

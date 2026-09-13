@@ -190,7 +190,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
 
   return (
     <form className="border-t border-line bg-surface-2 px-4 pb-3 pt-3" onSubmit={submit}>
-      <div className="mx-auto w-full max-w-4xl">
+      <div className="mx-auto w-full max-w-3xl">
         <div className="rounded-xl border border-line bg-surface-3 transition focus-within:border-primary/60">
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-3">
@@ -236,7 +236,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
               />
 
             <div className="ml-auto flex min-w-0 items-center gap-1">
-              <ModelPicker providers={providers} providerId={providerId} modelId={modelId} onSelect={onSelectModel} />
+              <ModelPicker
+                providers={providers}
+                providerId={providerId}
+                modelId={modelId}
+                disabled={streaming}
+                onSelect={onSelectModel}
+              />
               <button
                 type="button"
                 disabled

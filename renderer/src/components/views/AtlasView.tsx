@@ -1,5 +1,5 @@
 import { Atom, User } from 'lucide-react';
-import { describeTurn, formatClock, formatSeconds, isAwaitingReply } from '../../lib/telemetry';
+import { describeTurn, formatClock, formatSeconds, isActiveReply } from '../../lib/telemetry';
 import { useFollowScroll } from '../../lib/useFollowScroll';
 import type { Message } from '../../types';
 import { MessageBody } from '../chat/MessageBody';
@@ -71,7 +71,7 @@ export function AtlasView({ messages, isStreaming, pinnedMessageIds, onTogglePin
               <div className="min-w-0 flex-1">
                 <MessageBody
                   message={message}
-                  isPending={isAwaitingReply(message, index === messages.length - 1, isStreaming)}
+                  isActive={isActiveReply(message, index === messages.length - 1, isStreaming)}
                 />
               </div>
 

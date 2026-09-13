@@ -5,7 +5,9 @@
   "main": "./dist-electron/main/index.js",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && electron-builder",
+    "test": "node scripts/test.mjs",
+    "typecheck": "tsc -b --pretty false",
+    "build": "npm run typecheck && vite build && electron-builder",
     "preview": "vite preview",
     "deps:sync": "node scripts/sync-deps.mjs",
     "rebuild:native": "node scripts/rebuild-native.mjs",
@@ -33,6 +35,8 @@
     "node-pty": "^1.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "ws": "^8.21.3"
   },
   "devDependencies": {
@@ -44,6 +48,7 @@
     "autoprefixer": "^10.4.19",
     "electron": "^31.0.0",
     "electron-builder": "^24.13.3",
+    "esbuild": "^0.21.5",
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.4",
     "typescript": "^5.5.2",
@@ -67,6 +72,10 @@
     ],
     "extraResources": [
       {
+        "from": "WORKFLOW.md",
+        "to": "WORKFLOW.md"
+      },
+      {
         "from": "vendor",
         "to": "vendor",
         "filter": [
@@ -78,6 +87,7 @@
       "target": "dmg"
     },
     "linux": {
+      "category": "Development",
       "target": "AppImage"
     }
   }

@@ -1,9 +1,49 @@
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { bool, clip, num, str, type ToolDef } from '../types';
 import { display, insideWorkspace, looksBinary, walkFiles } from '../workspace';
 
 const MAX_READ_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Atomically writes beside the destination using an unpredictable, exclusively-created file.
+ * A fixed `target.tmp` name lets a workspace symlink that name outside the workspace and turns
+ * an otherwise confined write into an overwrite elsewhere before rename() ever runs.
+ */
+function atomicWriteText(target: string, content: string): void {
+  const temporary = join(dirname(target), `.${basename(target)}.${randomUUID()}.antimatter.tmp`);
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(
+      temporary,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+      0o666
+    );
+    writeFileSync(descriptor, content, 'utf8');
+    closeSync(descriptor);
+    descriptor = null;
+    renameSync(temporary, target);
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
+    try {
+      unlinkSync(temporary);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+}
 
 /**
  * Turns a glob-ish pattern into a regex over the workspace-relative path:
@@ -86,9 +126,7 @@ export const fileTools: ToolDef[] = [
       const content = String(args.content ?? '');
       mkdirSync(dirname(target), { recursive: true });
       // Write then rename so an interrupted write never truncates an existing file.
-      const temporary = `${target}.antimatter.tmp`;
-      writeFileSync(temporary, content, 'utf8');
-      renameSync(temporary, target);
+      atomicWriteText(target, content);
       return `Wrote ${content.length} characters to ${display(workspace, target)}.`;
     },
   },
@@ -120,7 +158,7 @@ export const fileTools: ToolDef[] = [
       }
 
       const updated = args.replace_all ? content.split(oldString).join(newString) : content.replace(oldString, newString);
-      writeFileSync(target, updated, 'utf8');
+      atomicWriteText(target, updated);
       return `Replaced ${args.replace_all ? occurrences : 1} occurrence(s) in ${display(workspace, target)}.`;
     },
   },

@@ -15,6 +15,19 @@
         { "from": "config.example.yaml", "to": "share/config.example.yaml" },
         { "from": "docs/serving.md", "to": "share/serving.md" }
       ]
+    },
+    {
+      "name": "displacer",
+      "description": "Execute design tokens and web component library (TypeScript)",
+      "source": "/home/execute/exec/code/exec-displacer/lib/libdisplacer-ts",
+      "versionFrom": "package.json",
+      "build": {
+        "command": "npm",
+        "args": ["run", "build"]
+      },
+      "artifacts": [
+        { "from": "dist/tokens", "to": "tokens" }
+      ]
     }
   ]
 }

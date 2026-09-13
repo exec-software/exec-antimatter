@@ -1,5 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { McpServerConfig } from './mcpStore';
 import * as store from './mcpStore';
 
@@ -21,11 +21,20 @@ export interface McpServerStatus {
   tools: McpTool[];
 }
 
+export interface McpConnectionError {
+  serverId: string;
+  serverName: string;
+  message: string;
+}
+
 interface Session {
   client: Client;
   transport: StdioClientTransport;
   serverInfo: { name?: string; version?: string } | null;
   tools: McpTool[];
+  workspace: string;
+  closed: boolean;
+  close(): Promise<void>;
 }
 
 const sessions = new Map<string, Session>();
@@ -53,9 +62,33 @@ const statusFor = (config: McpServerConfig): McpServerStatus => {
 
 export const statuses = (): McpServerStatus[] => store.list().map(statusFor);
 
-async function readTools(client: Client): Promise<McpTool[]> {
-  const listed = await client.listTools();
-  return (listed.tools ?? []).map((tool) => ({
+export async function readTools(client: Pick<Client, 'listTools'>): Promise<McpTool[]> {
+  const listedTools: Array<{
+    name: string;
+    description?: string;
+    inputSchema?: Record<string, unknown>;
+  }> = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  for (;;) {
+    const listed = await client.listTools(cursor ? { cursor } : undefined);
+    listedTools.push(
+      ...(listed.tools ?? []).map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema as Record<string, unknown> | undefined,
+      }))
+    );
+
+    const next = listed.nextCursor;
+    if (!next) break;
+    if (seenCursors.has(next)) throw new Error(`MCP tools/list repeated cursor ${JSON.stringify(next)}.`);
+    seenCursors.add(next);
+    cursor = next;
+  }
+
+  return listedTools.map((tool) => ({
     name: tool.name,
     description: tool.description ?? '',
     inputSchema: (tool.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
@@ -63,29 +96,117 @@ async function readTools(client: Client): Promise<McpTool[]> {
   }));
 }
 
-export async function connect(id: string): Promise<McpServerStatus> {
+/**
+ * Our built-in server is the user's coding shell, so it needs the same SSH agent, proxies,
+ * toolchains, virtual environments, and graphical session as the desktop app. Do not pass
+ * launch-mode variables that would alter grandchildren, or Codex host-control variables that
+ * belong to the process which happened to launch Antimatter during development.
+ */
+function builtinParentEnvironment(parent: NodeJS.ProcessEnv): Record<string, string> {
+  const inherited: Record<string, string> = {};
+  for (const [name, value] of Object.entries(parent)) {
+    if (value === undefined) continue;
+    if (name === 'ELECTRON_RUN_AS_NODE' || name.startsWith('ELECTRON_OVERRIDE')) continue;
+    if (name.startsWith('CODEX_')) continue;
+    inherited[name] = value;
+  }
+  return inherited;
+}
+
+/** Third-party servers get the SDK safe set; our own coding server gets the developer environment. */
+export function childEnvironment(
+  config: Pick<McpServerConfig, 'builtin' | 'env'>,
+  workspace: string,
+  parent: NodeJS.ProcessEnv = process.env,
+  safe: Record<string, string> = getDefaultEnvironment()
+): Record<string, string> {
+  return {
+    ...(config.builtin ? builtinParentEnvironment(parent) : safe),
+    ...(config.env ?? {}),
+    [store.WORKSPACE_ENV]: workspace,
+    [store.ANTIMATTER_WORKSPACE_ENV]: workspace,
+  };
+}
+
+function transportFor(config: McpServerConfig, workspace: string): StdioClientTransport {
+  return new StdioClientTransport({
+    command: config.command,
+    args: config.args,
+    env: childEnvironment(config, workspace),
+    stderr: 'ignore',
+  });
+}
+
+/** Opens one owned MCP session and closes every partial resource if initialization fails. */
+async function openSession(
+  config: McpServerConfig,
+  workspace: string,
+  signal?: AbortSignal,
+  onUnexpectedClose?: (session: Session) => void
+): Promise<Session> {
+  const transport = transportFor(config, workspace);
+  const client = new Client({ name: 'antimatter', version: '1.0.0' }, { capabilities: {} });
+  let intentionalClose = false;
+  let closeInFlight: Promise<void> | null = null;
+  const session: Session = {
+    client,
+    transport,
+    serverInfo: null,
+    tools: [],
+    workspace,
+    closed: false,
+    async close() {
+      if (closeInFlight) return closeInFlight;
+      intentionalClose = true;
+      session.closed = true;
+      closeInFlight = client.close().catch(() => {});
+      await closeInFlight;
+    },
+  };
+  client.onclose = () => {
+    session.closed = true;
+    if (!intentionalClose) onUnexpectedClose?.(session);
+  };
+
+  const cancel = () => void session.close();
+  if (signal?.aborted) throw new Error('the run was cancelled while connecting tools');
+  signal?.addEventListener('abort', cancel, { once: true });
+
+  try {
+    await client.connect(transport);
+    if (signal?.aborted) throw new Error('the run was cancelled while connecting tools');
+    if (session.closed) throw new Error(`${config.name} closed while connecting.`);
+    const tools = await readTools(client);
+    if (signal?.aborted) throw new Error('the run was cancelled while connecting tools');
+    if (session.closed) throw new Error(`${config.name} closed while listing tools.`);
+    session.serverInfo = (client.getServerVersion() as { name?: string; version?: string } | undefined) ?? null;
+    session.tools = tools;
+    return session;
+  } catch (error) {
+    await session.close();
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+export async function connect(id: string, workspaceOverride?: string): Promise<McpServerStatus> {
   const config = store.list().find((entry) => entry.id === id);
   if (!config) throw new Error(`No MCP server named ${id}`);
-  if (sessions.has(id)) return statusFor(config);
+  const workspace = workspaceOverride ?? store.workspace();
+  const existing = sessions.get(id);
+  if (existing?.workspace === workspace && !existing.closed) return statusFor(config);
+  if (existing) await disconnect(id);
 
   connecting.add(id);
   errors.delete(id);
   try {
-    const transport = new StdioClientTransport({
-      command: config.command,
-      args: config.args,
-      env: { ...(process.env as Record<string, string>), ...(config.env ?? {}) },
-      stderr: 'ignore',
+    const session = await openSession(config, workspace, undefined, (closed) => {
+      if (sessions.get(id) !== closed) return;
+      sessions.delete(id);
+      errors.set(id, `${config.name} closed unexpectedly.`);
     });
-    const client = new Client({ name: 'antimatter', version: '1.0.0' }, { capabilities: {} });
-    await client.connect(transport);
-
-    const session: Session = {
-      client,
-      transport,
-      serverInfo: (client.getServerVersion() as { name?: string; version?: string } | undefined) ?? null,
-      tools: await readTools(client),
-    };
+    if (session.closed) throw new Error(`${config.name} closed while connecting.`);
     sessions.set(id, session);
     return statusFor(config);
   } catch (error) {
@@ -100,20 +221,34 @@ export async function disconnect(id: string): Promise<McpServerStatus | null> {
   const session = sessions.get(id);
   if (session) {
     sessions.delete(id);
-    await session.client.close().catch(() => {});
+    await session.close();
   }
   const config = store.list().find((entry) => entry.id === id);
   return config ? statusFor(config) : null;
 }
 
-/** Connects every enabled server, in parallel; failures land in each server's status. */
-export async function connectEnabled(): Promise<McpServerStatus[]> {
+/**
+ * Connects all enabled configs. Kept separate from the store so the important invariant is
+ * testable: existing sessions must still reach connect(), which owns workspace retargeting.
+ */
+export async function connectEnabledServers(
+  configs: Pick<McpServerConfig, 'id' | 'enabled'>[],
+  workspaceOverride: string | undefined,
+  connectServer: (id: string, workspaceOverride?: string) => Promise<unknown>
+): Promise<void> {
   await Promise.all(
-    store
-      .list()
-      .filter((config) => config.enabled && !sessions.has(config.id))
-      .map((config) => connect(config.id))
+    configs
+      // connect() is deliberately idempotent for a matching workspace and reconnects for a
+      // different one. Do not pre-filter existing sessions here: workspace leases call this
+      // method specifically to retarget an already-connected stdio server before a run.
+      .filter((config) => config.enabled)
+      .map((config) => connectServer(config.id, workspaceOverride))
   );
+}
+
+/** Connects every enabled server, in parallel; failures land in each server's status. */
+export async function connectEnabled(workspaceOverride?: string): Promise<McpServerStatus[]> {
+  await connectEnabledServers(store.list(), workspaceOverride, connect);
   return statuses();
 }
 
@@ -128,14 +263,26 @@ export interface ToolCallResult {
   ok: boolean;
   text: string;
   raw?: unknown;
+  /** False when no live transport existed, rather than a connected tool returning an error. */
+  attempted?: boolean;
 }
 
-export async function callTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<ToolCallResult> {
-  const session = sessions.get(serverId);
-  if (!session) return { ok: false, text: `${serverId} is not connected` };
+async function callSessionTool(
+  session: Session | undefined,
+  serverId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<ToolCallResult> {
+  if (!session || session.closed) return { ok: false, text: `${serverId} is not connected`, attempted: false };
 
   try {
-    const result = await session.client.callTool({ name: toolName, arguments: args });
+    const timeout = options?.timeoutMs ?? 300_000;
+    const result = await session.client.callTool(
+      { name: toolName, arguments: args },
+      undefined,
+      { signal: options?.signal, timeout, maxTotalTimeout: timeout }
+    );
     // Tool results are content blocks; flatten the text ones for the model and the UI.
     const content = Array.isArray(result.content) ? result.content : [];
     const text = content
@@ -144,26 +291,113 @@ export async function callTool(serverId: string, toolName: string, args: Record<
       )
       .join('\n')
       .trim();
-    return { ok: !result.isError, text: text || (result.isError ? 'tool reported an error' : ''), raw: result };
+    return {
+      ok: !result.isError,
+      text: text || (result.isError ? 'tool reported an error' : ''),
+      raw: result,
+      attempted: true,
+    };
   } catch (error) {
-    return { ok: false, text: (error as Error).message };
+    return { ok: false, text: (error as Error).message, attempted: true };
   }
+}
+
+export async function callTool(
+  serverId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<ToolCallResult> {
+  return callSessionTool(sessions.get(serverId), serverId, toolName, args, options);
 }
 
 /** Every tool the model may use right now: enabled tools on connected, enabled servers. */
 export function enabledTools(): { serverId: string; serverName: string; tool: McpTool }[] {
-  return store
-    .list()
+  return enabledToolsFrom(store.list(), sessions);
+}
+
+function enabledToolsFrom(
+  configs: McpServerConfig[],
+  source: Map<string, Session>
+): { serverId: string; serverName: string; tool: McpTool }[] {
+  return configs
     .filter((config) => config.enabled)
     .flatMap((config) =>
-      toolsOf(config, sessions.get(config.id))
+      toolsOf(config, source.get(config.id)?.closed ? undefined : source.get(config.id))
         .filter((tool) => tool.enabled)
         .map((tool) => ({ serverId: config.id, serverName: config.name, tool }))
     );
 }
 
+/**
+ * An isolated tool runtime for one chat/agent workspace. Each concurrent run owns its stdio
+ * children, so configured orchestrator concurrency is real and no process can be retargeted by
+ * a different run between tool calls.
+ */
+export interface WorkspaceRuntime {
+  enabledTools(): { serverId: string; serverName: string; tool: McpTool }[];
+  callTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<ToolCallResult>;
+  connectionErrors(): McpConnectionError[];
+  shutdown(): Promise<void>;
+}
+
+export async function createWorkspaceRuntime(workspace: string, signal?: AbortSignal): Promise<WorkspaceRuntime> {
+  const configs = store.list().filter((config) => config.enabled);
+  const local = new Map<string, Session>();
+  const connectionErrors = new Map<string, McpConnectionError>();
+
+  await Promise.all(
+    configs.map(async (config) => {
+      try {
+        const session = await openSession(config, workspace, signal, (closedSession) => {
+          if (local.get(config.id) !== closedSession) return;
+          local.delete(config.id);
+          connectionErrors.set(config.id, {
+            serverId: config.id,
+            serverName: config.name,
+            message: `${config.name} closed unexpectedly.`,
+          });
+        });
+        if (!session.closed) local.set(config.id, session);
+      } catch (error) {
+        if (!signal?.aborted) {
+          const message = (error as Error).message;
+          connectionErrors.set(config.id, { serverId: config.id, serverName: config.name, message });
+          console.error(`[mcp] ${config.name} could not connect for ${workspace}:`, error);
+        }
+      }
+    })
+  );
+  if (signal?.aborted) {
+    await Promise.all([...local.values()].map((session) => session.close()));
+    throw new Error('the run was cancelled while connecting tools');
+  }
+
+  let closed = false;
+  return {
+    enabledTools: () => (closed ? [] : enabledToolsFrom(configs, local)),
+    connectionErrors: () => [...connectionErrors.values()],
+    callTool: (serverId, toolName, args, options) =>
+      closed
+        ? Promise.resolve({ ok: false, text: `${serverId} is not connected`, attempted: false })
+        : callSessionTool(local.get(serverId), serverId, toolName, args, options),
+    async shutdown() {
+      if (closed) return;
+      closed = true;
+      const open = [...local.values()];
+      local.clear();
+      await Promise.all(open.map((session) => session.close()));
+    },
+  };
+}
+
 export async function shutdown(): Promise<void> {
   const open = [...sessions.values()];
   sessions.clear();
-  await Promise.all(open.map((session) => session.client.close().catch(() => {})));
+  await Promise.all(open.map((session) => session.close()));
 }

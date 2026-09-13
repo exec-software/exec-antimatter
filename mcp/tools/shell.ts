@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { cleanChildEnv } from '../child-env';
 import { clip, num, str, type ToolDef } from '../types';
 import { insideWorkspace } from '../workspace';
 
@@ -16,12 +17,36 @@ interface CommandResult {
  * Runs a command in the workspace. This is the one tool that can do anything, which is why
  * Antimatter classifies it as "runs commands" and gates it behind an explicit approval.
  */
-function execute(command: string, cwd: string, timeoutMs: number): Promise<CommandResult> {
+function execute(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<CommandResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, { cwd, shell: true });
+    const grouped = process.platform !== 'win32';
+    const child = spawn(command, {
+      cwd,
+      shell: process.platform === 'win32' ? true : '/bin/bash',
+      env: cleanChildEnv(),
+      detached: grouped,
+    });
     let stdout = '';
     let stderr = '';
     let truncated = false;
+    let settled = false;
+
+    const finish = (result: CommandResult) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', stop);
+      resolve(result);
+    };
+
+    const stop = () => {
+      truncated = true;
+      try {
+        if (grouped && child.pid) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
+    };
 
     const collect = (chunk: Buffer, into: 'out' | 'err') => {
       const text = chunk.toString('utf8');
@@ -37,18 +62,20 @@ function execute(command: string, cwd: string, timeoutMs: number): Promise<Comma
     child.stderr.on('data', (chunk) => collect(chunk, 'err'));
 
     const timer = setTimeout(() => {
-      truncated = true;
-      child.kill('SIGKILL');
+      stop();
     }, timeoutMs);
+
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
 
     child.on('error', (error) => {
       clearTimeout(timer);
-      resolve({ code: null, signal: null, stdout, stderr: `${stderr}${error.message}`, truncated });
+      finish({ code: null, signal: null, stdout, stderr: `${stderr}${error.message}`, truncated });
     });
 
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      resolve({ code, signal, stdout, stderr, truncated });
+      finish({ code, signal, stdout, stderr, truncated });
     });
   });
 }
@@ -57,7 +84,7 @@ export const shellTools: ToolDef[] = [
   {
     name: 'run_command',
     description:
-      'Run a shell command inside the workspace and return its exit code, stdout, and stderr. Use for builds, tests, and linters.',
+      'Run a Bash command inside the workspace and return its exit code, stdout, and stderr. Use for builds, tests, scripts, inspection, and other non-interactive command-line work. Use open_path instead of terminal editors or long-lived GUI programs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -67,13 +94,13 @@ export const shellTools: ToolDef[] = [
       },
       required: ['command'],
     },
-    async run(args, { workspace }) {
+    async run(args, { workspace, signal }) {
       const command = String(args.command ?? '').trim();
       if (!command) throw new Error('No command was given.');
 
       const cwd = insideWorkspace(workspace, args.cwd ?? '.');
       const timeout = Math.min(Number(args.timeout_ms) || 60_000, 300_000);
-      const result = await execute(command, cwd, timeout);
+      const result = await execute(command, cwd, timeout, signal);
 
       const report = [
         `$ ${command}`,

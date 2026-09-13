@@ -1,4 +1,5 @@
 import type { Message } from '../types';
+import { formatElapsedSeconds } from './duration';
 import { codeSegments } from './markdown';
 
 /**
@@ -8,7 +9,9 @@ import { codeSegments } from './markdown';
 export const estimateTokens = (chunks: number, chars: number) => Math.max(chunks, Math.round(chars / 4));
 
 export const formatSeconds = (seconds: number) =>
-  seconds < 60 ? `${seconds.toFixed(1)}s` : `${Math.floor(seconds / 60)}m${Math.round(seconds % 60)}s`;
+  seconds < 60 && Number.isFinite(seconds)
+    ? `${Math.max(0, seconds).toFixed(1)}s`
+    : formatElapsedSeconds(seconds);
 
 export const formatClock = (timestamp: number) =>
   new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -43,9 +46,13 @@ export interface TurnTelemetry {
   failed: boolean;
 }
 
-/** True for the empty assistant placeholder at the end of a thread while its reply is requested. */
+/** True for the assistant turn that is still receiving model/tool events. */
+export const isActiveReply = (message: Message, isLast: boolean, isStreaming: boolean) =>
+  isStreaming && isLast && message.role === 'assistant';
+
+/** True for the empty assistant placeholder before any visible model text arrives. */
 export const isAwaitingReply = (message: Message, isLast: boolean, isStreaming: boolean) =>
-  isStreaming && isLast && message.role === 'assistant' && !message.content;
+  isActiveReply(message, isLast, isStreaming) && !message.content;
 
 export function describeTurn(message: Message, index: number, now: number): TurnTelemetry {
   const { content, meta } = message;

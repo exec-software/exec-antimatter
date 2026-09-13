@@ -63,6 +63,7 @@ const READ_TOOLS = new Set([
 const DANGER_TOOLS = new Set([
   // Antimatter's own server.
   'run_command',
+  'open_path',
   'http_request',
 
   // Beholder servers.
@@ -74,6 +75,15 @@ const DANGER_TOOLS = new Set([
   'discord_post_status',
 ]);
 
+/** Mutations that are understood well enough to expose to an unattended coding run. */
+const WRITE_TOOLS = new Set([
+  'write_file',
+  'edit_file',
+  'coding_write_file',
+  'coding_edit_file',
+  'coding_apply_patch',
+]);
+
 /**
  * Posting publishes to a channel other people read, which is not undoable by editing a file.
  * These ask every time, including under Full access.
@@ -81,7 +91,15 @@ const DANGER_TOOLS = new Set([
 const ALWAYS_CONFIRM = new Set(['discord_post', 'discord_post_release', 'discord_post_status']);
 
 export const tierOf = (toolName: string): ToolTier =>
-  READ_TOOLS.has(toolName) ? 'read' : DANGER_TOOLS.has(toolName) ? 'danger' : 'write';
+  READ_TOOLS.has(toolName) ? 'read' : WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
+
+/**
+ * Unattended runs get an explicit allowlist. A newly installed MCP tool must not become
+ * auto-approved merely because nobody has classified its destructive or outward-facing side
+ * effects yet.
+ */
+export const allowedUnattended = (toolName: string): boolean =>
+  READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName) || ['run_command', 'coding_run_command'].includes(toolName);
 
 export type Decision = 'allow' | 'ask' | 'deny';
 

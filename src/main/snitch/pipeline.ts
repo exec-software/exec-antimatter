@@ -227,6 +227,7 @@ export class Pipeline implements Tracker {
 
     store.setPipeline(project, itemId, { stage: 'idle', note: 'Cancelled.' }, 'open');
     this.deps.log({ level: 'info', message: 'cancelled', itemId });
+    this.deps.wake();
     return this.snapshot();
   }
 

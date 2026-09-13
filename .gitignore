@@ -3,6 +3,7 @@ dist/
 release/
 dist-electron/
 *.tsbuildinfo
+.test-dist-*/
 
 # Symphony's live work queue. It diverges per machine as tickets move, so only the
 # template is tracked: copy symphony/issues.example.json to start one.
@@ -13,3 +14,7 @@ symphony/issues.json
 vendor/**
 !vendor/*/
 !vendor/*/manifest.json
+# Displacer tokens are tiny source-compatible build inputs, not release binaries. Keep them so
+# a fresh Antimatter checkout can typecheck and render without a sibling Displacer checkout.
+!vendor/displacer/tokens/
+!vendor/displacer/tokens/**

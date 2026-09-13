@@ -37,6 +37,12 @@ export interface ToolActivity {
   /** Identifies the run these events belong to: a chat message id, or an agent session id. */
   runId: string;
   callId: string;
+  /** App-owned occurrence id; provider fallback call ids can repeat on later rounds. */
+  activityId?: string;
+  /** Unique across concurrent runs; approval routing must not trust provider call ids alone. */
+  approvalId?: string;
+  /** UTF-16 offset in the visible assistant text where this occurrence first began. */
+  contentOffset?: number;
   serverId: string;
   serverName: string;
   toolName: string;
@@ -56,6 +62,11 @@ export interface StreamingProvider {
     signal?: AbortSignal
   ): Promise<StreamResult>;
 }
+
+export type ToolRuntime = Pick<typeof mcp, 'enabledTools' | 'callTool'> & {
+  /** Present on run-owned runtimes; the global settings runtime reports these via status. */
+  connectionErrors?(): mcp.McpConnectionError[];
+};
 
 /**
  * A message typed while the turn is still running.
@@ -106,8 +117,21 @@ export interface ToolLoopOptions {
    * back. It can only ever subtract: the policy still gates whatever survives.
    */
   toolFilter?(toolName: string): boolean;
+  /**
+   * A bare MCP tool name that must be called before a prose-only answer can finish the turn.
+   * Used only for explicit requests such as "use Bash"; ordinary prompts remain auto-select.
+   */
+  requiredTool?: string;
+  /** Require at least one real tool call, without prescribing which tool. */
+  requireToolCall?: boolean;
+  /** Injectable for unit tests; production uses the connected MCP runtime. */
+  toolRuntime?: ToolRuntime;
+  /** Hard ceiling for one MCP call. Defaults to five minutes. */
+  toolTimeoutMs?: number;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
+  /** Snapshot after hidden tool/history mutations, so callers can preserve interrupted work. */
+  onTranscript?(messages: Message[]): void;
   /** A steer message was taken up, so the transcript can show where it landed. */
   onSteer?(note: string): void;
   /**
@@ -121,7 +145,7 @@ export interface ToolLoopOptions {
    * Decides a call the policy says to ask about. Interactive chat forwards this to the human;
    * an unattended runner answers from its own policy so the turn cannot hang.
    */
-  requestApproval(activity: ToolActivity): Promise<boolean>;
+  requestApproval(activity: ToolActivity, signal?: AbortSignal): Promise<boolean>;
 }
 
 export interface ToolLoopResult {
@@ -143,25 +167,32 @@ export interface ToolLoopResult {
   transcript: Message[];
 }
 
-/** One signal that fires when either of its inputs does; either may be absent. */
-function anyOf(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
-  if (!a) return b;
-  if (!b) return a;
+/** One signal that fires when either input does, plus a disposer for non-fired listeners. */
+function anyOf(a?: AbortSignal, b?: AbortSignal): { signal: AbortSignal | undefined; dispose(): void } {
+  if (!a) return { signal: b, dispose: () => undefined };
+  if (!b || a === b) return { signal: a, dispose: () => undefined };
   const controller = new AbortController();
   const stop = () => controller.abort();
   if (a.aborted || b.aborted) controller.abort();
   a.addEventListener('abort', stop, { once: true });
   b.addEventListener('abort', stop, { once: true });
-  return controller.signal;
+  return {
+    signal: controller.signal,
+    dispose() {
+      a.removeEventListener('abort', stop);
+      b.removeEventListener('abort', stop);
+    },
+  };
 }
 
 /** Runs one tool: gates it, reports each state change, and returns the text the model sees. */
 async function runOne(
   options: ToolLoopOptions,
   callId: string,
+  activityId: string,
   target: ToolTarget,
   rawArguments: string
-): Promise<string> {
+): Promise<{ text: string; executed: boolean }> {
   const { runId, mode, onActivity } = options;
 
   let args: Record<string, unknown> = {};
@@ -172,6 +203,7 @@ async function runOne(
     onActivity({
       runId,
       callId,
+      activityId,
       serverId: target.serverId,
       serverName: target.serverName,
       toolName: target.toolName,
@@ -180,12 +212,13 @@ async function runOne(
       status: 'failed',
       result: text,
     });
-    return text;
+    return { text, executed: false };
   }
 
   const base: ToolActivity = {
     runId,
     callId,
+    activityId,
     serverId: target.serverId,
     serverName: target.serverName,
     toolName: target.toolName,
@@ -199,21 +232,59 @@ async function runOne(
   if (decision === 'deny') {
     const text = denialReason(target.toolName, confirmed, options.workspace);
     onActivity({ ...base, status: 'denied', result: text });
-    return text;
+    return { text, executed: false };
   }
 
   if (decision === 'ask') {
-    onActivity({ ...base, status: 'pending', awaitingApproval: true });
-    const approved = await options.requestApproval(base);
-    if (!approved) {
+    const approval = { ...base, approvalId: `${runId}:${activityId}`, status: 'pending' as const, awaitingApproval: true };
+    onActivity(approval);
+    let cancel: () => void = () => {};
+    let interruptedWhileWaiting = options.signal?.aborted ?? false;
+    const cancelled = new Promise<'interrupted'>((resolve) => {
+      if (!options.signal) return;
+      const stop = () => {
+        interruptedWhileWaiting = true;
+        resolve('interrupted');
+      };
+      cancel = () => options.signal?.removeEventListener('abort', stop);
+      if (options.signal.aborted) stop();
+      else options.signal.addEventListener('abort', stop, { once: true });
+    });
+    let outcome: 'approved' | 'declined' | 'interrupted';
+    try {
+      outcome = await Promise.race([
+        options.requestApproval(approval, options.signal).then((approved) =>
+          approved ? ('approved' as const) : ('declined' as const)
+        ),
+        cancelled,
+      ]);
+    } catch (error) {
+      if (!options.signal?.aborted) throw error;
+      outcome = 'interrupted';
+    } finally {
+      cancel();
+    }
+
+    // Some approval adapters resolve false when their signal fires. Keep the signal as the
+    // authority: closing/reloading the renderer or stopping the turn is not a human decision.
+    if (interruptedWhileWaiting || options.signal?.aborted || outcome === 'interrupted') {
+      const text = `Interrupted while waiting for approval to run ${target.toolName}; nothing ran.`;
+      onActivity({ ...approval, status: 'failed', awaitingApproval: false, result: text });
+      return { text, executed: false };
+    }
+    if (outcome === 'declined') {
       const text = `${target.toolName} was declined, so nothing ran.`;
-      onActivity({ ...base, status: 'denied', awaitingApproval: false, result: text });
-      return text;
+      onActivity({ ...approval, status: 'denied', awaitingApproval: false, result: text });
+      return { text, executed: false };
     }
   }
 
   onActivity({ ...base, status: 'running', awaitingApproval: false });
-  const result = await mcp.callTool(target.serverId, target.toolName, args);
+  const runtime: ToolRuntime = options.toolRuntime ?? mcp;
+  const result = await runtime.callTool(target.serverId, target.toolName, args, {
+    signal: options.signal,
+    timeoutMs: options.toolTimeoutMs,
+  });
   onActivity({
     ...base,
     status: result.ok ? 'done' : 'failed',
@@ -221,34 +292,75 @@ async function runOne(
     result: result.text.slice(0, 4000),
   });
 
-  return result.text || (result.ok ? '(the tool returned nothing)' : 'the tool reported an error');
+  return {
+    text: result.text || (result.ok ? '(the tool returned nothing)' : 'the tool reported an error'),
+    // A failed MCP result still represents a real call. Unknown, malformed, or denied calls do
+    // not; nor does a call for which the runtime had already lost its transport.
+    executed: result.attempted !== false,
+  };
 }
 
 /**
  * Streams a turn, executes any tools the model asked for, feeds the results back, and repeats
  * until it answers without calling a tool or the round limit is reached.
  */
-export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
+async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopResult> {
   const maxRounds = options.maxRounds ?? MAX_TOOL_ROUNDS;
-  const offered = options.toolFilter
-    ? mcp.enabledTools().filter((entry) => options.toolFilter!(entry.tool.name))
-    : mcp.enabledTools();
-  const toolset = options.request.useTools === false ? null : buildToolset(offered);
-  const tools = toolset?.definitions.length ? toolset.definitions : undefined;
+  const runtime: ToolRuntime = options.toolRuntime ?? mcp;
+  const toolsetForRound = () => {
+    if (options.request.useTools === false) return null;
+    const enabled = runtime.enabledTools();
+    const offered = options.toolFilter ? enabled.filter((entry) => options.toolFilter!(entry.tool.name)) : enabled;
+    return buildToolset(offered);
+  };
   const messages: Message[] = [...options.request.messages];
+  const checkpoint = () => options.onTranscript?.([...messages]);
+  checkpoint();
+  const reportedConnectionErrors = new Set<string>();
+
+  const connectionErrors = () => runtime.connectionErrors?.() ?? [];
+  const withConnectionErrors = (message: string): string => {
+    const failures = connectionErrors();
+    return failures.length
+      ? `${message} Tool server errors: ${failures.map((failure) => `${failure.serverName}: ${failure.message}`).join('; ')}`
+      : message;
+  };
+  const reportConnectionErrors = () => {
+    for (const failure of connectionErrors()) {
+      const key = `${failure.serverId}:${failure.message}`;
+      if (reportedConnectionErrors.has(key)) continue;
+      reportedConnectionErrors.add(key);
+      options.onActivity({
+        runId: options.runId,
+        callId: `connect:${failure.serverId}`,
+        activityId: `connect:${reportedConnectionErrors.size}:${failure.serverId}`,
+        serverId: failure.serverId,
+        serverName: failure.serverName,
+        toolName: 'connect',
+        tier: 'read',
+        args: JSON.stringify({ workspace: options.workspace ?? null }),
+        status: 'failed',
+        result: failure.message,
+      });
+    }
+  };
 
   let content = '';
   let toolCalls = 0;
+  let executedToolCalls = 0;
   let steered = 0;
   /** The last few call signatures, for noticing when it is going round in circles. */
   const recent: string[] = [];
   let stalled = false;
+  let requiredSatisfied = false;
+  let requiredRetries = 0;
 
   /** Adds a queued steer to the conversation. Returns false when there was nothing waiting. */
   const absorbSteer = (): boolean => {
     const note = options.steer?.take();
     if (!note) return false;
     messages.push({ id: `steer_${steered}`, role: 'user', content: note });
+    checkpoint();
     steered += 1;
     options.onSteer?.(note);
     return true;
@@ -267,11 +379,28 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
       if (fitted.length !== messages.length) {
         messages.length = 0;
         messages.push(...fitted);
+        checkpoint();
       }
+    }
+
+    // MCP processes can disappear while a long turn is running. Rebuild the offered set at each
+    // inference boundary so a closed server is neither advertised nor mistaken for a real call.
+    reportConnectionErrors();
+    const toolset = toolsetForRound();
+    const tools = toolset?.definitions.length ? toolset.definitions : undefined;
+    const requiredEntry = options.requiredTool
+      ? [...(toolset?.lookup.entries() ?? [])].find(([, target]) => target.toolName === options.requiredTool)
+      : undefined;
+    if (options.requiredTool && !requiredSatisfied && !requiredEntry) {
+      throw new Error(withConnectionErrors(`The required tool ${options.requiredTool} is not connected and enabled.`));
+    }
+    if (options.requireToolCall && executedToolCalls === 0 && !toolset?.definitions.length) {
+      throw new Error(withConnectionErrors('This run requires a tool call, but no eligible tools are connected and enabled.'));
     }
 
     let result: StreamResult;
     let roundContent = '';
+    const streamSignal = options.steer ? anyOf(options.signal, options.steer.interrupt) : anyOf(options.signal);
     try {
       result = await options.provider.stream(
         { ...options.request, messages, tools },
@@ -282,26 +411,80 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
         },
         () => options.onAlive?.(),
         // Either signal ends this stream; only the outer one ends the turn.
-        options.steer ? anyOf(options.signal, options.steer.interrupt) : options.signal
+        streamSignal.signal
       );
     } catch (error) {
       // Cut short to steer: keep what it managed to say, then go round again with the note.
       if (options.steer?.interrupt.aborted && !options.signal?.aborted) {
-        if (roundContent.trim()) messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
+        if (roundContent.trim()) {
+          messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
+          checkpoint();
+        }
         absorbSteer();
         continue;
       }
+      if (roundContent.trim()) {
+        messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
+        checkpoint();
+      }
       throw error;
+    } finally {
+      // A normal stream completion does not fire either signal. Remove both listeners now so a
+      // long tool loop does not accumulate one pair per round on the same outer controller.
+      streamSignal.dispose();
     }
+
+    // A provider is allowed to settle its promise even after abort. Cancellation still belongs
+    // to the outer run, so never accept that late completion as a normal answer.
+    if (options.signal?.aborted) throw new Error('the run was cancelled');
 
     if (!result.toolCalls.length || !toolset) {
       // It was about to finish. If something is waiting, this is the moment it is ready for it.
       if (options.steer?.pending()) {
-        if (result.content.trim()) messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+        if (result.content.trim()) {
+          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+          checkpoint();
+        }
         continue;
       }
+      const missingNamedTool = !!options.requiredTool && !requiredSatisfied;
+      const missingAnyTool = !!options.requireToolCall && executedToolCalls === 0;
+      if (missingNamedTool || missingAnyTool) {
+        if (result.content.trim()) {
+          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+          checkpoint();
+        }
+        if (requiredRetries >= 1) {
+          throw new Error(
+            missingNamedTool
+              ? `The model returned no required ${options.requiredTool} tool call after a corrective retry.`
+              : 'The model returned no tool call after a corrective retry.'
+          );
+        }
+        requiredRetries += 1;
+        messages.push({
+          id: `required_tool_${round}`,
+          role: 'user',
+          content:
+            (missingNamedTool
+              ? `You were explicitly asked to use the ${options.requiredTool} tool, but your response did not call it. ` +
+                `Call ${requiredEntry![0]} now. `
+              : 'This task requires inspecting or changing the workspace, but your response called no tool. Call an appropriate tool now. ') +
+            'Do not narrate a call or claim it ran; make the actual tool call.',
+        });
+        checkpoint();
+        continue;
+      }
+
       // No tool calls means it has said its piece. This is the ordinary end of a turn.
-      if (result.content.trim()) messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+      if (result.content.trim()) {
+        messages.push({
+          id: options.request.responseMessageId ?? options.runId,
+          role: 'assistant',
+          content: result.content,
+        });
+        checkpoint();
+      }
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'finished', transcript: messages };
     }
 
@@ -312,13 +495,75 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
       toolCalls: result.toolCalls,
     });
 
-    for (const call of result.toolCalls) {
-      if (options.signal?.aborted) throw new Error('the run was cancelled');
+    for (let callIndex = 0; callIndex < result.toolCalls.length; callIndex += 1) {
+      const call = result.toolCalls[callIndex];
+      const activityId = `${round}:${callIndex}:${call.id}`;
+      if (options.signal?.aborted) {
+        for (const pending of result.toolCalls.slice(callIndex)) {
+          messages.push({
+            id: pending.id,
+            role: 'tool',
+            toolCallId: pending.id,
+            name: pending.function.name,
+            content: 'Cancelled before this tool call could run.',
+          });
+        }
+        checkpoint();
+        throw new Error('the run was cancelled');
+      }
 
       const target = toolset.lookup.get(call.function.name);
-      const text = target
-        ? await runOne(options, call.id, target, call.function.arguments)
-        : `Antimatter has no tool named ${call.function.name}.`;
+      let text: string;
+      try {
+        if (target) {
+          const execution = await runOne(options, call.id, activityId, target, call.function.arguments);
+          text = execution.text;
+          if (execution.executed) {
+            executedToolCalls += 1;
+            if (target.toolName === options.requiredTool) requiredSatisfied = true;
+          }
+        } else {
+          text = `Antimatter has no tool named ${call.function.name}.`;
+          options.onActivity({
+            runId: options.runId,
+            callId: call.id,
+            activityId,
+            serverId: 'unknown',
+            serverName: 'Unknown server',
+            toolName: call.function.name,
+            tier: tierOf(call.function.name),
+            args: call.function.arguments.slice(0, 400),
+            status: 'failed',
+            result: text,
+          });
+        }
+      } catch (error) {
+        text = `Tool call failed: ${(error as Error).message}`;
+        options.onActivity({
+          runId: options.runId,
+          callId: call.id,
+          activityId,
+          serverId: target?.serverId ?? 'unknown',
+          serverName: target?.serverName ?? 'Unknown server',
+          toolName: target?.toolName ?? call.function.name,
+          tier: tierOf(target?.toolName ?? call.function.name),
+          args: call.function.arguments.slice(0, 400),
+          status: 'failed',
+          result: text,
+        });
+        messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
+        for (const pending of result.toolCalls.slice(callIndex + 1)) {
+          messages.push({
+            id: pending.id,
+            role: 'tool',
+            toolCallId: pending.id,
+            name: pending.function.name,
+            content: 'Skipped because an earlier tool call in this response failed.',
+          });
+        }
+        checkpoint();
+        throw error;
+      }
       toolCalls += 1;
 
       messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
@@ -328,11 +573,33 @@ export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopRes
       if (recent.length > REPEAT_LIMIT) recent.shift();
       if (recent.length === REPEAT_LIMIT && recent.every((entry) => entry === recent[0])) stalled = true;
     }
+    // Checkpoint a tool-call response atomically: every call now has exactly one result, which
+    // keeps the transcript valid for OpenAI-compatible continuation after an interruption.
+    checkpoint();
+
+    // callTool reports transport aborts as ordinary failed results so they can be shown in the
+    // transcript. Reassert the run-level cancellation here, including on the final allowed round.
+    if (options.signal?.aborted) throw new Error('the run was cancelled');
 
     if (stalled) {
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'stalled', transcript: messages };
     }
   }
 
+  if (options.signal?.aborted) throw new Error('the run was cancelled');
   return { content, rounds: maxRounds, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages };
+}
+
+export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
+  // Tests inject a private runtime. Production turns own isolated per-workspace MCP sessions,
+  // allowing concurrent agents without any run redirecting another run's stdio tool process.
+  if (options.toolRuntime || !options.workspace || options.request.useTools === false) {
+    return runToolLoopUnlocked(options);
+  }
+  const runtime = await mcp.createWorkspaceRuntime(options.workspace, options.signal);
+  try {
+    return await runToolLoopUnlocked({ ...options, toolRuntime: runtime });
+  } finally {
+    await runtime.shutdown();
+  }
 }

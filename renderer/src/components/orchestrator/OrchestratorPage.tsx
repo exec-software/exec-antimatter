@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Check, CircleStop, Clock, Play, RotateCw, TriangleAlert, Waypoints, X } from 'lucide-react';
 import type { OrchestratorLog, OrchestratorSnapshot, ToolActivity, WorkflowReport } from '../../types';
+import { formatElapsedSeconds } from '../../lib/duration';
 import { formatSeconds } from '../../lib/telemetry';
 import { AtomIndicator } from '../status/AtomIndicator';
 
@@ -22,8 +23,6 @@ export function OrchestratorPage({ onClose }: Props) {
   const [activity, setActivity] = useState<ToolActivity[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  /** The loop runs in the main process, so "started" is inferred from what it reports. */
-  const startedRef = useRef(false);
 
   const refresh = useCallback(() => {
     window.electronAPI.orchestrator.snapshot().then(setSnapshot).catch(console.error);
@@ -42,9 +41,12 @@ export function OrchestratorPage({ onClose }: Props) {
     );
     const stopActivity = window.electronAPI.onOrchestratorActivity((next) =>
       setActivity((prev) => {
-        const known = prev.some((entry) => entry.callId === next.callId);
+        const sameCall = (entry: ToolActivity) =>
+          entry.requestId === next.requestId &&
+          (entry.activityId ?? entry.callId) === (next.activityId ?? next.callId);
+        const known = prev.some(sameCall);
         return known
-          ? prev.map((entry) => (entry.callId === next.callId ? { ...entry, ...next } : entry))
+          ? prev.map((entry) => (sameCall(entry) ? { ...entry, ...next } : entry))
           : [...prev.slice(-19), next];
       })
     );
@@ -59,7 +61,6 @@ export function OrchestratorPage({ onClose }: Props) {
     setError('');
     try {
       setSnapshot(await window.electronAPI.orchestrator[action]());
-      if (action !== 'tick') startedRef.current = action === 'start';
     } catch (err) {
       setError((err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''));
     } finally {
@@ -69,6 +70,7 @@ export function OrchestratorPage({ onClose }: Props) {
   };
 
   const config = workflow?.config ?? null;
+  const active = snapshot?.active ?? false;
   const running = snapshot?.running ?? [];
   const retrying = snapshot?.retrying ?? [];
 
@@ -78,21 +80,22 @@ export function OrchestratorPage({ onClose }: Props) {
         <Waypoints size={16} className="text-primary" />
         <h1 className="text-sm font-semibold text-ink">Orchestrator</h1>
         <span className="text-[11px] text-ink-3">
-          {running.length} running · {retrying.length} queued · poll {((snapshot?.pollIntervalMs ?? 0) / 1000).toFixed(0)}s ·
+          {active ? 'active' : 'stopped'} · {running.length} running · {retrying.length} queued · poll{' '}
+          {((snapshot?.pollIntervalMs ?? 0) / 1000).toFixed(0)}s ·
           max {snapshot?.maxConcurrentAgents ?? 0}
         </span>
 
         <div className="ml-auto flex items-center gap-1">
           {busy && <AtomIndicator phase="thinking" size={14} />}
-          <button type="button" onClick={() => run('start')} disabled={busy || !workflow?.ok} className={button}>
+          <button type="button" onClick={() => run('start')} disabled={busy || !workflow?.ok || active} className={button}>
             <Play size={12} />
             Start
           </button>
-          <button type="button" onClick={() => run('tick')} disabled={busy || !workflow?.ok} className={button}>
+          <button type="button" onClick={() => run('tick')} disabled={busy || !workflow?.ok || !active} className={button}>
             <RotateCw size={12} />
-            Tick once
+            Poll now
           </button>
-          <button type="button" onClick={() => run('stop')} disabled={busy} className={button}>
+          <button type="button" onClick={() => run('stop')} disabled={busy || !active} className={button}>
             <CircleStop size={12} />
             Stop
           </button>
@@ -109,9 +112,9 @@ export function OrchestratorPage({ onClose }: Props) {
           its own workspace, and runs an agent session there through Antimatter's own provider and tools.
         </p>
         <p className="mt-2 flex items-start gap-1.5 text-[11px] text-ink-3">
-          <TriangleAlert size={12} className="mt-0.5 shrink-0 text-ink-3" />
-          Dispatching points the tool servers at the issue's workspace, which moves them off whatever directory the chat
-          is using until the run ends.
+          <Waypoints size={12} className="mt-0.5 shrink-0 text-ink-3" />
+          Every dispatch owns isolated tool-server processes for its workspace, so agent work cannot redirect an active
+          chat or another agent.
         </p>
 
         {/* Workflow report — why dispatch would or would not proceed. */}
@@ -167,7 +170,7 @@ export function OrchestratorPage({ onClose }: Props) {
           <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-3">Running</h2>
           {running.length === 0 ? (
             <p className="rounded-xl border border-dashed border-line px-4 py-5 text-center text-[11px] text-ink-3">
-              Nothing running. Start the loop, or tick once to dispatch immediately.
+              {active ? 'The loop is active; no issue is running right now.' : 'Nothing running. Start the loop to dispatch work.'}
             </p>
           ) : (
             <div className="grid gap-2">
@@ -199,7 +202,7 @@ export function OrchestratorPage({ onClose }: Props) {
                   <Clock size={12} className="shrink-0 text-ink-3" />
                   <span className="font-mono text-[11px] text-ink">{entry.identifier}</span>
                   <span className="text-[11px] text-ink-3">
-                    attempt {entry.attempt} · due in {Math.max(0, Math.round((entry.dueAt - Date.now()) / 1000))}s
+                    attempt {entry.attempt} · due in {formatElapsedSeconds((entry.dueAt - Date.now()) / 1000)}
                   </span>
                   {entry.error && <span className="min-w-0 flex-1 truncate text-[11px] text-danger">{entry.error}</span>}
                 </div>
@@ -214,7 +217,10 @@ export function OrchestratorPage({ onClose }: Props) {
             <h2 className="mb-2 text-xs font-medium uppercase tracking-wide text-ink-3">Tool calls</h2>
             <div className="grid gap-1">
               {activity.map((entry) => (
-                <div key={entry.callId} className="flex items-center gap-2 rounded-md bg-surface-2 px-2.5 py-1.5">
+                <div
+                  key={`${entry.requestId}:${entry.activityId ?? entry.callId}`}
+                  className="flex items-center gap-2 rounded-md bg-surface-2 px-2.5 py-1.5"
+                >
                   <span className="font-mono text-[11px] text-ink">{entry.toolName}</span>
                   <span className="text-[10px] uppercase tracking-wide text-ink-3">{entry.tier}</span>
                   <span

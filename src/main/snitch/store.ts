@@ -1,7 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { dump, load } from 'js-yaml';
 import { createItem, fromMarkdown, toMarkdown } from './markdown';
 import {
@@ -57,9 +70,22 @@ const defaultRoot = () => join(homedir(), '.antimatter', 'snitch');
 
 const writeAtomic = (path: string, contents: string) => {
   mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp`;
-  writeFileSync(temporary, contents);
-  renameSync(temporary, path);
+  const temporary = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(
+      temporary,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0),
+      0o600
+    );
+    writeFileSync(descriptor, contents);
+    closeSync(descriptor);
+    descriptor = null;
+    renameSync(temporary, path);
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
+    rmSync(temporary, { force: true });
+  }
 };
 
 export function config(): StoreConfig {
@@ -95,11 +121,59 @@ function assertName(name: string): string {
 
 const projectPath = (name: string) => join(root(), `${assertName(name)}.yaml`);
 
-const resolveDir = (project: SnitchProject, dir: string) =>
-  isAbsolute(dir) ? dir : join(dirname(project.path), dir);
+const containedBy = (base: string, target: string): boolean => target === base || target.startsWith(base + sep);
+
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function nearestExisting(path: string): string {
+  let cursor = path;
+  while (!entryExists(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) return cursor;
+    cursor = parent;
+  }
+  return cursor;
+}
+
+/** Item directories are owned by the Snitch root; project YAML cannot redirect writes/deletes. */
+function safeItemsDir(project: SnitchProject, value: string, field: string): string {
+  const base = resolve(dirname(project.path));
+  if (isAbsolute(value)) throw new Error(`${field} must be a relative directory inside ${base}.`);
+
+  const target = resolve(base, value);
+  const lexical = relative(base, target);
+  if (!lexical || lexical === '..' || lexical.startsWith(`..${sep}`) || isAbsolute(lexical)) {
+    throw new Error(`${field} must name a child directory inside ${base}.`);
+  }
+
+  // Lexical checks do not catch a child symlink that points elsewhere. Check the target itself
+  // when it exists, or the closest existing parent before a directory is created.
+  const realBase = realpathSync(base);
+  const realAnchor = realpathSync(nearestExisting(target));
+  if (!containedBy(realBase, realAnchor)) {
+    throw new Error(`${field} resolves outside ${base}.`);
+  }
+  return target;
+}
 
 const itemsDir = (project: SnitchProject, kind: ItemKind) =>
-  resolveDir(project, kind === 'issue' ? project.issuesDir : project.requestsDir);
+  safeItemsDir(project, kind === 'issue' ? project.issuesDir : project.requestsDir, `${kind}s_dir`);
+
+function assertItemId(id: string): string {
+  const trimmed = id.trim();
+  if (!trimmed || trimmed !== id || trimmed === '.' || trimmed === '..' || /[\\/\0]/.test(trimmed)) {
+    throw new Error(`Refused unsafe Snitch item id: ${JSON.stringify(id)}.`);
+  }
+  return trimmed;
+}
 
 const asString = (value: unknown, fallback = ''): string =>
   typeof value === 'string' && value.trim() ? value.trim() : fallback;
@@ -137,7 +211,7 @@ export function readProject(name: string): SnitchProject {
   const now = new Date().toISOString();
   const projectName = asString(raw.name, name);
 
-  return {
+  const project: SnitchProject = {
     name: projectName,
     path,
     created: asString(raw.created, now),
@@ -150,6 +224,11 @@ export function readProject(name: string): SnitchProject {
     requestsDir: asString(raw.requests_dir, `${projectName}-requests`),
     releases: readReleases(raw.releases),
   };
+  // Validate both fields together on load. No read, write, or deletion is allowed to partially
+  // proceed from a project file whose storage paths escape the configured root.
+  itemsDir(project, 'issue');
+  itemsDir(project, 'request');
+  return project;
 }
 
 function readItems(project: SnitchProject, kind: ItemKind): SnitchItem[] {
@@ -160,7 +239,9 @@ function readItems(project: SnitchProject, kind: ItemKind): SnitchItem[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
     try {
-      items.push(fromMarkdown(readFileSync(join(dir, entry.name), 'utf8'), kind));
+      const item = fromMarkdown(readFileSync(join(dir, entry.name), 'utf8'), kind);
+      assertItemId(item.id);
+      items.push(item);
     } catch (error) {
       console.error(`[snitch] skipping ${join(dir, entry.name)}:`, error);
     }
@@ -212,7 +293,7 @@ function writeProject(project: SnitchProject): void {
 function writeItem(project: SnitchProject, item: SnitchItem): void {
   const dir = itemsDir(project, item.kind);
   mkdirSync(dir, { recursive: true });
-  writeAtomic(join(dir, `${item.id}.md`), toMarkdown(item));
+  writeAtomic(join(dir, `${assertItemId(item.id)}.md`), toMarkdown(item));
 }
 
 export function listProjects(): ProjectSummary[] {
@@ -284,10 +365,7 @@ export function deleteProject(name: string): void {
   const project = readProject(name);
   for (const kind of ['issue', 'request'] as ItemKind[]) {
     const dir = itemsDir(project, kind);
-    // Only a directory inside the project's own folder is ours to remove.
-    if (existsSync(dir) && resolve(dir).startsWith(resolve(dirname(project.path)))) {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
   }
   rmSync(project.path, { force: true });
   announce('projects');
@@ -363,7 +441,9 @@ export const setRelease = (name: string, itemIds: string[], releaseId: string | 
 export function deleteItems(name: string, itemIds: string[]): ProjectDetail {
   const project = readProject(name);
   for (const item of loadProject(name).items) {
-    if (itemIds.includes(item.id)) rmSync(join(itemsDir(project, item.kind), `${item.id}.md`), { force: true });
+    if (itemIds.includes(item.id)) {
+      rmSync(join(itemsDir(project, item.kind), `${assertItemId(item.id)}.md`), { force: true });
+    }
   }
   announce(name);
   return loadProject(name);

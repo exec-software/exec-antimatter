@@ -21,7 +21,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   })),
 }));
 
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   const tool = toolsByName.get(request.params.name);
   if (!tool) {
     return { content: [{ type: 'text', text: `No tool named ${request.params.name}.` }], isError: true };
@@ -32,6 +32,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     // for everything except the environment the process was spawned with.
     const text = await tool.run((request.params.arguments ?? {}) as Record<string, any>, {
       workspace: workspaceRoot(),
+      signal: extra.signal,
     });
     return { content: [{ type: 'text', text }] };
   } catch (error) {

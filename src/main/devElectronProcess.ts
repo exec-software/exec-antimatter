@@ -1,0 +1,294 @@
+import {
+  spawn,
+  spawnSync,
+  type ChildProcess,
+  type SpawnOptions,
+} from 'node:child_process';
+
+type ElectronProcessSlot = {
+  electronApp?: ChildProcess;
+};
+
+export type DevElectronProcessOptions = {
+  executable: string;
+  argv?: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  shutdownTimeoutMs?: number;
+  spawnOptions?: Omit<SpawnOptions, 'cwd' | 'env' | 'stdio' | 'detached'>;
+  log?: Pick<Console, 'info' | 'warn'>;
+};
+
+/**
+ * Owns the Electron child used by Vite development mode.
+ *
+ * vite-plugin-electron's default restart helper discovers descendants from the
+ * Vite process rather than from Electron. That can make an Electron rebuild kill
+ * sibling Vite/esbuild processes. This manager puts Electron in its own process
+ * group on POSIX and only ever signals that group (or its exact task tree on
+ * Windows).
+ */
+export class DevElectronProcess {
+  private readonly executable: string;
+  private readonly argv: string[];
+  private readonly cwd: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly platform: NodeJS.Platform;
+  private readonly shutdownTimeoutMs: number;
+  private readonly spawnOptions: Omit<SpawnOptions, 'cwd' | 'env' | 'stdio' | 'detached'>;
+  private readonly log: Pick<Console, 'info' | 'warn'>;
+
+  private child: ChildProcess | undefined;
+  private operation = Promise.resolve();
+  private requestedRevision = 0;
+  private stoppingPid: number | undefined;
+  private isolatedGroupPid: number | undefined;
+
+  constructor(options: DevElectronProcessOptions) {
+    this.executable = options.executable;
+    this.argv = options.argv ?? ['.', '--no-sandbox'];
+    this.cwd = options.cwd ?? process.cwd();
+    this.env = options.env ?? process.env;
+    this.platform = options.platform ?? process.platform;
+    this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? 2_500;
+    this.spawnOptions = options.spawnOptions ?? {};
+    this.log = options.log ?? console;
+
+    // Vite can reload its config inside the same Node process. Adopt an Electron
+    // child created by the old config so the first safe restart replaces it
+    // instead of opening a duplicate window. The plugin wires that child's exit
+    // directly to process.exit; remove only that exact listener so Vite survives.
+    const inherited = (process as unknown as ElectronProcessSlot).electronApp;
+    if (inherited?.pid && inherited.exitCode === null && inherited.signalCode === null) {
+      inherited.removeListener('exit', process.exit);
+      this.trackChild(inherited, false);
+    }
+
+    // The exit event cannot wait for graceful shutdown or a timeout, so
+    // synchronously force-stop only the process group we created. This prevents
+    // a signal-ignoring Electron descendant from surviving Vite.
+    process.once('exit', () => this.stopImmediately());
+  }
+
+  get pid(): number | undefined {
+    return this.isRunning() ? this.child?.pid : undefined;
+  }
+
+  isRunning(): boolean {
+    return Boolean(
+      this.child &&
+        this.child.pid &&
+        this.child.exitCode === null &&
+        this.child.signalCode === null &&
+        this.stoppingPid !== this.child.pid
+    );
+  }
+
+  /** Coalesces queued rebuilds and never overlaps stop/start operations. */
+  restart(reason = 'main process rebuilt'): Promise<void> {
+    const revision = ++this.requestedRevision;
+    return this.enqueue(async () => {
+      if (revision !== this.requestedRevision) return;
+
+      await this.stopCurrent();
+      // A newer rebuild may have arrived while Electron was shutting down. Let
+      // that queued operation start the newest output instead of an older one.
+      if (revision !== this.requestedRevision) return;
+
+      await this.startCurrent(reason);
+    });
+  }
+
+  stop(): Promise<void> {
+    const revision = ++this.requestedRevision;
+    return this.enqueue(async () => {
+      if (revision !== this.requestedRevision) return;
+      await this.stopCurrent();
+    });
+  }
+
+  stopImmediately(): void {
+    const child = this.child;
+    if (!child?.pid) return;
+
+    const ownsLiveProcessGroup =
+      this.platform !== 'win32' &&
+      this.isolatedGroupPid === child.pid &&
+      processGroupIsAlive(child.pid);
+    if (!ownsLiveProcessGroup && (child.exitCode !== null || child.signalCode !== null)) return;
+
+    this.stoppingPid = child.pid;
+    this.clearElectronSlot(child);
+    this.signalTree(child, 'SIGKILL', true);
+  }
+
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const pending = this.operation.then(task, task);
+    // Keep later rebuilds usable after one failed spawn, while still returning
+    // the original rejection to the caller for logging.
+    this.operation = pending.catch(() => undefined);
+    return pending;
+  }
+
+  private async startCurrent(reason: string): Promise<void> {
+    const child = spawn(this.executable, this.argv, {
+      ...this.spawnOptions,
+      cwd: this.cwd,
+      env: this.env,
+      stdio: 'inherit',
+      // A separate POSIX process group lets us terminate Electron and its
+      // renderer/utility children without discovering siblings by parent PID.
+      detached: this.platform !== 'win32',
+    });
+
+    this.trackChild(child, true);
+
+    await new Promise<void>((resolve, reject) => {
+      child.once('spawn', resolve);
+      child.once('error', (error) => {
+        if (this.child === child) this.child = undefined;
+        this.clearElectronSlot(child);
+        reject(error);
+      });
+    });
+
+    this.log.info(`[electron-dev] Electron pid ${child.pid ?? 'unknown'} started (${reason}).`);
+  }
+
+  private async stopCurrent(): Promise<void> {
+    const child = this.child;
+    if (!child?.pid) {
+      if (child) this.clearElectronSlot(child);
+      if (this.child === child) this.child = undefined;
+      return;
+    }
+
+    const pid = child.pid;
+    const ownsProcessGroup = this.platform !== 'win32' && this.isolatedGroupPid === pid;
+    const treeIsAlive = () =>
+      ownsProcessGroup
+        ? processGroupIsAlive(pid)
+        : child.exitCode === null && child.signalCode === null;
+
+    if (treeIsAlive()) {
+      this.stoppingPid = pid;
+      this.signalTree(child, 'SIGTERM', false);
+    }
+
+    const stoppedGracefully = await waitUntil(treeIsAlive, false, this.shutdownTimeoutMs);
+    if (!stoppedGracefully && treeIsAlive()) {
+      this.signalTree(child, 'SIGKILL', false);
+      await waitUntil(treeIsAlive, false, 500);
+    }
+
+    if (this.stoppingPid === pid) this.stoppingPid = undefined;
+    if (this.isolatedGroupPid === pid) this.isolatedGroupPid = undefined;
+    if (this.child === child) this.child = undefined;
+    this.clearElectronSlot(child);
+  }
+
+  private signalTree(child: ChildProcess, signal: NodeJS.Signals, synchronous: boolean): void {
+    if (!child.pid) return;
+
+    if (this.platform === 'win32') {
+      const argv = ['/pid', String(child.pid), '/T', '/F'];
+      if (synchronous) {
+        spawnSync('taskkill', argv, { stdio: 'ignore', windowsHide: true });
+      } else {
+        const killer = spawn('taskkill', argv, { stdio: 'ignore', windowsHide: true });
+        killer.once('error', () => child.kill());
+        killer.once('exit', (code) => {
+          if (code !== 0 && child.exitCode === null && child.signalCode === null) child.kill();
+        });
+      }
+      return;
+    }
+
+    if (this.isolatedGroupPid !== child.pid) {
+      try {
+        child.kill(signal);
+      } catch {
+        // It has already exited.
+      }
+      return;
+    }
+
+    try {
+      // The child was spawned detached, so -pid identifies Electron's process
+      // group and cannot include the Vite process or its esbuild siblings.
+      process.kill(-child.pid, signal);
+    } catch {
+      // If the group disappeared between the liveness check and signal, a direct
+      // child signal is the narrowest safe fallback.
+      try {
+        child.kill(signal);
+      } catch {
+        // It has already exited.
+      }
+    }
+  }
+
+  private clearElectronSlot(child: ChildProcess): void {
+    const slot = process as unknown as ElectronProcessSlot;
+    if (slot.electronApp === child) delete slot.electronApp;
+  }
+
+  private trackChild(child: ChildProcess, isolatedProcessGroup: boolean): void {
+    this.child = child;
+    if (isolatedProcessGroup) this.isolatedGroupPid = child.pid;
+    (process as unknown as ElectronProcessSlot).electronApp = child;
+
+    child.once('exit', (code, signal) => {
+      const expected = this.stoppingPid === child.pid;
+      if (expected) this.stoppingPid = undefined;
+      const ownsProcessGroup = this.isolatedGroupPid === child.pid;
+      // Keep an isolated child record until stopCurrent confirms that every
+      // process in its group is gone. The main PID can exit before a descendant.
+      if (!ownsProcessGroup && this.child === child) this.child = undefined;
+      this.clearElectronSlot(child);
+
+      if (!expected) {
+        const outcome = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
+        this.log.warn(`[electron-dev] Electron exited (${outcome}); Vite is still running.`);
+
+        if (ownsProcessGroup) {
+          void this.enqueue(async () => {
+            if (this.child !== child) return;
+            this.stoppingPid = child.pid;
+            await this.stopCurrent();
+          }).catch((error: unknown) => {
+            this.log.warn(`[electron-dev] Could not clean up Electron's process group: ${String(error)}`);
+          });
+        }
+      }
+    });
+  }
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function processGroupIsAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function waitUntil(
+  readCurrent: () => boolean,
+  expected: boolean,
+  timeoutMs: number
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (readCurrent() !== expected) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    await delay(Math.min(25, remaining));
+  }
+  return true;
+}

@@ -1,6 +1,6 @@
 import { backoffMs, CONTINUATION_DELAY_MS, validateForDispatch, type ServiceConfig } from './config';
 import type { Tracker } from './tracker';
-import { ensureWorkspace, removeWorkspace, runHook, runHookOrThrow } from './workspace';
+import { ensureWorkspace, removeWorkspace, runHook, runHookOrThrow, workspaceKey } from './workspace';
 import {
   emptyState,
   normalizeState,
@@ -29,11 +29,15 @@ export interface AgentJob {
   promptTemplate: string;
   /** Resolves when the orchestrator wants the run abandoned (terminal state, stall, shutdown). */
   signal: AbortSignal;
+  /** 1-based coding-agent turn within this worker lifetime. */
+  turn?: number;
+  /** Re-checks the tracker after a completed turn and says whether this worker should continue. */
+  shouldContinue(): Promise<boolean>;
   /**
    * Reports that the run is alive. Stall detection measures time since the last event, so a
    * runner that does not call this will be killed at the stall timeout for working quietly.
    */
-  touch(event?: string): void;
+  touch(event?: string, turnCount?: number): void;
 }
 
 export interface LogEvent {
@@ -72,94 +76,213 @@ export interface OrchestratorDeps {
 interface Worker {
   controller: AbortController;
   startedAt: number;
+  done: Promise<void>;
 }
+
+interface LoadedWorkflow {
+  snapshot: WorkflowSnapshot;
+  /** False when reconciliation is using the cached copy after a failed live reload. */
+  dispatchAllowed: boolean;
+}
+
+type CancellationCause = 'shutdown' | 'terminal' | 'inactive' | 'stalled';
 
 export class Orchestrator {
   private state: OrchestratorState;
   private readonly workers = new Map<string, Worker>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly cancellations = new Map<string, CancellationCause>();
   private tickTimer: ReturnType<typeof setTimeout> | null = null;
+  private tickInFlight: Promise<void> | null = null;
+  private readonly retryJobs = new Set<Promise<void>>();
+  /**
+   * Lifecycle requests are serialized, but each queued transition consults the newest requested
+   * state when it actually runs. That makes rapid start/stop sequences converge on the last
+   * request instead of allowing an older in-flight promise to swallow it.
+   */
+  private lifecycleTail: Promise<void> = Promise.resolve();
+  private desiredRunning = false;
+  private lifecycleEpoch = 0;
   private running = false;
-  private ticking = false;
+  /** True only after terminal cleanup and the startup poll have both completed. */
+  private activated = false;
+  private lastGoodWorkflow: WorkflowSnapshot | null = null;
 
   constructor(private readonly deps: OrchestratorDeps) {
-    const snapshot = this.safeWorkflow();
+    let snapshot: WorkflowSnapshot | null = null;
+    try {
+      const candidate = this.deps.loadWorkflow();
+      const problems = this.problems(candidate);
+      if (!problems.length) {
+        snapshot = candidate;
+        this.lastGoodWorkflow = candidate;
+      }
+    } catch (error) {
+      this.deps.log({ level: 'error', message: `workflow load failed: ${(error as Error).message}` });
+    }
     this.state = emptyState(
       snapshot?.config.pollIntervalMs ?? 30_000,
       snapshot?.config.agent.maxConcurrentAgents ?? 10
     );
   }
 
+  private problems(snapshot: WorkflowSnapshot): string[] {
+    return snapshot.problems.length ? snapshot.problems : validateForDispatch(snapshot.config);
+  }
+
   private now(): number {
     return this.deps.now ? this.deps.now() : Date.now();
   }
 
-  private safeWorkflow(): WorkflowSnapshot | null {
+  private safeWorkflow(): LoadedWorkflow | null {
     try {
-      return this.deps.loadWorkflow();
+      const snapshot = this.deps.loadWorkflow();
+      const problems = this.problems(snapshot);
+      if (problems.length) throw new Error(problems.join('; '));
+      this.lastGoodWorkflow = snapshot;
+      return { snapshot, dispatchAllowed: true };
     } catch (error) {
-      // §6.2 — an invalid reload must not crash the service; keep the last good config.
+      // §6.2 — keep reconciling live work with the last-good config, but an invalid current
+      // workflow must never dispatch new work until the file is valid again.
       this.deps.log({ level: 'error', message: `workflow reload failed: ${(error as Error).message}` });
-      return null;
+      return this.lastGoodWorkflow ? { snapshot: this.lastGoodWorkflow, dispatchAllowed: false } : null;
     }
   }
 
-  /** §8.1 — validate, clean up stale terminal workspaces, then tick immediately and on cadence. */
-  async start(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
-
-    const snapshot = this.safeWorkflow();
-    if (snapshot) await this.cleanupTerminalWorkspaces(snapshot);
-
-    await this.tick();
-    this.schedule();
+  private currentLifecycle(epoch: number): boolean {
+    return this.desiredRunning && this.running && this.lifecycleEpoch === epoch;
   }
 
-  async stop(): Promise<void> {
+  private active(epoch: number): boolean {
+    return this.activated && this.currentLifecycle(epoch);
+  }
+
+  private enqueueLifecycle(operation: () => Promise<void>): Promise<void> {
+    // A failed startup must reject its own caller without poisoning every later lifecycle request.
+    const queued = this.lifecycleTail.catch(() => undefined).then(operation);
+    this.lifecycleTail = queued.catch(() => undefined);
+    return queued;
+  }
+
+  /** §8.1 — validate, clean up stale terminal workspaces, then tick immediately and on cadence. */
+  start(): Promise<void> {
+    this.desiredRunning = true;
+    return this.enqueueLifecycle(async () => {
+      if (!this.desiredRunning || this.running) return;
+      await this.startCurrentLifecycle();
+    });
+  }
+
+  private async startCurrentLifecycle(): Promise<void> {
+    if (!this.desiredRunning || this.running) return;
+    // Startup is intentionally strict. Last-good fallback applies only after the service has
+    // successfully started; otherwise a broken workflow would look like a healthy idle daemon.
+    const snapshot = this.deps.loadWorkflow();
+    const problems = this.problems(snapshot);
+    if (problems.length) throw new Error(`workflow validation failed: ${problems.join('; ')}`);
+    this.lastGoodWorkflow = snapshot;
+
+    const epoch = ++this.lifecycleEpoch;
+    this.running = true;
+    this.activated = false;
+    let startupCompleted = false;
+    try {
+      await this.cleanupTerminalWorkspaces(snapshot, epoch);
+      if (!this.currentLifecycle(epoch)) return;
+      // The immediate startup poll is internal: public poll and workflow-change requests remain
+      // gated until this barrier completes, so cleanup can never race a dispatched workspace.
+      await this.tickCurrentLifecycle(epoch, true);
+      if (!this.currentLifecycle(epoch)) return;
+      this.activated = true;
+      this.schedule();
+      startupCompleted = true;
+    } finally {
+      // A stop intent can interrupt startup before its immediate tick or schedule. Relinquish
+      // ownership in that case so a newer start request cannot mistake this for a live service.
+      if (!startupCompleted && this.lifecycleEpoch === epoch) {
+        this.activated = false;
+        this.running = false;
+        this.lifecycleEpoch += 1;
+      }
+    }
+  }
+
+  stop(): Promise<void> {
+    this.desiredRunning = false;
+    return this.enqueueLifecycle(async () => {
+      if (this.desiredRunning) return;
+      await this.stopCurrentLifecycle();
+    });
+  }
+
+  private async stopCurrentLifecycle(): Promise<void> {
+    this.activated = false;
     this.running = false;
+    this.lifecycleEpoch += 1;
     if (this.tickTimer) clearTimeout(this.tickTimer);
     this.tickTimer = null;
 
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    this.state.retryAttempts.clear();
+    this.state.claimed.clear();
 
-    for (const [issueId, worker] of this.workers) {
+    const workers = [...this.workers.entries()];
+    for (const [issueId, worker] of workers) {
+      this.cancellations.set(issueId, 'shutdown');
       worker.controller.abort();
-      this.workers.delete(issueId);
     }
+    await Promise.allSettled([
+      ...workers.map(([, worker]) => worker.done),
+      ...this.retryJobs,
+      ...(this.tickInFlight ? [this.tickInFlight] : []),
+    ]);
+    this.workers.clear();
+    this.state.running.clear();
+    this.cancellations.clear();
+  }
+
+  /** Apply a watched WORKFLOW.md change immediately, including a new polling cadence. */
+  async workflowChanged(): Promise<void> {
+    if (!this.active(this.lifecycleEpoch)) return;
+    await this.tick();
+    this.schedule();
   }
 
   private schedule(): void {
-    if (!this.running) return;
+    if (!this.active(this.lifecycleEpoch)) return;
     if (this.tickTimer) clearTimeout(this.tickTimer);
     this.tickTimer = setTimeout(() => void this.tick().finally(() => this.schedule()), this.state.pollIntervalMs);
   }
 
   /** §8.1 — one poll tick. Reconciliation always runs, even when dispatch is blocked. */
   async tick(): Promise<void> {
-    if (this.ticking) return;
-    this.ticking = true;
-
+    if (!this.active(this.lifecycleEpoch)) return;
+    if (this.tickInFlight) return this.tickInFlight;
+    const epoch = this.lifecycleEpoch;
+    const operation = this.tickCurrentLifecycle(epoch);
+    this.tickInFlight = operation;
     try {
-      const snapshot = this.safeWorkflow();
-      if (!snapshot) return;
-
-      this.state.pollIntervalMs = snapshot.config.pollIntervalMs;
-      this.state.maxConcurrentAgents = snapshot.config.agent.maxConcurrentAgents;
-
-      await this.reconcile(snapshot);
-
-      const problems = snapshot.problems.length ? snapshot.problems : validateForDispatch(snapshot.config);
-      if (problems.length) {
-        this.deps.log({ level: 'error', message: `dispatch skipped: ${problems.join('; ')}` });
-        return;
-      }
-
-      await this.dispatchCycle(snapshot);
+      await operation;
     } finally {
-      this.ticking = false;
+      if (this.tickInFlight === operation) this.tickInFlight = null;
     }
+  }
+
+  private async tickCurrentLifecycle(epoch: number, duringStartup = false): Promise<void> {
+    const canPoll = () => duringStartup ? this.currentLifecycle(epoch) : this.active(epoch);
+    if (!canPoll()) return;
+    const loaded = this.safeWorkflow();
+    if (!loaded) return;
+    const { snapshot, dispatchAllowed } = loaded;
+
+    this.state.pollIntervalMs = snapshot.config.pollIntervalMs;
+    this.state.maxConcurrentAgents = snapshot.config.agent.maxConcurrentAgents;
+
+    await this.reconcile(snapshot, epoch);
+    if (!canPoll() || !dispatchAllowed) return;
+
+    await this.dispatchCycle(snapshot, epoch);
   }
 
   /** §8.2 — eligibility. Every clause here is a reason not to start duplicate work. */
@@ -170,6 +293,16 @@ export class Orchestrator {
 
     if (!active.has(state) || terminal.has(state)) return false;
     if (this.state.running.has(issue.id) || this.state.claimed.has(issue.id)) return false;
+
+    // The spec's sanitized workspace key is not injective (ABC/1 and ABC?1 both become ABC_1).
+    // Serialize colliding identifiers so two otherwise distinct issues never share it at once.
+    const key = workspaceKey(issue.identifier);
+    for (const entry of this.state.running.values()) {
+      if (entry.issue.id !== issue.id && workspaceKey(entry.issue.identifier) === key) return false;
+    }
+    for (const retry of this.state.retryAttempts.values()) {
+      if (retry.issueId !== issue.id && workspaceKey(retry.identifier) === key) return false;
+    }
 
     // A Todo with a live blocker would generate code against work that does not exist yet.
     if (state === 'todo' && issue.blockedBy.some((blocker) => !blocker.state || !terminal.has(normalizeState(blocker.state)))) {
@@ -203,7 +336,7 @@ export class Orchestrator {
     return Math.max(cap - used, 0);
   }
 
-  private async dispatchCycle(snapshot: WorkflowSnapshot): Promise<void> {
+  private async dispatchCycle(snapshot: WorkflowSnapshot, epoch: number): Promise<void> {
     const { config } = snapshot;
     let tracker: Tracker;
     try {
@@ -221,8 +354,10 @@ export class Orchestrator {
       this.deps.log({ level: 'error', message: `candidate fetch failed: ${(error as Error).message}` });
       return;
     }
+    if (!this.currentLifecycle(epoch)) return;
 
     for (const issue of Orchestrator.sortCandidates(candidates)) {
+      if (!this.currentLifecycle(epoch)) return;
       const globalSlots = Math.max(this.state.maxConcurrentAgents - this.state.running.size, 0);
       if (globalSlots <= 0) break;
       if (!this.eligible(issue, config)) continue;
@@ -248,7 +383,8 @@ export class Orchestrator {
       phase: 'PreparingWorkspace',
     };
 
-    this.workers.set(issue.id, { controller, startedAt });
+    const worker: Worker = { controller, startedAt, done: Promise.resolve() };
+    this.workers.set(issue.id, worker);
     this.state.running.set(issue.id, { issue, attempt: run, session: null, startedAt });
     this.deps.log({
       level: 'info',
@@ -257,9 +393,19 @@ export class Orchestrator {
       issueIdentifier: issue.identifier,
     });
 
-    void this.execute(issue, snapshot, attempt, run, controller)
-      .then(() => this.finish(issue, config, null))
-      .catch((error: Error) => this.finish(issue, config, error));
+    worker.done = this.execute(issue, snapshot, attempt, run, controller)
+      .then(
+        () => this.finish(issue, config, attempt, null, worker, run),
+        (error: Error) => this.finish(issue, config, attempt, error, worker, run)
+      )
+      .catch((error: Error) =>
+        this.deps.log({
+          level: 'error',
+          message: `worker cleanup failed: ${error.message}`,
+          issueId: issue.id,
+          issueIdentifier: issue.identifier,
+        })
+      );
   }
 
   private async execute(
@@ -277,11 +423,19 @@ export class Orchestrator {
     run.workspacePath = workspace.path;
 
     if (workspace.createdNow) {
-      await runHookOrThrow('afterCreate', config.hooks.afterCreate, workspace.path, config.hooks.timeoutMs);
+      try {
+        await runHookOrThrow('afterCreate', config.hooks.afterCreate, workspace.path, config.hooks.timeoutMs, controller.signal);
+      } catch (error) {
+        // A failed initializer leaves a partial directory. Removing only the directory this call
+        // just created lets the next retry run after_create again instead of inheriting debris.
+        await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
+        throw error;
+      }
     }
-    await runHookOrThrow('beforeRun', config.hooks.beforeRun, workspace.path, config.hooks.timeoutMs);
+    await runHookOrThrow('beforeRun', config.hooks.beforeRun, workspace.path, config.hooks.timeoutMs, controller.signal);
 
     run.phase = 'StreamingTurn';
+    let cleanupAfterRun = false;
     try {
       await this.deps.runAgent({
         issue,
@@ -290,7 +444,12 @@ export class Orchestrator {
         config,
         promptTemplate: snapshot.promptTemplate,
         signal: controller.signal,
-        touch: (event) => this.touch(issue.id, event),
+        shouldContinue: async () => {
+          const disposition = await this.continuationDisposition(issue.id, config);
+          if (disposition === 'terminal') cleanupAfterRun = true;
+          return disposition === 'active';
+        },
+        touch: (event, turnCount) => this.touch(issue.id, event, turnCount),
       });
       run.phase = 'Succeeded';
     } finally {
@@ -305,35 +464,76 @@ export class Orchestrator {
           issueIdentifier: issue.identifier,
         });
       }
+      if (cleanupAfterRun) {
+        await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
+      }
     }
   }
 
   /** §7.3 — worker exit. Clean exits schedule a short continuation; failures back off. */
-  private finish(issue: Issue, config: ServiceConfig, error: Error | null): void {
+  private async finish(
+    issue: Issue,
+    config: ServiceConfig,
+    launchedAttempt: number | null,
+    error: Error | null,
+    worker: Worker,
+    run: RunAttempt
+  ): Promise<void> {
     const entry = this.state.running.get(issue.id);
     if (entry) {
       this.state.totals.secondsRunning += Math.max(0, (this.now() - entry.startedAt) / 1000);
     }
-    this.state.running.delete(issue.id);
-    this.workers.delete(issue.id);
+    try {
+      const cancellation = this.cancellations.get(issue.id);
+      if (cancellation === 'terminal') {
+        run.phase = 'CanceledByReconciliation';
+        await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
+        this.release(issue.id);
+        return;
+      }
+      if (cancellation === 'inactive' || cancellation === 'shutdown' || !this.desiredRunning || !this.running) {
+        run.phase = 'CanceledByReconciliation';
+        this.release(issue.id);
+        return;
+      }
+      if (
+        cancellation === 'stalled' &&
+        (!error || (error instanceof OrchestratorError && error.code === 'turn_cancelled'))
+      ) {
+        error = new OrchestratorError('turn_timeout', `${issue.identifier}: worker stopped after the stall timeout.`);
+        run.phase = 'Stalled';
+      }
 
-    if (error) {
-      const code = error instanceof OrchestratorError ? error.code : 'turn_failed';
-      const attempt = (this.state.retryAttempts.get(issue.id)?.attempt ?? 0) + 1;
-      this.deps.log({
-        level: 'error',
-        message: `attempt failed (${code}): ${error.message}`,
-        issueId: issue.id,
-        issueIdentifier: issue.identifier,
-      });
-      this.queueRetry(issue, attempt, backoffMs(attempt, config.agent.maxRetryBackoffMs), error.message);
-      return;
+      if (error) {
+        const code = error instanceof OrchestratorError ? error.code : 'turn_failed';
+        if (run.phase !== 'Stalled') {
+          run.phase = code === 'turn_timeout' || code === 'response_timeout' ? 'TimedOut' : 'Failed';
+        }
+        run.error = error.message;
+        // The retry entry is removed when its timer fires, so the launched attempt itself is the
+        // only durable source of the next exponent.
+        const attempt = (launchedAttempt ?? 0) + 1;
+        this.deps.log({
+          level: 'error',
+          message: `attempt failed (${code}): ${error.message}`,
+          issueId: issue.id,
+          issueIdentifier: issue.identifier,
+        });
+        this.queueRetry(issue, attempt, backoffMs(attempt, config.agent.maxRetryBackoffMs), error.message);
+        return;
+      }
+
+      this.state.completed.add(issue.id);
+      this.deps.log({ level: 'info', message: 'attempt completed', issueId: issue.id, issueIdentifier: issue.identifier });
+      // §7.1 — a clean exit is not "done forever": re-check shortly in case the issue is still active.
+      this.queueRetry(issue, 1, CONTINUATION_DELAY_MS, null);
+    } finally {
+      // Keep ownership visible through asynchronous terminal cleanup so stop() can await it.
+      // Identity checks prevent a stale completion from deleting a newer lifecycle's worker.
+      if (this.state.running.get(issue.id)?.attempt === run) this.state.running.delete(issue.id);
+      if (this.workers.get(issue.id) === worker) this.workers.delete(issue.id);
+      this.cancellations.delete(issue.id);
     }
-
-    this.state.completed.add(issue.id);
-    this.deps.log({ level: 'info', message: 'attempt completed', issueId: issue.id, issueIdentifier: issue.identifier });
-    // §7.1 — a clean exit is not "done forever": re-check shortly in case the issue is still active.
-    this.queueRetry(issue, 1, CONTINUATION_DELAY_MS, null);
   }
 
   /** §8.4 — one timer per issue; a new retry always replaces the old one. */
@@ -350,22 +550,25 @@ export class Orchestrator {
       error,
     });
 
-    this.timers.set(
-      issue.id,
-      setTimeout(() => void this.fireRetry(issue.id, attempt), delayMs)
-    );
+    this.timers.set(issue.id, setTimeout(() => {
+      const job = this.fireRetry(issue.id, attempt);
+      this.retryJobs.add(job);
+      void job.finally(() => this.retryJobs.delete(job));
+    }, delayMs));
   }
 
   /** §8.4 — on fire, re-fetch candidates; the issue may have moved on while we waited. */
   private async fireRetry(issueId: string, attempt: number): Promise<void> {
+    const epoch = this.lifecycleEpoch;
     this.timers.delete(issueId);
     this.state.retryAttempts.delete(issueId);
     // Stopped, or only ever ticked once: release the claim rather than leaving the issue
     // looking permanently in flight, so a later start() can pick it up again.
-    if (!this.running) return this.release(issueId);
+    if (!this.active(epoch)) return this.release(issueId);
 
-    const snapshot = this.safeWorkflow();
-    if (!snapshot) return this.release(issueId);
+    const loaded = this.safeWorkflow();
+    if (!loaded || !loaded.dispatchAllowed) return this.release(issueId);
+    const { snapshot } = loaded;
 
     let candidates: Issue[];
     try {
@@ -374,6 +577,7 @@ export class Orchestrator {
       this.deps.log({ level: 'warn', message: `retry fetch failed: ${(error as Error).message}`, issueId });
       return this.release(issueId);
     }
+    if (!this.active(epoch)) return;
 
     const issue = candidates.find((candidate) => candidate.id === issueId);
     if (!issue) return this.release(issueId);
@@ -383,6 +587,10 @@ export class Orchestrator {
 
     if (this.state.running.size >= this.state.maxConcurrentAgents) {
       this.queueRetry(issue, attempt, backoffMs(attempt, snapshot.config.agent.maxRetryBackoffMs), 'no available orchestrator slots');
+      return;
+    }
+    if (this.stateSlots(issue.state, snapshot.config) <= 0) {
+      this.queueRetry(issue, attempt, backoffMs(attempt, snapshot.config.agent.maxRetryBackoffMs), 'no available slots for issue state');
       return;
     }
     this.launch(issue, snapshot, attempt);
@@ -399,17 +607,24 @@ export class Orchestrator {
    * reconcile() measures from startedAt and aborts a healthy turn on a slow local model the
    * moment it passes the stall timeout.
    */
-  private touch(issueId: string, event?: string): void {
+  private touch(issueId: string, event?: string, turnCount?: number): void {
     const entry = this.state.running.get(issueId);
     if (!entry) return;
 
     const at = this.now();
     entry.session = entry.session
-      ? { ...entry.session, lastEvent: event ?? entry.session.lastEvent, lastEventAt: at }
+      ? {
+          ...entry.session,
+          lastEvent: event ?? entry.session.lastEvent,
+          lastEventAt: at,
+          turnId: String(turnCount ?? entry.session.turnCount),
+          sessionId: `${entry.issue.identifier}-${entry.attempt.attempt ?? 0}-${turnCount ?? entry.session.turnCount}`,
+          turnCount: turnCount ?? entry.session.turnCount,
+        }
       : {
-          sessionId: `${entry.issue.identifier}-${entry.attempt.attempt ?? 0}`,
-          threadId: entry.issue.id,
-          turnId: String(entry.attempt.attempt ?? 0),
+          sessionId: `${entry.issue.identifier}-${entry.attempt.attempt ?? 0}-${turnCount ?? 1}`,
+          threadId: `${entry.issue.id}-${entry.startedAt}`,
+          turnId: String(turnCount ?? 1),
           lastEvent: event ?? null,
           lastEventAt: at,
           lastMessage: null,
@@ -419,20 +634,43 @@ export class Orchestrator {
           reportedInputTokens: 0,
           reportedOutputTokens: 0,
           reportedTotalTokens: 0,
-          turnCount: 1,
+          turnCount: turnCount ?? 1,
         };
   }
 
+  /** Re-check tracker state between successful turns in one worker (§7.1). */
+  private async continuationDisposition(
+    issueId: string,
+    config: ServiceConfig
+  ): Promise<'active' | 'terminal' | 'inactive'> {
+    const states = await this.deps.createTracker(config).fetchIssueStatesByIds([issueId]);
+    const current = states.get(issueId);
+    if (!current) return 'inactive';
+
+    const state = normalizeState(current);
+    const terminal = new Set(config.tracker.terminalStates.map(normalizeState));
+    if (terminal.has(state)) return 'terminal';
+
+    const active = new Set(config.tracker.activeStates.map(normalizeState));
+    if (!active.has(state)) return 'inactive';
+
+    const entry = this.state.running.get(issueId);
+    if (entry) entry.issue = { ...entry.issue, state: current };
+    return 'active';
+  }
+
   /** §8.5 — stall detection, then a tracker state refresh for everything still running. */
-  private async reconcile(snapshot: WorkflowSnapshot): Promise<void> {
+  private async reconcile(snapshot: WorkflowSnapshot, epoch: number): Promise<void> {
     const { config } = snapshot;
 
     if (config.runner.stallTimeoutMs > 0) {
       for (const [issueId, entry] of [...this.state.running]) {
+        if (this.cancellations.has(issueId)) continue;
         const last = entry.session?.lastEventAt ?? entry.startedAt;
         if (this.now() - last <= config.runner.stallTimeoutMs) continue;
 
         this.deps.log({ level: 'warn', message: 'stalled; terminating', issueId, issueIdentifier: entry.issue.identifier });
+        this.cancellations.set(issueId, 'stalled');
         this.workers.get(issueId)?.controller.abort();
       }
     }
@@ -448,23 +686,32 @@ export class Orchestrator {
       this.deps.log({ level: 'warn', message: `state refresh failed: ${(error as Error).message}` });
       return;
     }
+    if (!this.currentLifecycle(epoch)) return;
 
     const active = new Set(config.tracker.activeStates.map(normalizeState));
     const terminal = new Set(config.tracker.terminalStates.map(normalizeState));
 
     for (const [issueId, entry] of [...this.state.running]) {
       const current = states.get(issueId);
-      if (!current) continue;
+      if (!current) {
+        if (!this.cancellations.has(issueId)) {
+          this.cancellations.set(issueId, 'inactive');
+          this.workers.get(issueId)?.controller.abort();
+          this.deps.log({ level: 'info', message: 'missing from tracker; stopped', issueId, issueIdentifier: entry.issue.identifier });
+        }
+        continue;
+      }
       const state = normalizeState(current);
 
       if (terminal.has(state)) {
+        this.cancellations.set(issueId, 'terminal');
         this.workers.get(issueId)?.controller.abort();
-        await removeWorkspace(config.workspaceRoot, entry.issue.identifier, config.hooks).catch(() => false);
         this.deps.log({ level: 'info', message: `terminal (${current}); stopped`, issueId, issueIdentifier: entry.issue.identifier });
       } else if (active.has(state)) {
         entry.issue = { ...entry.issue, state: current };
       } else {
         // Neither active nor terminal: stop, but leave the workspace alone.
+        this.cancellations.set(issueId, 'inactive');
         this.workers.get(issueId)?.controller.abort();
         this.deps.log({ level: 'info', message: `no longer active (${current}); stopped`, issueId });
       }
@@ -472,11 +719,12 @@ export class Orchestrator {
   }
 
   /** §8.6 — drop workspaces for issues that finished while we were not running. */
-  private async cleanupTerminalWorkspaces(snapshot: WorkflowSnapshot): Promise<void> {
+  private async cleanupTerminalWorkspaces(snapshot: WorkflowSnapshot, epoch: number): Promise<void> {
     const { config } = snapshot;
     try {
       const finished = await this.deps.createTracker(config).fetchIssuesByStates(config.tracker.terminalStates);
       for (const issue of finished) {
+        if (!this.currentLifecycle(epoch)) return;
         await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
       }
     } catch (error) {
@@ -493,6 +741,7 @@ export class Orchestrator {
     );
 
     return {
+      active: this.active(this.lifecycleEpoch),
       running: [...this.state.running.values()].map((entry) => ({
         issueId: entry.issue.id,
         identifier: entry.issue.identifier,

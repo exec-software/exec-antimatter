@@ -16,6 +16,11 @@ import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ShellContextValue } from './plugins';
+import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
+import {
+  mergeToolActivity as mergeTranscriptToolActivity,
+  settleRestoredToolActivities,
+} from './lib/transcript';
 import type {
   AccessSettings,
   AppPage,
@@ -53,6 +58,8 @@ const IDLE_STATS: StreamStats = {
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
 const VIEW_MODE_KEY = 'antimatter.viewMode';
 const MODEL_KEY = 'antimatter.model';
+const CONVERSATION_SAVE_QUIET_MS = 400;
+const CONVERSATION_SAVE_MAX_WAIT_MS = 1_500;
 
 /**
  * The model you last used, remembered.
@@ -124,6 +131,11 @@ export default function App() {
   const [activeModelId, setActiveModelId] = useState('');
   const [streamError, setStreamError] = useState('');
   const [streamStats, setStreamStats] = useState<StreamStats>(IDLE_STATS);
+  /** The conversation owning the live or most recently completed foreground turn. */
+  const [turnThreadId, setTurnThreadId] = useState<string | null>(null);
+  // A model picker can change after dispatch (for example through a tool window). Status for a
+  // live turn must keep describing the source that actually received it.
+  const [turnSource, setTurnSource] = useState<ProviderConfig | null>(null);
   const [sessionStartedAt] = useState(() => Date.now());
   const [access, setAccess] = useState<AccessSettings>({ directory: null, mode: 'ask' });
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
@@ -148,8 +160,27 @@ export default function App() {
 
   const composerRef = useRef<ChatComposerHandle>(null);
   const streamingMessageIdRef = useRef<string | null>(null);
-  const activeThreadRef = useRef<string>(activeThreadId);
-  activeThreadRef.current = activeThreadId;
+  const conversationSnapshotRef = useRef({ threads, activeThreadId, pinned, drafts });
+  const hydratedRef = useRef(hydrated);
+  const conversationCheckpointRef = useRef<BoundedCheckpoint | null>(null);
+  conversationSnapshotRef.current = { threads, activeThreadId, pinned, drafts };
+  hydratedRef.current = hydrated;
+
+  if (!conversationCheckpointRef.current) {
+    conversationCheckpointRef.current = createBoundedCheckpoint(
+      () => {
+        window.electronAPI.conversations
+          .save(conversationSnapshotRef.current)
+          .catch((error) => console.error('Could not save conversations:', error));
+      },
+      { quietMs: CONVERSATION_SAVE_QUIET_MS, maxWaitMs: CONVERSATION_SAVE_MAX_WAIT_MS },
+      {
+        now: () => performance.now(),
+        set: (callback, delayMs) => window.setTimeout(callback, delayMs),
+        clear: (timer) => window.clearTimeout(timer),
+      }
+    );
+  }
 
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
   const activeProvider = useMemo(
@@ -169,6 +200,8 @@ export default function App() {
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
   );
+  const viewingTurn = turnThreadId === activeThreadId;
+  const activeThreadIsStreaming = isStreaming && viewingTurn;
 
   /**
    * The host API tool windows read. It is assembled here because this is where the shell's own
@@ -234,11 +267,11 @@ export default function App() {
           messages: thread.messages.map((message) => {
             if (message.id !== activity.requestId) return message;
 
-            const existing = message.meta?.tools ?? [];
-            const known = existing.some((entry) => entry.callId === activity.callId);
-            const tools = known
-              ? existing.map((entry) => (entry.callId === activity.callId ? { ...entry, ...activity } : entry))
-              : [...existing, activity];
+            const tools = mergeTranscriptToolActivity(
+              message.meta?.tools ?? [],
+              activity,
+              message.content.length
+            );
 
             return { ...message, meta: { ...(message.meta ?? { createdAt: Date.now() }), tools } };
           }),
@@ -285,7 +318,18 @@ export default function App() {
       .then((stored) => {
         if (cancelled) return;
         const storedDrafts = stored.drafts ?? {};
-        const kept = (stored.threads ?? []).filter(
+        const restored = (stored.threads ?? []).map((thread) => ({
+          ...thread,
+          messages: thread.messages.map((message) => {
+            const meta = message.meta;
+            if (!meta?.tools?.length) return message;
+            return {
+              ...message,
+              meta: { ...meta, tools: settleRestoredToolActivities(meta.tools) },
+            };
+          }),
+        }));
+        const kept = restored.filter(
           (thread) => thread.messages.length > 0 || storedDrafts[thread.id]?.text
         );
         if (kept.length) {
@@ -307,18 +351,31 @@ export default function App() {
   }, []);
 
   /**
-   * Write them back, a beat after they change. Every keystroke in a draft would otherwise be a
-   * file write; a short delay makes it one write per pause instead.
+   * Write them back after a quiet beat, but never let continuous token/tool updates defer the
+   * checkpoint forever. The bounded debounce writes at most once per burst during quiet editing
+   * and at least every max-wait interval while inference keeps changing the transcript.
    */
   useEffect(() => {
     if (!hydrated) return;
-    const timer = window.setTimeout(() => {
-      window.electronAPI.conversations
-        .save({ threads, activeThreadId, pinned, drafts })
-        .catch((error) => console.error('Could not save conversations:', error));
-    }, 400);
-    return () => window.clearTimeout(timer);
+    conversationCheckpointRef.current?.schedule();
   }, [hydrated, threads, activeThreadId, pinned, drafts]);
+
+  // A normal reload gets one final best-effort snapshot; a renderer crash still has the bounded
+  // periodic checkpoints above, rather than an indefinitely postponed trailing debounce.
+  useEffect(() => {
+    let flushedForExit = false;
+    const flushForExit = () => {
+      if (flushedForExit || !hydratedRef.current) return;
+      flushedForExit = true;
+      conversationCheckpointRef.current?.flush(true);
+    };
+    window.addEventListener('beforeunload', flushForExit);
+    return () => {
+      window.removeEventListener('beforeunload', flushForExit);
+      flushForExit();
+      conversationCheckpointRef.current?.cancel();
+    };
+  }, []);
 
   useEffect(() => {
     refreshWorkspace();
@@ -352,41 +409,42 @@ export default function App() {
 
   useEffect(() => {
     return window.electronAPI.onStreamData((data) => {
-      const targetMessageId = streamingMessageIdRef.current;
-      if (!targetMessageId || data.id !== targetMessageId) return;
-
       const receivedAt = Date.now();
-      setStreamStats((prev) => ({
-        ...prev,
-        phase: 'streaming',
-        firstTokenAt: prev.firstTokenAt || receivedAt,
-        lastTokenAt: receivedAt,
-        chunks: prev.chunks + 1,
-        chars: prev.chars + data.content.length,
-      }));
+      if (data.id === streamingMessageIdRef.current) {
+        setStreamStats((prev) => ({
+          ...prev,
+          phase: 'streaming',
+          firstTokenAt: prev.firstTokenAt || receivedAt,
+          lastTokenAt: receivedAt,
+          chunks: prev.chunks + 1,
+          chars: prev.chars + data.content.length,
+        }));
+      }
 
+      // Route by the response id, not by whichever conversation happens to be open. A turn keeps
+      // running in the background when the user reads another chat, and its prose must stay with
+      // the same message as its independently delivered tool anchors.
       setThreads((prev) =>
         prev.map((thread) => {
-          if (thread.id !== activeThreadRef.current) return thread;
-
           const messages = thread.messages;
-          const last = messages[messages.length - 1];
-          if (!last || last.id !== targetMessageId || last.role !== 'assistant') return thread;
+          const targetIndex = messages.findIndex(
+            (message) => message.id === data.id && message.role === 'assistant'
+          );
+          if (targetIndex < 0) return thread;
+          const target = messages[targetIndex];
+          const updated = {
+            ...target,
+            content: `${target.content}${data.content}`,
+            meta: target.meta && {
+              ...target.meta,
+              firstTokenAt: target.meta.firstTokenAt ?? receivedAt,
+              chunks: (target.meta.chunks ?? 0) + 1,
+            },
+          };
 
           return {
             ...thread,
-            messages: [
-              ...messages.slice(0, -1),
-              {
-                ...last,
-                content: `${last.content}${data.content}`,
-                meta: last.meta && {
-                  ...last.meta,
-                  firstTokenAt: last.meta.firstTokenAt ?? receivedAt,
-                  chunks: (last.meta.chunks ?? 0) + 1,
-                },
-              },
-            ],
+            messages: messages.map((message, index) => (index === targetIndex ? updated : message)),
           };
         })
       );
@@ -420,7 +478,7 @@ export default function App() {
   }, [activeThread?.providerId, providers, activeModelId, activeProviderId]);
 
   const handleSubmit = async (text: string, attachments: Attachment[]) => {
-    if (!activeThreadId || isStreaming) return;
+    if (!activeThreadId || isStreaming || streamingMessageIdRef.current) return;
 
     const selectedProvider = resolvedProvider;
     if (!selectedProvider || !selectedModel) {
@@ -474,6 +532,7 @@ export default function App() {
       model: selectedModel.id,
       providerId: selectedProvider.id,
       requestId: assistantMessageId,
+      responseMessageId: assistantMessageId,
       // Names the carbon, so a conversation is one file rather than one per turn.
       threadId: activeThreadId,
       // No maxTokens: the main process resolves it from the model's own profile, so a big
@@ -483,8 +542,13 @@ export default function App() {
     };
 
     streamingMessageIdRef.current = assistantMessageId;
+    setTurnThreadId(activeThreadId);
     setIsStreaming(true);
-    setStreamStats({ ...IDLE_STATS, phase: 'thinking', startedAt: sentAt, lastAliveAt: sentAt });
+    setTurnSource(selectedProvider);
+    setContext(null);
+    // Zero until the source itself answers. Treating the local click time as a heartbeat made a
+    // connection that had not opened yet look healthy for twenty seconds.
+    setStreamStats({ ...IDLE_STATS, phase: 'thinking', startedAt: sentAt });
     let failed = false;
     try {
       await window.electronAPI.chat.startStream(request);
@@ -498,11 +562,16 @@ export default function App() {
           if (thread.id !== activeThreadId) return thread;
 
           const messages = thread.messages;
-          // Keep any tool activity already recorded on the turn that failed.
+          // Keep partial text and its tool anchors. Replacing a streamed prefix with the error
+          // used to discard useful work and made every chronological tool offset point at the
+          // wrong text. The failure is the final event in the visible turn, so append it.
           const existing = messages.find((message) => message.id === assistantMessageId);
+          const failure = (detail || 'Failed to get response').replace(/^Error:\s*/, '');
+          const renderedFailure = `Error: ${failure}`;
           const errorMessage: Message = {
             ...assistantPlaceholder,
-            content: detail || 'Error: Failed to get response',
+            ...existing,
+            content: existing?.content ? `${existing.content}\n\n${renderedFailure}` : renderedFailure,
             meta: existing?.meta ?? assistantPlaceholder.meta,
           };
           if (messages.length && messages[messages.length - 1].id === assistantMessageId) {
@@ -513,10 +582,15 @@ export default function App() {
       );
     } finally {
       const finishedAt = Date.now();
-      setIsStreaming(false);
-      streamingMessageIdRef.current = null;
-      setSteer(null);
-      setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt }));
+      // A response owns these controls until it settles. Guarding the id prevents an older
+      // completion from clearing a newer run if submission plumbing ever becomes concurrent.
+      if (streamingMessageIdRef.current === assistantMessageId) {
+        streamingMessageIdRef.current = null;
+        setIsStreaming(false);
+        setTurnSource(null);
+        setSteer(null);
+        setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt }));
+      }
       setThreads((prev) =>
         prev.map((thread) =>
           thread.messages.some((message) => message.id === assistantMessageId)
@@ -574,10 +648,6 @@ export default function App() {
     const next = createNewThread(activeProjectId, activeProviderId, activeModelId);
     setThreads((prev) => [next, ...prev]);
     setActiveThreadId(next.id);
-    setStreamError('');
-    setSteer(null);
-    setStreamStats(IDLE_STATS);
-    setContext(null);
     setPage('chat');
     // Two empty conversations look identical, so opening one has to put the cursor where the
     // typing goes. Deferred a frame: the composer may have just been mounted by setPage.
@@ -612,13 +682,6 @@ export default function App() {
 
   const handleSelectThread = (threadId: string) => {
     setActiveThreadId(threadId);
-    setStreamError('');
-    setIsStreaming(false);
-    streamingMessageIdRef.current = null;
-    // None of this belongs to the conversation being opened.
-    setSteer(null);
-    setStreamStats(IDLE_STATS);
-    setContext(null);
     setPage('chat');
   };
 
@@ -648,6 +711,16 @@ export default function App() {
     const doomed = pendingDelete;
     setPendingDelete(null);
     if (!doomed) return;
+    const liveResponseId = streamingMessageIdRef.current;
+    if (liveResponseId && doomed.messages.some((message) => message.id === liveResponseId)) {
+      // Keep the row which owns the stream and its approval controls alive. Deleting it while
+      // main is still executing would make later text and tool events invisible.
+      setActiveThreadId(doomed.id);
+      setActiveProjectId(doomed.projectId);
+      setStreamError('Stop the active turn before deleting this conversation.');
+      setPage('chat');
+      return;
+    }
 
     setPinned((prev) => prev.filter((entry) => entry.threadId !== doomed.id));
     setThreads((prev) => {
@@ -725,7 +798,7 @@ export default function App() {
   }, []);
 
   const renderConversation = (thread: Thread) => {
-    const shared = { messages: thread.messages, isStreaming, pinnedMessageIds };
+    const shared = { messages: thread.messages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
     switch (viewMode) {
       case 'atlas':
         return <AtlasView key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
@@ -785,11 +858,12 @@ export default function App() {
               ) : (
                 <>
                   <ChatHeader
-                    stats={streamStats}
+                    stats={viewingTurn ? streamStats : IDLE_STATS}
                     sessionStartedAt={sessionStartedAt}
-                    error={streamError}
-                    context={context}
+                    error={viewingTurn ? streamError : ''}
+                    context={viewingTurn ? context : null}
                     thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
+                    source={activeThreadIsStreaming ? turnSource : resolvedProvider ?? null}
                     viewMode={viewMode}
                     onChangeViewMode={handleChangeViewMode}
                   />
@@ -806,18 +880,20 @@ export default function App() {
                 )}
                   </div>
 
-                  {steer && isStreaming && steer.runId === streamingMessageIdRef.current && (
+                  {steer && activeThreadIsStreaming && steer.runId === streamingMessageIdRef.current && (
                     <div className="px-4">
-                      <PendingSteer
-                        note={steer.note}
-                        delivered={steer.delivered}
-                        onEdit={() => {
-                          handleCancelSteer();
-                          composerRef.current?.setText(steer.note);
-                        }}
-                        onCancel={handleCancelSteer}
-                        onSteerNow={handleSteerNow}
-                      />
+                      <div className="mx-auto w-full max-w-3xl">
+                        <PendingSteer
+                          note={steer.note}
+                          delivered={steer.delivered}
+                          onEdit={() => {
+                            handleCancelSteer();
+                            composerRef.current?.setText(steer.note);
+                          }}
+                          onCancel={handleCancelSteer}
+                          onSteerNow={handleSteerNow}
+                        />
+                      </div>
                     </div>
                   )}
 
@@ -831,7 +907,7 @@ export default function App() {
                     onDraftChange={handleDraftChange}
                     onSubmit={handleSubmit}
                     disabled={isStreaming || providers.length === 0}
-                    streaming={isStreaming}
+                    streaming={activeThreadIsStreaming}
                     onStop={handleStopTurn}
                     placeholder="Write a message for Antimatter"
                     providers={providers}

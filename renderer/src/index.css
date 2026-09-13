@@ -6,8 +6,9 @@
   "Clay" theme — dark, flat, two-color (ZBrush-orange primary + teal accent),
   built for Antimatter and now Displacer's default theme (see Displacer's
   spec/themes/clay.md for the role mapping and contrast contract).
-  Colors are stored as R G B triplets so Tailwind's `/alpha` opacity
-  modifiers work (e.g. bg-primary/10).
+  These values are first-paint fallbacks. renderer/src/displacer.ts replaces them from the
+  installed libdisplacer-ts token package before React mounts. Colors stay as R G B triplets so
+  Tailwind's `/alpha` opacity modifiers work (e.g. bg-primary/10).
 */
 /*
   The wordmark. USSR Stencil, SIL Open Font License — bundled rather than fetched, because an

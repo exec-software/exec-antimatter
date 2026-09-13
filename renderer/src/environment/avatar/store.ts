@@ -139,7 +139,7 @@ export const actions = {
     const pending = state.approval;
     if (!pending) return;
     set({ approval: null, state: approved ? 'tool' : 'thinking' });
-    await window.electronAPI.tools.approve(pending.callId, approved);
+    await window.electronAPI.tools.approve(pending.approvalId ?? pending.callId, approved);
   },
 
   /** SCRAM: drop the rods. Whatever it had already written stays. */
@@ -188,6 +188,7 @@ export const actions = {
         model: source.model,
         providerId: source.providerId,
         requestId: runId,
+        responseMessageId: answerId,
         threadId,
         accessMode: source.accessMode as 'read' | 'ask' | 'full',
         useTools: true,

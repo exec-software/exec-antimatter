@@ -62,11 +62,14 @@ export function SourceList({ sources, onChanged }: Props) {
 
   const hasLocal = useMemo(() => sources.some((source) => localTarget(source)), [sources]);
 
-  // Where our own server lives: where it is running, or where it would start if asked.
+  // Where our own server lives: where our process is running, or where it would start if asked.
+  // An adopted listener deliberately produces null while running so no lifecycle controls appear.
   const ownAddress = useMemo(
     () =>
-      server?.running && server.host && server.port
-        ? { host: server.host, port: server.port }
+      server?.running
+        ? server.ownership === 'app' && server.host && server.port
+          ? { host: server.host, port: server.port }
+          : null
         : info
           ? { host: info.defaultHost, port: info.defaultPort }
           : null,
@@ -140,7 +143,7 @@ export function SourceList({ sources, onChanged }: Props) {
       setServer(next);
 
       if (action !== 'stop') {
-        if (next.running) {
+        if (next.ready) {
           setBusyId(null);
           await probe(source, true);
         } else {
@@ -149,7 +152,9 @@ export function SourceList({ sources, onChanged }: Props) {
             ...prev,
             [source.id]: exit
               ? `Server exited immediately (code ${exit.code ?? 'null'}${exit.signal ? `, ${exit.signal}` : ''}). See the log in the beholdd panel below.`
-              : 'Server did not start. See the log in the beholdd panel below.',
+              : next.running
+                ? 'Server process is running, but its model endpoint is not ready. See the log in the beholdd panel below.'
+                : 'Server did not start. See the log in the beholdd panel below.',
           }));
         }
       }
@@ -186,27 +191,30 @@ export function SourceList({ sources, onChanged }: Props) {
         // Local, a beholdd, but not ours: someone else started it and it is not ours to stop.
         const external = !!local && !target;
         const running = !!target && !!server?.running && server.port === target.port;
+        const ready = running && !!server?.ready;
+        const externalReady =
+          external && server?.ownership === 'external' && server.port === local?.port && server.ready;
 
         return (
           <div key={source.id} className="rounded-xl border border-line bg-surface-2 p-3">
             <div className="flex flex-wrap items-center gap-2">
-              <Server size={14} className={`shrink-0 ${running ? 'text-accent' : 'text-primary'}`} />
+              <Server size={14} className={`shrink-0 ${ready || externalReady ? 'text-accent' : 'text-primary'}`} />
               <span className="text-sm font-semibold text-ink">{source.name}</span>
               <span className="rounded-full border border-line bg-surface-3 px-2 py-0.5 text-[10px] uppercase tracking-wide text-ink-3">
                 {KIND_LABEL[source.kind ?? ''] ?? 'OpenAI-compatible'}
               </span>
               <span className="font-mono text-[11px] text-ink-3">{source.baseUrl}</span>
               {target && (
-                <span className={`text-[11px] ${running ? 'text-accent' : 'text-ink-3'}`}>
-                  {running ? `running · pid ${server?.pid}` : 'stopped'}
+                <span className={`text-[11px] ${ready ? 'text-accent' : 'text-ink-3'}`}>
+                  {running ? `${ready ? 'ready' : 'starting'} · pid ${server?.pid}` : 'stopped'}
                 </span>
               )}
               {external && (
                 <span
                   className="text-[11px] text-ink-3"
-                  title={`Antimatter's own server uses port ${ownAddress?.port ?? '?'}. This one is on ${local?.port}, so something else started it — a service, or another checkout. Test it here; start and stop it wherever it came from.`}
+                  title={`Antimatter's own server uses port ${info?.defaultPort ?? '?'}. This one is managed by another process — a service, or another checkout. Test it here; start and stop it wherever it came from.`}
                 >
-                  managed outside Antimatter
+                  {externalReady ? 'ready · managed outside Antimatter' : 'managed outside Antimatter'}
                 </span>
               )}
 
@@ -227,16 +235,18 @@ export function SourceList({ sources, onChanged }: Props) {
                       {busy ? <AtomIndicator phase="thinking" size={13} /> : running ? <CircleStop size={12} /> : <Play size={12} />}
                       {running ? 'Stop' : 'Connect'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => control(source, 'restart')}
-                      disabled={busy}
-                      title="Stop the server and start it again"
-                      className={buttonClass}
-                    >
-                      <RotateCw size={12} />
-                      Reconnect
-                    </button>
+                    {running && (
+                      <button
+                        type="button"
+                        onClick={() => control(source, 'restart')}
+                        disabled={busy}
+                        title="Stop the server and start it again"
+                        className={buttonClass}
+                      >
+                        <RotateCw size={12} />
+                        Reconnect
+                      </button>
+                    )}
                   </>
                 )}
 

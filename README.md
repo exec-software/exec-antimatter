@@ -23,6 +23,12 @@ npm install
 npm run dev
 ```
 
+Antimatter starts its bundled Beholdd listener before opening the composer. Closing the main
+window keeps the application, active turns, terminals, and server running behind the system-tray
+icon; use **Show Antimatter** to bring it back or **Quit** to exit the application. A listener that
+was already running on the configured port is adopted for use and is never terminated by
+Antimatter.
+
 ## Plugins and tool windows
 
 The right edge of the window is a **stripe**: one button per tool window, exactly as a JetBrains
@@ -143,8 +149,9 @@ npm run rebuild:native
 
 ## A note on inference engines
 
-Antimatter bundles a beholdd build under `vendor/`, and Settings can start it. **That build
-executes on the CPU only** — its own `share/serving.md` says so, and there is no GPU path in it.
+Antimatter bundles and automatically starts a beholdd build under `vendor/`; Settings can inspect,
+restart, or stop it. **That build executes on the CPU only** — its own `share/serving.md` says so,
+and there is no GPU path in it.
 Measured on an AMD Ryzen AI MAX+ 395 against the same 30B checkpoint:
 
 | engine | first token | throughput | GPU |

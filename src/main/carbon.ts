@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { ToolActivity } from './toolLoop';
 
 /**
  * Carbons — a copy of what actually happened, kept on disk.
@@ -21,6 +22,8 @@ export interface CarbonMeta {
   threadId: string;
   model: string;
   sourceName: string;
+  /** The non-secret endpoint a turn was dispatched to. This distinguishes local CPU and GPU sources. */
+  sourceUrl?: string;
   /** The directory the tool servers were pointed at. The single most useful line in the file. */
   workspace: string;
   accessMode: string;
@@ -33,6 +36,17 @@ export interface CarbonEntry {
   /** Tool name, or the role label to print. */
   label?: string;
   body: string;
+}
+
+/** The durable form of a settled tool event, shared with the live transcript event semantics. */
+export function toolActivityEntry(
+  activity: Pick<ToolActivity, 'toolName' | 'status' | 'args' | 'result'>
+): CarbonEntry {
+  return {
+    kind: 'tool',
+    label: `${activity.toolName} — ${activity.status}`,
+    body: `arguments:\n${activity.args}\n\nresult:\n${activity.result ?? '(nothing)'}`,
+  };
 }
 
 interface Carbon {
@@ -52,6 +66,20 @@ export const useRoot = (path: string): void => {
 };
 
 export const location = (): string => root;
+
+/**
+ * Keep enough of a source URL to identify the server without persisting credentials or query
+ * tokens a compatible endpoint may have been configured with.
+ */
+export function publicEndpoint(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return undefined;
+  }
+}
 
 const stamp = (date: Date) => date.toISOString().replace(/[:.]/g, '-');
 
@@ -74,6 +102,7 @@ function render(carbon: Carbon): string {
     `- **started:** ${carbon.startedAt}`,
     `- **updated:** ${new Date().toISOString()}`,
     `- **model:** ${meta.model} (${meta.sourceName})`,
+    ...(meta.sourceUrl ? [`- **source:** ${meta.sourceUrl}`] : []),
     `- **working dir:** ${meta.workspace}`,
     `- **permissions:** ${meta.accessMode}`,
     `- **messages:** ${carbon.entries.length}`,
