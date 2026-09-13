@@ -14,6 +14,7 @@ const run = (command, args, options = {}) =>
 const capture = (command, args, options = {}) =>
   execFileSync(command, args, { cwd: ROOT, encoding: 'utf8', ...options }).trim();
 const sha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const compareText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 
 const manifestPath = path.join(DIST, 'release-manifest.json');
 if (!fs.statSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
@@ -26,7 +27,7 @@ if (!/^v0\.\d+\.\d+-alpha\.\d+$/.test(manifest.tag ?? '') || manifest.channel !=
 if (!Array.isArray(manifest.publishedAssets) || !manifest.publishedAssets.length) {
   throw new Error('release manifest has no authoritative published asset list');
 }
-const assets = [...manifest.publishedAssets].sort();
+const assets = [...manifest.publishedAssets].sort(compareText);
 if (new Set(assets).size !== assets.length || assets.some((name) => path.basename(name) !== name)) {
   throw new Error('release manifest contains duplicate or unsafe asset names');
 }
@@ -34,7 +35,7 @@ const actual = fs
   .readdirSync(DIST, { withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => entry.name)
-  .sort();
+  .sort(compareText);
 if (JSON.stringify(actual) !== JSON.stringify(assets)) {
   throw new Error(`release assets drifted; expected ${assets.join(', ')}, found ${actual.join(', ')}`);
 }
@@ -78,7 +79,7 @@ const uploaded = JSON.parse(
 if (uploaded.tagName !== manifest.tag || uploaded.isDraft !== true) {
   throw new Error('uploaded release is not the expected draft');
 }
-const remoteAssets = [...uploaded.assets].sort((left, right) => left.name.localeCompare(right.name));
+const remoteAssets = [...uploaded.assets].sort((left, right) => compareText(left.name, right.name));
 if (JSON.stringify(remoteAssets.map((asset) => asset.name)) !== JSON.stringify(assets)) {
   throw new Error('GitHub draft asset names do not match the assembled allowlist; draft was left unpublished');
 }
