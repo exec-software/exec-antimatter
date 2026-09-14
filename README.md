@@ -39,6 +39,7 @@ local-package testing, integrity boundaries, and removal behavior.
 - Snitch: multi-project issue and request tracking, with one-click fixes
 - Vitals: a live health readout of the machine underneath
 - Terminal: a Quake-style drop-down console with a real shell
+- Model Hub: search Hugging Face, download GGUF models with resume, and use them the moment they land
 
 ## Getting Started
 
@@ -173,6 +174,32 @@ then says what to run. Rebuild by hand with:
 ```bash
 npm run rebuild:native
 ```
+
+## Model Hub
+
+**Model Hub** in the sidebar searches Hugging Face — by name, task and popularity, GGUF by default —
+and shows each repository's architecture, size and context window before anything is downloaded,
+because the architecture is what decides whether an engine here can run it. Pick a quantization and
+it downloads in the background; the sidebar shows its progress while you do something else.
+
+Downloads land in the Hugging Face cache (`~/.cache/huggingface/hub`, or wherever `HF_HOME` and
+`HF_HUB_CACHE` point), laid out exactly as `hf` lays it out, so a model either tool fetched is one the
+other can use. Bytes go to a `.incomplete` file first. A pause, a dropped connection or quitting
+Antimatter keeps it, and the next attempt asks for the rest with a Range request. Nothing becomes a
+model file until the whole of it hashes to the SHA-256 Hugging Face published for it.
+
+A finished download is registered with every engine that can run it:
+
+- **An external beholdd v1** (the GPU server) loads any GGUF by its absolute path, so the model is added
+  to that source's model list and can be picked in chat at once — no configuration, no restart.
+- **The bundled beholdd** reads its models at startup and serves `qwen3moe` only. A download of that
+  architecture is added to a generated configuration — your own beholdd config plus the download,
+  written to Antimatter's settings directory rather than into your file — and the server restarts as
+  soon as nothing is mid-request on it. Anything else is marked as not runnable there, with the reason.
+
+The Hugging Face token lives in **Settings → Hugging Face**, encrypted with the OS keyring like source
+API keys; **Import** copies the one `hf auth login` left on the machine. Public models need no token.
+Gated ones need it, and their terms accepted on the model card by the same account.
 
 ## A note on inference engines
 

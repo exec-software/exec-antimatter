@@ -1,7 +1,8 @@
-import { Atom, Bot, Brain, MessagesSquare, Plus, Search, Settings, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
+import { Atom, Bot, Brain, MessagesSquare, PackageSearch, Plus, Search, Settings, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
 import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 import { FileTree } from '../../environment/FileTree';
+import { useHubDownloads } from '../hub/presentation';
 
 interface Props {
   threads: Thread[];
@@ -45,6 +46,16 @@ export function LeftRail({
   const pageRow = (target: AppPage) =>
     `${rowClass} ${page === target ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-3/60 hover:text-ink'}`;
   const pageIcon = (target: AppPage) => (page === target ? 'text-primary' : 'text-ink-3');
+
+  // A download of tens of gigabytes outlives the page that started it, so its progress rides here.
+  const downloads = useHubDownloads();
+  const transferring = downloads.find((record) => record.state === 'downloading');
+  const waiting = downloads.filter((record) => record.state === 'queued').length;
+  const hubBadge = transferring
+    ? `${Math.floor((transferring.bytesDone / Math.max(1, transferring.bytesTotal)) * 100)}%`
+    : waiting
+      ? `${waiting} queued`
+      : null;
 
   const header = (
     <div className="border-b border-line p-3">
@@ -123,6 +134,17 @@ export function LeftRail({
               <Wrench size={14} className={pageIcon('tools')} />
               Tools
             </button>
+            <button
+              onClick={() => onChangePage('hub')}
+              title="Find models on Hugging Face and download them for the local engines"
+              className={pageRow('hub')}
+            >
+              <PackageSearch size={14} className={pageIcon('hub')} />
+              Model Hub
+              {hubBadge && (
+                <span className={`ml-auto font-mono text-[10px] ${transferring ? 'text-primary' : 'text-ink-3'}`}>{hubBadge}</span>
+              )}
+            </button>
             <button onClick={() => onChangePage('orchestrator')} className={pageRow('orchestrator')}>
               <Waypoints size={14} className={pageIcon('orchestrator')} />
               Orchestrator
@@ -148,6 +170,10 @@ export function LeftRail({
         <button onClick={() => onChangePage('settings')} className={`${pageRow('settings')} w-full text-xs`}>
           <Settings size={14} className={pageIcon('settings')} />
           Settings
+        </button>
+        <button onClick={() => onChangePage('whatsnew')} className={`${pageRow('whatsnew')} w-full text-xs`}>
+          <Sparkles size={14} className={pageIcon('whatsnew')} />
+          What's New
         </button>
       </div>
     </aside>

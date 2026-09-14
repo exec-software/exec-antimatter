@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, Settings as SettingsIcon, X } from 'lucide-react';
+import { KeyRound, Settings as SettingsIcon, Sparkles, X } from 'lucide-react';
 import type { ProviderConfig, SourceKind, SourceStoreInfo } from '../../types';
 import { AddSourceForm } from './AddSourceForm';
 import { BeholddPanel } from './BeholddPanel';
+import { HuggingFacePanel } from './HuggingFacePanel';
+import { WhatsNewPage } from '../whatsnew/WhatsNewPage';
 import { ModelProfiles } from './ModelProfiles';
 import { SourceList } from './SourceList';
 
@@ -15,10 +17,15 @@ interface Props {
 export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
   const [store, setStore] = useState<SourceStoreInfo | null>(null);
   const [prefill, setPrefill] = useState<{ kind: SourceKind; baseUrl: string } | null>(null);
+  const [showWhatsNew, setShowWhatsNew] = useState(false);
 
   useEffect(() => {
     window.electronAPI.providers.storeInfo().then(setStore).catch(console.error);
   }, [sources]);
+
+  if (showWhatsNew) {
+    return <WhatsNewPage onClose={() => setShowWhatsNew(false)} />;
+  }
 
   return (
     <div className="absolute inset-0 overflow-y-auto bg-surface">
@@ -73,6 +80,32 @@ export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
 
         <section className="mt-4">
           <BeholddPanel onUseAsSource={setPrefill} />
+        </section>
+
+        <section className="mt-5">
+          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Hugging Face</h2>
+          <p className="mt-1 text-xs text-ink-2">
+            What the Model Hub downloads with. Public models need no token; gated and private ones do.
+          </p>
+          <div className="mt-3">
+            <HuggingFacePanel />
+          </div>
+        </section>
+
+        <section className="mt-4">
+          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Application</h2>
+          <div className="mt-3 rounded-lg border border-line bg-surface-2 p-3">
+            <button
+              onClick={() => setShowWhatsNew(true)}
+              className="flex w-full items-center gap-2 rounded-md p-2 text-left transition hover:bg-surface-3"
+            >
+              <Sparkles size={16} className="text-primary" />
+              <div>
+                <h3 className="font-medium text-ink">What's New</h3>
+                <p className="text-xs text-ink-2">View the latest updates and changes</p>
+              </div>
+            </button>
+          </div>
         </section>
 
         <section className="mt-4">

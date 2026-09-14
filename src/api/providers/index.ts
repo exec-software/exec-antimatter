@@ -8,6 +8,11 @@ import { OpenAICompatibleProvider } from './openai';
 export class ProviderManager {
   private providers = new Map<string, OpenAICompatibleProvider>();
   private configs = new Map<string, ProviderConfig>();
+  /**
+   * Requests in flight per source. Kept here rather than on a provider, because re-saving a source
+   * replaces its provider object while a stream on the old one is still running.
+   */
+  private active = new Map<string, number>();
 
   static fromConfigs(configs: ProviderConfig[]): ProviderManager {
     const manager = new ProviderManager();
@@ -16,8 +21,25 @@ export class ProviderManager {
   }
 
   addConfig(config: ProviderConfig) {
-    this.providers.set(config.id, new OpenAICompatibleProvider(config));
+    this.providers.set(config.id, new OpenAICompatibleProvider(config, () => this.begin(config.id)));
     this.configs.set(config.id, config);
+  }
+
+  private begin(id: string): () => void {
+    this.active.set(id, (this.active.get(id) ?? 0) + 1);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      const left = (this.active.get(id) ?? 1) - 1;
+      if (left > 0) this.active.set(id, left);
+      else this.active.delete(id);
+    };
+  }
+
+  /** True while a completion or stream is open against this source. */
+  busy(id: string): boolean {
+    return (this.active.get(id) ?? 0) > 0;
   }
 
   getConfig(id: string): ProviderConfig | undefined {

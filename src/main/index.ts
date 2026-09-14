@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { existsSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'path';
@@ -21,6 +21,8 @@ import { withMcpControl, withMcpWorkspace } from './mcpLease';
 import * as mcpStore from './mcpStore';
 import { compactionNotice, fitToBudget, promptBudget } from './context';
 import { withSituation, type Situation } from './prompt';
+import { HubService } from './hub/service';
+import type { HubSearchQuery } from './hub/types';
 import * as modelProfiles from './modelProfiles';
 import { runToolLoop, type ToolActivity } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
@@ -67,6 +69,34 @@ carbon.migratePermissions();
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
 };
+
+/**
+ * The Model Hub: Hugging Face search, resumable verified downloads into the Hub cache, and
+ * registration of each finished model with the engines that can run it (see hub/engines.ts).
+ */
+const hub = new HubService({
+  userData: app.getPath('userData'),
+  appVersion: app.getVersion(),
+  secrets: {
+    available: () => safeStorage.isEncryptionAvailable(),
+    seal: (value) => safeStorage.encryptString(value).toString('base64'),
+    open: (sealed) => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
+  },
+  send,
+  sources: () => sourceStore.list(),
+  saveSource: (source) => {
+    providerManager.addConfig(sourceStore.save(source));
+  },
+  sourceBusy: (id) => providerManager.busy(id),
+  probe: (baseUrl, apiKey) => probeSource(baseUrl, apiKey),
+  beholdd: {
+    basePath: () => beholdd.resolveDefaultConfig(),
+    port: () => beholdd.status().port ?? beholdd.DEFAULT_PORT,
+    status: () => beholdd.inspectStatus(),
+    restart: (target) => beholdd.restart(target),
+  },
+});
+beholdd.usePreparedConfig(() => hub.registrar.prepareStart());
 
 async function createWindow() {
   const window = new BrowserWindow({
@@ -172,7 +202,9 @@ function createTray(): void {
 ipcMain.handle('providers:list', () => providerManager.listProviders());
 
 ipcMain.handle('providers:add', (_event, source: InferenceSource) => {
-  const saved = sourceStore.save({ ...source, createdAt: source.createdAt || Date.now() });
+  // A refresh replaces the model list with what the server reports, which never includes the
+  // downloaded models registered on it by path; those are carried over rather than silently lost.
+  const saved = sourceStore.save(hub.withRegisteredModels({ ...source, createdAt: source.createdAt || Date.now() }));
   providerManager.addConfig(saved);
   return saved;
 });
@@ -1200,6 +1232,37 @@ const sampler = new Sampler(() =>
 
 ipcMain.handle('vitals:sample', () => sampler.sample());
 
+// Model Hub IPC handlers. Every queue mutation answers with the whole list; progress also arrives on
+// hub:downloads, so a page that missed an event is corrected by the next one.
+ipcMain.handle('hub:state', () => hub.state());
+ipcMain.handle('hub:search', (_event, query: HubSearchQuery) => hub.search(query));
+ipcMain.handle('hub:model', (_event, repoId: string) => hub.model(repoId));
+ipcMain.handle('hub:downloads', () => hub.downloads.list());
+ipcMain.handle('hub:download', (_event, input: { repoId: string; revision: string; variantKey: string }) =>
+  hub.download(input)
+);
+ipcMain.handle('hub:pause', (_event, id: string) => {
+  hub.downloads.pause(id);
+  return hub.downloads.list();
+});
+ipcMain.handle('hub:resume', (_event, id: string) => {
+  hub.downloads.resume(id);
+  return hub.downloads.list();
+});
+ipcMain.handle('hub:cancel', (_event, id: string) => {
+  hub.downloads.cancel(id);
+  return hub.downloads.list();
+});
+ipcMain.handle('hub:remove', (_event, id: string, deleteFiles: boolean) => {
+  hub.downloads.remove(id, !!deleteFiles);
+  return hub.downloads.list();
+});
+ipcMain.handle('hub:reregister', (_event, id: string) => hub.reregister(id));
+ipcMain.handle('hub:setToken', (_event, token: string | null) => hub.settings.setToken(token));
+ipcMain.handle('hub:importToken', () => ({ imported: hub.settings.importToken(), token: hub.settings.tokenState() }));
+ipcMain.handle('hub:whoami', () => hub.whoami());
+ipcMain.handle('hub:setRoot', (_event, path: string | null) => hub.settings.setRoot(path));
+
 // Local beholdd server IPC handlers
 ipcMain.handle('beholdd:info', () => beholdd.info());
 ipcMain.handle('beholdd:status', () => beholdd.inspectStatus());
@@ -1292,6 +1355,8 @@ if (primaryInstance) {
         );
       }
     }
+    // After the bundled server is up, so re-registering finished downloads reads what it now serves.
+    hub.start();
     desktopReady = true;
     createTray();
     await createWindow();
@@ -1327,6 +1392,7 @@ app.on('will-quit', () => {
   tray = null;
   if (watchedWorkflow) unwatchFile(watchedWorkflow);
   agentRunner.shutdown();
+  hub.shutdown();
   void orchestrator.stop();
   beholdd.stopOnQuit();
   terminal.shutdown();

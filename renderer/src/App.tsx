@@ -10,6 +10,8 @@ import { SettingsPage } from './components/settings/SettingsPage';
 import { ToolsPage } from './components/tools/ToolsPage';
 import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
 import { EnvironmentPage } from './environment/EnvironmentPage';
+import { WhatsNewPage } from './components/whatsnew/WhatsNewPage';
+import { HubPage } from './components/hub/HubPage';
 import { Avatar } from './environment/avatar/Avatar';
 import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
@@ -255,6 +257,9 @@ export default function App() {
   useEffect(() => {
     refreshProviders();
   }, [refreshProviders]);
+
+  // A finished download registered on a source changes its model list from the main process side.
+  useEffect(() => window.electronAPI.onProvidersChanged(refreshProviders), [refreshProviders]);
 
   /** Tool calls report progress by call id; each update lands on the message that asked for it. */
   const mergeToolActivity = useCallback((activity: ToolActivity) => {
@@ -855,6 +860,18 @@ export default function App() {
                 <OrchestratorPage onClose={() => setPage('chat')} />
               ) : page === 'environment' ? (
                 <EnvironmentPage onLeave={() => setPage('chat')} />
+              ) : page === 'whatsnew' ? (
+                <WhatsNewPage onClose={() => setPage('chat')} />
+              ) : page === 'hub' ? (
+                <HubPage
+                  providers={providers}
+                  onClose={() => setPage('chat')}
+                  onOpenSettings={() => setPage('settings')}
+                  onUseModel={(providerId, modelId) => {
+                    handleSelectModel(providerId, modelId);
+                    setPage('chat');
+                  }}
+                />
               ) : (
                 <>
                   <ChatHeader

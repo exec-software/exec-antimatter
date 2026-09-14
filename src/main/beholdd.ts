@@ -122,12 +122,23 @@ const appendLog = (line: string) => {
  * button on a source row. beholdd v2 rejects a v1 config outright (`unknown field
  * runtime_root`), so a v2-named file sitting beside the legacy one wins.
  */
-function resolveDefaultConfig(): string {
+export function resolveDefaultConfig(): string {
   const home = process.env.BEHOLDD_HOME || join(homedir(), '.beholdd');
   const legacy = join(home, 'config.yaml');
   const candidates = [join(home, 'config.v2.yaml'), legacy];
   return candidates.find((candidate) => existsSync(candidate)) ?? legacy;
 }
+
+let prepareConfig: (() => string | null) | null = null;
+
+/**
+ * Lets the Model Hub put downloaded models in front of the server whenever it starts without an
+ * explicit config — at launch, and from Connect or Reconnect in Settings alike. The callback returns
+ * a generated configuration's path, or null to start from the default one untouched.
+ */
+export const usePreparedConfig = (prepare: () => string | null): void => {
+  prepareConfig = prepare;
+};
 
 export const info = (): BeholddInfo => {
   const root = vendorRoot();
@@ -282,7 +293,17 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
 
   const host = options.host || DEFAULT_HOST;
   const port = options.port || DEFAULT_PORT;
-  const configPath = options.configPath || resolveDefaultConfig();
+  let prepareError: string | null = null;
+  let prepared: string | null = null;
+  if (!options.configPath) {
+    try {
+      prepared = prepareConfig?.() ?? null;
+    } catch (error) {
+      // Downloads that cannot be added must not stop the server the person already had working.
+      prepareError = (error as Error).message;
+    }
+  }
+  const configPath = options.configPath || prepared || resolveDefaultConfig();
 
   // A previous Antimatter crash or a separately managed service may already own this listener.
   // Probe before requiring our binary or config: an existing endpoint is usable even on a fresh
@@ -314,6 +335,7 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
   startedAt = Date.now();
   runningWith = { host, port, configPath };
   ownedReady = false;
+  if (prepareError) appendLog(`Model Hub downloads were left out of this start: ${prepareError}`);
   appendLog(`$ beholdd serve --config ${configPath} --host ${host} --port ${port}`);
 
   const next = spawn(binaryPath, ['serve', '--config', configPath, '--host', host, '--port', String(port)], {

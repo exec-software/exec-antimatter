@@ -287,8 +287,13 @@ export function SourceList({ sources, onChanged }: Props) {
                 <span className="text-[11px] text-ink-3">No models listed — refresh once the server is up.</span>
               ) : (
                 source.models.map((model) => (
-                  <span key={model.id} className="rounded-md border border-line bg-surface-3 px-2 py-0.5 font-mono text-[11px] text-ink-2">
-                    {model.id}
+                  <span
+                    key={model.id}
+                    // A Model Hub download is registered by its absolute path, which says less than its name.
+                    title={model.id.startsWith('/') ? model.id : undefined}
+                    className="rounded-md border border-line bg-surface-3 px-2 py-0.5 font-mono text-[11px] text-ink-2"
+                  >
+                    {model.id.startsWith('/') ? model.name : model.id}
                   </span>
                 ))
               )}

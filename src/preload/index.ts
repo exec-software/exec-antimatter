@@ -190,6 +190,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sample: () => ipcRenderer.invoke('vitals:sample'),
   },
 
+  // Model Hub: Hugging Face search, downloads, and the token. The token itself never comes back.
+  hub: {
+    state: () => ipcRenderer.invoke('hub:state'),
+    search: (query: unknown) => ipcRenderer.invoke('hub:search', query),
+    model: (repoId: string) => ipcRenderer.invoke('hub:model', repoId),
+    downloads: () => ipcRenderer.invoke('hub:downloads'),
+    download: (input: { repoId: string; revision: string; variantKey: string }) => ipcRenderer.invoke('hub:download', input),
+    pause: (id: string) => ipcRenderer.invoke('hub:pause', id),
+    resume: (id: string) => ipcRenderer.invoke('hub:resume', id),
+    cancel: (id: string) => ipcRenderer.invoke('hub:cancel', id),
+    remove: (id: string, deleteFiles: boolean) => ipcRenderer.invoke('hub:remove', id, deleteFiles),
+    reregister: (id: string) => ipcRenderer.invoke('hub:reregister', id),
+    setToken: (token: string | null) => ipcRenderer.invoke('hub:setToken', token),
+    importToken: () => ipcRenderer.invoke('hub:importToken'),
+    whoami: () => ipcRenderer.invoke('hub:whoami'),
+    setRoot: (path: string | null) => ipcRenderer.invoke('hub:setRoot', path),
+  },
+
   // Local beholdd server
   beholdd: {
     info: () => ipcRenderer.invoke('beholdd:info'),
@@ -256,6 +274,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** The workspace moved because a directory was opened in the environment. */
   onWorkspaceChanged: (callback: (change: { workspace: string; confirmed: boolean }) => void) =>
     subscribe('mcp:workspace-changed', callback),
+
+  // Download progress and state changes from the Model Hub's queue.
+  onHubDownloads: (callback: (records: unknown[]) => void) => subscribe('hub:downloads', callback),
+  // A source's model list changed outside the renderer — a download was registered on it.
+  onProvidersChanged: (callback: (change: { at: number }) => void) => subscribe('providers:changed', callback),
 
   // Terminal output, and the shell going away.
   onTerminalData: (callback: (chunk: { id: string; data: string }) => void) => subscribe('terminal:data', callback),

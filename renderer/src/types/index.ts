@@ -55,7 +55,7 @@ export interface Message {
 
 export type ViewMode = 'transcript' | 'atlas' | 'research' | 'code';
 
-export type AppPage = 'chat' | 'settings' | 'tools' | 'orchestrator' | 'environment';
+export type AppPage = 'chat' | 'settings' | 'tools' | 'orchestrator' | 'environment' | 'whatsnew' | 'hub';
 
 export interface Model {
   id: string;
@@ -599,6 +599,141 @@ export interface BeholddStatus {
   logs: string[];
 }
 
+/** Model Hub shapes, mirrored from src/main/hub/types.ts. */
+export type HubSort = 'downloads' | 'likes' | 'trending' | 'updated' | 'created';
+export type HubFormat = 'gguf' | 'any';
+export type HubGating = false | 'auto' | 'manual';
+
+export interface HubSearchQuery {
+  text: string;
+  sort: HubSort;
+  format: HubFormat;
+  task: string | null;
+  author?: string | null;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export interface HubGgufFacts {
+  architecture: string | null;
+  contextLength: number | null;
+  parameters: number | null;
+}
+
+export interface HubModelSummary {
+  id: string;
+  author: string | null;
+  downloads: number;
+  likes: number;
+  updatedAt: string | null;
+  task: string | null;
+  gated: HubGating;
+  private: boolean;
+  tags: string[];
+  gguf: HubGgufFacts | null;
+}
+
+export interface HubSearchPage {
+  models: HubModelSummary[];
+  nextCursor: string | null;
+}
+
+export interface HubFile {
+  path: string;
+  size: number;
+  sha256: string | null;
+}
+
+export interface HubVariant {
+  key: string;
+  label: string;
+  quant: string | null;
+  files: HubFile[];
+  bytes: number;
+  shards: number;
+  role: 'model' | 'projector';
+  complete: boolean;
+  /** Bytes of it already in the download directory. */
+  localBytes: number;
+}
+
+export interface HubModelDetail {
+  id: string;
+  revision: string;
+  gated: HubGating;
+  private: boolean;
+  task: string | null;
+  license: string | null;
+  updatedAt: string | null;
+  gguf: HubGgufFacts | null;
+  variants: HubVariant[];
+  otherFiles: number;
+}
+
+export type DownloadState = 'queued' | 'downloading' | 'paused' | 'failed' | 'ready';
+export type DownloadPhase = 'checking' | 'transferring' | 'finishing' | 'registering';
+
+export interface HubRegistration {
+  target: 'bundled' | 'external';
+  sourceId: string | null;
+  sourceName: string;
+  status: 'registered' | 'pending' | 'unsupported' | 'failed';
+  modelId: string | null;
+  detail: string | null;
+  at: number;
+}
+
+export interface HubDownload {
+  id: string;
+  repoId: string;
+  revision: string;
+  variantKey: string;
+  label: string;
+  role: 'model' | 'projector';
+  files: (HubFile & { done: boolean })[];
+  bytesTotal: number;
+  bytesDone: number;
+  state: DownloadState;
+  phase: DownloadPhase | null;
+  error: string | null;
+  root: string;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  path: string | null;
+  architecture: string | null;
+  contextLength: number | null;
+  modelId: string;
+  registrations: HubRegistration[];
+  bytesPerSecond?: number;
+}
+
+export interface HubTokenState {
+  configured: boolean;
+  encrypted: boolean;
+  importable: 'env' | 'file' | null;
+  importPath: string;
+}
+
+export interface HubRootState {
+  path: string;
+  isDefault: boolean;
+  defaultPath: string;
+}
+
+export interface HubState {
+  token: HubTokenState;
+  root: HubRootState & { freeBytes: number | null };
+  endpoint: string;
+}
+
+export interface HubAccount {
+  name: string;
+  fullname: string | null;
+  tokenRole: string | null;
+  tokenName: string | null;
+}
+
 export interface Thread {
   id: string;
   title: string;
@@ -806,6 +941,22 @@ declare global {
       vitals: {
         sample(): Promise<VitalsSnapshot>;
       };
+      hub: {
+        state(): Promise<HubState>;
+        search(query: HubSearchQuery): Promise<HubSearchPage>;
+        model(repoId: string): Promise<HubModelDetail>;
+        downloads(): Promise<HubDownload[]>;
+        download(input: { repoId: string; revision: string; variantKey: string }): Promise<HubDownload[]>;
+        pause(id: string): Promise<HubDownload[]>;
+        resume(id: string): Promise<HubDownload[]>;
+        cancel(id: string): Promise<HubDownload[]>;
+        remove(id: string, deleteFiles: boolean): Promise<HubDownload[]>;
+        reregister(id: string): Promise<HubDownload[]>;
+        setToken(token: string | null): Promise<HubTokenState>;
+        importToken(): Promise<{ imported: boolean; token: HubTokenState }>;
+        whoami(): Promise<HubAccount>;
+        setRoot(path: string | null): Promise<HubRootState>;
+      };
       beholdd: {
         info(): Promise<BeholddInfo>;
         status(): Promise<BeholddStatus>;
@@ -835,6 +986,8 @@ declare global {
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
       onAgentContent(callback: (chunk: { taskId: string; content: string }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;
+      onHubDownloads(callback: (records: HubDownload[]) => void): () => void;
+      onProvidersChanged(callback: (change: { at: number }) => void): () => void;
       onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
       onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;
     };

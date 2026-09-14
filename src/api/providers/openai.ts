@@ -1,5 +1,5 @@
 import { BaseProvider } from './base';
-import type { ChatRequest, LivenessCallback, Message, StreamCallback, StreamResult, ToolCall } from '../types';
+import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
 
 /** One streamed tool call, assembled from however many deltas the server splits it across. */
 interface PartialToolCall {
@@ -29,6 +29,14 @@ function responseError(payload: any): string | null {
 }
 
 export class OpenAICompatibleProvider extends BaseProvider {
+  /** Called as a request opens; the function it returns is called once it is over. */
+  constructor(
+    config: ProviderConfig,
+    private readonly track?: () => () => void
+  ) {
+    super(config);
+  }
+
   private endpoint(): string {
     return `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
   }
@@ -100,14 +108,33 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 
   override async chat(chatRequest: ChatRequest, signal?: AbortSignal): Promise<string> {
-    const response = await this.post(this.body(chatRequest, false), signal);
-    const data = await response.json();
-    const error = responseError(data);
-    if (error) throw new Error(`${this.config.name} request failed: ${error}`);
-    return data.choices?.[0]?.message?.content ?? '';
+    const end = this.track?.();
+    try {
+      const response = await this.post(this.body(chatRequest, false), signal);
+      const data = await response.json();
+      const error = responseError(data);
+      if (error) throw new Error(`${this.config.name} request failed: ${error}`);
+      return data.choices?.[0]?.message?.content ?? '';
+    } finally {
+      end?.();
+    }
   }
 
   override async stream(
+    chatRequest: ChatRequest,
+    callback: StreamCallback,
+    onAlive?: LivenessCallback,
+    signal?: AbortSignal
+  ): Promise<StreamResult> {
+    const end = this.track?.();
+    try {
+      return await this.streamOnce(chatRequest, callback, onAlive, signal);
+    } finally {
+      end?.();
+    }
+  }
+
+  private async streamOnce(
     chatRequest: ChatRequest,
     callback: StreamCallback,
     onAlive?: LivenessCallback,
