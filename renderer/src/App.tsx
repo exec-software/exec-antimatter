@@ -19,6 +19,7 @@ import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
+import { pinThread, restorable, unpinThread } from './lib/pins';
 import {
   mergeToolActivity as mergeTranscriptToolActivity,
   settleRestoredToolActivities,
@@ -314,7 +315,8 @@ export default function App() {
    *
    * An empty thread with nothing typed into it is the one the app makes at startup, and restoring
    * a pile of those is just clutter. An empty thread holding a draft is something else entirely —
-   * it is a thought someone left mid-sentence — so that one comes back.
+   * it is a thought someone left mid-sentence — so that one comes back, as does one someone
+   * pinned (see lib/pins.ts).
    */
   useEffect(() => {
     let cancelled = false;
@@ -334,16 +336,14 @@ export default function App() {
             };
           }),
         }));
-        const kept = restored.filter(
-          (thread) => thread.messages.length > 0 || storedDrafts[thread.id]?.text
-        );
+        const { threads: kept, pinned: keptPins } = restorable(restored, storedDrafts, stored.pinned ?? []);
         if (kept.length) {
           setThreads(kept);
           const chosen = kept.find((thread) => thread.id === stored.activeThreadId) ?? kept[0];
           setActiveThreadId(chosen.id);
           setActiveProjectId(chosen.projectId);
         }
-        setPinned(stored.pinned ?? []);
+        setPinned(keptPins);
         setDrafts(storedDrafts);
       })
       .catch((error) => console.error('Could not read stored conversations:', error))
@@ -751,6 +751,14 @@ export default function App() {
     setPinned((prev) => prev.filter((entry) => entry.id !== entryId));
   };
 
+  /**
+   * Pins or unpins a whole conversation. It is a flag on the thread, so it is saved with the
+   * thread, goes when the thread goes, and leaves the thread's pinned messages alone either way.
+   */
+  const handlePinThread = (threadId: string, pin: boolean) => {
+    setThreads((prev) => (pin ? pinThread(prev, threadId, Date.now()) : unpinThread(prev, threadId)));
+  };
+
   const handleTogglePin = (message: Message) => {
     if (!activeThread) return;
 
@@ -836,6 +844,7 @@ export default function App() {
           onUnpin={handleUnpin}
           onDeleteThread={(id) => setPendingDelete(threads.find((thread) => thread.id === id) ?? null)}
           onRenameThread={handleRenameThread}
+          onPinThread={handlePinThread}
           onNewThread={handleNewThread}
           onChangePage={setPage}
           onOpenToolWindow={toolWindows.toggle}

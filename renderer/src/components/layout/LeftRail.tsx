@@ -19,6 +19,7 @@ interface Props {
   onUnpin: (id: string) => void;
   onDeleteThread: (id: string) => void;
   onRenameThread: (id: string, title: string) => void;
+  onPinThread: (id: string, pinned: boolean) => void;
   onNewThread: () => void;
   onChangePage: (page: AppPage) => void;
   /** Opens a tool window by id, so a nav row can reveal a panel rather than change the page. */

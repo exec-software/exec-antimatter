@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Folder, MessageSquare, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { Folder, MessageSquare, MessageSquareQuote, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import type { PinnedConversation, Project, Thread, Draft } from '../../types';
+import { isPinnedThread, sidebarLists } from '../../lib/pins';
+import type { Point } from '../../lib/menu';
+import { ContextMenu, type MenuEntry } from '../ContextMenu';
 
 interface Props {
   threads: Thread[];
   projects: Project[];
+  /** Pinned messages. Whole conversations are pinned on the thread itself (Thread.pinnedAt). */
   pinned: PinnedConversation[];
   activeProjectId: string;
   activeThreadId: string | null;
@@ -12,10 +16,13 @@ interface Props {
   onSelectThread: (id: string) => void;
   onSelectProject: (id: string) => void;
   onOpenPinned: (entry: PinnedConversation) => void;
+  /** Removes one pinned message. */
   onUnpin: (id: string) => void;
   /** Asks to delete; the confirmation belongs to the shell, not to this row. */
   onDeleteThread: (id: string) => void;
   onRenameThread: (id: string, title: string) => void;
+  /** Pins a whole conversation, or unpins it. */
+  onPinThread: (id: string, pinned: boolean) => void;
   /** Unsent text, by thread. A conversation holding one is not an empty conversation. */
   drafts: Record<string, Draft>;
 }
@@ -37,6 +44,16 @@ const preview = (thread: Thread, draft?: Draft) => {
   if (!last) return { text: 'Empty thread', draft: false };
   return { text: `${last.role === 'user' ? 'You' : 'Antimatter'}: ${last.content || '…'}`, draft: false };
 };
+
+function PreviewLine({ thread, draft }: { thread: Thread; draft?: Draft }) {
+  const line = preview(thread, draft);
+  return (
+    <span className="block truncate text-[11px] text-ink-3">
+      {line.draft && <span className="text-primary">Draft · </span>}
+      {line.text}
+    </span>
+  );
+}
 
 const rowClass = (isActive: boolean) =>
   `flex w-full items-start gap-2 rounded-md border-l-2 px-2.5 py-2 text-left transition ${
@@ -90,6 +107,8 @@ function RenameRow({
   );
 }
 
+const iconButton = 'rounded p-1 text-ink-3 transition hover:bg-surface-3 hover:text-ink';
+
 export default function Sidebar({
   threads,
   projects,
@@ -103,52 +122,128 @@ export default function Sidebar({
   onUnpin,
   onDeleteThread,
   onRenameThread,
+  onPinThread,
   drafts,
 }: Props) {
   /** The row being renamed in place, if any. */
   const [editing, setEditing] = useState<string | null>(null);
-  const query = search.trim().toLowerCase();
-  const matches = (text: string) => !query || text.toLowerCase().includes(query);
-  const threadsById = new Map(threads.map((thread) => [thread.id, thread]));
+  /** The conversation a context menu is open for, and where. */
+  const [menu, setMenu] = useState<{ threadId: string; at: Point } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
 
-  const recentThreads = threads
-    .filter((thread) => thread.projectId === activeProjectId)
-    .filter((thread) => matches(`${thread.title} ${thread.messages[thread.messages.length - 1]?.content ?? ''}`))
-    .sort((a, b) => b.createdAt - a.createdAt);
+  const lists = sidebarLists(threads, pinned, { projectId: activeProjectId, query: search });
+  const query = search.trim();
 
-  const pinnedEntries = pinned.flatMap((entry) => {
-    const thread = threadsById.get(entry.threadId);
-    if (!thread || thread.projectId !== activeProjectId || !matches(`${thread.title} ${entry.snippet}`)) return [];
-    return [{ entry, thread }];
-  });
+  /**
+   * Right-click, or the keyboard's menu key, on any conversation row. From the keyboard there is
+   * no pointer to open at, so the menu opens under the row instead of in the window's corner.
+   */
+  const openMenu = (threadId: string) => (event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+    const row = event.currentTarget.getBoundingClientRect();
+    setMenu({ threadId, at: fromKeyboard ? { x: row.left + 12, y: row.bottom } : { x: event.clientX, y: event.clientY } });
+  };
+
+  const menuThread = menu ? threads.find((thread) => thread.id === menu.threadId) : undefined;
+  const menuEntries = (thread: Thread): MenuEntry[] => [
+    isPinnedThread(thread)
+      ? { id: 'unpin', label: 'Unpin conversation', icon: PinOff, onSelect: () => onPinThread(thread.id, false) }
+      : { id: 'pin', label: 'Pin conversation', icon: Pin, onSelect: () => onPinThread(thread.id, true) },
+    { kind: 'separator', id: 'manage' },
+    { id: 'rename', label: 'Rename', icon: Pencil, onSelect: () => setEditing(thread.id) },
+    { id: 'delete', label: 'Delete', icon: Trash2, tone: 'danger', onSelect: () => onDeleteThread(thread.id) },
+  ];
+
+  const renameRow = (thread: Thread) => (
+    <RenameRow
+      title={thread.title}
+      onCommit={(next) => {
+        setEditing(null);
+        if (next.trim() && next.trim() !== thread.title) onRenameThread(thread.id, next.trim());
+      }}
+      onCancel={() => setEditing(null)}
+    />
+  );
 
   return (
     <div className="flex flex-col gap-4 p-3">
       <Section title="Pinned">
-        {pinnedEntries.length === 0 ? (
-          <EmptyRow>No pinned conversations yet.</EmptyRow>
+        {lists.pinned.length === 0 ? (
+          <EmptyRow>{query ? 'No matching pins.' : 'Nothing pinned. Right-click a conversation to pin it.'}</EmptyRow>
         ) : (
-          pinnedEntries.map(({ entry, thread }) => (
-            <div key={entry.id} className="relative">
-              <button onClick={() => onOpenPinned(entry)} className={`${rowClass(thread.id === activeThreadId)} pr-8`}>
-                <Pin size={14} className="mt-0.5 shrink-0 text-primary" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-ink">{thread.title}</span>
-                  <span className="block truncate text-[11px] text-ink-3">
-                    {entry.sourceName} · {entry.snippet}
+          lists.pinned.map((row) => {
+            const { thread } = row;
+            const isActive = thread.id === activeThreadId;
+
+            if (row.kind === 'conversation') {
+              // Pinned conversations leave Recent, so this is where one is renamed as well.
+              return (
+                <div key={`conversation:${thread.id}`} className="relative">
+                  {editing === thread.id ? (
+                    renameRow(thread)
+                  ) : (
+                    <>
+                      <button
+                        onClick={() => onSelectThread(thread.id)}
+                        onDoubleClick={() => setEditing(thread.id)}
+                        onContextMenu={openMenu(thread.id)}
+                        data-thread-row={thread.id}
+                        data-pinned="conversation"
+                        className={`${rowClass(isActive)} pr-8`}
+                      >
+                        <Pin size={14} className="mt-0.5 shrink-0 text-primary" />
+                        <span className="min-w-0 flex-1">
+                          <span className={`block truncate text-[13px] font-medium ${isActive ? 'text-ink' : 'text-ink-2'}`}>
+                            {thread.title}
+                          </span>
+                          <PreviewLine thread={thread} draft={drafts[thread.id]} />
+                        </span>
+                      </button>
+                      <button
+                        onClick={() => onPinThread(thread.id, false)}
+                        aria-label={`Unpin ${thread.title}`}
+                        title="Unpin conversation"
+                        className={`absolute right-1.5 top-2 ${iconButton}`}
+                      >
+                        <PinOff size={12} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            }
+
+            const { entry } = row;
+            return (
+              <div key={entry.id} className="relative">
+                <button
+                  onClick={() => onOpenPinned(entry)}
+                  onContextMenu={openMenu(thread.id)}
+                  data-thread-row={thread.id}
+                  data-pinned="message"
+                  title="Pinned message"
+                  className={`${rowClass(isActive)} pr-8`}
+                >
+                  <MessageSquareQuote size={14} className="mt-0.5 shrink-0 text-primary" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium text-ink">{thread.title}</span>
+                    <span className="block truncate text-[11px] text-ink-3">
+                      {entry.sourceName} · {entry.snippet}
+                    </span>
                   </span>
-                </span>
-              </button>
-              <button
-                onClick={() => onUnpin(entry.id)}
-                aria-label="Unpin conversation"
-                title="Unpin conversation"
-                className="absolute right-1.5 top-2 rounded p-1 text-ink-3 transition hover:bg-surface-3 hover:text-ink"
-              >
-                <PinOff size={12} />
-              </button>
-            </div>
-          ))
+                </button>
+                <button
+                  onClick={() => onUnpin(entry.id)}
+                  aria-label={`Unpin message in ${thread.title}`}
+                  title="Unpin message"
+                  className={`absolute right-1.5 top-2 ${iconButton}`}
+                >
+                  <PinOff size={12} />
+                </button>
+              </div>
+            );
+          })
         )}
       </Section>
 
@@ -176,35 +271,26 @@ export default function Sidebar({
       </Section>
 
       <Section title="Recent">
-        {recentThreads.length === 0 ? (
+        {lists.recent.length === 0 ? (
           <EmptyRow>{query ? 'No matching conversations.' : 'No recent conversations yet.'}</EmptyRow>
         ) : (
-          recentThreads.map((thread) => {
+          lists.recent.map((thread) => {
             const isActive = thread.id === activeThreadId;
             return (
-              // The delete control is a sibling rather than a child: a button inside a button is
-              // invalid, and a click on it must not also open the conversation.
+              // The row actions are siblings rather than children: a button inside a button is
+              // invalid, and a click on one must not also open the conversation.
               <div key={thread.id} className="group relative">
                 {editing === thread.id ? (
-                  <RenameRow
-                    title={thread.title}
-                    onCommit={(next) => {
-                      setEditing(null);
-                      if (next.trim() && next.trim() !== thread.title) onRenameThread(thread.id, next.trim());
-                    }}
-                    onCancel={() => setEditing(null)}
-                  />
+                  renameRow(thread)
                 ) : (
                   <>
                     <button
                       onClick={() => onSelectThread(thread.id)}
-                      // Double-click and right-click both rename: one is the habit from file
-                      // managers, the other from every list that has ever had a context menu.
+                      // Double-click renames, the habit from file managers. Right-click opens the
+                      // conversation's menu, which holds renaming too, alongside pinning.
                       onDoubleClick={() => setEditing(thread.id)}
-                      onContextMenu={(event) => {
-                        event.preventDefault();
-                        setEditing(thread.id);
-                      }}
+                      onContextMenu={openMenu(thread.id)}
+                      data-thread-row={thread.id}
                       className={`${rowClass(isActive)} pr-14`}
                     >
                       <MessageSquare size={14} className={`mt-0.5 shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
@@ -215,15 +301,7 @@ export default function Sidebar({
                           </span>
                           <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
                         </span>
-                        {(() => {
-                          const line = preview(thread, drafts[thread.id]);
-                          return (
-                            <span className="block truncate text-[11px] text-ink-3">
-                              {line.draft && <span className="text-primary">Draft · </span>}
-                              {line.text}
-                            </span>
-                          );
-                        })()}
+                        <PreviewLine thread={thread} draft={drafts[thread.id]} />
                       </span>
                     </button>
                     <div className="absolute right-1.5 top-2 flex items-center gap-0.5 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
@@ -231,7 +309,7 @@ export default function Sidebar({
                         onClick={() => setEditing(thread.id)}
                         aria-label={`Rename ${thread.title}`}
                         title="Rename conversation"
-                        className="rounded p-1 text-ink-3 transition hover:bg-surface-3 hover:text-ink"
+                        className={iconButton}
                       >
                         <Pencil size={12} />
                       </button>
@@ -251,6 +329,10 @@ export default function Sidebar({
           })
         )}
       </Section>
+
+      {menu && menuThread && (
+        <ContextMenu at={menu.at} label={`${menuThread.title} actions`} entries={menuEntries(menuThread)} onClose={closeMenu} />
+      )}
     </div>
   );
 }

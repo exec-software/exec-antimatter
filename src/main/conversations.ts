@@ -86,7 +86,12 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
   const ordered = [...merged.threads].sort(
     (a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0)
   );
-  merged.threads = ordered.slice(0, MAX_THREADS);
+  // A pinned conversation is never the one to lose: someone asked to keep it. Pins count toward
+  // the ceiling, and the oldest unpinned conversations make the room.
+  const pinned = (thread: StoredThread) => typeof thread.pinnedAt === 'number';
+  const room = Math.max(0, MAX_THREADS - ordered.filter(pinned).length);
+  const keep = new Set([...ordered.filter(pinned), ...ordered.filter((thread) => !pinned(thread)).slice(0, room)]);
+  merged.threads = ordered.filter((thread) => keep.has(thread));
 
   // A draft for a thread that no longer exists is dead weight.
   const live = new Set(merged.threads.map((thread) => thread.id));

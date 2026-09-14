@@ -742,6 +742,8 @@ export interface Thread {
   createdAt: number;
   providerId?: string;
   modelId?: string;
+  /** When the whole conversation was pinned; absent when it is not. See lib/pins.ts. */
+  pinnedAt?: number;
 }
 
 /** A draft: what was typed into a conversation but not sent. */
@@ -765,6 +767,10 @@ export interface Project {
   description: string;
 }
 
+/**
+ * A pinned message: a bookmark into a conversation, shown in the sidebar's Pinned list. The name
+ * predates pinning whole conversations, which is a flag on the thread instead (Thread.pinnedAt).
+ */
 export interface PinnedConversation {
   id: string;
   threadId: string;
