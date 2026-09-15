@@ -39,6 +39,27 @@ test('the scanner may run commands; the reviewer may not', (t) => {
   assert.ok(!reviewer.tools.includes('run_command'));
 });
 
+test('the media agents ask for the tools their MCP servers actually expose', (t) => {
+  scratch(t);
+  registry.ensureSeeded();
+
+  const audio = registry.find('audio-producer')!;
+  const image = registry.find('image-maker')!;
+
+  // Names must match what beholder.audio and beholder.image register, because the allowlist is
+  // matched against the tool name verbatim -- a typo here reads as "tool not offered", silently.
+  for (const tool of ['audio_tts', 'audio_list_voices', 'audio_play']) {
+    assert.ok(audio.tools.includes(tool), `${tool} missing from ${audio.tools.join(',')}`);
+  }
+  for (const tool of ['image_generate', 'image_edit', 'image_list_models']) {
+    assert.ok(image.tools.includes(tool), `${tool} missing from ${image.tools.join(',')}`);
+  }
+
+  // Generating a file is a write, and a run is unattended: 'read' would refuse every call.
+  assert.equal(audio.access, 'full');
+  assert.equal(image.access, 'full');
+});
+
 test('a starter added in a later version reaches an install that already exists', (t) => {
   const root = scratch(t);
   // The marker as older versions wrote it: one timestamp, meaning only "seeding has happened".
