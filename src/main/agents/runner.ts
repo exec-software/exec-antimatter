@@ -6,6 +6,7 @@ import { fitToBudget } from '../context';
 import { withSituation } from '../prompt';
 import { runToolLoop, type StreamingProvider, type ToolActivity } from '../toolLoop';
 import { allowedUnattended } from '../toolPolicy';
+import * as profiles from './profiles';
 import * as registry from './registry';
 import * as tasks from './tasks';
 import type { AgentDefinition, Task } from './types';
@@ -96,7 +97,13 @@ async function runOne(task: Task): Promise<void> {
     return;
   }
 
-  const choice = deps.resolveProvider(agent.provider, agent.model);
+  // Under an orchestration profile the model comes from the agent's role, so a coder writes the
+  // patch and a generalist does the rest inside one run. An agent that pins its own model keeps
+  // it: naming a model in the agent's file is a more specific statement than naming a role, and
+  // the more specific one should win.
+  const profile = agent.model ? null : profiles.selected();
+  const binding = profile ? profiles.bindingFor(agent, profile) : null;
+  const choice = deps.resolveProvider(binding?.provider ?? agent.provider, binding?.model ?? agent.model);
   if (!choice) {
     tasks.settle(task.id, { ok: false, error: 'no inference source is connected' });
     return;

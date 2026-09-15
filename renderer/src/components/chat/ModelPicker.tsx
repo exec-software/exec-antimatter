@@ -29,9 +29,15 @@ export interface OrchestrationProfile {
   name: string;
   /** One line: what this profile is for, shown under its name. */
   description: string;
-  /** Role → model, for the summary line. Order is display order. */
-  roles: { role: string; model: string }[];
+  /** Role → model, exactly as the profile file declares it. */
+  roles: Record<string, { provider: string | null; model: string }>;
 }
+
+/** `default` first, then the rest alphabetically: the fallback is the one worth reading first. */
+const roleEntries = (roles: OrchestrationProfile['roles']): { role: string; model: string }[] =>
+  Object.entries(roles)
+    .sort(([a], [b]) => (a === 'default' ? -1 : b === 'default' ? 1 : a.localeCompare(b)))
+    .map(([role, binding]) => ({ role, model: binding.model }));
 
 interface Props {
   providers: ProviderConfig[];
@@ -113,7 +119,9 @@ export function ModelPicker({
 
   const label = profile ? profile.name : (model?.name ?? 'No model');
   const title = profile
-    ? `${profile.name} — orchestrated: ${profile.roles.map((entry) => `${entry.role} ${entry.model}`).join(', ')}`
+    ? `${profile.name} — orchestrated: ${roleEntries(profile.roles)
+        .map((entry) => `${entry.role} ${entry.model}`)
+        .join(', ')}`
     : source && model
       ? bundledCpu
         ? `${source.name} · ${model.name} · bundled CPU inference can take minutes to produce output`
@@ -225,9 +233,9 @@ export function ModelPicker({
                       {selected && <Check size={11} className="ml-auto shrink-0 text-accent" />}
                     </span>
                     <span className="truncate text-[10px] text-ink-3">{candidate.description}</span>
-                    {candidate.roles.length > 0 && (
+                    {Object.keys(candidate.roles).length > 0 && (
                       <span className="mt-0.5 flex flex-wrap gap-1">
-                        {candidate.roles.map((entry) => (
+                        {roleEntries(candidate.roles).map((entry) => (
                           <span
                             key={entry.role}
                             className="rounded bg-surface-3 px-1 py-px text-[9px] text-ink-3"

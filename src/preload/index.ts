@@ -270,6 +270,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onChatContext: (callback: (report: unknown) => void) => subscribe('chat:context', callback),
 
   // The queue moved: something was claimed, finished, or fell due.
+  listProfiles: () => ipcRenderer.invoke('profiles:list'),
+  selectProfile: (id: string | null) => ipcRenderer.invoke('profiles:select', id),
+  profilesLocation: () => ipcRenderer.invoke('profiles:location'),
   onAgentsChanged: (callback: (change: { at: number }) => void) => subscribe('agents:changed', callback),
   onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
   onAgentContent: (callback: (chunk: { taskId: string; content: string }) => void) =>

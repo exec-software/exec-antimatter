@@ -9,6 +9,7 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { ArrowUp, Mic, Plus, Square } from 'lucide-react';
+import { useOrchestrationProfiles } from '../../lib/useOrchestrationProfiles';
 import type { AccessSettings, Attachment, Draft, ProviderConfig } from '../../types';
 import { AccessMenu } from './AccessMenu';
 import { AttachmentChip } from './AttachmentChip';
@@ -84,6 +85,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   // Seeded from the draft this conversation was left with. The composer is keyed by thread, so
   // this runs again on every switch and there is no window where the two can be confused.
   const [message, setMessage] = useState(() => draft?.text ?? '');
+  const { profiles, profileId, selectProfile } = useOrchestrationProfiles();
   const [attachments, setAttachments] = useState<Attachment[]>(() => draft?.attachments ?? []);
   const [skippedNote, setSkippedNote] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -240,8 +242,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 providers={providers}
                 providerId={providerId}
                 modelId={modelId}
+                profiles={profiles}
+                profileId={profileId}
                 disabled={streaming}
-                onSelect={onSelectModel}
+                onSelect={(nextProvider, nextModel) => {
+                  // Choosing a single model ends an orchestrated run: the two are alternatives,
+                  // and leaving a profile selected underneath would make the label lie.
+                  if (profileId) void selectProfile(null);
+                  onSelectModel(nextProvider, nextModel);
+                }}
+                onSelectProfile={(id) => void selectProfile(id)}
               />
               <button
                 type="button"
