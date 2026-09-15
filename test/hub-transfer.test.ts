@@ -514,3 +514,43 @@ test('a download finished before the quantization was kept has its header read b
   assert.equal(second.downloads.find('legacy')!.fileType, 139);
   second.downloads.shutdown();
 });
+
+test('a ready download whose file has gone is no longer ready, and is taken out of the engines', async (t) => {
+  const server = await fixture(new Map([['m-Q4_K_M.gguf', randomBytes(1024)]]));
+  t.after(() => server.close());
+  const root = workspace(t);
+  const alive = join(root, 'alive.gguf');
+  const gone = join(root, 'gone.gguf');
+  writeFileSync(alive, 'GGUF');
+  writeFileSync(gone, 'GGUF');
+
+  const record = (id: string, path: string) => ({
+    id, repoId: REPO, revision: REVISION, variantKey: `${id}.gguf`, label: 'Q4_K_M', role: 'model',
+    files: [{ path: `${id}.gguf`, size: 4, sha256: 'x', done: true }],
+    bytesTotal: 4, bytesDone: 4, state: 'ready', phase: null, error: null, root: join(root, 'cache'),
+    createdAt: 1, startedAt: 1, finishedAt: 2, path, architecture: 'qwen3moe', contextLength: 4096,
+    fileType: 15, modelId: id, registrations: [],
+  });
+  mkdirSync(join(root, 'state'), { recursive: true });
+  writeFileSync(
+    join(root, 'state', 'hub-downloads.json'),
+    JSON.stringify({ version: 1, downloads: [record('alive', alive), record('gone', gone)] })
+  );
+
+  // The file disappears after the record said ready — a cleared cache, or a hand-deleted file.
+  rmSync(gone);
+
+  const removed: string[] = [];
+  const { downloads } = manager(root, server, { onRemove: (r: DownloadRecord) => removed.push(r.id) });
+  downloads.load();
+  await downloads.fillMissingFacts();
+
+  const dead = downloads.find('gone')!;
+  assert.equal(dead.state, 'failed', 'a model whose weights are gone is not ready');
+  assert.match(dead.error!, /no longer in the cache/);
+  assert.deepEqual(removed, ['gone'], 'and it is pulled back out of every engine');
+
+  // The one still on disk is untouched.
+  assert.equal(downloads.find('alive')!.state, 'ready');
+  downloads.shutdown();
+});
