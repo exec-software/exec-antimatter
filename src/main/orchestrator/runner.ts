@@ -210,6 +210,8 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
       const failure =
         result.reason === 'stalled'
           ? new OrchestratorError('turn_failed', `${issue.identifier}: the agent repeated the same tool call without progress.`)
+          : result.reason === 'truncated'
+            ? new OrchestratorError('turn_failed', `${issue.identifier}: the model reached its output limit before answering.`)
           : result.stoppedAtLimit
             ? new OrchestratorError('turn_timeout', `${issue.identifier}: the tool loop reached its round ceiling.`)
             : null;

@@ -198,7 +198,9 @@ async function runOne(task: Task): Promise<void> {
         ? null
         : result.reason === 'stalled'
           ? 'it kept repeating the same tool call'
-          : `it reached its ${agent.maxRounds}-round ceiling with work still to do`;
+          : result.reason === 'truncated'
+            ? 'it reached its output limit before writing an answer'
+            : `it reached its ${agent.maxRounds}-round ceiling with work still to do`;
 
     carbon.add(sessionId, { kind: 'assistant', body: result.content });
     carbon.note(

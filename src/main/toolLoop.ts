@@ -31,7 +31,7 @@ export const MAX_TOOL_ROUNDS = 64;
  */
 const REPEAT_LIMIT = 3;
 
-export type StopReason = 'finished' | 'limit' | 'stalled';
+export type StopReason = 'finished' | 'limit' | 'stalled' | 'truncated';
 
 export interface ToolActivity {
   /** Identifies the run these events belong to: a chat message id, or an agent session id. */
@@ -476,7 +476,12 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         continue;
       }
 
-      // No tool calls means it has said its piece. This is the ordinary end of a turn.
+      // No tool calls means it has said its piece — unless it never reached the piece. A
+      // reasoning model can spend its entire output budget thinking and be cut off before writing
+      // anything, which arrives here as empty content with finish_reason 'length'. Reported as an
+      // ordinary finish, that is a turn that simply stops: no answer, no error, nothing in the
+      // transcript to explain it. Whatever else is true, an empty reply must say why it is empty.
+      const truncated = !result.content.trim() && (result.finishReason === 'length' || !!result.reasoning?.trim());
       if (result.content.trim()) {
         messages.push({
           id: options.request.responseMessageId ?? options.runId,
@@ -484,8 +489,25 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           content: result.content,
         });
         checkpoint();
+      } else if (truncated) {
+        const thinking = result.reasoning?.trim() ? ' Its output budget went to reasoning rather than an answer.' : '';
+        messages.push({
+          id: options.request.responseMessageId ?? options.runId,
+          role: 'assistant',
+          content:
+            `(No answer: the model reached its output limit before writing one.${thinking} ` +
+            `Raise this model's maximum output in Settings, or ask for less in a single turn.)`,
+        });
+        checkpoint();
       }
-      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'finished', transcript: messages };
+      return {
+        content,
+        rounds: round + 1,
+        toolCalls,
+        stoppedAtLimit: false,
+        reason: truncated ? 'truncated' : 'finished',
+        transcript: messages,
+      };
     }
 
     messages.push({
