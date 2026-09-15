@@ -23,6 +23,8 @@ interface StoreFile {
   servers: McpServerConfig[];
   /** Set once the built-in server has been introduced, so we only migrate a store once. */
   adoptedBuiltin?: boolean;
+  /** Set once the media servers have been switched on, so a later deliberate off stays off. */
+  enabledMedia?: boolean;
   /**
    * The working directory a person actually nominated.
    *
@@ -34,6 +36,9 @@ interface StoreFile {
    */
   confirmedWorkspace?: string | null;
 }
+
+/** Servers an agent depends on, so they arrive switched on rather than looking broken. */
+const MEDIA_SERVERS = new Set(['beholder.audio', 'beholder.image']);
 
 const EMPTY: StoreFile = { version: 1, servers: [] };
 let cache: StoreFile | null = null;
@@ -104,8 +109,11 @@ export function discoverBeholderServers(): McpServerConfig[] {
       command: nodeCommand(),
       args: [entrypoint],
       env: nodeEnv(sharedEnv),
-      // Beholder servers are experimental; the built-in server is the supported path.
-      enabled: false,
+      // Beholder servers are experimental and default to off; the built-in server is the
+      // supported path. These two are the exception: the audio-producer and image-maker agents
+      // exist only to call them, and an agent whose tools are switched off does not explain
+      // itself — it fails at the first call looking like a broken agent.
+      enabled: MEDIA_SERVERS.has(name),
       disabledTools: [],
       createdAt: Date.now(),
     }));
@@ -213,13 +221,19 @@ export function ensureSeeded(): McpServerConfig[] {
   // One-time: when the built-in server arrives, the experimental Beholder servers step aside
   // rather than doubling every tool. They stay listed, and can be switched back on in Tools.
   const adopting = !current.adoptedBuiltin;
+  // Once, for a store written before the media agents existed: switch their servers on. Tracked
+  // separately from `adoptedBuiltin` so someone who turns one off afterwards keeps it off.
+  const enablingMedia = !current.enabledMedia;
   const others = servers
     .filter((server) => server.id !== BUILTIN_ID)
-    .map((server) => (adopting ? { ...server, enabled: false } : server));
+    .map((server) => {
+      if (enablingMedia && MEDIA_SERVERS.has(server.id)) return { ...server, enabled: true };
+      return adopting ? { ...server, enabled: false } : server;
+    });
 
   // Spread the current file: this rebuilds the server list, not the whole store, and dropping
   // confirmedWorkspace here would silently un-nominate the working directory on every launch.
-  write({ ...current, version: 1, servers: [builtin, ...others], adoptedBuiltin: true });
+  write({ ...current, version: 1, servers: [builtin, ...others], adoptedBuiltin: true, enabledMedia: true });
   return list();
 }
 
