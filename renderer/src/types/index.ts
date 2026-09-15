@@ -1035,6 +1035,8 @@ declare global {
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
       onSnitchChanged(callback: (change: { reason: string; at: number }) => void): () => void;
+      routingEnabled(): Promise<boolean>;
+      setRoutingEnabled(value: boolean): Promise<boolean>;
       listProfiles(): Promise<{ profiles: OrchestrationProfileInfo[]; selectedId: string | null }>;
       selectProfile(id: string | null): Promise<string | null>;
       profilesLocation(): Promise<string>;

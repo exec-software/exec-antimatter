@@ -6,6 +6,7 @@ import { ProviderManager } from '../api/providers';
 import type { AccessMode, ChatRequest, Message } from '../api/types';
 import * as agentRunner from './agents/runner';
 import * as profiles from './agents/profiles';
+import * as routing from './agents/routing';
 import * as agents from './agents/registry';
 import * as router from './agents/router';
 import * as taskQueue from './agents/tasks';
@@ -485,6 +486,40 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     ...request.messages.map((message) => message.id),
     request.responseMessageId ?? request.requestId ?? runId,
   ];
+
+  // Automatic routing: a turn that plainly belongs to a specialist is given to one, and says so
+  // in the conversation. Visible by construction — who took it, why, and that it was routed at
+  // all are written into the thread before the agent starts, because delegation nobody can see is
+  // delegation nobody trusts, and a wrong route has to be obvious the moment it happens.
+  //
+  // Only a route the model chose is acted on. The fallback scorer is word overlap against agent
+  // descriptions: good enough to rank a list, not good enough to redirect somebody's turn, and a
+  // guess acted on silently is exactly the failure that makes people switch this off.
+  if (routing.enabled() && asked?.role === 'user' && typeof asked.content === 'string' && asked.content.trim()) {
+    const routed = await router
+      .route(asked.content, { provider, providerId: request.providerId, model: request.model })
+      .catch((error) => {
+        console.error('[router] could not route this turn:', error);
+        return null;
+      });
+
+    if (routed && !routed.guessed) {
+      taskQueue.add({
+        agentId: routed.agentId,
+        title: routed.title,
+        prompt: asked.content,
+        source: 'router',
+        workspace: null,
+      });
+      agentRunner.tick();
+      send('chat:stream-data', {
+        id: runId,
+        content: `_Handed to **${routed.agentName}** — ${routed.why} It is running now; open Agents to watch it._`,
+      });
+      carbon.note(carbonKey, `Routed to ${routed.agentName} (${routed.agentId}): ${routed.why}`);
+      return;
+    }
+  }
 
   const controller = new AbortController();
   runningTurns.set(runId, controller);
@@ -1007,6 +1042,9 @@ ipcMain.handle('profiles:list', () => {
 });
 ipcMain.handle('profiles:select', (_event, id: string | null) => profiles.select(id)?.id ?? null);
 ipcMain.handle('profiles:location', () => profiles.location());
+
+ipcMain.handle('routing:enabled', () => routing.enabled());
+ipcMain.handle('routing:set', (_event, value: boolean) => routing.setEnabled(value));
 
 ipcMain.handle('agents:tasks', () => taskQueue.list());
 ipcMain.handle('agents:counts', () => taskQueue.counts());
