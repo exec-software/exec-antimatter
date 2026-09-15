@@ -92,6 +92,26 @@ export function ModelPicker({
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(false);
+
+    // This list scrolls, which the app's other menu does not, and that difference is the whole
+    // bug: a capture-phase scroll listener sees the panel's OWN scrolling and closes the menu the
+    // moment you reach for something below the fold. Only movement behind the menu should dismiss
+    // it — that is the case the listener exists for, a menu left pointing at content that moved.
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && panel.current?.contains(target)) return;
+      close();
+    };
+
+    // Opening can itself produce a blur or a resize — a portal being inserted, a window manager
+    // settling, devtools taking focus in a dev build — and a menu that closes in the same frame it
+    // opened reads as a broken control rather than as a dismissal. Ignore both briefly.
+    const openedAt = Date.now();
+    const settled = () => Date.now() - openedAt > 250;
+    const closeIfSettled = () => {
+      if (settled()) close();
+    };
+
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node;
       if (panel.current?.contains(target) || trigger.current?.contains(target)) return;
@@ -105,17 +125,23 @@ export function ModelPicker({
     };
     document.addEventListener('pointerdown', onPointer, true);
     document.addEventListener('keydown', onKey, true);
-    window.addEventListener('blur', close);
-    window.addEventListener('resize', close);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('blur', closeIfSettled);
+    window.addEventListener('resize', closeIfSettled);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('pointerdown', onPointer, true);
       document.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('blur', close);
-      window.removeEventListener('resize', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('blur', closeIfSettled);
+      window.removeEventListener('resize', closeIfSettled);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open]);
+
+  // Focus the panel once it is placed, so Escape and the arrow keys reach it without the pointer
+  // having to land on an option first.
+  useEffect(() => {
+    if (open && box) panel.current?.focus();
+  }, [open, box]);
 
   const label = profile ? profile.name : (model?.name ?? 'No model');
   const title = profile
@@ -160,7 +186,8 @@ export function ModelPicker({
             ref={panel}
             role="menu"
             aria-label="Model"
-            className="fixed z-50 max-h-[70vh] w-[380px] overflow-y-auto rounded-xl border border-line bg-surface-2 p-2 shadow-xl shadow-black/40"
+            tabIndex={-1}
+            className="scrollbar-slim fixed z-50 max-h-[70vh] w-[380px] overflow-y-auto rounded-xl border border-line bg-surface-2 p-2 shadow-xl shadow-black/40 focus:outline-none"
             style={box ?? { left: -9999, top: 0, visibility: 'hidden' }}
           >
             <Section icon={Zap} title="Straight run" hint="One model answers." />
