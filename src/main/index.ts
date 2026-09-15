@@ -22,6 +22,9 @@ import * as mcpStore from './mcpStore';
 import { compactionNotice, fitToBudget, promptBudget } from './context';
 import { withSituation, type Situation } from './prompt';
 import { HubService } from './hub/service';
+import { detectInstallation } from './updates/installation';
+import { relaunchAfterExit } from './updates/restart';
+import { UpdateService } from './updates/service';
 import type { HubSearchQuery } from './hub/types';
 import * as modelProfiles from './modelProfiles';
 import { runToolLoop, type ToolActivity } from './toolLoop';
@@ -98,6 +101,27 @@ const hub = new HubService({
 });
 beholdd.usePreparedConfig(() => hub.registrar.prepareStart());
 
+/**
+ * Updates from exec-lich's builds share: buildd's latest.json, installed through the release's own
+ * install.sh (or by replacing the AppImage), and never applied by restarting on its own.
+ */
+const updates = new UpdateService({
+  userData: app.getPath('userData'),
+  cacheRoot: join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'antimatter', 'updates'),
+  detect: () =>
+    detectInstallation({
+      isPackaged: app.isPackaged,
+      execPath: process.execPath,
+      version: app.getVersion(),
+      env: process.env,
+      uid: process.getuid?.() ?? -1,
+      home: homedir(),
+    }),
+  env: process.env,
+  uid: process.getuid?.() ?? -1,
+  send: (state) => send('updates:state', state),
+});
+
 async function createWindow() {
   const window = new BrowserWindow({
     width: 1200,
@@ -169,6 +193,12 @@ function showMainWindow(): void {
   window.focus();
 }
 
+/** The explicit exit: tears down agents, terminals, MCP servers and the Beholdd child (see will-quit). */
+function quitApplication(): void {
+  quitting = true;
+  app.quit();
+}
+
 function createTray(): void {
   if (tray) return;
 
@@ -188,10 +218,7 @@ function createTray(): void {
       { type: 'separator' },
       {
         label: 'Quit',
-        click: () => {
-          quitting = true;
-          app.quit();
-        },
+        click: quitApplication,
       },
     ])
   );
@@ -1263,6 +1290,21 @@ ipcMain.handle('hub:importToken', () => ({ imported: hub.settings.importToken(),
 ipcMain.handle('hub:whoami', () => hub.whoami());
 ipcMain.handle('hub:setRoot', (_event, path: string | null) => hub.settings.setRoot(path));
 
+// Update IPC handlers. State also arrives on updates:state whenever it changes.
+ipcMain.handle('updates:state', () => updates.state());
+ipcMain.handle('updates:check', () => updates.check());
+ipcMain.handle('updates:apply', () => updates.apply());
+ipcMain.handle('updates:setAutomatic', (_event, automatic: boolean) => updates.setAutomatic(!!automatic));
+ipcMain.handle('updates:setFeed', (_event, path: string | null) => updates.setFeed(path || null));
+/** Relaunches through the installer's launcher (or the AppImage), so the new `current` release opens. */
+ipcMain.handle('updates:restart', () => {
+  const target = updates.restartTarget(process.argv.slice(1));
+  if (!target) return false;
+  relaunchAfterExit(target, process.env);
+  quitApplication();
+  return true;
+});
+
 // Local beholdd server IPC handlers
 ipcMain.handle('beholdd:info', () => beholdd.info());
 ipcMain.handle('beholdd:status', () => beholdd.inspectStatus());
@@ -1368,6 +1410,7 @@ if (primaryInstance) {
     );
     taskQueue.requeueRunning();
     agentRunner.tick();
+    updates.start();
   });
 }
 
@@ -1393,6 +1436,7 @@ app.on('will-quit', () => {
   if (watchedWorkflow) unwatchFile(watchedWorkflow);
   agentRunner.shutdown();
   hub.shutdown();
+  updates.stop();
   void orchestrator.stop();
   beholdd.stopOnQuit();
   terminal.shutdown();

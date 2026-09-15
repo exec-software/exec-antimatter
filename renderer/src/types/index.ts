@@ -734,6 +734,39 @@ export interface HubAccount {
   tokenName: string | null;
 }
 
+/** Updater shapes, mirrored from src/main/updates/service.ts. */
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'current'
+  | 'offline'
+  | 'available'
+  | 'downloading'
+  | 'installing'
+  | 'ready'
+  | 'failed';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  version: string;
+  install: { kind: 'installer' | 'appimage' | 'development' | 'unmanaged'; canApply: boolean; reason: string | null };
+  feed: { path: string | null; configured: boolean; defaultPath: string };
+  automatic: boolean;
+  lastCheckedAt: number | null;
+  available: {
+    version: string;
+    buildId: string;
+    publishedAt: string | null;
+    commit: string | null;
+    bytes: number;
+    notes: string | null;
+  } | null;
+  progress: { bytesDone: number; bytesTotal: number } | null;
+  readyVersion: string | null;
+  error: string | null;
+  logPath: string | null;
+}
+
 export interface Thread {
   id: string;
   title: string;
@@ -963,6 +996,14 @@ declare global {
         whoami(): Promise<HubAccount>;
         setRoot(path: string | null): Promise<HubRootState>;
       };
+      updates: {
+        state(): Promise<UpdateState>;
+        check(): Promise<UpdateState>;
+        apply(): Promise<UpdateState>;
+        restart(): Promise<boolean>;
+        setAutomatic(automatic: boolean): Promise<UpdateState>;
+        setFeed(path: string | null): Promise<UpdateState>;
+      };
       beholdd: {
         info(): Promise<BeholddInfo>;
         status(): Promise<BeholddStatus>;
@@ -993,6 +1034,7 @@ declare global {
       onAgentContent(callback: (chunk: { taskId: string; content: string }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;
       onHubDownloads(callback: (records: HubDownload[]) => void): () => void;
+      onUpdateState(callback: (state: UpdateState) => void): () => void;
       onProvidersChanged(callback: (change: { at: number }) => void): () => void;
       onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
       onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;

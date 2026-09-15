@@ -1,8 +1,9 @@
-import { Atom, Bot, Brain, MessagesSquare, PackageSearch, Plus, Search, Settings, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
+import { Atom, Bot, Brain, CircleArrowUp, MessagesSquare, PackageSearch, Plus, Search, Settings, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
 import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 import { FileTree } from '../../environment/FileTree';
 import { useHubDownloads } from '../hub/presentation';
+import { sidebarNotice, useUpdateState } from '../../lib/updates';
 
 interface Props {
   threads: Thread[];
@@ -50,6 +51,7 @@ export function LeftRail({
 
   // A download of tens of gigabytes outlives the page that started it, so its progress rides here.
   const downloads = useHubDownloads();
+  const update = sidebarNotice(useUpdateState());
   const transferring = downloads.find((record) => record.state === 'downloading');
   const waiting = downloads.filter((record) => record.state === 'queued').length;
   const hubBadge = transferring
@@ -168,6 +170,23 @@ export function LeftRail({
       </div>
 
       <div className="border-t border-line p-3">
+        {update && (
+          // Opens Settings rather than acting: restarting from a sidebar row is too easy to do by accident.
+          <button
+            onClick={() => onChangePage('settings')}
+            data-update-notice
+            className={`${rowClass} mb-1 w-full text-xs ${
+              update.tone === 'primary'
+                ? 'bg-primary/10 text-primary hover:bg-primary/15'
+                : update.tone === 'danger'
+                  ? 'text-danger hover:bg-danger/10'
+                  : 'text-ink-2 hover:bg-surface-3/60'
+            }`}
+          >
+            <CircleArrowUp size={14} />
+            {update.label}
+          </button>
+        )}
         <button onClick={() => onChangePage('settings')} className={`${pageRow('settings')} w-full text-xs`}>
           <Settings size={14} className={pageIcon('settings')} />
           Settings
