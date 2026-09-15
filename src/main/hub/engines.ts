@@ -340,6 +340,7 @@ export class Registrar {
     // A quantization no llama.cpp build here decodes is a fact about the file, not about a server,
     // so it is settled once and reported against every source rather than probed for.
     const forkReason = forkQuantizationReason(record.fileType);
+    let withdrawn = false;
 
     for (const source of this.deps.sources()) {
       const port = loopbackPort(source.baseUrl);
@@ -348,6 +349,12 @@ export class Registrar {
       const base = { target: 'external' as const, sourceId: source.id, sourceName: source.name, at: this.now() };
 
       if (forkReason) {
+        // A model registered before its file type was read back is still on the source, where it
+        // reads as one that works. Take it back out rather than only labelling the download.
+        if (source.models.some((model) => model.id === record.path)) {
+          this.deps.saveSource({ ...source, models: source.models.filter((model) => model.id !== record.path) });
+          withdrawn = true;
+        }
         registrations.push({ ...base, status: 'unsupported', modelId: null, detail: forkReason });
         continue;
       }
@@ -378,7 +385,7 @@ export class Registrar {
       registrations.push({ ...base, status: 'registered', modelId: record.path, detail: null });
     }
 
-    if (registrations.some((entry) => entry.status === 'registered')) this.deps.changed();
+    if (withdrawn || registrations.some((entry) => entry.status === 'registered')) this.deps.changed();
     return registrations;
   }
 

@@ -301,3 +301,26 @@ test('a quantization no llama.cpp build here decodes is refused by every engine,
   assert.equal(calls.restarts, 0);
   assert.equal(registrar.prepareStart(), null);
 });
+
+test('a model registered before its quantization was known is taken back off the source', async (t) => {
+  const root = scratch(t);
+  const path = join(root, 'kimi.gguf');
+  writeFileSync(path, 'GGUF');
+  const record = downloadRecord({ id: 'r10', path, architecture: 'qwen2', fileType: 139, modelId: 'kimi-iq3-k' });
+  const { registrar, sources, calls } = harness(root, { records: [record] });
+
+  // As an earlier build left it: already on the GPU source by path, reading as a model that works.
+  const gpu = sources.find((source) => source.id === 'gpu')!;
+  gpu.models = [...gpu.models, { id: path, name: 'kimi-iq3-k' }];
+  const changedBefore = calls.changed;
+
+  await registrar.register(record);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(record.registrations.find((entry) => entry.target === 'external')!.status, 'unsupported');
+  assert.ok(
+    !sources.find((source) => source.id === 'gpu')!.models.some((model) => model.id === path),
+    'it is no longer offered'
+  );
+  assert.ok(calls.changed > changedBefore, 'and the source list change is announced');
+});
