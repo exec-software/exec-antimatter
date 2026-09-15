@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import * as registry from '../src/main/agents/registry';
+
+const scratch = (t: { after(fn: () => unknown): void }) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-agents-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  registry.useRoot(root);
+  return root;
+};
+
+test('a fresh install gets every starter, including the security reviewer', (t) => {
+  scratch(t);
+  const ids = registry.ensureSeeded().map((agent) => agent.id);
+  assert.ok(ids.includes('security-reviewer'), `security-reviewer missing from ${ids.join(', ')}`);
+
+  const reviewer = registry.find('security-reviewer')!;
+  // A reviewer that can write is not a reviewer: a run is unattended by definition.
+  assert.equal(reviewer.access, 'read');
+  assert.ok(!reviewer.tools.some((tool) => /write|edit|run_command/.test(tool)), reviewer.tools.join(','));
+});
+
+test('a starter added in a later version reaches an install that already exists', (t) => {
+  const root = scratch(t);
+  // The marker as older versions wrote it: one timestamp, meaning only "seeding has happened".
+  writeFileSync(join(root, '.seeded'), `${new Date().toISOString()}\n`);
+
+  const ids = registry.ensureSeeded().map((agent) => agent.id);
+  assert.ok(ids.includes('security-reviewer'), 'a newly added starter must still arrive');
+  // ...and the ones that install already had, and may have deleted, are not resurrected.
+  assert.ok(!ids.includes('code-reviewer'), `original starters must stay deleted: ${ids.join(', ')}`);
+});
+
+test('a starter the user deleted stays deleted across restarts', (t) => {
+  scratch(t);
+  registry.ensureSeeded();
+  registry.remove('security-reviewer');
+  assert.equal(registry.find('security-reviewer'), null);
+
+  registry.ensureSeeded();
+  assert.equal(registry.find('security-reviewer'), null, 'seeding must not undo a deliberate delete');
+});
+
+test('the marker records which starters were offered, not merely that seeding ran', (t) => {
+  const root = scratch(t);
+  registry.ensureSeeded();
+  const marker = readFileSync(join(root, '.seeded'), 'utf8').trim().split('\n');
+  assert.ok(marker.includes('security-reviewer'));
+  assert.ok(marker.includes('code-reviewer'));
+  assert.ok(existsSync(join(root, '.seeded')));
+});

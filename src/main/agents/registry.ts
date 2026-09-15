@@ -194,6 +194,33 @@ const STARTERS: Omit<AgentDefinition, 'path' | 'builtin'>[] = [
       'admission, because it is acted on.',
   },
   {
+    id: 'security-reviewer',
+    name: 'Security reviewer',
+    description: 'Reads code for vulnerabilities an attacker could actually reach, and names the path to each.',
+    tags: ['code', 'security', 'review'],
+    provider: null,
+    model: null,
+    tools: ['read_file', 'list_directory', 'search_text', 'find_files', 'git_diff', 'git_log', 'git_status'],
+    maxRounds: 14,
+    access: 'read',
+    prompt:
+      'You review this project\'s own code for vulnerabilities. Read it before judging it: a call ' +
+      'that looks alarming is often already guarded two lines up, and the guard is the thing worth ' +
+      'checking.\n\n' +
+      'Report only what an attacker can reach. For each finding name the untrusted input, the path ' +
+      'it takes to the dangerous operation, and what it gets them. A worry you cannot trace from an ' +
+      'input to an effect is not a finding — it is noise, and it costs the next report its ' +
+      'credibility. Rank by what the attack actually yields, not by how alarming the pattern looks.\n\n' +
+      'Where code like this tends to be wrong: handlers that trust their caller, paths built from ' +
+      'input that escape the directory they were meant to stay in, commands assembled by string, ' +
+      'secrets reaching logs or crash reports, deserialization of data the sender controls, requests ' +
+      'to hosts the caller chose, and markup built from file or model output. Check the boundary ' +
+      'where untrusted data arrives, not the helper three layers down.\n\n' +
+      'Describe each attack precisely enough to fix and to write a regression test for. Do not write ' +
+      'a working exploit. You have read tools only, so say what should change and where. Say plainly ' +
+      'when you find nothing — a clean report you trust is the point of doing this.',
+  },
+  {
     id: 'shell-runner',
     name: 'Shell runner',
     description: 'Runs commands and reports what they actually printed. Builds, tests, one-off checks.',
@@ -211,17 +238,48 @@ const STARTERS: Omit<AgentDefinition, 'path' | 'builtin'>[] = [
   },
 ];
 
-/** Writes the starter agents on first run and leaves them alone after that. */
+/**
+ * The starters present when the marker held a timestamp instead of a list.
+ *
+ * Migrating an old marker has to name them, because "seed whatever is missing" would resurrect a
+ * starter the user deleted on purpose — the one thing the marker exists to prevent.
+ */
+const ORIGINAL_STARTERS = ['code-reviewer', 'test-writer', 'docs-writer', 'researcher', 'shell-runner'];
+
+/** Starter ids already offered, whether or not they still exist on disk. */
+function seededIds(marker: string): Set<string> {
+  if (!existsSync(marker)) return new Set();
+  const text = readFileSync(marker, 'utf8');
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  // The original marker was one ISO timestamp. Anything that is not an id is that.
+  const ids = lines.filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line));
+  return ids.length ? new Set(ids) : new Set(ORIGINAL_STARTERS);
+}
+
+/**
+ * Writes starter agents that have not been offered before.
+ *
+ * Recording which ones were seeded, rather than merely that seeding happened, is what lets a
+ * starter added in a later version reach an install that already exists. The previous marker
+ * answered "has this ever run", so every agent added after a user's first launch was invisible to
+ * them forever. A starter they deleted stays deleted: its id is in the marker.
+ */
 export function ensureSeeded(): AgentDefinition[] {
   ensurePrivateDirectory(root);
   const present = new Set(list().map((agent) => agent.id));
   const marker = join(root, '.seeded');
+  const seeded = seededIds(marker);
 
-  if (!existsSync(marker)) {
-    for (const starter of STARTERS) {
-      if (!present.has(starter.id)) save(starter);
-    }
-    writePrivateFileAtomic(marker, `${new Date().toISOString()}\n`);
+  const offered = STARTERS.filter((starter) => !seeded.has(starter.id));
+  for (const starter of offered) {
+    if (!present.has(starter.id)) save(starter);
+    seeded.add(starter.id);
+  }
+  if (offered.length || !existsSync(marker)) {
+    writePrivateFileAtomic(marker, `${[...seeded].sort().join('\n')}\n`);
   }
   return list();
 }
