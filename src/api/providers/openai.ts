@@ -144,6 +144,8 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
     const partials: PartialToolCall[] = [];
     let content = '';
+    let reasoning = '';
+    let finishReason: string | undefined;
 
     /** Applies either a streamed delta or a complete message from a compatible server. */
     const applyPayload = (payload: any): void => {
@@ -154,10 +156,18 @@ export class OpenAICompatibleProvider extends BaseProvider {
       const packet = choice?.delta ?? choice?.message;
       if (!packet) return;
 
+      if (typeof choice?.finish_reason === 'string' && choice.finish_reason) finishReason = choice.finish_reason;
+
       if (typeof packet.content === 'string' && packet.content) {
         content += packet.content;
         callback({ id: chatRequest.requestId ?? chatRequest.model, content: packet.content });
       }
+
+      // Not forwarded to the callback: thinking is not the answer, and streaming it into the
+      // reply would put it in the transcript as though it were. It is kept so an empty answer
+      // can say why it is empty.
+      const thought = packet.reasoning_content ?? packet.reasoning;
+      if (typeof thought === 'string' && thought) reasoning += thought;
 
       const calls = Array.isArray(packet.tool_calls) ? packet.tool_calls : [];
       calls.forEach((part: any, position: number) => {
@@ -180,7 +190,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       const payload = await response.json();
       applyPayload(payload);
-      return { content, toolCalls: this.finishToolCalls(partials) };
+      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason };
     }
 
     const reader = response.body?.getReader();
@@ -261,7 +271,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
       throw new Error(`${this.config.name} returned only malformed streaming data.`);
     }
 
-    return { content, toolCalls: this.finishToolCalls(partials) };
+    return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason };
   }
 
   private finishToolCalls(partials: PartialToolCall[]): ToolCall[] {

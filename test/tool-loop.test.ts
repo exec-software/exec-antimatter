@@ -437,3 +437,45 @@ test('a tool server lost between rounds is removed from the next inference reque
   assert.equal(f.requests[0].tools?.length, 1);
   assert.equal(f.requests[1].tools, undefined);
 });
+
+test('a reply that spent its whole budget thinking is reported as truncated, not finished', async () => {
+  // What a reasoning model returns when max_tokens runs out mid-thought: nothing in content,
+  // everything in reasoning_content, finish_reason 'length'.
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: '', toolCalls: [], reasoning: 'Let me consider the workspace...', finishReason: 'length' },
+  ]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'truncated', 'an answer that never arrived is not a finished turn');
+  assert.equal(result.toolCalls, 1);
+  // The transcript has to say why it is empty; silence here is the bug being fixed.
+  const last = result.transcript.at(-1)!;
+  assert.equal(last.role, 'assistant');
+  assert.match(last.content, /output limit/);
+  assert.match(last.content, /reasoning/);
+});
+
+test('an ordinary empty reply with no reasoning is still an ordinary finish', async () => {
+  const f = fixture([{ content: '', toolCalls: [], finishReason: 'stop' }]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  assert.equal(result.reason, 'finished', 'only a budget-exhausted reply counts as truncated');
+});

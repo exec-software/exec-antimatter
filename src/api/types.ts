@@ -52,6 +52,16 @@ export interface ChatRequest {
 export interface StreamResult {
   content: string;
   toolCalls: ToolCall[];
+  /**
+   * A reasoning model's thinking, which servers send as `reasoning_content` beside the answer.
+   *
+   * Kept because a reply can be entirely this: the model spends its whole output budget thinking
+   * and is cut off before writing an answer. Without it that arrives as an empty string and is
+   * indistinguishable from a model with nothing to say.
+   */
+  reasoning?: string;
+  /** The server's `finish_reason`: 'stop', 'length', 'tool_calls'. */
+  finishReason?: string;
 }
 
 export interface Model {

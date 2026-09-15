@@ -678,7 +678,13 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     carbon.note(
       carbonKey,
       `${result.rounds} round(s), ${result.toolCalls} tool call(s); ended because it ${
-        result.reason === 'finished' ? 'finished' : result.reason === 'stalled' ? 'was repeating itself' : 'hit the round ceiling'
+        result.reason === 'finished'
+          ? 'finished'
+          : result.reason === 'stalled'
+            ? 'was repeating itself'
+            : result.reason === 'truncated'
+              ? 'ran out of output before answering'
+              : 'hit the round ceiling'
       }.`
     );
 
@@ -694,6 +700,14 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
         content:
           `\n\n_Paused after ${result.rounds} rounds of tool calls — the ceiling, not the end of the job. ` +
           `Say "continue" and it picks up with every tool result from this turn still in front of it._`,
+      });
+    } else if (result.reason === 'truncated') {
+      send('chat:stream-data', {
+        id: runId,
+        content:
+          `\n\n_Stopped at this model's output limit before it wrote an answer. Reasoning models spend ` +
+          `that budget thinking, so raise the maximum output for this model in Settings, or ask for less ` +
+          `in one turn._`,
       });
     } else if (result.reason === 'stalled') {
       send('chat:stream-data', {
