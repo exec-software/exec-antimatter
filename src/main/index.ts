@@ -5,6 +5,7 @@ import { dirname, join } from 'path';
 import { ProviderManager } from '../api/providers';
 import type { AccessMode, ChatRequest, Message } from '../api/types';
 import * as agentRunner from './agents/runner';
+import * as profiles from './agents/profiles';
 import * as agents from './agents/registry';
 import * as router from './agents/router';
 import * as taskQueue from './agents/tasks';
@@ -997,6 +998,15 @@ ipcMain.handle('agents:list', () => agents.ensureSeeded());
 ipcMain.handle('agents:save', (_event, definition: Parameters<typeof agents.save>[0]) => agents.save(definition));
 ipcMain.handle('agents:remove', (_event, id: string) => agents.remove(id));
 ipcMain.handle('agents:location', () => agents.location());
+
+// Orchestration profiles: which model takes which role inside one run. Seeded on read, like
+// agents, so the first window to ask is what creates them.
+ipcMain.handle('profiles:list', () => {
+  const all = profiles.ensureSeeded();
+  return { profiles: all, selectedId: profiles.selected()?.id ?? null };
+});
+ipcMain.handle('profiles:select', (_event, id: string | null) => profiles.select(id)?.id ?? null);
+ipcMain.handle('profiles:location', () => profiles.location());
 
 ipcMain.handle('agents:tasks', () => taskQueue.list());
 ipcMain.handle('agents:counts', () => taskQueue.counts());

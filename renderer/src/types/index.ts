@@ -477,6 +477,16 @@ export interface DebugState {
 // Agents and tasks
 // ---------------------------------------------------------------------------
 
+/** One orchestration profile as the main process reports it. */
+export interface OrchestrationProfileInfo {
+  id: string;
+  name: string;
+  description: string;
+  roles: Record<string, { provider: string | null; model: string }>;
+  path: string;
+  builtin: boolean;
+}
+
 export interface AgentDefinition {
   id: string;
   name: string;
@@ -1025,6 +1035,9 @@ declare global {
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;
       onSnitchChanged(callback: (change: { reason: string; at: number }) => void): () => void;
+      listProfiles(): Promise<{ profiles: OrchestrationProfileInfo[]; selectedId: string | null }>;
+      selectProfile(id: string | null): Promise<string | null>;
+      profilesLocation(): Promise<string>;
       onAgentsChanged(callback: (change: { at: number }) => void): () => void;
       onEnvironmentOutput(callback: (chunk: { data: string; source: 'run' | 'debug' }) => void): () => void;
       onEnvironmentExit(callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;

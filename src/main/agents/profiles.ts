@@ -1,0 +1,221 @@
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
+import { dump, load } from 'js-yaml';
+import { ensurePrivateDirectory, writePrivateFileAtomic } from '../privateState';
+import type { AgentDefinition } from './types';
+
+/**
+ * Orchestration profiles: which model takes which role inside one run.
+ *
+ * An orchestrated run otherwise uses a single model for everything, and that is the right default
+ * — one model that can do the whole job has no handoffs to get wrong. A profile is the deliberate
+ * exception, for when the jobs genuinely differ: a 30B coder is faster than a 230B generalist at
+ * writing a patch, and neither of them can synthesise speech at all.
+ *
+ * Roles are matched against an agent's existing tags rather than a new field on every agent. An
+ * agent already says it is about `code` or `audio` or `image`; asking it to also declare a role
+ * would be the same fact written twice, and the second copy is the one that goes stale.
+ *
+ * One file per profile, like agents, for the same reason: adding one should be writing a paragraph
+ * rather than writing code.
+ */
+
+export interface RoleBinding {
+  /** Source id. Null means "whichever connected source serves this model". */
+  provider: string | null;
+  model: string;
+}
+
+export interface OrchestrationProfile {
+  id: string;
+  name: string;
+  description: string;
+  /**
+   * Role → model. `default` is what an agent whose tags match nothing gets, and a profile without
+   * one is refused at parse: a role table with a hole in it fails at dispatch, on whichever agent
+   * happened to be first, which is the worst possible moment to discover it.
+   */
+  roles: Record<string, RoleBinding>;
+  path: string;
+  builtin: boolean;
+}
+
+export const DEFAULT_ROLE = 'default';
+
+let root = join(homedir(), '.antimatter', 'profiles');
+
+export const useRoot = (path: string): void => {
+  root = path;
+};
+
+export const location = (): string => root;
+
+const asString = (value: unknown, fallback = ''): string =>
+  typeof value === 'string' && value.trim() ? value.trim() : fallback;
+
+/** Ids become file names, so anything that could walk out of the directory is refused. */
+export function assertId(id: string): string {
+  const trimmed = id.trim();
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(trimmed)) {
+    throw new Error(`"${id}" is not a usable profile id — lowercase letters, digits and dashes only.`);
+  }
+  return trimmed;
+}
+
+function asRoles(value: unknown): Record<string, RoleBinding> {
+  if (!value || typeof value !== 'object') return {};
+  const roles: Record<string, RoleBinding> = {};
+  for (const [role, binding] of Object.entries(value as Record<string, unknown>)) {
+    if (!binding) continue;
+    // `role: model-id` is the short form; the long form pins the source too.
+    if (typeof binding === 'string') {
+      const model = asString(binding);
+      if (model) roles[role] = { provider: null, model };
+      continue;
+    }
+    if (typeof binding !== 'object') continue;
+    const entry = binding as Record<string, unknown>;
+    const model = asString(entry.model);
+    if (model) roles[role] = { provider: asString(entry.provider) || null, model };
+  }
+  return roles;
+}
+
+function parse(path: string, builtin: boolean): OrchestrationProfile | null {
+  try {
+    const raw = (load(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>;
+    const id = asString(raw.id, basename(path).replace(/\.ya?ml$/, ''));
+    if (!id) return null;
+
+    const roles = asRoles(raw.roles);
+    if (!roles[DEFAULT_ROLE]) {
+      console.error(`[profiles] skipping ${path}: no "${DEFAULT_ROLE}" role, so some agent would have no model.`);
+      return null;
+    }
+    return { id, name: asString(raw.name, id), description: asString(raw.description), roles, path, builtin };
+  } catch (error) {
+    console.error(`[profiles] skipping ${path}:`, error);
+    return null;
+  }
+}
+
+export function list(): OrchestrationProfile[] {
+  if (!existsSync(root)) return [];
+  return readdirSync(root)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .map((name) => parse(join(root, name), false))
+    .filter((profile): profile is OrchestrationProfile => !!profile)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export const find = (id: string): OrchestrationProfile | null => list().find((profile) => profile.id === id) ?? null;
+
+export function save(profile: Omit<OrchestrationProfile, 'path' | 'builtin'>): OrchestrationProfile {
+  const id = assertId(profile.id);
+  ensurePrivateDirectory(root);
+  const path = join(root, `${id}.yaml`);
+  const roles: Record<string, unknown> = {};
+  for (const [role, binding] of Object.entries(profile.roles)) {
+    roles[role] = binding.provider ? { provider: binding.provider, model: binding.model } : binding.model;
+  }
+  writePrivateFileAtomic(
+    path,
+    dump({ id, name: profile.name || id, description: profile.description, roles }, { lineWidth: 100, noRefs: true })
+  );
+  return parse(path, false)!;
+}
+
+export function remove(id: string): void {
+  const profile = find(assertId(id));
+  if (profile) rmSync(profile.path, { force: true });
+}
+
+/**
+ * The model an agent should run on under a profile.
+ *
+ * First tag that names a role wins, then `default`. Tags are ordered in the agent's own file, so
+ * an agent tagged `['code', 'review']` under a profile that binds both is asking for the coder —
+ * which is what writing `code` first meant.
+ */
+export function bindingFor(agent: Pick<AgentDefinition, 'tags'>, profile: OrchestrationProfile): RoleBinding {
+  for (const tag of agent.tags) {
+    const binding = profile.roles[tag];
+    if (binding) return binding;
+  }
+  return profile.roles[DEFAULT_ROLE];
+}
+
+/**
+ * The starter profile, written once.
+ *
+ * Bound to roles rather than to this machine's model names where it can be: the ids here are the
+ * ones beholdd serves on this box, and a profile naming a model that is not connected resolves to
+ * nothing — which the runner reports rather than silently substituting.
+ */
+const STARTERS: Omit<OrchestrationProfile, 'path' | 'builtin'>[] = [
+  {
+    id: 'local-studio',
+    name: 'Local studio',
+    description: 'Coder for code, media models for media, the generalist for everything else.',
+    roles: {
+      default: { provider: null, model: 'minimax-m2' },
+      code: { provider: null, model: 'qwen3-coder-30b' },
+      image: { provider: null, model: 'minimax-m2' },
+      audio: { provider: null, model: 'minimax-m2' },
+    },
+  },
+];
+
+/**
+ * The profile an orchestrated run uses, or null for a straight run.
+ *
+ * Kept beside the profiles rather than in the renderer: the runner needs it, dispatch can come
+ * from a schedule or the router with no window open, and a selection that only exists in a
+ * component is not a selection the next launch remembers.
+ */
+export function selected(): OrchestrationProfile | null {
+  const marker = join(root, '.selected');
+  if (!existsSync(marker)) return null;
+  const id = readFileSync(marker, 'utf8').trim();
+  if (!id) return null;
+  // A profile deleted while selected reads as a straight run rather than an error: the run should
+  // still happen, on the model it would have used anyway.
+  return find(id);
+}
+
+export function select(id: string | null): OrchestrationProfile | null {
+  ensurePrivateDirectory(root);
+  const marker = join(root, '.selected');
+  if (!id) {
+    rmSync(marker, { force: true });
+    return null;
+  }
+  const profile = find(assertId(id));
+  if (!profile) throw new Error(`no profile "${id}"`);
+  writePrivateFileAtomic(marker, `${profile.id}\n`);
+  return profile;
+}
+
+/** Writes starter profiles that have not been offered before. Mirrors the agent registry. */
+export function ensureSeeded(): OrchestrationProfile[] {
+  ensurePrivateDirectory(root);
+  const present = new Set(list().map((profile) => profile.id));
+  const marker = join(root, '.seeded');
+  const seeded = new Set(
+    existsSync(marker)
+      ? readFileSync(marker, 'utf8')
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line))
+      : []
+  );
+
+  const offered = STARTERS.filter((starter) => !seeded.has(starter.id));
+  for (const starter of offered) {
+    if (!present.has(starter.id)) save(starter);
+    seeded.add(starter.id);
+  }
+  if (offered.length || !existsSync(marker)) writePrivateFileAtomic(marker, `${[...seeded].sort().join('\n')}\n`);
+  return list();
+}
