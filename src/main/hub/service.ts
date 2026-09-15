@@ -107,7 +107,11 @@ export class HubService {
   /** Loads the queue (resuming what was running) and re-registers what already finished. */
   start(): void {
     this.downloads.load();
-    void this.registrar.reconcile().catch((error) => console.error('[hub] could not reconcile registrations:', error));
+    void this.downloads
+      .fillMissingFacts()
+      .catch((error) => console.error('[hub] could not re-read a download header:', error))
+      .then(() => this.registrar.reconcile())
+      .catch((error) => console.error('[hub] could not reconcile registrations:', error));
   }
 
   shutdown(): void {

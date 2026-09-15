@@ -146,6 +146,11 @@ export interface DownloadRecord {
   path: string | null;
   architecture: string | null;
   contextLength: number | null;
+  /**
+   * `general.file_type` from the header. Absent on records written before it was kept — which is
+   * why it is read back at startup — and null once read from a header that does not carry one.
+   */
+  fileType?: number | null;
   /** The id this model is registered under where Antimatter chooses the name. */
   modelId: string;
   registrations: Registration[];

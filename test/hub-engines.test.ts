@@ -277,3 +277,27 @@ test('a bundled engine Antimatter does not own is left alone and the reason is r
   assert.equal(bundled.status, 'pending');
   assert.match(bundled.detail!, /managed outside Antimatter/);
 });
+
+test('a quantization no llama.cpp build here decodes is refused by every engine, without asking a server', async (t) => {
+  const root = scratch(t);
+  const path = join(root, 'kimi.gguf');
+  writeFileSync(path, 'GGUF');
+  // Architecture the bundled engine does serve, so what refuses it is the quantization alone.
+  const record = downloadRecord({ id: 'r9', path, architecture: 'qwen3moe', fileType: 139, modelId: 'kimi-iq3-k' });
+  const { registrar, sources, calls } = harness(root, { records: [record] });
+
+  await registrar.register(record);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const bundled = record.registrations.find((entry) => entry.target === 'bundled')!;
+  const gpu = record.registrations.find((entry) => entry.target === 'external')!;
+  assert.equal(bundled.status, 'unsupported');
+  assert.equal(gpu.status, 'unsupported');
+  assert.match(gpu.detail!, /general\.file_type 139/);
+  assert.match(bundled.detail!, /ik_llama\.cpp/);
+
+  // Nothing registered, nothing restarted, and nothing written into the bundled configuration.
+  assert.equal(sources.find((source) => source.id === 'gpu')!.models.length, 1);
+  assert.equal(calls.restarts, 0);
+  assert.equal(registrar.prepareStart(), null);
+});

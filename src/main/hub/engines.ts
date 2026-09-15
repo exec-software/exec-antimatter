@@ -3,6 +3,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { dump, load } from 'js-yaml';
 import type { Model } from '../../api/types';
 import type { InferenceSource } from '../sourceStore';
+import { forkQuantizationReason } from './gguf';
 import type { DownloadRecord, Registration } from './types';
 import { writePrivateFileAtomic } from '../privateState';
 
@@ -256,6 +257,7 @@ export class Registrar {
           !!record.path &&
           !!record.architecture &&
           BUNDLED_ARCHITECTURES.has(record.architecture) &&
+          !forkQuantizationReason(record.fileType) &&
           existsSync(record.path)
       );
   }
@@ -315,6 +317,8 @@ export class Registrar {
     if (!record.architecture) {
       return { ...base, status: 'unsupported', modelId: null, detail: 'Its GGUF header could not be read, so no engine can be chosen for it.' };
     }
+    const forkReason = forkQuantizationReason(record.fileType);
+    if (forkReason) return { ...base, status: 'unsupported', modelId: null, detail: forkReason };
     if (!BUNDLED_ARCHITECTURES.has(record.architecture)) {
       return {
         ...base,
@@ -333,12 +337,20 @@ export class Registrar {
   private async externalRegistrations(record: DownloadRecord): Promise<Registration[]> {
     const bundledPort = this.deps.bundledPort();
     const registrations: Registration[] = [];
+    // A quantization no llama.cpp build here decodes is a fact about the file, not about a server,
+    // so it is settled once and reported against every source rather than probed for.
+    const forkReason = forkQuantizationReason(record.fileType);
 
     for (const source of this.deps.sources()) {
       const port = loopbackPort(source.baseUrl);
       // A path is only meaningful to a server on this machine; the bundled one is handled above.
       if ((source.kind ?? 'beholdd') !== 'beholdd' || port === null || port === bundledPort) continue;
       const base = { target: 'external' as const, sourceId: source.id, sourceName: source.name, at: this.now() };
+
+      if (forkReason) {
+        registrations.push({ ...base, status: 'unsupported', modelId: null, detail: forkReason });
+        continue;
+      }
 
       let health: unknown = null;
       try {
