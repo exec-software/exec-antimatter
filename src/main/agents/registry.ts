@@ -248,7 +248,7 @@ const STARTERS: Omit<AgentDefinition, 'path' | 'builtin'>[] = [
     id: 'security-reviewer',
     name: 'Security reviewer',
     description: 'Reads code for vulnerabilities an attacker could actually reach, and names the path to each.',
-    tags: ['code', 'security', 'review'],
+    tags: ['security', 'code', 'review'],
     provider: null,
     model: null,
     tools: ['read_file', 'list_directory', 'search_text', 'find_files', 'git_diff', 'git_log', 'git_status'],

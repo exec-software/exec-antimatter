@@ -155,14 +155,21 @@ export function bindingFor(agent: Pick<AgentDefinition, 'tags'>, profile: Orches
  */
 const STARTERS: Omit<OrchestrationProfile, 'path' | 'builtin'>[] = [
   {
-    id: 'local-studio',
-    name: 'Local studio',
-    description: 'Coder for code, media models for media, the generalist for everything else.',
+    id: 'two-box',
+    name: 'Two boxes',
+    description: 'Generalist on Beholder, coder and media on mimic — both GPUs working at once.',
     roles: {
-      default: { provider: null, model: 'minimax-m2' },
-      code: { provider: null, model: 'qwen3-coder-30b' },
-      image: { provider: null, model: 'minimax-m2' },
-      audio: { provider: null, model: 'minimax-m2' },
+      // The generalist answers anything without a better home, and reasons about security, where
+      // finding the path from an input to an exploit is the whole job.
+      default: { provider: null, model: 'gpt-oss-120b-fable5' },
+      security: { provider: null, model: 'gpt-oss-120b-fable5' },
+      // Purpose-built and much faster on a patch than a 120B generalist is.
+      code: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+      // Media roles get the FAST model, not a big one: nothing here synthesises audio or pixels.
+      // Kokoro and the image server do that. The model writes the line, picks the voice, calls the
+      // tool and reports where the file went, and latency is what that job actually feels like.
+      audio: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+      image: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
     },
   },
 ];
