@@ -1023,8 +1023,10 @@ receipt_now=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
 python3 - "$existing_receipt_snapshot" "$receipt_tmp" "$receipt_now" "$APP_ID" "$EUID" \
   "$PLATFORM" "$app_data_root" "$current_link" "$VERSION" "$wrapper_path" "$desktop_path" \
   "$icon_path" "$installed_uninstaller" "$beholdd_home" "$model_file" "$model_installed" \
-  "$target_dir" "$package_sha256" "$payload_manifest_sha256" <<'PY'
+  "$target_dir" "$package_sha256" "$payload_manifest_sha256" "$skip_model" "$MODEL_BYTES" <<'PY'
 import json
+import os
+import stat
 import sys
 
 (
@@ -1047,8 +1049,11 @@ import sys
     release_path,
     package_sha256,
     payload_manifest_sha256,
+    skip_model,
+    model_bytes,
 ) = sys.argv[1:]
 
+previous = None
 if previous_path:
     with open(previous_path, encoding="utf-8") as handle:
         previous = json.load(handle)
@@ -1057,6 +1062,17 @@ if previous_path:
 else:
     installed_at = now
     releases = {}
+
+# An in-app update installs with --skip-model rather than re-hash a 30 GiB checkpoint it already
+# verified. Skipping is not evidence against the model: if the last receipt verified it and the
+# same file is still there at its exact size, it stays verified.
+model_is_verified = model_verified == "true"
+if not model_is_verified and skip_model == "1" and previous and previous.get("modelVerified") is True and previous.get("model") == model:
+    try:
+        model_stat = os.lstat(model)
+        model_is_verified = stat.S_ISREG(model_stat.st_mode) and model_stat.st_size == int(model_bytes)
+    except OSError:
+        model_is_verified = False
 releases[version] = {
     "version": version,
     "path": release_path,
@@ -1079,7 +1095,7 @@ document = {
     "uninstaller": uninstaller,
     "beholddHome": beholdd_home,
     "model": model,
-    "modelVerified": model_verified == "true",
+    "modelVerified": model_is_verified,
     "releases": [releases[key] for key in sorted(releases)],
 }
 with open(output_path, "w", encoding="utf-8", newline="\n") as handle:

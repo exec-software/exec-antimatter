@@ -208,6 +208,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setRoot: (path: string | null) => ipcRenderer.invoke('hub:setRoot', path),
   },
 
+  // Updates from exec-lich's builds share
+  updates: {
+    state: () => ipcRenderer.invoke('updates:state'),
+    check: () => ipcRenderer.invoke('updates:check'),
+    apply: () => ipcRenderer.invoke('updates:apply'),
+    restart: () => ipcRenderer.invoke('updates:restart'),
+    setAutomatic: (automatic: boolean) => ipcRenderer.invoke('updates:setAutomatic', automatic),
+    setFeed: (path: string | null) => ipcRenderer.invoke('updates:setFeed', path),
+  },
+
   // Local beholdd server
   beholdd: {
     info: () => ipcRenderer.invoke('beholdd:info'),
@@ -274,6 +284,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** The workspace moved because a directory was opened in the environment. */
   onWorkspaceChanged: (callback: (change: { workspace: string; confirmed: boolean }) => void) =>
     subscribe('mcp:workspace-changed', callback),
+
+  // The updater's state, whenever it changes.
+  onUpdateState: (callback: (state: unknown) => void) => subscribe('updates:state', callback),
 
   // Download progress and state changes from the Model Hub's queue.
   onHubDownloads: (callback: (records: unknown[]) => void) => subscribe('hub:downloads', callback),

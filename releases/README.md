@@ -123,6 +123,39 @@ To place the application and the large model on another mounted filesystem, set 
 `XDG_DATA_HOME` before the first install. Run later upgrades and the uninstaller with the same XDG
 values.
 
+## Updates
+
+An installed Antimatter keeps itself current from exec-lich's builds share, where buildd publishes
+verified releases. Forty-five seconds after it starts, and every four hours after that, it reads
+buildd's `latest.json` from `/mnt/builds/managed/antimatter` — or from the builds share opened in
+the file manager, or a folder chosen under Settings → Updates. When a newer version is published it:
+
+1. copies that build's `install.sh`, support files, `SHA256SUMS`, and application archive into
+   `~/.cache/antimatter/updates`, checking every file's size and SHA-256 against what buildd
+   recorded. A copy cut off by a network drop resumes where it stopped;
+2. runs the copied installer as `install.sh --skip-model --package … --checksums …`, which verifies
+   the archive again, installs the new version beside the running one, and moves `current`; and
+3. confirms that the receipt and `current` both name the new version, then deletes the staged copy
+   and keeps only `last-install.log`.
+
+Antimatter never restarts on its own, because a restart ends whatever turn, terminal, or agent run
+is in flight. **Restart now** (Settings → Updates, or the notice in the sidebar) reopens it through
+the launcher with the same arguments; otherwise the new version opens the next time Antimatter
+starts. Turn off **Install updates automatically** to be asked before anything is copied. A failed
+installer changes nothing: its output is shown with the log path, and the verified copy is kept for
+**Retry**.
+
+An AppImage replaces itself in a single rename once the new image verifies. A copy running from
+source, or unpacked without the installer, only reports what is published.
+
+Before reading the share, Antimatter asks the server behind the mount whether it answers, so a
+laptop away from the LAN reports that it is offline within seconds instead of waiting out the CIFS
+timeouts. Updating does not cost the model its verification: with `--skip-model`, the installer keeps
+`modelVerified` when the previous receipt verified the model and the same file is still there at its
+exact size.
+
+Every installed version stays under `releases/` until the uninstaller removes them.
+
 ## Uninstall
 
 Quit Antimatter from its tray menu, then run:
@@ -138,7 +171,7 @@ repairs it. It deliberately preserves:
 
 - the downloaded model and any `.part` download;
 - Beholdd configuration;
-- Electron settings under `~/.config/Antimatter`;
+- Electron settings under `~/.config/antimatter`, including update preferences;
 - conversations, carbons, agents, and workspaces under `~/.antimatter`; and
 - user projects or external Beholdd services.
 
@@ -189,3 +222,45 @@ install/repair/idempotence, configuration preservation, and receipt-scoped unins
 After reviewing the generated manifest and checksums, tag and push the assembled commit, then run
 `npm run release:publish`. The publisher refuses dirt, mismatched tags/commits, missing or extra
 assets, and failed checksums before creating the private GitHub prerelease.
+
+## Publish an update to exec-lich
+
+buildd will not publish a version twice, so every build meant for installed copies gets the next
+alpha number:
+
+```bash
+npm run release:version   # every pinned copy moves to the next alpha
+# describe the release in releases/RELEASE_NOTES.md, then commit
+git tag "v$(node -p 'require("./package.json").version')"
+npm run release:linux
+npm run release:lich
+```
+
+`release:version` updates `package.json`, `package-lock.json`, the installer's `VERSION`, the
+version named in both READMEs, and the release-notes heading. If any copy has drifted, it refuses the
+whole change before writing anything; otherwise it runs `release:verify`. Pass a version to choose
+one (`npm run release:version -- <version>`).
+
+`release:lich` checks `releases/dist` the way `release:publish` does: the exact asset set,
+`SHA256SUMS`, a clean checkout at the manifest's commit, and the tag. It also refuses a version or
+commit that buildd has already published with a different identity. It then copies the release
+atomically into `/mnt/builds/antimatter/.incoming/<version>-<commit>`, never into the managed tree,
+and prints both trust anchors along with the import to run on exec-lich:
+
+```bash
+cd /mnt/builds/antimatter/.incoming/<version>-<commit>
+chmod 0755 .
+find . -maxdepth 1 -type f -exec chmod 0644 {} +
+chmod 0755 Antimatter-<version>-linux-x86_64.AppImage install.sh uninstall.sh
+sudo systemctl stop buildd
+sudo -u nyoung /usr/local/bin/buildd --config /etc/buildd.yaml import \
+  --project antimatter --version <version> --git-ref v<version> --commit <commit> \
+  --manifest-sha256 <printed> --checksums-sha256 <printed> \
+  --source /mnt/builds/antimatter/.incoming/<version>-<commit>
+sudo systemctl start buildd
+```
+
+Samba sets the modes of files written from another machine. buildd accepts only the installer
+scripts and the AppImage as executable, and wants the snapshot writable by no one else while it
+verifies and copies, so the modes are set on exec-lich first. `--dry-run` checks everything and
+prints the import without copying. Installed copies pick up the build at their next check.

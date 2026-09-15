@@ -30,6 +30,12 @@ verified. Add `--skip-model` to the final installer command when the machine wil
 external inference source. See [the release guide](releases/README.md) for installation paths,
 local-package testing, integrity boundaries, and removal behavior.
 
+Once installed, Antimatter keeps itself current from exec-lich's builds share: when buildd publishes a
+newer alpha, it copies and verifies the build, installs it with that release's own installer, and
+offers **Restart now** — it never restarts on its own. See [Updates](releases/README.md#updates),
+and [Publish an update to exec-lich](releases/README.md#publish-an-update-to-exec-lich) for the
+maintainer side.
+
 ## Features
 
 - Multi-provider LLM support (OpenAI, Anthropic, Google, custom OpenAI-compatible endpoints)
@@ -40,6 +46,7 @@ local-package testing, integrity boundaries, and removal behavior.
 - Vitals: a live health readout of the machine underneath
 - Terminal: a Quake-style drop-down console with a real shell
 - Model Hub: search Hugging Face, download GGUF models with resume, and use them the moment they land
+- Updates: installed copies install new alphas from exec-lich's builds share in the background
 
 ## Getting Started
 
