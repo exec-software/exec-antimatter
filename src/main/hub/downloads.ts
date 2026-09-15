@@ -37,7 +37,7 @@ export interface DownloadDeps {
   onReady(record: DownloadRecord): void;
   /** A finished download is being removed; take it back out of every engine it was registered with. */
   onRemove?(record: DownloadRecord): void;
-  inspect?(path: string): Promise<{ architecture: string | null; contextLength: number | null }>;
+  inspect?(path: string): Promise<{ architecture: string | null; contextLength: number | null; fileType: number | null }>;
   now?(): number;
   sleep?(ms: number, signal?: AbortSignal): Promise<void>;
 }
@@ -140,6 +140,37 @@ export class DownloadManager {
     this.pump();
   }
 
+  /**
+   * Reads back the header facts of finished downloads that predate them being kept.
+   *
+   * A record written before the quantization was recorded carries no `fileType`, and an engine
+   * that cannot decode it would otherwise not find that out until a request failed. This is a few
+   * kilobytes off the front of each file, so it is settled once at startup rather than guessed. A
+   * file that has since been deleted or turned unreadable is recorded as read rather than retried
+   * on every launch.
+   */
+  async fillMissingFacts(): Promise<void> {
+    const pending = this.records.filter(
+      (record) => record.role === 'model' && record.state === 'ready' && record.fileType === undefined
+    );
+    if (!pending.length) return;
+
+    for (const record of pending) {
+      try {
+        if (!record.path || !existsSync(record.path)) throw new Error('the file is no longer in the cache');
+        const facts = await (this.deps.inspect ?? readGgufMetadata)(record.path);
+        record.fileType = facts.fileType;
+        record.architecture ??= facts.architecture;
+        record.contextLength ??= facts.contextLength;
+      } catch (error) {
+        record.fileType = null;
+        console.error(`[hub] could not re-read the GGUF header of ${record.path}:`, error);
+      }
+    }
+    this.persist(true);
+    this.emitSoon();
+  }
+
   list(): DownloadRecord[] {
     return this.records.map((record) => ({ ...record, files: record.files.map((file) => ({ ...file })) }));
   }
@@ -193,6 +224,7 @@ export class DownloadManager {
       path: null,
       architecture: null,
       contextLength: null,
+      fileType: null,
       modelId,
       registrations: [],
     };
@@ -330,6 +362,7 @@ export class DownloadManager {
           const facts = await (this.deps.inspect ?? readGgufMetadata)(record.path);
           record.architecture = facts.architecture;
           record.contextLength = facts.contextLength;
+          record.fileType = facts.fileType;
         } catch (error) {
           // Unreadable metadata does not un-verify the bytes; it only means no engine can be chosen for them.
           console.error(`[hub] could not read the GGUF header of ${record.path}:`, error);

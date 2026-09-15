@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readGgufMetadata } from '../src/main/hub/gguf';
+import { forkQuantizationReason, readGgufMetadata } from '../src/main/hub/gguf';
 
 type Value =
   | { type: 'string'; value: string }
@@ -108,4 +108,23 @@ test('refuses files that are not GGUF, are too old, or end inside their header',
   const whole = gguf([['general.architecture', { type: 'string', value: 'llama' }]]);
   writeFileSync(truncated, whole.subarray(0, whole.length - 3));
   await assert.rejects(readGgufMetadata(truncated), /past the end|ended early/);
+});
+
+test('a quantization from a llama.cpp fork is named, and mainline ones are left alone', () => {
+  // 139 is what ubergarm's Kimi-Dev-72B-smol-IQ3_K carries: ik_llama.cpp's IQ*_K range, which a
+  // mainline build exits on rather than loads.
+  const reason = forkQuantizationReason(139);
+  assert.match(reason!, /general\.file_type 139/);
+  assert.match(reason!, /ik_llama\.cpp/);
+  assert.ok(forkQuantizationReason(100), 'the fork range is inclusive at its start');
+  assert.ok(forkQuantizationReason(1023), 'and at its end');
+
+  // Mainline: Q8_0, the Fable distill's Q5_0, MXFP4, and the GUESSED sentinel above the range.
+  for (const fileType of [0, 7, 8, 15, 38, 99, 1024]) {
+    assert.equal(forkQuantizationReason(fileType), null, `file type ${fileType} is mainline`);
+  }
+
+  // A header that does not say, or was never read, is not a reason to refuse the file.
+  assert.equal(forkQuantizationReason(null), null);
+  assert.equal(forkQuantizationReason(undefined), null);
 });

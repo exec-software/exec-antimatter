@@ -22,6 +22,27 @@ export interface GgufMetadata {
   fileType: number | null;
 }
 
+/**
+ * `general.file_type` is llama.cpp's `llama_ftype`. Mainline numbers its quantizations below 100
+ * and reserves 1024 for `GUESSED`; forks number their own from 100 up, and ik_llama.cpp's IQ*_K
+ * types land in the 130s. A build without those decoders does not fail slowly or partially: it
+ * reads the header, reaches a tensor type it has no case for, and exits before serving anything.
+ *
+ * Deliberately a denylist of the fork range rather than a list of the types known to work. A
+ * mainline release that adds a quantization should not be refused here for being newer than this
+ * file: guessing wrong in that direction costs a model that would have run, while guessing wrong
+ * in the other only returns the behaviour this replaces.
+ */
+const FORK_FILE_TYPE_FIRST = 100;
+const FORK_FILE_TYPE_LAST = 1023;
+
+/** Why no llama.cpp build here can read this file, or null when nothing about it says so. */
+export function forkQuantizationReason(fileType: number | null | undefined): string | null {
+  if (typeof fileType !== 'number') return null;
+  if (fileType < FORK_FILE_TYPE_FIRST || fileType > FORK_FILE_TYPE_LAST) return null;
+  return `Its quantization (general.file_type ${fileType}) comes from a llama.cpp fork — ik_llama.cpp numbers its IQ*_K quantizations in this range — which the llama.cpp builds here cannot decode.`;
+}
+
 const MAGIC = 0x46554747; // "GGUF", little-endian
 const CHUNK = 1 << 20;
 /** A header larger than this is not one worth believing. */

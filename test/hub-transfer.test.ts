@@ -315,7 +315,7 @@ function manager(root: string, server: Fixture, overrides: Partial<ConstructorPa
     freeBytes: () => 1024 ** 4,
     emit: (records) => emitted.push(records),
     onReady: (record) => ready.push(record),
-    inspect: async () => ({ architecture: 'qwen3moe', contextLength: 40960 }),
+    inspect: async () => ({ architecture: 'qwen3moe', contextLength: 40960, fileType: 15 }),
     sleep: async () => undefined,
     ...overrides,
   });
@@ -443,4 +443,74 @@ test('retries a dropped connection on its own and names models after the reposit
 
   assert.equal(modelIdFor('Qwen/Qwen3-0.6B-GGUF', { quant: 'Q8_0', label: 'Q8_0' }), 'qwen3-0.6b-q8_0');
   assert.equal(modelIdFor('unsloth/gpt-oss-20b-GGUF', { quant: null, label: 'gpt-oss-20b' }), 'gpt-oss-20b');
+});
+
+test('a download finished before the quantization was kept has its header read back exactly once', async (t) => {
+  const server = await fixture(new Map([['m-Q4_K_M.gguf', randomBytes(1024)]]));
+  t.after(() => server.close());
+  const root = workspace(t);
+  const modelPath = join(root, 'legacy.gguf');
+  writeFileSync(modelPath, 'GGUF');
+
+  // The store as an older build wrote it: architecture and context kept, no file type at all.
+  mkdirSync(join(root, 'state'), { recursive: true });
+  writeFileSync(
+    join(root, 'state', 'hub-downloads.json'),
+    JSON.stringify({
+      version: 1,
+      downloads: [
+        {
+          id: 'legacy',
+          repoId: REPO,
+          revision: REVISION,
+          variantKey: 'legacy.gguf',
+          label: 'IQ3_K',
+          role: 'model',
+          files: [],
+          bytesTotal: 1,
+          bytesDone: 1,
+          state: 'ready',
+          phase: null,
+          error: null,
+          root: join(root, 'cache'),
+          createdAt: 1,
+          startedAt: 1,
+          finishedAt: 2,
+          path: modelPath,
+          architecture: 'qwen2',
+          contextLength: 131072,
+          modelId: 'legacy',
+          registrations: [],
+        },
+      ],
+    })
+  );
+
+  let reads = 0;
+  const first = manager(root, server, {
+    inspect: async () => {
+      reads += 1;
+      return { architecture: 'qwen2', contextLength: 131072, fileType: 139 };
+    },
+  });
+  first.downloads.load();
+  assert.equal(first.downloads.find('legacy')!.fileType, undefined, 'nothing is known about it yet');
+
+  await first.downloads.fillMissingFacts();
+  assert.equal(first.downloads.find('legacy')!.fileType, 139);
+  assert.equal(reads, 1);
+  first.downloads.shutdown();
+
+  // Settled and persisted: the next launch reads the store, not the file.
+  const second = manager(root, server, {
+    inspect: async () => {
+      reads += 1;
+      return { architecture: null, contextLength: null, fileType: null };
+    },
+  });
+  second.downloads.load();
+  await second.downloads.fillMissingFacts();
+  assert.equal(reads, 1, 'the header is not re-read on every launch');
+  assert.equal(second.downloads.find('legacy')!.fileType, 139);
+  second.downloads.shutdown();
 });
