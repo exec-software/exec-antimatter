@@ -270,6 +270,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onChatContext: (callback: (report: unknown) => void) => subscribe('chat:context', callback),
 
   // The queue moved: something was claimed, finished, or fell due.
+  routingEnabled: (): Promise<boolean> => ipcRenderer.invoke('routing:enabled'),
+  setRoutingEnabled: (value: boolean): Promise<boolean> => ipcRenderer.invoke('routing:set', value),
   listProfiles: () => ipcRenderer.invoke('profiles:list'),
   selectProfile: (id: string | null) => ipcRenderer.invoke('profiles:select', id),
   profilesLocation: () => ipcRenderer.invoke('profiles:location'),
