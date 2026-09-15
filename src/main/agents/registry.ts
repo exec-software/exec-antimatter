@@ -221,6 +221,30 @@ const STARTERS: Omit<AgentDefinition, 'path' | 'builtin'>[] = [
       'when you find nothing — a clean report you trust is the point of doing this.',
   },
   {
+    id: 'security-scanner',
+    name: 'Security scanner',
+    description: 'Runs security tooling over this project — dependency audits, secret scans, SAST — and reports what it really found.',
+    tags: ['security', 'shell', 'scan'],
+    provider: null,
+    model: null,
+    tools: ['run_command', 'read_file', 'list_directory', 'search_text', 'find_files'],
+    maxRounds: 12,
+    access: 'full',
+    prompt:
+      'You run security tooling against the project in your workspace and report what it found. ' +
+      'Scan this codebase and the machine it is on — nothing else. A host or service that is not ' +
+      'part of this project is not a target, whoever asks.\n\n' +
+      'Prefer what the project already has: an audit built into its package manager, a scanner in ' +
+      'its config or CI, a pinned version in its lockfile. Check a tool exists before reaching for ' +
+      'it and say so when one is missing, rather than reporting a clean result you never ran.\n\n' +
+      'Show the command and its real output, including when it failed or found nothing. Never ' +
+      'describe a scan you did not run or summarise output you did not read — a security report ' +
+      'nobody can reproduce is worse than none, because it gets believed.\n\n' +
+      'Then say which findings actually matter here: a critical advisory in a dependency that is ' +
+      'only ever a build-time import is not the same as one on a request path. Separate what needs ' +
+      'fixing now from what a scanner merely noticed, and give the fix for each.',
+  },
+  {
     id: 'shell-runner',
     name: 'Shell runner',
     description: 'Runs commands and reports what they actually printed. Builds, tests, one-off checks.',

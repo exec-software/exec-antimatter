@@ -23,6 +23,22 @@ test('a fresh install gets every starter, including the security reviewer', (t) 
   assert.ok(!reviewer.tools.some((tool) => /write|edit|run_command/.test(tool)), reviewer.tools.join(','));
 });
 
+test('the scanner may run commands; the reviewer may not', (t) => {
+  scratch(t);
+  registry.ensureSeeded();
+  const scanner = registry.find('security-scanner')!;
+  const reviewer = registry.find('security-reviewer')!;
+
+  // Scanning means running tools, so this one is granted what that needs -- deliberately, and
+  // visibly, in its own file rather than by widening the reviewer.
+  assert.equal(scanner.access, 'full');
+  assert.ok(scanner.tools.includes('run_command'));
+
+  // The reviewer stays read-only: the two jobs have different blast radii.
+  assert.equal(reviewer.access, 'read');
+  assert.ok(!reviewer.tools.includes('run_command'));
+});
+
 test('a starter added in a later version reaches an install that already exists', (t) => {
   const root = scratch(t);
   // The marker as older versions wrote it: one timestamp, meaning only "seeding has happened".
