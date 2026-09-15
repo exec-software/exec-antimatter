@@ -150,10 +150,18 @@ export class DownloadManager {
    * on every launch.
    */
   async fillMissingFacts(): Promise<void> {
+    const vanished = this.dropVanished();
+
     const pending = this.records.filter(
       (record) => record.role === 'model' && record.state === 'ready' && record.fileType === undefined
     );
-    if (!pending.length) return;
+    if (!pending.length) {
+      if (vanished) {
+        this.persist(true);
+        this.emitSoon();
+      }
+      return;
+    }
 
     for (const record of pending) {
       try {
@@ -169,6 +177,35 @@ export class DownloadManager {
     }
     this.persist(true);
     this.emitSoon();
+  }
+
+  /**
+   * Marks `ready` downloads whose files are no longer on disk.
+   *
+   * `ready` was recorded the moment the bytes landed and never checked again, so a file removed
+   * afterwards — by hand, or by clearing the cache — left a record that still named a model to
+   * every engine. Worse, the source list is rebuilt through `withRegisteredModels`, so each
+   * refresh put the dead entry back: the picker offered a model that could only fail at load,
+   * and no amount of refreshing removed it.
+   *
+   * Failed rather than deleted: the record is how the download is resumed, and the repository and
+   * revision in it are what re-fetching needs. `onRemove` takes it out of the engines, which is
+   * the part that has to stop being true.
+   */
+  private dropVanished(): boolean {
+    let changed = false;
+    for (const record of this.records) {
+      if (record.role !== 'model' || record.state !== 'ready') continue;
+      if (record.path && existsSync(record.path)) continue;
+      record.state = 'failed';
+      record.phase = null;
+      record.error = 'The downloaded file is no longer in the cache. Download it again to use this model.';
+      for (const file of record.files) file.done = false;
+      this.deps.onRemove?.(record);
+      console.error(`[hub] ${record.repoId} ${record.label}: file is gone, marking it not ready`);
+      changed = true;
+    }
+    return changed;
   }
 
   list(): DownloadRecord[] {

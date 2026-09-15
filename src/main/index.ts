@@ -1356,6 +1356,38 @@ ipcMain.handle('workspace:choose-file', async (_event, options?: { title?: strin
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 
+/**
+ * Adds models a source has gained since it was configured.
+ *
+ * Deliberately additive. `sources.json` is the user's list: they may have pruned it, and a probe
+ * that replaced it would undo that every launch, while a probe against a server still starting
+ * would blank the picker entirely. Adding what is genuinely new has neither failure mode, and it
+ * is the half that cannot be done by hand. Models that should leave the list are removed where
+ * they actually became untrue — the hub marking a vanished download not-ready.
+ */
+async function adoptNewModels(sources: InferenceSource[]): Promise<void> {
+  for (const source of sources) {
+    if ((source.kind ?? 'beholdd') !== 'beholdd') continue;
+    let discovered;
+    try {
+      discovered = await probeSource(source.baseUrl, source.apiKey || undefined);
+    } catch {
+      continue;
+    }
+    if (!discovered.ok || discovered.models.length === 0) continue;
+
+    const known = new Set(source.models.map((model) => model.id));
+    const added = discovered.models
+      .filter((model) => !known.has(model.id))
+      .map(({ id, name, contextWindow }) => ({ id, name, ...(contextWindow ? { contextWindow } : {}) }));
+    if (!added.length) continue;
+
+    const saved = sourceStore.save({ ...source, models: [...source.models, ...added] });
+    providerManager.addConfig(saved);
+    console.log(`[sources] ${source.name}: adopted ${added.map((model) => model.id).join(', ')}`);
+  }
+}
+
 if (primaryInstance) {
   app.on('second-instance', () => {
     showMainWindow();
@@ -1364,6 +1396,11 @@ if (primaryInstance) {
   app.whenReady().then(async () => {
     const configuredSources = sourceStore.list();
     configuredSources.forEach((source) => providerManager.addConfig(source));
+    // A model added to a server after its source was configured was invisible until someone
+    // remembered to press Refresh models, because nothing else ever asks the server again. Ask
+    // once per launch and ADD what is new — never remove, so a curated list stays curated and a
+    // server that is down or mid-restart cannot empty the picker.
+    void adoptNewModels(configuredSources);
     // The bundled server is Antimatter's zero-configuration inference source. Bring its HTTP
     // listener up before exposing the composer, so the first message cannot beat server startup.
     const localStatus = await beholdd.start({}).catch((error) => {
