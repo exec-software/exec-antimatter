@@ -40,6 +40,9 @@ maintainer side.
 
 - Multi-provider LLM support (OpenAI, Anthropic, Google, custom OpenAI-compatible endpoints)
 - ChatGPT-style coding interface, with an MCP tool loop and per-tool permissions
+- Subagents: the chat's model hands self-contained work to specialist agents, several at once, and
+  keeps the conversation while they run — each one watchable from the panel beside the transcript,
+  and never allowed more than the conversation's own permissions
 - The Symphony orchestrator in-process: unattended agent runs, one workspace per issue
 - Plugins that extend the shell with JetBrains-style tool windows
 - Snitch: multi-project issue and request tracking, with one-click fixes

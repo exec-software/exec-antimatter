@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { mergeToolActivity } from '../../lib/transcript';
 import type {
   AgentActivity,
   AgentDefinition,
@@ -6,6 +7,7 @@ import type {
   NewAgentTask,
   RoutedTask,
   TaskState,
+  ToolActivity,
 } from '../../types';
 
 /**
@@ -29,6 +31,8 @@ export interface AgentsState {
   session: { taskId: string; path: string | null; markdown: string | null } | null;
   /** Live text from a running task, so a session can be watched rather than only read. */
   streaming: Record<string, string>;
+  /** The same run's tool calls, anchored in that text, so it can be drawn as a transcript. */
+  runs: Record<string, ToolActivity[]>;
   lastRoute: RoutedTask | null;
   working: boolean;
   error: string;
@@ -43,6 +47,7 @@ const EMPTY: AgentsState = {
   openTaskId: null,
   session: null,
   streaming: {},
+  runs: {},
   lastRoute: null,
   working: false,
   error: '',
@@ -105,6 +110,14 @@ export const actions = {
     window.electronAPI.onAgentContent(({ taskId, content }) => {
       set({ streaming: { ...state.streaming, [taskId]: (state.streaming[taskId] ?? '') + content } });
     });
+    window.electronAPI.onAgentActivity((raw) => {
+      const event = raw as Omit<ToolActivity, 'requestId'> & { runId?: string };
+      const taskId = event.runId;
+      if (!taskId) return;
+      const activity: ToolActivity = { ...event, requestId: taskId };
+      const merged = mergeToolActivity(state.runs[taskId] ?? [], activity, state.streaming[taskId]?.length ?? 0);
+      set({ runs: { ...state.runs, [taskId]: merged } });
+    });
   },
 
   reload,
@@ -156,4 +169,39 @@ export function useActiveCount(): number | null {
     void actions.start();
   }, []);
   return active.length || null;
+}
+
+const NO_TOOLS: ToolActivity[] = [];
+
+/**
+ * One task, for a row that shows it. Only this task changing re-renders the row, which matters
+ * in a transcript where every other agent's streamed text is also passing through the store.
+ */
+export function useAgentTask(taskId: string | null): AgentTask | null {
+  const task = useSyncExternalStore(subscribe, () =>
+    taskId ? state.tasks.find((candidate) => candidate.id === taskId) ?? null : null
+  );
+  useEffect(() => {
+    void actions.start();
+  }, []);
+  return task;
+}
+
+/** What a run has written and done so far, while this window has been watching it. */
+export function useAgentRun(taskId: string | null): { content: string; tools: ToolActivity[] } {
+  const content = useSyncExternalStore(subscribe, () => (taskId ? state.streaming[taskId] ?? '' : ''));
+  const tools = useSyncExternalStore(subscribe, () => (taskId ? state.runs[taskId] ?? NO_TOOLS : NO_TOOLS));
+  useEffect(() => {
+    void actions.start();
+  }, []);
+  return { content, tools };
+}
+
+/** The installed agents, for the tags that pick an agent's symbol. */
+export function useAgentDefinitions(): AgentDefinition[] {
+  const agents = useSyncExternalStore(subscribe, () => state.agents);
+  useEffect(() => {
+    void actions.start();
+  }, []);
+  return agents;
 }

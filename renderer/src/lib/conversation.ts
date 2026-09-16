@@ -1,0 +1,158 @@
+import type { TranscriptPart } from './transcript';
+import type { Attachment, Message, SubagentRef, ToolActivity, ToolStatus } from '../types';
+
+/**
+ * What a conversation has produced and used, read from its own messages.
+ *
+ * Everything here is derived rather than stored: the tool calls a turn made are already kept on
+ * the message that made them, so the list beside the transcript is a view of the transcript, and
+ * cannot disagree with it.
+ */
+
+/** Tools that leave a file behind. The path argument is what they changed. */
+const WRITERS = new Set(['write_file', 'edit_file', 'coding_write_file', 'coding_edit_file']);
+
+export const RUN_AGENT = 'run_agent';
+
+const argsOf = (activity: ToolActivity): Record<string, unknown> => {
+  try {
+    const parsed = JSON.parse(activity.args || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const assistantTools = (messages: readonly Message[]) =>
+  messages.flatMap((message) =>
+    message.role === 'assistant'
+      ? (message.meta?.tools ?? []).map((activity) => ({ activity, message }))
+      : []
+  );
+
+export interface ConversationOutput {
+  path: string;
+  /** When the file was last written, as near as the transcript knows: the turn's start. */
+  at: number;
+  /** True when the last change was an edit rather than a whole new file. */
+  edited: boolean;
+}
+
+/** Files the conversation wrote, most recent first, each once. Failed and refused writes wrote nothing. */
+export function conversationOutputs(messages: readonly Message[]): ConversationOutput[] {
+  const latest = new Map<string, ConversationOutput>();
+  for (const { activity, message } of assistantTools(messages)) {
+    if (!WRITERS.has(activity.toolName) || activity.status !== 'done') continue;
+    const path = argsOf(activity).path;
+    if (typeof path !== 'string' || !path.trim()) continue;
+    // A Map keeps a key where it was first set; taking it out first moves a rewrite to the end.
+    latest.delete(path.trim());
+    latest.set(path.trim(), {
+      path: path.trim(),
+      at: message.meta?.createdAt ?? 0,
+      edited: activity.toolName.endsWith('edit_file'),
+    });
+  }
+  return [...latest.values()].reverse();
+}
+
+export interface ConversationSubagent extends SubagentRef {
+  /** The assistant message whose turn started it. */
+  messageId: string;
+  /** How the run_agent call stands; the task store knows more once the run exists there. */
+  status: ToolStatus;
+  /** What the call returned: the agent's report, once it has one. */
+  report: string | null;
+}
+
+/**
+ * The agents a conversation handed work to, in the order it did so. A call the main process never
+ * turned into a task — an unknown agent, an empty brief — started nothing and is not listed.
+ */
+export function conversationSubagents(messages: readonly Message[]): ConversationSubagent[] {
+  return assistantTools(messages).flatMap(({ activity, message }) =>
+    activity.toolName === RUN_AGENT && activity.subagent
+      ? [{ ...activity.subagent, messageId: message.id, status: activity.status, report: activity.result ?? null }]
+      : []
+  );
+}
+
+/** Files attached to the conversation, most recent first, each name once. */
+export function conversationSources(messages: readonly Message[]): Attachment[] {
+  const byName = new Map<string, Attachment>();
+  for (const message of messages) {
+    for (const attachment of message.attachments ?? []) {
+      byName.delete(attachment.name);
+      byName.set(attachment.name, attachment);
+    }
+  }
+  return [...byName.values()].reverse();
+}
+
+/**
+ * A turn's work, and its answer.
+ *
+ * The answer is what the model wrote after its last action; everything before that — the notes it
+ * wrote between calls, and the calls — is how it got there, which is folded away once the turn is
+ * over. A turn with no actions is all answer.
+ */
+export function splitWork(parts: readonly TranscriptPart[]): { work: TranscriptPart[]; answer: TranscriptPart[] } {
+  let last = -1;
+  parts.forEach((part, index) => {
+    if (part.kind === 'tools') last = index;
+  });
+  return { work: parts.slice(0, last + 1), answer: parts.slice(last + 1) };
+}
+
+/** A gap long enough that the next message reads as a new sitting rather than a reply. */
+const SITTING_MS = 30 * 60 * 1000;
+
+const sameDay = (a: Date, b: Date) =>
+  a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+
+/** Whether a time label belongs above a message sent at `at`, given the one before it. */
+export function startsSitting(previousAt: number | undefined, at: number | undefined): boolean {
+  if (!at) return false;
+  if (!previousAt) return true;
+  return at - previousAt >= SITTING_MS || !sameDay(new Date(previousAt), new Date(at));
+}
+
+/** "Today 2:14 PM", "Yesterday 9:13 AM", "Monday 9:13 AM" within the week, and a date beyond it. */
+export function sittingLabel(at: number, now: number = Date.now(), locale?: string): string {
+  const when = new Date(at);
+  const today = new Date(now);
+  const time = when.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
+  if (sameDay(when, today)) return `Today ${time}`;
+
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (sameDay(when, yesterday)) return `Yesterday ${time}`;
+
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  if (at < startOfToday && startOfToday - at < 6 * 24 * 3600 * 1000) {
+    return `${when.toLocaleDateString(locale, { weekday: 'long' })} ${time}`;
+  }
+  const sameYear = when.getFullYear() === today.getFullYear();
+  const date = when.toLocaleDateString(locale, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  return `${date}, ${time}`;
+}
+
+/** The last path segment, and what comes before it, for a list that has room for one line each. */
+export function splitPath(path: string): { name: string; directory: string } {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const cut = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return cut < 0 ? { name: trimmed, directory: '' } : { name: trimmed.slice(cut + 1), directory: trimmed.slice(0, cut) };
+}
+
+/**
+ * What a carbon says the run did: its entries without the file's header, and without the prompt
+ * and brief it was given — the brief is shown above, and the standing prompt is not news.
+ */
+export const carbonActions = (markdown: string): string =>
+  markdown
+    .split(/^(?=## \[\d+\] )/m)
+    .filter((section) => {
+      const heading = /^## \[\d+\] (.*)$/m.exec(section.split('\n')[0]);
+      return heading !== null && !/(?:^|· )(?:system|user)$/.test(heading[1].trim());
+    })
+    .join('');

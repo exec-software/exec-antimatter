@@ -271,3 +271,27 @@
 .scrollbar-slim {
   scrollbar-width: thin;
 }
+
+/*
+  A subagent that is working: its mark breathes. Slow enough to sit in the corner of the eye
+  without pulling at it, and still for anyone who has asked for less motion.
+*/
+.agent-glyph-active {
+  animation: agent-glyph-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes agent-glyph-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-glyph-active {
+    animation: none;
+  }
+}

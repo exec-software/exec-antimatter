@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
 import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
+import { ConversationCard } from './components/chat/ConversationCard';
+import { ConversationUiProvider } from './components/chat/conversationUi';
+import { SubagentSheet } from './components/chat/SubagentSheet';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
@@ -19,6 +22,7 @@ import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
+import { conversationSubagents } from './lib/conversation';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import {
   mergeToolActivity as mergeTranscriptToolActivity,
@@ -61,6 +65,16 @@ const IDLE_STATS: StreamStats = {
 
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
 const VIEW_MODE_KEY = 'antimatter.viewMode';
+const PANEL_KEY = 'antimatter.conversationPanel';
+/**
+ * Below this much room the transcript column beside the panel would be too narrow to read, so the
+ * panel waits to be asked for. The window opens at 1200 wide, which leaves about 876.
+ */
+const PANEL_MIN_AREA = 840;
+/** The gap either side of the panel, which the transcript keeps free as well. */
+const PANEL_GUTTER = 32;
+/** A run opened beside the transcript only pushes it aside while the column stays this wide. */
+const MIN_COLUMN_BESIDE_RUN = 520;
 /** Where the model choice lived before the main process kept it. Read once, to carry it over. */
 const LEGACY_MODEL_KEY = 'antimatter.model';
 const CONVERSATION_SAVE_QUIET_MS = 400;
@@ -113,6 +127,14 @@ const loadViewMode = (): ViewMode => {
     return VIEW_MODES.find((mode) => mode === stored) ?? 'transcript';
   } catch {
     return 'transcript';
+  }
+};
+
+const loadPanelOpen = (): boolean => {
+  try {
+    return localStorage.getItem(PANEL_KEY) !== 'closed';
+  } catch {
+    return true;
   }
 };
 
@@ -175,6 +197,12 @@ export default function App() {
    * something that finished.
    */
   const [steer, setSteer] = useState<{ runId: string; note: string; delivered: boolean } | null>(null);
+  /** The panel beside the transcript: outputs, subagents and sources. A per-machine preference. */
+  const [panelOpen, setPanelOpen] = useState(loadPanelOpen);
+  /** The subagent whose run is open in that panel's place, if any. */
+  const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
+  const [conversationWidth, setConversationWidth] = useState(0);
+  const conversationAreaRef = useRef<HTMLDivElement>(null);
 
   const toolWindows = useToolWindowLayout();
 
@@ -702,8 +730,30 @@ export default function App() {
 
   const handleSelectThread = (threadId: string) => {
     setActiveThreadId(threadId);
+    setOpenSubagentId(null);
     setPage('chat');
   };
+
+  const handleTogglePanel = () => {
+    setPanelOpen((open) => {
+      try {
+        localStorage.setItem(PANEL_KEY, open ? 'closed' : 'open');
+      } catch {
+        // Storage unavailable: the choice lasts for this session only.
+      }
+      return !open;
+    });
+    setOpenSubagentId(null);
+  };
+
+  // How much room the conversation has decides whether the panel fits beside it.
+  useEffect(() => {
+    const area = conversationAreaRef.current;
+    if (!area || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setConversationWidth(entry.contentRect.width));
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [page]);
 
   const handleSelectProject = (projectId: string) => {
     setActiveProjectId(projectId);
@@ -825,6 +875,24 @@ export default function App() {
     });
   }, []);
 
+  const emptyState = !activeThread || activeThread.messages.length === 0;
+  const panelFits = conversationWidth >= PANEL_MIN_AREA;
+  const panelShown = viewMode === 'transcript' && !emptyState && panelOpen && panelFits;
+  const panelWidth = conversationWidth >= 1000 ? 280 : 256;
+  const sheetWidth = conversationWidth >= 1100 ? 420 : 360;
+  const sheetBeside = conversationWidth - sheetWidth - PANEL_GUTTER >= MIN_COLUMN_BESIDE_RUN;
+  // The transcript makes room for whatever floats beside it, unless that would crush it; then a
+  // run someone opened lies over the transcript until it is closed.
+  const insetRight = !panelShown
+    ? 0
+    : openSubagentId && sheetBeside
+      ? sheetWidth + PANEL_GUTTER
+      : panelWidth + PANEL_GUTTER;
+  const openSubagent = openSubagentId && activeThread
+    ? conversationSubagents(activeThread.messages).find((entry) => entry.taskId === openSubagentId) ?? null
+    : null;
+  const conversationUi = useMemo(() => ({ openSubagent: (taskId: string) => setOpenSubagentId(taskId) }), []);
+
   const renderConversation = (thread: Thread) => {
     const shared = { messages: thread.messages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
     switch (viewMode) {
@@ -835,11 +903,17 @@ export default function App() {
       case 'code':
         return <CodeView key={thread.id} messages={thread.messages} />;
       default:
-        return <ChatHistory key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
+        return (
+          <ChatHistory
+            key={thread.id}
+            {...shared}
+            onTogglePin={handleTogglePin}
+            onEditMessage={(message) => composerRef.current?.setText(message.content)}
+            insetRight={insetRight}
+          />
+        );
     }
   };
-
-  const emptyState = !activeThread || activeThread.messages.length === 0;
 
   return (
     <ShellProvider value={shell}>
@@ -907,18 +981,53 @@ export default function App() {
                     source={activeThreadIsStreaming ? turnSource : resolvedProvider ?? null}
                     viewMode={viewMode}
                     onChangeViewMode={handleChangeViewMode}
+                    panel={
+                      viewMode === 'transcript' && !emptyState
+                        ? { open: panelOpen, available: panelFits, onToggle: handleTogglePanel }
+                        : undefined
+                    }
                   />
 
-                  <div className="relative flex-1 overflow-hidden">
-                    {emptyState ? (
-                  <EmptyState
-                    seed={activeThread?.createdAt ?? 0}
-                    hasSources={providers.length > 0}
-                    workspace={access.directory}
-                  />
-                ) : (
-                  renderConversation(activeThread)
-                )}
+                  <div ref={conversationAreaRef} className="relative flex-1 overflow-hidden">
+                    <ConversationUiProvider value={conversationUi}>
+                      {emptyState ? (
+                        <EmptyState
+                          seed={activeThread?.createdAt ?? 0}
+                          hasSources={providers.length > 0}
+                          workspace={access.directory}
+                        />
+                      ) : (
+                        renderConversation(activeThread)
+                      )}
+
+                      {/*
+                        Floats over the transcript's right edge, where the transcript keeps room
+                        free for it. A run opened from the transcript shows even with the panel
+                        hidden, over the transcript, until it is closed.
+                      */}
+                      {activeThread && viewMode === 'transcript' && !emptyState && (panelShown || openSubagentId) && (
+                        <div className="pointer-events-none absolute bottom-3 right-4 top-3 flex flex-col items-end">
+                          {openSubagentId ? (
+                            <SubagentSheet
+                              key={openSubagentId}
+                              width={sheetWidth}
+                              taskId={openSubagentId}
+                              subagent={openSubagent}
+                              turnIsActive={activeThreadIsStreaming}
+                              onClose={() => setOpenSubagentId(null)}
+                            />
+                          ) : (
+                            <ConversationCard
+                              width={panelWidth}
+                              messages={activeThread.messages}
+                              isActive={activeThreadIsStreaming}
+                              onOpenSubagent={setOpenSubagentId}
+                              onAttach={() => composerRef.current?.openFiles()}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </ConversationUiProvider>
                   </div>
 
                   {steer && activeThreadIsStreaming && steer.runId === streamingMessageIdRef.current && (
