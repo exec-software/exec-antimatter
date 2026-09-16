@@ -194,13 +194,32 @@ function anyOf(a?: AbortSignal, b?: AbortSignal): { signal: AbortSignal | undefi
   };
 }
 
+/**
+ * What a call whose arguments were cut off by the reply's output limit is told.
+ *
+ * Reported as unreadable JSON, it looks like a mistake the model can correct by trying again, so
+ * it writes the same oversized call again — a whole application in one write_file, cut off at the
+ * same place every time, several minutes of generation per attempt on a local model.
+ */
+export function cutOffReason(toolName: string, maxTokens?: number): string {
+  const limit = maxTokens ? `its output limit of ${maxTokens} tokens` : 'its output limit';
+  return (
+    `The reply reached ${limit} while it was still writing this ${toolName} call, so the arguments ` +
+    `were cut off and nothing ran. The limit applies to every reply, so trying the same call again ` +
+    `fails the same way. Split the work instead: write a large file in parts — create it with ` +
+    `write_file, then add each further part with write_file and "append": true — or spread it ` +
+    `across several smaller files, keeping each call well under the limit.`
+  );
+}
+
 /** Runs one tool: gates it, reports each state change, and returns the text the model sees. */
 async function runOne(
   options: ToolLoopOptions,
   callId: string,
   activityId: string,
   target: ToolTarget,
-  rawArguments: string
+  rawArguments: string,
+  cutOff = false
 ): Promise<{ text: string; executed: boolean }> {
   const { runId, mode, onActivity } = options;
 
@@ -208,7 +227,9 @@ async function runOne(
   try {
     args = rawArguments ? JSON.parse(rawArguments) : {};
   } catch {
-    const text = `Antimatter could not read the arguments for ${target.toolName}: ${rawArguments.slice(0, 200)}`;
+    const text = cutOff
+      ? cutOffReason(target.toolName, options.request.maxTokens)
+      : `Antimatter could not read the arguments for ${target.toolName}: ${rawArguments.slice(0, 200)}`;
     onActivity({
       runId,
       callId,
@@ -593,7 +614,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       let text: string;
       try {
         if (target) {
-          const execution = await runOne(options, call.id, activityId, target, call.function.arguments);
+          // Only the reply's last call can have been interrupted, and only by the output limit.
+          const cutOff = result.finishReason === 'length' && callIndex === result.toolCalls.length - 1;
+          const execution = await runOne(options, call.id, activityId, target, call.function.arguments, cutOff);
           text = execution.text;
           if (execution.executed) {
             executedToolCalls += 1;

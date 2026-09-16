@@ -13,7 +13,7 @@ so the tool set is versioned with this repository and does not drift.
 | `tools/files.ts` | read, write, edit, list, find, search, stat |
 | `tools/git.ts` | status, log, diff |
 | `tools/security.ts` | secret and risky-code scanning |
-| `tools/shell.ts` | run_command |
+| `tools/shell.ts` | run_command, launch_program |
 | `tools/web.ts` | fetch_text, http_request |
 
 ## How it runs
@@ -34,7 +34,10 @@ required and the same path works in a packaged build.
 
 `run_command` is deliberately unrestricted, and is classified as `danger` in
 `src/main/toolPolicy.ts`: it requires explicit approval under "Ask first" and is refused
-outright under "Read only".
+outright under "Read only". `launch_program` is classified the same way. It starts a program in
+its own session with output going to a log file under the system temp directory, watches it for
+a few seconds, and leaves it running after the call returns: that is how a turn checks that a
+desktop application it built actually starts.
 
 ## Adding a tool
 

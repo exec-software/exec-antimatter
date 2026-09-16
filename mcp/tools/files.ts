@@ -62,6 +62,16 @@ const patternToRegex = (pattern: string): RegExp => {
   return new RegExp(`^${expanded}$`, 'i');
 };
 
+const entryExists = (target: string): boolean => {
+  try {
+    statSync(target);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+};
+
 const readText = (target: string): string => {
   const size = statSync(target).size;
   if (size > MAX_READ_BYTES) throw new Error(`File is ${size} bytes; too large to read (limit ${MAX_READ_BYTES}).`);
@@ -112,12 +122,14 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'write_file',
-    description: 'Create or overwrite a text file in the workspace. Parent directories are created.',
+    description:
+      'Create or overwrite a text file in the workspace. Parent directories are created. A reply has an output limit, so write a large file in parts: the first call creates it, and each later call adds the next part with append.',
     inputSchema: {
       type: 'object',
       properties: {
         path: str('Path relative to the workspace root.'),
-        content: str('Full file contents to write.'),
+        content: str('Full file contents to write, or the next part when appending.'),
+        append: bool('Add content to the end of the file instead of replacing it. The file is created if it does not exist.'),
       },
       required: ['path', 'content'],
     },
@@ -125,9 +137,13 @@ export const fileTools: ToolDef[] = [
       const target = insideWorkspace(workspace, args.path);
       const content = String(args.content ?? '');
       mkdirSync(dirname(target), { recursive: true });
+      // Appending rewrites the whole file too, so a write cut short never leaves half a part.
+      const before = args.append === true && entryExists(target) ? readText(target) : null;
       // Write then rename so an interrupted write never truncates an existing file.
-      atomicWriteText(target, content);
-      return `Wrote ${content.length} characters to ${display(workspace, target)}.`;
+      atomicWriteText(target, before === null ? content : `${before}${content}`);
+      return before === null
+        ? `Wrote ${content.length} characters to ${display(workspace, target)}.`
+        : `Appended ${content.length} characters to ${display(workspace, target)}, which now holds ${before.length + content.length}.`;
     },
   },
 
