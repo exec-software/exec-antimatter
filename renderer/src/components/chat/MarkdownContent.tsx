@@ -10,6 +10,8 @@ interface Props {
   start?: number;
   end?: number;
   fullContent?: string;
+  /** Muted is for the working notes folded above an answer, which are read second if at all. */
+  tone?: 'default' | 'muted';
 }
 
 type CodeChild = ReactElement<{ className?: string; children?: ReactNode }>;
@@ -27,11 +29,13 @@ const codeFromPre = (children: ReactNode): { code: string; language: string } | 
 };
 
 /** CommonMark/GFM prose with the restrained hierarchy used by the transcript. */
-export function MarkdownContent({ content, start = 0, end = content.length, fullContent = content }: Props) {
+export function MarkdownContent({ content, start = 0, end = content.length, fullContent = content, tone = 'default' }: Props) {
   const markdown = prepareMarkdownFragment(fullContent, start, end);
 
   return (
-    <div className="min-w-0 break-words text-[15px] leading-7 text-ink">
+    <div
+      className={`min-w-0 break-words ${tone === 'muted' ? 'text-sm leading-6 text-ink-2' : 'text-[15px] leading-7 text-ink'}`}
+    >
       <Markdown
         remarkPlugins={[remarkGfm]}
         skipHtml

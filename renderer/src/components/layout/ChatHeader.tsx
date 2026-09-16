@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Gauge, Layers, Timer, Waves } from 'lucide-react';
+import { Gauge, Layers, PanelRight, Timer, Waves } from 'lucide-react';
 import { formatElapsedMilliseconds, formatElapsedSeconds } from '../../lib/duration';
 import { isBundledCpuSource } from '../../lib/inferenceUx';
 import { estimateTokens } from '../../lib/telemetry';
@@ -20,6 +20,8 @@ interface Props {
   source: ProviderConfig | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
+  /** The panel beside the transcript: whether it is showing, and whether there is room for it. */
+  panel?: { open: boolean; available: boolean; onToggle: () => void };
 }
 
 const PHASE_LABEL = {
@@ -58,7 +60,7 @@ const SOURCE_NOTE: Record<ContextReport['contextSource'], string> = {
   default: 'a conservative default; no window was reported or recognised',
 };
 
-export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode }: Props) {
+export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode, panel }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -93,61 +95,90 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
 
   return (
     <header className="border-b border-line bg-surface-2 px-4 py-2.5">
-      <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1">
-        <AtomIndicator phase={stats.phase} size={24} />
-        <h1 className="sr-only">Antimatter</h1>
-        <span className="flex min-w-[112px] items-baseline gap-1.5 text-xs font-medium tabular-nums">
-          <span role="status" className={PHASE_CLASS[stats.phase]}>
-            {phaseLabel}
-          </span>
-          {stats.phase !== 'idle' && stats.phase !== 'error' && (
-            <span className="text-ink-3">{formatElapsedSeconds(turnSeconds)}</span>
-          )}
-        </span>
-        <span aria-hidden="true" className="h-4 w-px bg-line" />
-        <span className="flex items-center gap-1.5 text-xs tabular-nums text-ink" title={rateTitle}>
-          <Gauge size={13} className={stats.phase === 'streaming' ? 'text-accent' : 'text-ink-3'} />
-          {rateText}
-          <span className="text-ink-3">tok/s</span>
-        </span>
-        <span className="flex items-center gap-1.5 text-xs tabular-nums text-ink" title="Session time">
-          <Timer size={13} className="text-ink-3" />
-          {formatElapsedMilliseconds(now - sessionStartedAt)}
-        </span>
-        {silentFor !== null && !stats.firstTokenAt && (
-          <span
-            className="flex items-center gap-1.5 text-xs tabular-nums text-ink"
-            title={
-              silentFor < 20
-                ? 'The source answered within the last few seconds — it is working, it just has nothing to print yet. A model building a tool call stays silent until the whole call is complete.'
-                : 'Nothing from the source recently. It may still be working, or it may be gone.'
-            }
-          >
-            <Waves size={13} className={silentFor < 20 ? 'text-accent' : 'text-danger'} />
-            {silentFor < 20 ? 'alive' : `quiet ${formatElapsedSeconds(silentFor)}`}
-          </span>
-        )}
-        {context && (
-          <span
-            className="flex items-center gap-1.5 text-xs tabular-nums text-ink"
-            title={
-              `${context.estimatedTokens.toLocaleString()} of ~${context.budgetTokens.toLocaleString()} prompt tokens used, ` +
-              `in a ${context.contextTokens.toLocaleString()}-token window (${SOURCE_NOTE[context.contextSource]}). ` +
-              `Replies are capped at ${context.maxOutputTokens.toLocaleString()} tokens. Counts are estimated from text length.`
-            }
-          >
-            <Layers size={13} className={context.compacted > 0 ? 'text-primary' : 'text-ink-3'} />
-            {thousands(context.estimatedTokens)}
-            <span className="text-ink-3">/ {thousands(context.contextTokens)}</span>
-            {context.compacted > 0 && (
-              <span className="text-primary">
-                · {context.compacted} {context.summarized ? 'summarized' : 'dropped'}
-              </span>
+      <div className="flex w-full min-w-0 items-center gap-3">
+        {/* One line, always: when room runs out the title gives way first, then the readings are clipped. */}
+        <div className="flex min-w-0 flex-1 items-center gap-x-3 overflow-hidden whitespace-nowrap">
+          <AtomIndicator phase={stats.phase} size={24} />
+          <h1 className="min-w-[72px] max-w-[260px] shrink truncate text-sm font-medium text-ink" title={thread?.title}>
+            {thread?.title ?? 'Antimatter'}
+          </h1>
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line" />
+          <span className="flex min-w-[112px] shrink-0 items-baseline gap-1.5 text-xs font-medium tabular-nums">
+            <span role="status" className={PHASE_CLASS[stats.phase]}>
+              {phaseLabel}
+            </span>
+            {stats.phase !== 'idle' && stats.phase !== 'error' && (
+              <span className="text-ink-3">{formatElapsedSeconds(turnSeconds)}</span>
             )}
           </span>
-        )}
-        {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
-        <ViewModeSwitch value={viewMode} onChange={onChangeViewMode} />
+          <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line" />
+          <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-ink" title={rateTitle}>
+            <Gauge size={13} className={stats.phase === 'streaming' ? 'text-accent' : 'text-ink-3'} />
+            {rateText}
+            <span className="text-ink-3">tok/s</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-ink" title="Session time">
+            <Timer size={13} className="text-ink-3" />
+            {formatElapsedMilliseconds(now - sessionStartedAt)}
+          </span>
+          {silentFor !== null && !stats.firstTokenAt && (
+            <span
+              className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-ink"
+              title={
+                silentFor < 20
+                  ? 'The source answered within the last few seconds — it is working, it just has nothing to print yet. A model building a tool call stays silent until the whole call is complete.'
+                  : 'Nothing from the source recently. It may still be working, or it may be gone.'
+              }
+            >
+              <Waves size={13} className={silentFor < 20 ? 'text-accent' : 'text-danger'} />
+              {silentFor < 20 ? 'alive' : `quiet ${formatElapsedSeconds(silentFor)}`}
+            </span>
+          )}
+          {context && (
+            <span
+              className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-ink"
+              title={
+                `${context.estimatedTokens.toLocaleString()} of ~${context.budgetTokens.toLocaleString()} prompt tokens used, ` +
+                `in a ${context.contextTokens.toLocaleString()}-token window (${SOURCE_NOTE[context.contextSource]}). ` +
+                `Replies are capped at ${context.maxOutputTokens.toLocaleString()} tokens. Counts are estimated from text length.`
+              }
+            >
+              <Layers size={13} className={context.compacted > 0 ? 'text-primary' : 'text-ink-3'} />
+              {thousands(context.estimatedTokens)}
+              <span className="text-ink-3">/ {thousands(context.contextTokens)}</span>
+              {context.compacted > 0 && (
+                <span className="text-primary">
+                  · {context.compacted} {context.summarized ? 'summarized' : 'dropped'}
+                </span>
+              )}
+            </span>
+          )}
+          {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <ViewModeSwitch value={viewMode} onChange={onChangeViewMode} />
+          {panel && (
+            <button
+              type="button"
+              onClick={panel.onToggle}
+              disabled={!panel.available}
+              aria-pressed={panel.open}
+              aria-label={panel.open ? 'Hide outputs, subagents and sources' : 'Show outputs, subagents and sources'}
+              title={
+                panel.available
+                  ? panel.open
+                    ? 'Hide outputs, subagents and sources'
+                    : 'Show outputs, subagents and sources'
+                  : 'Widen the window to show outputs, subagents and sources'
+              }
+              className={`flex size-7 shrink-0 items-center justify-center rounded-md transition disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 ${
+                panel.open && panel.available ? 'bg-surface-3 text-ink' : 'text-ink-3 hover:bg-surface-3 hover:text-ink'
+              }`}
+            >
+              <PanelRight size={15} />
+            </button>
+          )}
+        </div>
       </div>
 
       {slowBundledTurn && (

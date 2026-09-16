@@ -54,6 +54,8 @@ export interface ChatComposerHandle {
   focus(): void;
   /** Puts text back in the box — used when a queued steer is taken back for editing. */
   setText(text: string): void;
+  /** Opens the file picker, as the + beside the box does. */
+  openFiles(): void;
 }
 
 const iconButtonClass =
@@ -126,6 +128,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         setMessage(text);
         textareaRef.current?.focus();
       },
+      openFiles: () => fileInputRef.current?.click(),
     }),
     []
   );
