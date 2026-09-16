@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
-import { existsSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'path';
+import { dirname, join, resolve, sep } from 'path';
 import { ProviderManager } from '../api/providers';
 import type { AccessMode, ChatRequest, Message } from '../api/types';
+import * as delegation from './agents/delegation';
 import * as agentRunner from './agents/runner';
 import * as profiles from './agents/profiles';
 import * as routing from './agents/routing';
@@ -31,7 +32,7 @@ import { UpdateService } from './updates/service';
 import type { HubSearchQuery } from './hub/types';
 import * as modelChoice from './modelChoice';
 import * as modelProfiles from './modelProfiles';
-import { runToolLoop, type ToolActivity } from './toolLoop';
+import { runToolLoop, type ToolActivity, type ToolRuntime } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
@@ -502,59 +503,6 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     request.responseMessageId ?? request.requestId ?? runId,
   ];
 
-  // Automatic routing: a turn that plainly belongs to a specialist is given to one, and says so
-  // in the conversation. Visible by construction — who took it, why, and that it was routed at
-  // all are written into the thread before the agent starts, because delegation nobody can see is
-  // delegation nobody trusts, and a wrong route has to be obvious the moment it happens.
-  //
-  // Only a route the model chose is acted on, and only to an agent that can do the job; anything
-  // less certain stays here, where every tool is. A guess acted on silently is exactly the failure
-  // that makes people switch this off — and so is a build handed to an agent that cannot write.
-  let keptBecause: string | null = null;
-  if (routing.enabled() && asked?.role === 'user' && typeof asked.content === 'string' && asked.content.trim()) {
-    const decision = await router
-      .delegate(asked.content, { provider, providerId: request.providerId, model: request.model })
-      .catch((error: Error): router.Delegation => ({ kind: 'chat', why: `routing failed: ${error.message}` }));
-
-    if (decision.kind === 'chat') {
-      keptBecause = decision.why;
-    } else {
-      const { routed } = decision;
-      // The chat's model never runs on this turn, so nothing else opens the conversation's carbon.
-      // Without this the badge in the header names a record that does not exist, and the only
-      // account of the turn is the agent's own carbon, which nothing in the thread points to.
-      const record = carbon.ensure({
-        threadId: carbonKey,
-        model: request.model,
-        sourceName,
-        sourceUrl: carbon.publicEndpoint(source?.baseUrl ?? ''),
-        workspace,
-        accessMode: mode,
-        contextTokens: profile.contextTokens,
-      });
-      send('chat:carbon', { threadId: carbonKey, id: record.id, path: record.path });
-      carbon.add(carbonKey, { kind: 'user', label: 'user', body: asked.content });
-
-      const task = taskQueue.add({
-        agentId: routed.agentId,
-        title: routed.title,
-        prompt: asked.content,
-        source: 'router',
-        workspace: null,
-        // Where to put the answer. Taken now, while the turn still exists: the run outlives it,
-        // and a task with no return address is a turn that ends at "it is running now".
-        reply: { threadId: carbonKey, messageId: runId },
-      });
-      carbon.note(carbonKey, `Routed to ${routed.agentName} (${routed.agentId}) as task ${task.id}: ${routed.why}`);
-      agentRunner.tick();
-      send('chat:stream-data', {
-        id: runId,
-        content: `_Handed to **${routed.agentName}** — ${routed.why} It is running now; open Agents to watch it._`,
-      });
-      return;
-    }
-  }
-
   const controller = new AbortController();
   runningTurns.set(runId, controller);
   const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
@@ -611,7 +559,24 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
 
   try {
     runtime = useTools ? await mcp.createWorkspaceRuntime(workspace, controller.signal) : null;
-    const toolNames = runtime?.enabledTools().map((entry) => entry.tool.name) ?? [];
+    // The conversation's model can hand pieces of the turn to agents and keeps the conversation
+    // while they work. Their approval prompts come here, because this is where someone is
+    // watching, and the turn's own permissions bound theirs.
+    const tools: ToolRuntime | null =
+      runtime && routing.enabled()
+        ? delegation.withAgents(runtime, {
+            messageId: runId,
+            threadId: carbonKey,
+            workspace,
+            workspaceConfirmed,
+            mode,
+            requestApproval: (activity, signal) =>
+              askPermission({ ...positionToolActivity({ ...activity, runId }), requestId: runId, runId }, signal),
+            report: (activity) =>
+              send('tools:activity', { ...positionToolActivity({ ...activity, runId }), requestId: runId }),
+          })
+        : runtime;
+    const toolNames = tools?.enabledTools().map((entry) => entry.tool.name) ?? [];
 
   /**
    * One system message, at the front, saying where the model is and that its tools are real.
@@ -649,8 +614,6 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   // the carbon header. The prompt is recorded once per conversation, after tool discovery has
   // made it the exact prompt the model will receive.
   beginCarbonTurn(fit.compacted, grounded[0].content);
-  // A wrong "stay" is as worth diagnosing as a wrong handoff, and it leaves no other trace.
-  if (keptBecause) carbon.note(carbonKey, `Not routed: ${keptBecause}`);
   dispatchedAt = Date.now();
   carbon.note(
     carbonKey,
@@ -679,7 +642,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       // Interactive turns only: an unattended run's workspace comes from configuration.
       workspaceConfirmed,
       workspace,
-      toolRuntime: runtime ?? undefined,
+      toolRuntime: tools ?? undefined,
       // A long turn accumulates its own context; keep it inside the window between rounds.
       fit: (conversation) => fitToBudget(conversation, budget).messages,
       steer: {
@@ -1147,6 +1110,43 @@ ipcMain.handle('agents:removeTask', (_event, taskId: string) => {
 });
 
 /** The session behind a task: its carbon, read straight off disk. */
+/** A regular, non-executable file whose first block holds no NUL byte. */
+function isPlainText(path: string): boolean {
+  const stats = statSync(path);
+  if (!stats.isFile() || (stats.mode & 0o111) !== 0) return false;
+  const descriptor = openSync(path, 'r');
+  try {
+    const head = Buffer.alloc(Math.min(stats.size, 8192));
+    readSync(descriptor, head, 0, head.length, 0);
+    return !head.includes(0);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/**
+ * Opens a file a conversation wrote, from the list beside the transcript.
+ *
+ * The path came from a model's tool call, so it is held to the working directory, and only text
+ * is handed to the desktop's default application: anything else, an executable especially, is
+ * shown in its folder instead of being opened.
+ */
+ipcMain.handle('outputs:open', async (_event, path: string) => {
+  const root = resolve(mcpStore.workspace());
+  const target = resolve(root, String(path ?? ''));
+  if (target !== root && !target.startsWith(`${root}${sep}`)) {
+    throw new Error('That file is outside the working directory.');
+  }
+  if (!existsSync(target)) throw new Error(`${path} is not there any more.`);
+  if (!isPlainText(target)) {
+    shell.showItemInFolder(target);
+    return 'revealed';
+  }
+  const failure = await shell.openPath(target);
+  if (failure) throw new Error(failure);
+  return 'opened';
+});
+
 ipcMain.handle('agents:session', (_event, taskId: string) => {
   const task = taskQueue.find(taskId);
   if (!task?.carbonId) return null;

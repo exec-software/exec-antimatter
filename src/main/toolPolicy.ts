@@ -21,6 +21,9 @@ const READ_TOOLS = new Set([
   'scan_code',
   'list_patterns',
   'fetch_text',
+  // Served by the app itself. Handing work to an agent changes nothing by itself: every call the
+  // agent makes is gated by the conversation's own permissions, which it never exceeds.
+  'run_agent',
 
   // Beholder servers, when they are enabled.
   'audio_list_voices',

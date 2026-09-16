@@ -51,6 +51,8 @@ export interface ToolActivity {
   status: 'pending' | 'running' | 'done' | 'failed' | 'denied';
   result?: string;
   awaitingApproval?: boolean;
+  /** Set on a run_agent call once it has become a task, so the transcript can show whose run it is. */
+  subagent?: { taskId: string; agentId: string; agentName: string; title: string };
 }
 
 /** Structural, so the loop does not depend on a concrete provider class. */
@@ -63,10 +65,30 @@ export interface StreamingProvider {
   ): Promise<StreamResult>;
 }
 
-export type ToolRuntime = Pick<typeof mcp, 'enabledTools' | 'callTool'> & {
+/** What a runtime is told about a call beyond its arguments. */
+export interface ToolCallOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** The occurrence being run, as the transcript knows it, for a runtime that reports on it. */
+  activity?: ToolActivity;
+}
+
+export interface ToolRuntime {
+  enabledTools(): ReturnType<typeof mcp.enabledTools>;
+  callTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: ToolCallOptions
+  ): Promise<mcp.ToolCallResult>;
   /** Present on run-owned runtimes; the global settings runtime reports these via status. */
   connectionErrors?(): mcp.McpConnectionError[];
-};
+  /**
+   * Tools whose calls do not depend on one another. When a reply asks for several of them they
+   * start together; everything else still runs in the order it was asked for.
+   */
+  parallelSafe?(serverId: string, toolName: string): boolean;
+}
 
 /**
  * A message typed while the turn is still running.
@@ -309,11 +331,13 @@ async function runOne(
     }
   }
 
-  onActivity({ ...base, status: 'running', awaitingApproval: false });
+  const running: ToolActivity = { ...base, status: 'running', awaitingApproval: false };
+  onActivity(running);
   const runtime: ToolRuntime = options.toolRuntime ?? mcp;
   const result = await runtime.callTool(target.serverId, target.toolName, args, {
     signal: options.signal,
     timeoutMs: options.toolTimeoutMs,
+    activity: running,
   });
   onActivity({
     ...base,
@@ -593,6 +617,25 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       toolCalls: result.toolCalls,
     });
 
+    // Only the reply's last call can have been interrupted, and only by the output limit.
+    const cutOffAt = result.finishReason === 'length' ? result.toolCalls.length - 1 : -1;
+
+    // Several independent calls in one reply — a subagent each — start together rather than one
+    // after another. Their results are still recorded below in the order they were asked for.
+    const started = new Map<number, Promise<{ text: string; executed: boolean }>>();
+    const independent = result.toolCalls.flatMap((call, callIndex) => {
+      const target = toolset.lookup.get(call.function.name);
+      return target && runtime.parallelSafe?.(target.serverId, target.toolName) ? [{ call, callIndex, target }] : [];
+    });
+    if (independent.length > 1 && !options.signal?.aborted) {
+      for (const { call, callIndex, target } of independent) {
+        const run = runOne(options, call.id, `${round}:${callIndex}:${call.id}`, target, call.function.arguments, callIndex === cutOffAt);
+        // Observed in order below; this only keeps an early failure from being reported as unhandled.
+        run.catch(() => undefined);
+        started.set(callIndex, run);
+      }
+    }
+
     for (let callIndex = 0; callIndex < result.toolCalls.length; callIndex += 1) {
       const call = result.toolCalls[callIndex];
       const activityId = `${round}:${callIndex}:${call.id}`;
@@ -614,9 +657,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       let text: string;
       try {
         if (target) {
-          // Only the reply's last call can have been interrupted, and only by the output limit.
-          const cutOff = result.finishReason === 'length' && callIndex === result.toolCalls.length - 1;
-          const execution = await runOne(options, call.id, activityId, target, call.function.arguments, cutOff);
+          const execution = await (started.get(callIndex) ??
+            runOne(options, call.id, activityId, target, call.function.arguments, callIndex === cutOffAt));
           text = execution.text;
           if (execution.executed) {
             executedToolCalls += 1;

@@ -22,6 +22,7 @@ export const SOURCES: Record<TaskSource, string> = {
   manual: 'dispatched',
   schedule: 'scheduled',
   router: 'routed',
+  chat: 'from a conversation',
 };
 
 export const relativeTime = (at: number | null): string => {

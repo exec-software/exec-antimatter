@@ -226,6 +226,13 @@ export function toolActivitySummary(activity: ToolActivity): string {
       return path ? `Scan code in ${path}` : 'Scan code';
     case 'list_patterns':
       return 'List security patterns';
+    case 'launch_program':
+      return command ? `Start ${command}` : 'Start program';
+    case 'run_agent': {
+      const agent = argument(args, 'agent') || 'an agent';
+      const label = argument(args, 'title', 'task');
+      return compact(label ? `Hand to ${agent}: ${label}` : `Hand work to ${agent}`);
+    }
     default: {
       const detail = argument(args, 'path', 'query', 'pattern', 'url', 'name', 'ref');
       return compact(detail ? `${prettyToolName(bareName)} ${detail}` : prettyToolName(bareName));

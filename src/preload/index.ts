@@ -140,6 +140,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     session: (taskId: string) => ipcRenderer.invoke('agents:session', taskId),
   },
 
+  // Files a conversation wrote, opened from the list beside the transcript.
+  outputs: {
+    open: (path: string): Promise<'opened' | 'revealed'> => ipcRenderer.invoke('outputs:open', path),
+  },
+
   // The coding environment: files, running, and the debugger
   environment: {
     open: (directory: string | null) => ipcRenderer.invoke('env:open', directory),

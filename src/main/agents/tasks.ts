@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from '../privateState';
-import type { AgentActivity, Task, TaskReply, TaskSource, TaskState } from './types';
+import type { AgentActivity, Task, TaskParent, TaskReply, TaskSource, TaskState } from './types';
 
 /**
  * The task queue.
@@ -49,7 +49,7 @@ const read = (): StoreFile => {
     // in so the rest of the code can read `task.reply` without asking which build wrote it.
     cache =
       parsed?.version === 1 && Array.isArray(parsed.tasks)
-        ? { version: 1, tasks: parsed.tasks.map((task) => ({ ...task, reply: task.reply ?? null })) }
+        ? { version: 1, tasks: parsed.tasks.map((task) => ({ ...task, reply: task.reply ?? null, parent: task.parent ?? null })) }
         : { version: 1, tasks: [] };
   } catch (error) {
     console.error('[tasks] unreadable store, starting empty:', error);
@@ -88,6 +88,13 @@ export interface NewTask {
   everyMinutes?: number | null;
   /** Set by the router, so the conversation that gave up the turn gets the answer back. */
   reply?: TaskReply | null;
+  /** Set when a chat turn hands work to an agent itself and waits for it. */
+  parent?: TaskParent | null;
+  /**
+   * Create it already running, for a caller that runs it immediately rather than queueing it.
+   * Written as running in the same step, so the queue's worker can never claim it in between.
+   */
+  startNow?: boolean;
 }
 
 export function add(input: NewTask): Task {
@@ -101,10 +108,11 @@ export function add(input: NewTask): Task {
     prompt: input.prompt,
     source: input.source ?? 'manual',
     reply: input.reply ?? null,
-    state: 'queued',
+    parent: input.parent ?? null,
+    state: input.startNow ? 'running' : 'queued',
     workspace: input.workspace ?? null,
     createdAt: now,
-    startedAt: null,
+    startedAt: input.startNow ? now : null,
     finishedAt: null,
     carbonId: null,
     schedule: repeats ? `every ${repeats}m` : null,
@@ -184,14 +192,23 @@ export function cancel(id: string): void {
   update(id, { state: 'cancelled', finishedAt: Date.now(), schedule: null, dueAt: null });
 }
 
-/** Put work interrupted by an app exit back at the front of the queue. */
+/**
+ * Put work interrupted by an app exit back at the front of the queue.
+ *
+ * Except a chat turn's subagent: the turn that was waiting for it ended with the app, so running
+ * it again would do the work for nobody. It is recorded as interrupted instead.
+ */
 export function requeueRunning(reason = 'Interrupted when Antimatter stopped; queued to resume.'): number {
   const current = read();
   let count = 0;
+  const now = Date.now();
   const next = current.tasks.map((task) => {
     if (task.state !== 'running') return task;
     count += 1;
-    return { ...task, state: 'queued' as const, startedAt: null, dueAt: Date.now(), error: reason };
+    if (task.source === 'chat') {
+      return { ...task, state: 'failed' as const, finishedAt: now, error: 'Interrupted when Antimatter stopped.' };
+    }
+    return { ...task, state: 'queued' as const, startedAt: null, dueAt: now, error: reason };
   });
   if (count) write({ ...current, tasks: next });
   return count;

@@ -58,3 +58,32 @@ test('a routed task keeps its reply address, and rows from older builds read bac
   tasks.useConfigPath(older);
   assert.equal(tasks.find('old')?.reply, null);
 });
+
+test('a subagent is running from the moment it exists, and is not resumed after a restart', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-tasks-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  tasks.useConfigPath(join(root, 'tasks.json'));
+
+  const queued = tasks.add({ agentId: 'a', title: 'scheduled', prompt: 'later' });
+  const subagent = tasks.add({
+    agentId: 'a',
+    title: 'for a chat turn',
+    prompt: 'now',
+    source: 'chat',
+    parent: { threadId: 't', messageId: 'm' },
+    startNow: true,
+  });
+  assert.equal(subagent.state, 'running');
+  assert.ok(subagent.startedAt);
+  assert.deepEqual(subagent.parent, { threadId: 't', messageId: 'm' });
+  // The queue's worker must never pick up work somebody is already running.
+  assert.equal(tasks.claim()?.id, queued.id);
+  assert.equal(tasks.claim(), null);
+
+  // The turn that waited for it ended with the app; running it again would help nobody.
+  assert.equal(tasks.requeueRunning(), 2);
+  assert.equal(tasks.find(subagent.id)?.state, 'failed');
+  assert.equal(tasks.find(subagent.id)?.error, 'Interrupted when Antimatter stopped.');
+  assert.equal(tasks.find(queued.id)?.state, 'queued');
+  assert.equal(tasks.find(queued.id)?.parent, null);
+});

@@ -45,7 +45,11 @@ export interface AgentDefinition {
 
 export type TaskState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
-export type TaskSource = 'manual' | 'schedule' | 'router';
+/**
+ * Who asked. `chat` is the conversation's own model handing part of its turn to a specialist; the
+ * turn waits for it, so unlike the others it is never queued and never resumed after a restart.
+ */
+export type TaskSource = 'manual' | 'schedule' | 'router' | 'chat';
 
 /**
  * Where a routed task's answer belongs once it exists.
@@ -62,6 +66,19 @@ export interface TaskReply {
   messageId: string;
 }
 
+/**
+ * The chat turn a subagent is working for.
+ *
+ * Not a reply address: the turn is still open and receives the report as a tool result. This is
+ * what lets the conversation list its subagents, and lets the run's record join the
+ * conversation's carbon.
+ */
+export interface TaskParent {
+  threadId: string;
+  /** The assistant message whose turn called run_agent. */
+  messageId: string;
+}
+
 export interface Task {
   id: string;
   agentId: string;
@@ -71,6 +88,8 @@ export interface Task {
   source: TaskSource;
   /** The conversation turn waiting on this run, or null when nothing is waiting. */
   reply: TaskReply | null;
+  /** The chat turn this run is part of, for work the conversation's model handed out itself. */
+  parent: TaskParent | null;
   state: TaskState;
   /** The directory the run works in. Inherited from the shell unless the task names one. */
   workspace: string | null;
