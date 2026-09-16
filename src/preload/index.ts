@@ -18,6 +18,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     storeInfo: () => ipcRenderer.invoke('providers:storeInfo'),
   },
 
+  // The model chat opens on
+  model: {
+    get: (): Promise<{ providerId: string; modelId: string } | null> => ipcRenderer.invoke('model:get'),
+    set: (providerId: string, modelId: string): Promise<{ providerId: string; modelId: string }> =>
+      ipcRenderer.invoke('model:set', providerId, modelId),
+  },
+
   // Chat
   chat: {
     complete: (request: ChatRequest): Promise<string> => ipcRenderer.invoke('chat:complete', request),

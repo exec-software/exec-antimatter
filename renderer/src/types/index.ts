@@ -858,6 +858,12 @@ export interface StreamData {
   content: string;
 }
 
+/** The source and model chat opens on: the last one picked, kept by the main process. */
+export interface ModelChoice {
+  providerId: string;
+  modelId: string;
+}
+
 declare global {
   interface Window {
     electronAPI: {
@@ -867,6 +873,10 @@ declare global {
         remove(id: string): Promise<boolean>;
         probe(options: { baseUrl: string; apiKey?: string }): Promise<ProbeResult>;
         storeInfo(): Promise<SourceStoreInfo>;
+      };
+      model: {
+        get(): Promise<ModelChoice | null>;
+        set(providerId: string, modelId: string): Promise<ModelChoice>;
       };
       chat: {
         complete(request: any): Promise<string>;

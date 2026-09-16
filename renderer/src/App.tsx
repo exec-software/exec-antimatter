@@ -32,6 +32,7 @@ import type {
   Draft,
   Message,
   Model,
+  ModelChoice,
   PinnedConversation,
   Project,
   ProviderConfig,
@@ -60,7 +61,8 @@ const IDLE_STATS: StreamStats = {
 
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
 const VIEW_MODE_KEY = 'antimatter.viewMode';
-const MODEL_KEY = 'antimatter.model';
+/** Where the model choice lived before the main process kept it. Read once, to carry it over. */
+const LEGACY_MODEL_KEY = 'antimatter.model';
 const CONVERSATION_SAVE_QUIET_MS = 400;
 const CONVERSATION_SAVE_MAX_WAIT_MS = 1_500;
 
@@ -71,10 +73,15 @@ const CONVERSATION_SAVE_MAX_WAIT_MS = 1_500;
  * arbitrary order — and a source that is merely listed is not a source that is running. Landing
  * on a dead one and having the first message fail is a bad way to start, and it says nothing
  * about the model you actually meant to use.
+ *
+ * The main process keeps it: localStorage is per origin, so each dev server port and the built app
+ * remembered a model of their own. A choice still sitting there is moved over once and removed,
+ * unless the main process already has one, which wins.
  */
-const loadModelChoice = (): { providerId: string; modelId: string } | null => {
+const takeLegacyModelChoice = (): ModelChoice | null => {
   try {
-    const stored = JSON.parse(localStorage.getItem(MODEL_KEY) ?? 'null');
+    const stored = JSON.parse(localStorage.getItem(LEGACY_MODEL_KEY) ?? 'null');
+    localStorage.removeItem(LEGACY_MODEL_KEY);
     return stored && typeof stored.providerId === 'string' && typeof stored.modelId === 'string' ? stored : null;
   } catch {
     return null;
@@ -82,10 +89,20 @@ const loadModelChoice = (): { providerId: string; modelId: string } | null => {
 };
 
 const saveModelChoice = (providerId: string, modelId: string) => {
+  window.electronAPI.model.set(providerId, modelId).catch((error) => console.error('Could not remember the model:', error));
+};
+
+const loadModelChoice = async (): Promise<ModelChoice | null> => {
   try {
-    localStorage.setItem(MODEL_KEY, JSON.stringify({ providerId, modelId }));
-  } catch {
-    // Storage unavailable: the choice lasts for this session only.
+    const remembered = await window.electronAPI.model.get();
+    const legacy = takeLegacyModelChoice();
+    if (remembered || !legacy?.providerId) return remembered;
+    saveModelChoice(legacy.providerId, legacy.modelId);
+    return legacy;
+  } catch (error) {
+    // Opening on the first source is a worse start, but a far better one than listing no sources.
+    console.error('Could not read the remembered model:', error);
+    return null;
   }
 };
 
@@ -236,11 +253,9 @@ export default function App() {
   );
 
   const refreshProviders = useCallback(() => {
-    window.electronAPI.providers
-      .list()
-      .then((loaded) => {
+    Promise.all([window.electronAPI.providers.list(), loadModelChoice()])
+      .then(([loaded, remembered]) => {
         setProviders(loaded);
-        const remembered = loadModelChoice();
         setActiveProviderId((current) => {
           if (loaded.some((provider) => provider.id === current)) return current;
           // Prefer what was last used over whatever happens to be first in the list.
