@@ -507,19 +507,35 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   // all are written into the thread before the agent starts, because delegation nobody can see is
   // delegation nobody trusts, and a wrong route has to be obvious the moment it happens.
   //
-  // Only a route the model chose is acted on. The fallback scorer is word overlap against agent
-  // descriptions: good enough to rank a list, not good enough to redirect somebody's turn, and a
-  // guess acted on silently is exactly the failure that makes people switch this off.
+  // Only a route the model chose is acted on, and only to an agent that can do the job; anything
+  // less certain stays here, where every tool is. A guess acted on silently is exactly the failure
+  // that makes people switch this off — and so is a build handed to an agent that cannot write.
+  let keptBecause: string | null = null;
   if (routing.enabled() && asked?.role === 'user' && typeof asked.content === 'string' && asked.content.trim()) {
-    const routed = await router
-      .route(asked.content, { provider, providerId: request.providerId, model: request.model })
-      .catch((error) => {
-        console.error('[router] could not route this turn:', error);
-        return null;
-      });
+    const decision = await router
+      .delegate(asked.content, { provider, providerId: request.providerId, model: request.model })
+      .catch((error: Error): router.Delegation => ({ kind: 'chat', why: `routing failed: ${error.message}` }));
 
-    if (routed && !routed.guessed) {
-      taskQueue.add({
+    if (decision.kind === 'chat') {
+      keptBecause = decision.why;
+    } else {
+      const { routed } = decision;
+      // The chat's model never runs on this turn, so nothing else opens the conversation's carbon.
+      // Without this the badge in the header names a record that does not exist, and the only
+      // account of the turn is the agent's own carbon, which nothing in the thread points to.
+      const record = carbon.ensure({
+        threadId: carbonKey,
+        model: request.model,
+        sourceName,
+        sourceUrl: carbon.publicEndpoint(source?.baseUrl ?? ''),
+        workspace,
+        accessMode: mode,
+        contextTokens: profile.contextTokens,
+      });
+      send('chat:carbon', { threadId: carbonKey, id: record.id, path: record.path });
+      carbon.add(carbonKey, { kind: 'user', label: 'user', body: asked.content });
+
+      const task = taskQueue.add({
         agentId: routed.agentId,
         title: routed.title,
         prompt: asked.content,
@@ -529,12 +545,12 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
         // and a task with no return address is a turn that ends at "it is running now".
         reply: { threadId: carbonKey, messageId: runId },
       });
+      carbon.note(carbonKey, `Routed to ${routed.agentName} (${routed.agentId}) as task ${task.id}: ${routed.why}`);
       agentRunner.tick();
       send('chat:stream-data', {
         id: runId,
         content: `_Handed to **${routed.agentName}** — ${routed.why} It is running now; open Agents to watch it._`,
       });
-      carbon.note(carbonKey, `Routed to ${routed.agentName} (${routed.agentId}): ${routed.why}`);
       return;
     }
   }
@@ -633,6 +649,8 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   // the carbon header. The prompt is recorded once per conversation, after tool discovery has
   // made it the exact prompt the model will receive.
   beginCarbonTurn(fit.compacted, grounded[0].content);
+  // A wrong "stay" is as worth diagnosing as a wrong handoff, and it leaves no other trace.
+  if (keptBecause) carbon.note(carbonKey, `Not routed: ${keptBecause}`);
   dispatchedAt = Date.now();
   carbon.note(
     carbonKey,

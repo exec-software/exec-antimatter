@@ -158,7 +158,16 @@ async function runOne(task: Task): Promise<void> {
     workspace,
     accessMode: mode,
   });
-  carbon.note(sessionId, `${agent.name} — ${task.title} (${task.source})`);
+  // A routed run is part of the conversation that gave it away, so its record goes into that
+  // conversation's carbon as well as its own. Exporting the chat then gives the whole exchange —
+  // the ask, the handoff, every tool call, the answer — instead of stopping at "Handed to".
+  const replyCarbon = task.reply?.threadId ?? null;
+  const keep = (entry: carbon.CarbonEntry): void => {
+    carbon.add(sessionId, entry);
+    if (replyCarbon) carbon.add(replyCarbon, { ...entry, label: `${agent.name} · ${entry.label ?? entry.kind}` });
+  };
+  const note = (text: string): void => keep({ kind: 'note', label: 'note', body: text });
+  note(`${agent.name} — ${task.title} (${task.source}); model ${choice.model} on ${choice.sourceName}; carbon ${record.id}`);
 
   const controller = new AbortController();
   cancels.set(task.id, controller);
@@ -182,8 +191,8 @@ async function runOne(task: Task): Promise<void> {
       tools: offeredToolNames,
     });
 
-    carbon.add(sessionId, { kind: 'system', body: system });
-    carbon.add(sessionId, { kind: 'user', body: prompt });
+    keep({ kind: 'system', body: system });
+    keep({ kind: 'user', body: prompt });
     tasks.update(task.id, { carbonId: record.id });
 
     const result = await runToolLoop({
@@ -215,7 +224,7 @@ async function runOne(task: Task): Promise<void> {
       onContent: (chunk) => deps!.onContent(task.id, chunk),
       onActivity: (activity) => {
         if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
-          carbon.add(sessionId, {
+          keep({
             kind: 'tool',
             label: activity.toolName,
             body: `args: ${activity.args}\n\n${activity.result ?? ''}`,
@@ -226,7 +235,7 @@ async function runOne(task: Task): Promise<void> {
       // Nobody is here to answer, so an 'ask' decision is a refusal with a reason the model can
       // read and work around. An agent that needs to write says so in its own access mode.
       requestApproval: async (activity) => {
-        carbon.note(sessionId, `${activity.toolName} needed approval; nobody was watching, so it was refused.`);
+        note(`${activity.toolName} needed approval; nobody was watching, so it was refused.`);
         return false;
       },
     });
@@ -242,11 +251,8 @@ async function runOne(task: Task): Promise<void> {
             ? 'it reached its output limit before writing an answer'
             : `it reached its ${agent.maxRounds}-round ceiling with work still to do`;
 
-    carbon.add(sessionId, { kind: 'assistant', body: result.content });
-    carbon.note(
-      sessionId,
-      `${result.rounds} round(s), ${result.toolCalls} tool call(s)${ending ? `; ended because ${ending}` : ''}.`
-    );
+    keep({ kind: 'assistant', body: result.content });
+    note(`${result.rounds} round(s), ${result.toolCalls} tool call(s)${ending ? `; ended because ${ending}` : ''}.`);
     const summary = `${result.rounds} round(s), ${result.toolCalls} tool call(s)`;
     tasks.settle(task.id, {
       ok: result.reason === 'finished',
@@ -257,7 +263,7 @@ async function runOne(task: Task): Promise<void> {
     deps!.onResult(task, { agentName: agent.name, content: result.content, ending, summary });
   } catch (error) {
     const message = (error as Error).message || String(error);
-    carbon.note(sessionId, `failed: ${message}`);
+    note(`failed: ${message}`);
     tasks.settle(task.id, { ok: false, carbonId: record.id, error: message });
     deps!.onResult(task, { agentName: agent.name, content: '', ending: message, summary: null });
   } finally {
