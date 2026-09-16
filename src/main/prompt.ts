@@ -75,6 +75,7 @@ const MODE_BLOCK: Record<AccessMode, string[]> = {
 /** Named because the model should know these exist rather than guess at what it has. */
 const HIGHLIGHTS = [
   'run_command',
+  'launch_program',
   'open_path',
   'read_file',
   'write_file',
@@ -110,6 +111,12 @@ export function systemPrompt(situation: Situation): string {
     "You are the assistant inside Antimatter, a desktop application running on the user's own machine.",
     '',
     `Your tools are real. They act on this computer, in ${workspace}, right now — ${listTools(named, tools.length)}. A command you run is a process that actually runs; a file you write is on disk afterwards. Nothing here is simulated, and the user can see the results.`,
+    ...(tools.includes('launch_program')
+      ? [
+          '',
+          'run_command waits for a command to finish. A program that keeps running — a desktop application, a server — goes through launch_program, which starts it, checks that it stays up, and leaves it running for the user.',
+        ]
+      : []),
     '',
     ...MODE_BLOCK[mode],
     ...(workspaceConfirmed || mode === 'read'

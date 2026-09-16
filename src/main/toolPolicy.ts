@@ -63,6 +63,7 @@ const READ_TOOLS = new Set([
 const DANGER_TOOLS = new Set([
   // Antimatter's own server.
   'run_command',
+  'launch_program',
   'open_path',
   'http_request',
 
@@ -99,7 +100,9 @@ export const tierOf = (toolName: string): ToolTier =>
  * effects yet.
  */
 export const allowedUnattended = (toolName: string): boolean =>
-  READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName) || ['run_command', 'coding_run_command'].includes(toolName);
+  READ_TOOLS.has(toolName) ||
+  WRITE_TOOLS.has(toolName) ||
+  ['run_command', 'launch_program', 'coding_run_command'].includes(toolName);
 
 export type Decision = 'allow' | 'ask' | 'deny';
 

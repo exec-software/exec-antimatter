@@ -615,3 +615,57 @@ test('a run cancelled while it reports is cancelled, not stopped at the ceiling'
     /cancelled/
   );
 });
+
+test('a call cut off by the output limit is explained as that, and never run', async () => {
+  // What llama.cpp streams when max_tokens runs out inside a write_file: a named call whose
+  // arguments stop mid-string, and finish_reason "length".
+  const complete = { ...call, id: 'call-a' };
+  const truncated = {
+    id: 'call-b',
+    type: 'function' as const,
+    function: { name: 'antimatter__run_command', arguments: '{"command":"cat > paint.py <<EOF\\nimport tkin' },
+  };
+  const f = fixture([
+    { content: '', toolCalls: [complete, truncated], finishReason: 'length' },
+    { content: 'I will write it in parts.', toolCalls: [] },
+  ]);
+  const activity: string[] = [];
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: (event) => activity.push(`${event.callId}:${event.status}`),
+    requestApproval: async () => true,
+  });
+
+  // The complete call before it still ran; the cut-off one did not.
+  assert.deepEqual(f.calls, [{ name: 'run_command', args: { command: 'pwd' } }]);
+  assert.ok(activity.includes('call-b:failed'), activity.join(','));
+  const told = result.transcript.find((message) => message.role === 'tool' && message.toolCallId === 'call-b');
+  assert.match(told?.content ?? '', /reached its output limit of 8192 tokens while it was still writing this run_command call/);
+  assert.match(told?.content ?? '', /"append": true/);
+  assert.equal(result.reason, 'finished');
+});
+
+test('unreadable arguments with no output limit involved are still reported as unreadable', async () => {
+  const f = fixture([
+    { content: '', toolCalls: [{ ...call, function: { ...call.function, arguments: '{"command": pwd}' } }], finishReason: 'tool_calls' },
+    { content: 'Done.', toolCalls: [] },
+  ]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  const told = result.transcript.find((message) => message.role === 'tool');
+  assert.match(told?.content ?? '', /could not read the arguments for run_command/);
+  assert.equal(f.calls.length, 0);
+});

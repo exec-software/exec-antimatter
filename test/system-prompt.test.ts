@@ -25,3 +25,10 @@ test('a turn that can change things is told to install inside the project', () =
   // Read-only turns install nothing, so the advice would only be noise there.
   assert.doesNotMatch(at('read', ['read_file']), /virtual environment/);
 });
+
+test('launch_program is explained only where it is offered', () => {
+  const offered = at('full', ['run_command', 'launch_program', 'write_file']);
+  assert.match(offered, /run_command, launch_program and write_file\./);
+  assert.match(offered, /goes through launch_program, which starts it, checks that it stays up/);
+  assert.doesNotMatch(at('full', ['run_command']), /launch_program/);
+});

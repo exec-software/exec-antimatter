@@ -1,9 +1,18 @@
 import { spawn } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { cleanChildEnv } from '../child-env';
 import { clip, num, str, type ToolDef } from '../types';
 import { insideWorkspace } from '../workspace';
 
 const MAX_OUTPUT_BYTES = 200_000;
+
+/** How long launch_program watches a program before saying it came up. */
+const LAUNCH_WATCH_MS = 5_000;
+const LAUNCH_WATCH_MAX_MS = 60_000;
+/** Enough of a program's log to show a traceback, not so much that a chatty one swamps the turn. */
+const LAUNCH_LOG_TAIL_BYTES = 12_000;
 
 interface CommandResult {
   code: number | null;
@@ -80,11 +89,110 @@ function execute(command: string, cwd: string, timeoutMs: number, signal?: Abort
   });
 }
 
+interface Launched {
+  pid: number | undefined;
+  /** Null while it is still running. */
+  exit: { code: number | null; signal: string | null } | null;
+  /** Set when the program could not be started at all. */
+  error: string | null;
+  elapsedMs: number;
+  logPath: string;
+}
+
+/**
+ * Starts a program that is meant to keep running, and watches it long enough to tell whether it
+ * came up.
+ *
+ * run_command cannot do this. It waits for its pipes to close, and a program started with a
+ * trailing `&` still holds them — so a GUI that starts correctly keeps the call open until the
+ * timeout, which then kills it and reports a failure. Here the program gets its own session and
+ * writes to a log file rather than to a pipe, so it outlives this call, the tool server and the
+ * turn, and never stalls or dies on a pipe nobody is reading any more.
+ */
+async function launch(command: string, cwd: string, watchMs: number, signal?: AbortSignal): Promise<Launched> {
+  const logPath = join(mkdtempSync(join(tmpdir(), 'antimatter-launch-')), 'output.log');
+  const log = openSync(logPath, 'a');
+  const started = Date.now();
+  const grouped = process.platform !== 'win32';
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn(command, {
+      cwd,
+      shell: process.platform === 'win32' ? true : '/bin/bash',
+      env: cleanChildEnv(),
+      detached: true,
+      stdio: ['ignore', log, log],
+    });
+  } finally {
+    // The child has its own copy of the descriptor by now.
+    closeSync(log);
+  }
+
+  const settled = await new Promise<Pick<Launched, 'exit' | 'error'>>((resolve) => {
+    const finish = (outcome: Pick<Launched, 'exit' | 'error'>) => {
+      clearTimeout(timer);
+      child.off('exit', exited);
+      child.off('error', failed);
+      signal?.removeEventListener('abort', cancelled);
+      resolve(outcome);
+    };
+    const exited = (code: number | null, killedBy: NodeJS.Signals | null) =>
+      finish({ exit: { code, signal: killedBy }, error: null });
+    const failed = (error: Error) => finish({ exit: null, error: error.message });
+    // A call that was cancelled leaves nothing behind, like run_command.
+    const cancelled = () => {
+      stopGroup(child.pid, grouped);
+      finish({ exit: null, error: 'the call was cancelled, so the program was stopped' });
+    };
+    const timer = setTimeout(() => finish({ exit: null, error: null }), watchMs);
+    child.once('exit', exited);
+    child.once('error', failed);
+    if (signal?.aborted) cancelled();
+    else signal?.addEventListener('abort', cancelled, { once: true });
+  });
+  // Still running means it is the user's now; this process must not wait for it to end.
+  child.unref();
+
+  return { pid: child.pid, ...settled, elapsedMs: Date.now() - started, logPath };
+}
+
+function stopGroup(pid: number | undefined, grouped: boolean): void {
+  if (!pid) return;
+  try {
+    if (grouped) process.kill(-pid, 'SIGTERM');
+    else process.kill(pid, 'SIGTERM');
+  } catch {
+    // Already gone.
+  }
+}
+
+/** The last part of a log, decoded as text. */
+function tail(path: string, bytes: number): { text: string; size: number } {
+  let size = 0;
+  try {
+    size = statSync(path).size;
+    const length = Math.min(size, bytes);
+    const buffer = Buffer.alloc(length);
+    const fd = openSync(path, 'r');
+    try {
+      readSync(fd, buffer, 0, length, size - length);
+    } finally {
+      closeSync(fd);
+    }
+    const text = buffer.toString('utf8');
+    return { text: length < size ? `… [${size - length} earlier bytes are in the log]\n${text}` : text, size };
+  } catch {
+    return { text: '', size };
+  }
+}
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
 export const shellTools: ToolDef[] = [
   {
     name: 'run_command',
     description:
-      'Run a Bash command inside the workspace and return its exit code, stdout, and stderr. Use for builds, tests, scripts, inspection, and other non-interactive command-line work. Use open_path instead of terminal editors or long-lived GUI programs.',
+      'Run a Bash command inside the workspace, wait for it to finish, and return its exit code, stdout, and stderr. Use for builds, tests, scripts, inspection, and other non-interactive command-line work. A program that keeps running — a GUI application, a server — holds this call open until the timeout kills it, even when started with a trailing &, so start those with launch_program. Use open_path rather than a terminal editor to open a file.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -112,6 +220,44 @@ export const shellTools: ToolDef[] = [
         result.stderr.trimEnd(),
       ];
       if (result.truncated) report.push('--- output truncated or command timed out ---');
+      return clip(report.join('\n'));
+    },
+  },
+  {
+    name: 'launch_program',
+    description:
+      'Start a program that is meant to keep running — a GUI application, a game, a server — and report whether it is still running after a few seconds, with everything it printed so far. It keeps running after this call returns; the result says how to stop it. This is how to check that a desktop application you built actually starts. Use run_command for commands that finish on their own.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: str('The command line that starts the program, for example "./build/editor" or ".venv/bin/python app.py".'),
+        cwd: str('Directory to run in, relative to the workspace root.'),
+        watch_ms: num(`How long to watch it before reporting, in milliseconds. Default ${LAUNCH_WATCH_MS}, at most ${LAUNCH_WATCH_MAX_MS}.`),
+      },
+      required: ['command'],
+    },
+    async run(args, { workspace, signal }) {
+      const command = String(args.command ?? '').trim();
+      if (!command) throw new Error('No command was given.');
+
+      const cwd = insideWorkspace(workspace, args.cwd ?? '.');
+      const watch = Math.min(Math.max(Number(args.watch_ms) || LAUNCH_WATCH_MS, 250), LAUNCH_WATCH_MAX_MS);
+      const launched = await launch(command, cwd, watch, signal);
+      const output = tail(launched.logPath, LAUNCH_LOG_TAIL_BYTES);
+
+      const report = [`$ ${command}`, `[cwd] ${cwd}`];
+      if (launched.error) {
+        report.push(`[not running] ${launched.error}`);
+      } else if (launched.exit) {
+        const how = launched.exit.signal ? `was killed by ${launched.exit.signal}` : `exited with code ${launched.exit.code}`;
+        report.push(`[exited] it ${how} after ${seconds(launched.elapsedMs)}, so it is not running.`);
+      } else {
+        report.push(
+          `[running] pid ${launched.pid}, still running after ${seconds(launched.elapsedMs)}. It stays running after this call.`,
+          `[stop] ${process.platform === 'win32' ? `taskkill /PID ${launched.pid} /T /F` : `kill -- -${launched.pid}`}`
+        );
+      }
+      report.push(`[log] ${launched.logPath}`, `--- output (${output.size} bytes) ---`, output.text.trimEnd());
       return clip(report.join('\n'));
     },
   },
