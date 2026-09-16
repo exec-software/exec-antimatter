@@ -34,6 +34,22 @@ export interface ProviderChoice {
   sourceName: string;
 }
 
+/**
+ * How a run ended, for whoever was waiting on it.
+ *
+ * The queue already records the shape of a run — rounds, tool calls, whether it failed. A
+ * conversation that handed over its turn needs the other half: what the agent actually wrote.
+ */
+export interface TaskResult {
+  agentName: string;
+  /** Everything the agent wrote. Empty when it failed before writing anything. */
+  content: string;
+  /** Why it stopped, when that was not simply finishing. */
+  ending: string | null;
+  /** Rounds and tool calls, in the same words the queue uses. Null when it never started. */
+  summary: string | null;
+}
+
 export interface RunnerDeps {
   /** Resolves the agent's preferred source and model, falling back to whatever chat would use. */
   resolveProvider(providerName: string | null, model: string | null): ProviderChoice | null;
@@ -46,6 +62,12 @@ export interface RunnerDeps {
   onContent(taskId: string, chunk: string): void;
   /** Something in the queue changed: a claim, a result, a new due time. */
   onChange(): void;
+  /**
+   * A run is over, however it ended. Called for every terminal outcome, including the ones that
+   * never reach the model: a turn that is waiting on this task has to hear "no agent by that
+   * name" as reliably as it hears an answer, or it waits for one that is never coming.
+   */
+  onResult(task: Task, result: TaskResult): void;
 }
 
 let deps: RunnerDeps | null = null;
@@ -93,7 +115,9 @@ async function runOne(task: Task): Promise<void> {
 
   const agent = registry.find(task.agentId);
   if (!agent) {
-    tasks.settle(task.id, { ok: false, error: `no agent named ${task.agentId} is installed` });
+    const missing = `no agent named ${task.agentId} is installed`;
+    tasks.settle(task.id, { ok: false, error: missing });
+    deps.onResult(task, { agentName: task.agentId, content: '', ending: missing, summary: null });
     return;
   }
 
@@ -105,7 +129,9 @@ async function runOne(task: Task): Promise<void> {
   const binding = profile ? profiles.bindingFor(agent, profile) : null;
   const choice = deps.resolveProvider(binding?.provider ?? agent.provider, binding?.model ?? agent.model);
   if (!choice) {
-    tasks.settle(task.id, { ok: false, error: 'no inference source is connected' });
+    const disconnected = 'no inference source is connected';
+    tasks.settle(task.id, { ok: false, error: disconnected });
+    deps.onResult(task, { agentName: agent.name, content: '', ending: disconnected, summary: null });
     return;
   }
 
@@ -214,16 +240,19 @@ async function runOne(task: Task): Promise<void> {
       sessionId,
       `${result.rounds} round(s), ${result.toolCalls} tool call(s)${ending ? `; ended because ${ending}` : ''}.`
     );
+    const summary = `${result.rounds} round(s), ${result.toolCalls} tool call(s)`;
     tasks.settle(task.id, {
       ok: result.reason === 'finished',
       carbonId: record.id,
-      summary: `${result.rounds} round(s), ${result.toolCalls} tool call(s)`,
+      summary,
       error: ending ?? undefined,
     });
+    deps!.onResult(task, { agentName: agent.name, content: result.content, ending, summary });
   } catch (error) {
     const message = (error as Error).message || String(error);
     carbon.note(sessionId, `failed: ${message}`);
     tasks.settle(task.id, { ok: false, carbonId: record.id, error: message });
+    deps!.onResult(task, { agentName: agent.name, content: '', ending: message, summary: null });
   } finally {
     await runtime?.shutdown();
     cancels.delete(task.id);
