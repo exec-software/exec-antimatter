@@ -89,3 +89,26 @@ test('the marker records which starters were offered, not merely that seeding ra
   assert.ok(marker.includes('code-reviewer'));
   assert.ok(existsSync(join(root, '.seeded')));
 });
+
+test('the explorer covers ground, and stays a different job from the researcher', (t) => {
+  scratch(t);
+  registry.ensureSeeded();
+  const explorer = registry.find('explorer')!;
+  const researcher = registry.find('researcher')!;
+
+  // Reading only: getting oriented is not a reason to be able to change anything.
+  assert.equal(explorer.access, 'read');
+  assert.ok(!explorer.tools.some((tool) => /write|edit|run_command/.test(tool)), explorer.tools.join(','));
+
+  // The whole point of the second agent: a sweep needs more rounds than an answer does. Equal
+  // ceilings would make this the researcher with a longer brief.
+  assert.ok(
+    explorer.maxRounds > researcher.maxRounds,
+    `explorer has ${explorer.maxRounds} rounds, researcher has ${researcher.maxRounds}`
+  );
+
+  // The router chooses from descriptions alone, so two read-only code agents must not read alike.
+  assert.notEqual(explorer.description, researcher.description);
+  assert.match(explorer.description, /explor/i);
+  assert.match(researcher.description, /answers questions/i);
+});
