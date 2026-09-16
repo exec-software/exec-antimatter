@@ -124,6 +124,15 @@ export interface ToolLoopOptions {
   requiredTool?: string;
   /** Require at least one real tool call, without prescribing which tool. */
   requireToolCall?: boolean;
+  /**
+   * When the loop stops a run that had not finished — out of rounds, or going in circles — ask
+   * the model once more, with its tools withdrawn, for an account of where the work stands.
+   *
+   * For an unattended run. Nobody is there to say "continue", so without this the run's last
+   * words are whatever it said before its final tool call: "Let me check whether ImageTk is
+   * available", followed by nothing, delivered to the person as the result.
+   */
+  reportWhenStopped?: boolean;
   /** Injectable for unit tests; production uses the connected MCP runtime. */
   toolRuntime?: ToolRuntime;
   /** Hard ceiling for one MCP call. Defaults to five minutes. */
@@ -354,6 +363,52 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   let stalled = false;
   let requiredSatisfied = false;
   let requiredRetries = 0;
+
+  /**
+   * The last word from a run that was stopped rather than finished. Tools are withdrawn, so what
+   * comes back is prose about the work instead of one more step of it. A report is a courtesy:
+   * failing to get one leaves the run stopped, not crashed.
+   */
+  const reportOnStop = async (reason: 'limit' | 'stalled', rounds: number): Promise<void> => {
+    if (!options.reportWhenStopped) return;
+    const why =
+      reason === 'limit'
+        ? `That was the last of your ${rounds} rounds of tool calls, so no more will run.`
+        : `You made the same tool call with the same arguments ${REPEAT_LIMIT} times in a row, so no more will run.`;
+    messages.push({
+      id: `report_${rounds}`,
+      role: 'user',
+      content:
+        `${why} Write your report now, from what the tool results above actually show: what you ` +
+        `did, what you found, what is still unfinished, and what would finish it. Do not call a ` +
+        `tool, and do not describe work you did not do.`,
+    });
+    checkpoint();
+    // Separated from whatever the last round said, which usually ends mid-thought.
+    const lead = content.trim() ? '\n\n' : '';
+    let started = false;
+    try {
+      const result = await options.provider.stream(
+        { ...options.request, messages, tools: undefined },
+        (data) => {
+          if (!data.content) return;
+          const chunk = started ? data.content : `${lead}${data.content}`;
+          started = true;
+          content += chunk;
+          options.onContent(chunk);
+        },
+        () => options.onAlive?.(),
+        options.signal
+      );
+      if (result.content.trim()) {
+        messages.push({ id: `report_answer_${rounds}`, role: 'assistant', content: result.content });
+        checkpoint();
+      }
+    } catch (error) {
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      console.error('[tools] the stopped run could not report:', error);
+    }
+  };
 
   /** Adds a queued steer to the conversation. Returns false when there was nothing waiting. */
   const absorbSteer = (): boolean => {
@@ -604,11 +659,13 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
     if (stalled) {
+      await reportOnStop('stalled', round + 1);
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'stalled', transcript: messages };
     }
   }
 
   if (options.signal?.aborted) throw new Error('the run was cancelled');
+  await reportOnStop('limit', maxRounds);
   return { content, rounds: maxRounds, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages };
 }
 
