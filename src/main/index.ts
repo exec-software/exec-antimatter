@@ -11,6 +11,7 @@ import * as agents from './agents/registry';
 import * as router from './agents/router';
 import * as taskQueue from './agents/tasks';
 import type { NewTask } from './agents/tasks';
+import type { Task } from './agents/types';
 import * as beholdd from './beholdd';
 import * as envDebug from './environment/debug';
 import * as envExec from './environment/exec';
@@ -510,6 +511,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
         prompt: asked.content,
         source: 'router',
         workspace: null,
+        // Where to put the answer. Taken now, while the turn still exists: the run outlives it,
+        // and a task with no return address is a turn that ends at "it is running now".
+        reply: { threadId: carbonKey, messageId: runId },
       });
       agentRunner.tick();
       send('chat:stream-data', {
@@ -1007,6 +1011,27 @@ const agentProvider = (providerName: string | null, model: string | null) => {
   };
 };
 
+/**
+ * A routed run's answer, delivered into the turn that gave the work away.
+ *
+ * It joins the same assistant row as the handoff note, so the conversation reads as one thing —
+ * asked, handed over, answered — instead of stopping at the handoff with the answer visible only
+ * to whoever thinks to open the carbon. The renderer routes stream text by message id and ignores
+ * an id it cannot find, so a thread deleted while the agent worked costs nothing.
+ */
+const deliverTaskResult = (task: Task, result: agentRunner.TaskResult): void => {
+  if (!task.reply) return;
+  const headline = result.ending
+    ? `**${result.agentName}** stopped — ${result.ending}`
+    : `**${result.agentName}** finished${result.summary ? ` — ${result.summary}` : ''}`;
+  const body = result.content.trim();
+  send('chat:stream-data', {
+    id: task.reply.messageId,
+    content: `\n\n---\n\n_${headline}._\n\n${body || '_It wrote nothing._'}`,
+  });
+  carbon.note(task.reply.threadId, `${headline}${body ? '' : ' (no answer)'}`);
+};
+
 agentRunner.configure({
   resolveProvider: agentProvider,
   defaultWorkspace: () => mcpStore.workspace(),
@@ -1014,6 +1039,7 @@ agentRunner.configure({
   onActivity: (activity) => send('agents:activity', activity),
   onContent: (taskId, content) => send('agents:content', { taskId, content }),
   onChange: () => send('agents:changed', { at: Date.now() }),
+  onResult: deliverTaskResult,
 });
 
 /** Scheduled work needs someone to notice it is due; a minute is fine for a minute-granular spec. */

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from '../privateState';
-import type { AgentActivity, Task, TaskSource, TaskState } from './types';
+import type { AgentActivity, Task, TaskReply, TaskSource, TaskState } from './types';
 
 /**
  * The task queue.
@@ -45,7 +45,12 @@ const read = (): StoreFile => {
   if (ownsDirectory) migratePrivateFile(configPath);
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as StoreFile;
-    cache = parsed?.version === 1 && Array.isArray(parsed.tasks) ? parsed : { version: 1, tasks: [] };
+    // Rows written before tasks carried a reply address have no such field. Normalise on the way
+    // in so the rest of the code can read `task.reply` without asking which build wrote it.
+    cache =
+      parsed?.version === 1 && Array.isArray(parsed.tasks)
+        ? { version: 1, tasks: parsed.tasks.map((task) => ({ ...task, reply: task.reply ?? null })) }
+        : { version: 1, tasks: [] };
   } catch (error) {
     console.error('[tasks] unreadable store, starting empty:', error);
     cache = { version: 1, tasks: [] };
@@ -81,6 +86,8 @@ export interface NewTask {
   workspace?: string | null;
   /** Minutes between runs, for repeating work. Null or absent for one-shot. */
   everyMinutes?: number | null;
+  /** Set by the router, so the conversation that gave up the turn gets the answer back. */
+  reply?: TaskReply | null;
 }
 
 export function add(input: NewTask): Task {
@@ -93,6 +100,7 @@ export function add(input: NewTask): Task {
     title: input.title.trim() || 'Untitled task',
     prompt: input.prompt,
     source: input.source ?? 'manual',
+    reply: input.reply ?? null,
     state: 'queued',
     workspace: input.workspace ?? null,
     createdAt: now,

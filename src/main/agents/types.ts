@@ -47,6 +47,21 @@ export type TaskState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
 export type TaskSource = 'manual' | 'schedule' | 'router';
 
+/**
+ * Where a routed task's answer belongs once it exists.
+ *
+ * A turn the router hands off ends in the conversation with a note naming who took it — and,
+ * before this, ended there for good. The answer went to the run's carbon and nowhere else, so
+ * the thread stopped at the handoff in Transcript, Atlas and Research alike, and the only copy
+ * lived in a file nobody had been told to open. The address is recorded when the task is queued
+ * because by the time it finishes the turn that created it is long over.
+ */
+export interface TaskReply {
+  threadId: string;
+  /** The assistant row the handoff note was written to. The answer joins that same row. */
+  messageId: string;
+}
+
 export interface Task {
   id: string;
   agentId: string;
@@ -54,6 +69,8 @@ export interface Task {
   /** What this particular run is being asked to do. */
   prompt: string;
   source: TaskSource;
+  /** The conversation turn waiting on this run, or null when nothing is waiting. */
+  reply: TaskReply | null;
   state: TaskState;
   /** The directory the run works in. Inherited from the shell unless the task names one. */
   workspace: string | null;
