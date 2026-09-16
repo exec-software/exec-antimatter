@@ -29,6 +29,7 @@ import { detectInstallation } from './updates/installation';
 import { relaunchAfterExit } from './updates/restart';
 import { UpdateService } from './updates/service';
 import type { HubSearchQuery } from './hub/types';
+import * as modelChoice from './modelChoice';
 import * as modelProfiles from './modelProfiles';
 import { runToolLoop, type ToolActivity } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
@@ -69,6 +70,7 @@ const providerManager = new ProviderManager();
 // which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
 snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
 modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json'));
+modelChoice.useConfigPath(join(app.getPath('userData'), 'model.json'));
 carbon.useRoot(join(homedir(), '.antimatter', 'carbons'));
 carbon.migratePermissions();
 
@@ -253,6 +255,12 @@ ipcMain.handle('providers:storeInfo', () => ({
   path: sourceStore.storeLocation(),
   encrypted: sourceStore.keysAreEncrypted(),
 }));
+
+// The model chat opens on, remembered once per install rather than once per renderer origin.
+ipcMain.handle('model:get', () => modelChoice.read());
+ipcMain.handle('model:set', (_event, providerId: string, modelId: string) =>
+  modelChoice.save({ providerId, modelId })
+);
 
 /**
  * The window and output ceiling for one model. The server's own reported context — captured by
@@ -448,8 +456,14 @@ ipcMain.handle('chat:steer-cancel', (_event, runId: string) => {
  * whichever source happens to be first in the list — the first one is frequently a configured
  * server that is not running, and a task that fails with ECONNREFUSED is indistinguishable from
  * a broken feature.
+ *
+ * Until a message has been sent, that is the model the window opens on, so a scheduled agent that
+ * runs before anyone has typed still lands on it.
  */
-let lastUsed: { providerId: string; model: string } | null = null;
+let lastUsed: { providerId: string; model: string } | null = (() => {
+  const remembered = modelChoice.read();
+  return remembered?.modelId ? { providerId: remembered.providerId, model: remembered.modelId } : null;
+})();
 
 /** The facts a turn needs about its own surroundings, read fresh rather than trusted from the renderer. */
 const situation = (mode: AccessMode, tools: string[], workspace: string, workspaceConfirmed: boolean): Situation => ({
