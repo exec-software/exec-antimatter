@@ -479,3 +479,139 @@ test('an ordinary empty reply with no reasoning is still an ordinary finish', as
   });
   assert.equal(result.reason, 'finished', 'only a budget-exhausted reply counts as truncated');
 });
+
+test('an unattended run stopped at its ceiling is asked for a report, with its tools withdrawn', async () => {
+  const f = fixture([
+    { content: 'Let me check the workspace.', toolCalls: [call] },
+    { content: 'Let me check whether ImageTk is available.', toolCalls: [{ ...call, id: 'call-2' }] },
+    { content: 'Built nothing yet: ImageTk is missing, and a virtual environment would fix that.', toolCalls: [] },
+  ]);
+  const streamed: string[] = [];
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    maxRounds: 2,
+    reportWhenStopped: true,
+    onContent: (chunk) => streamed.push(chunk),
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  // Still a stop at the ceiling, and still two rounds: the report is not another round of work.
+  assert.equal(result.reason, 'limit');
+  assert.equal(result.rounds, 2);
+  assert.equal(result.toolCalls, 2);
+  assert.equal(f.requests.length, 3);
+
+  const asked = f.requests[2];
+  assert.equal(asked.tools, undefined, 'the report request must not offer tools');
+  // The loop hands its own growing array to every request, so look the prompt up by id.
+  const prompt = asked.messages.find((message) => message.id === 'report_2');
+  assert.equal(prompt?.role, 'user');
+  assert.match(prompt?.content ?? '', /last of your 2 rounds[\s\S]*Write your report now/);
+
+  // The report is the end of what the person reads, set apart from the sentence it follows.
+  assert.match(result.content, /ImageTk is available\.\n\nBuilt nothing yet/);
+  assert.equal(streamed.join(''), result.content);
+  assert.equal(result.transcript.at(-1)!.role, 'assistant');
+  assert.match(result.transcript.at(-1)!.content, /virtual environment/);
+});
+
+test('a run stopped for repeating itself reports too, and says why it was stopped', async () => {
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: '', toolCalls: [{ ...call, id: 'call-2' }] },
+    { content: '', toolCalls: [{ ...call, id: 'call-3' }] },
+    { content: 'pwd kept printing the same directory; the build script is not there.', toolCalls: [] },
+  ]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    reportWhenStopped: true,
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'stalled');
+  assert.equal(result.rounds, 3);
+  const prompt = f.requests[3].messages.find((message) => message.id === 'report_3');
+  assert.match(prompt?.content ?? '', /same tool call with the same arguments 3 times/);
+  // Nothing came before the report, so nothing separates it.
+  assert.equal(result.content, 'pwd kept printing the same directory; the build script is not there.');
+});
+
+test('interactive turns are not asked for a report — they can simply be told to continue', async () => {
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: 'Unreachable.', toolCalls: [] },
+  ]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    maxRounds: 1,
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  assert.equal(result.reason, 'limit');
+  assert.equal(f.requests.length, 1);
+});
+
+test('a report that cannot be had leaves the run stopped, not crashed', async () => {
+  const f = fixture([{ content: 'Working on it.', toolCalls: [call] }]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    maxRounds: 1,
+    reportWhenStopped: true,
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  // The fixture's script is exhausted, so the report request throws.
+  assert.equal(result.reason, 'limit');
+  assert.equal(result.content, 'Working on it.');
+});
+
+test('a run cancelled while it reports is cancelled, not stopped at the ceiling', async () => {
+  const controller = new AbortController();
+  const provider: StreamingProvider = {
+    async stream(next) {
+      if (!next.tools) {
+        controller.abort();
+        throw new Error('the turn was stopped');
+      }
+      return { content: '', toolCalls: [call] };
+    },
+  };
+  const f = fixture([]);
+  await assert.rejects(
+    runToolLoop({
+      provider,
+      toolRuntime: f.runtime,
+      request,
+      runId: 'run',
+      mode: 'full',
+      maxRounds: 1,
+      signal: controller.signal,
+      reportWhenStopped: true,
+      onContent: () => undefined,
+      onActivity: () => undefined,
+      requestApproval: async () => true,
+    }),
+    /cancelled/
+  );
+});

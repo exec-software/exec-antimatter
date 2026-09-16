@@ -221,6 +221,8 @@ async function runOne(task: Task): Promise<void> {
       toolFilter,
       toolRuntime: runtime,
       requireToolCall: true,
+      // Nobody can say "continue" to a background run, so one that is stopped still reports.
+      reportWhenStopped: true,
       onContent: (chunk) => deps!.onContent(task.id, chunk),
       onActivity: (activity) => {
         if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {

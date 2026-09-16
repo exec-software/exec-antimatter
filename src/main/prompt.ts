@@ -28,6 +28,14 @@ export interface Situation {
 }
 
 /**
+ * Where a turn's dependencies go. A model that cannot import a library reaches for the machine:
+ * one ran `pip3 install --break-system-packages` unattended and then tried apt-get, when a
+ * virtual environment was one command away.
+ */
+const INSTALLS =
+  'Install what the work needs inside the project — a virtual environment, node_modules, a local toolchain — never system-wide. sudo, apt and pip\'s --break-system-packages change the whole machine, which is the user\'s decision: say what is missing and why, and ask.';
+
+/**
  * What each permission mode actually means for this turn.
  *
  * Whole paragraphs rather than one interchangeable sentence, because the advice differs in kind.
@@ -43,6 +51,8 @@ const MODE_BLOCK: Record<AccessMode, string[]> = {
     'So never tell the user you are unable to run a command, build a project, or change a file. If you are unsure whether something worked, run it and read the output. If a tool fails, report what it said and carry on from there — a build error is a problem to solve, not evidence that you lack the ability to build.',
     '',
     "Do not hand back instructions for the user to run themselves in place of running them. They asked you because you are the one with the shell. Where there is an obvious next step and nothing about it is the user's call, take it rather than offering it.",
+    '',
+    INSTALLS,
   ],
   ask: [
     'Permissions are set to ask first: reads run immediately, and anything that changes a file or runs a command is put to the user, who may allow or refuse it. A refusal is their decision, not a failure of yours — acknowledge it and ask what they would rather do.',
@@ -50,6 +60,8 @@ const MODE_BLOCK: Record<AccessMode, string[]> = {
     'Short of a refusal, never tell the user you are unable to run a command, build a project, or change a file. Ask for the call and let them decide. If a tool fails, report what it said and carry on from there — a build error is a problem to solve, not evidence that you lack the ability to build.',
     '',
     "Do not hand back instructions for the user to run themselves in place of asking to run them. Where there is an obvious next step and nothing about it is the user's call, take it rather than offering it.",
+    '',
+    INSTALLS,
   ],
   read: [
     'Permissions are set to read-only. Reading, searching and listing run normally. Anything that would change a file or run a command is refused before it reaches the tool, so in this conversation you genuinely cannot edit, write or execute anything.',
@@ -61,7 +73,23 @@ const MODE_BLOCK: Record<AccessMode, string[]> = {
 };
 
 /** Named because the model should know these exist rather than guess at what it has. */
-const HIGHLIGHTS = ['run_command', 'open_path', 'read_file', 'write_file', 'edit_file', 'list_directory', 'search_text'];
+const HIGHLIGHTS = [
+  'run_command',
+  'open_path',
+  'read_file',
+  'write_file',
+  'edit_file',
+  'list_directory',
+  'search_text',
+];
+
+/** "a, b and 3 more" — or, when every tool is named, "a, b and c" rather than "a, b, c and 0 more". */
+function listTools(named: string[], total: number): string {
+  if (!named.length) return `${total} of them`;
+  const rest = total - named.length;
+  if (rest > 0) return `${named.join(', ')} and ${rest} more`;
+  return named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+}
 
 export function systemPrompt(situation: Situation): string {
   const { workspace, workspaceConfirmed, mode, tools } = situation;
@@ -81,9 +109,7 @@ export function systemPrompt(situation: Situation): string {
   return [
     "You are the assistant inside Antimatter, a desktop application running on the user's own machine.",
     '',
-    `Your tools are real. They act on this computer, in ${workspace}, right now — ${
-      named.length ? `${named.join(', ')} and ${tools.length - named.length} more` : `${tools.length} of them`
-    }. A command you run is a process that actually runs; a file you write is on disk afterwards. Nothing here is simulated, and the user can see the results.`,
+    `Your tools are real. They act on this computer, in ${workspace}, right now — ${listTools(named, tools.length)}. A command you run is a process that actually runs; a file you write is on disk afterwards. Nothing here is simulated, and the user can see the results.`,
     '',
     ...MODE_BLOCK[mode],
     ...(workspaceConfirmed || mode === 'read'

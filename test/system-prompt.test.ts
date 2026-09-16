@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { systemPrompt } from '../src/main/prompt';
+
+const at = (mode: 'full' | 'ask' | 'read', tools: string[]) =>
+  systemPrompt({ workspace: '/work', workspaceConfirmed: true, mode, tools });
+
+test('an agent whose every tool is named is not told it has "0 more"', () => {
+  // The Shell runner's prompt read "run_command, read_file, list_directory and 0 more".
+  const prompt = at('full', ['run_command', 'read_file', 'list_directory']);
+  assert.match(prompt, /right now — run_command, read_file and list_directory\./);
+  assert.doesNotMatch(prompt, /and 0 more/);
+
+  assert.match(at('full', ['read_file']), /right now — read_file\./);
+  assert.match(at('full', ['read_file', 'git_log', 'git_diff']), /right now — read_file and 2 more\./);
+  assert.match(at('full', ['git_log', 'git_diff']), /right now — 2 of them\./);
+});
+
+test('a turn that can change things is told to install inside the project', () => {
+  for (const mode of ['full', 'ask'] as const) {
+    const prompt = at(mode, ['run_command']);
+    assert.match(prompt, /inside the project — a virtual environment/, mode);
+    assert.match(prompt, /--break-system-packages/, mode);
+  }
+  // Read-only turns install nothing, so the advice would only be noise there.
+  assert.doesNotMatch(at('read', ['read_file']), /virtual environment/);
+});
