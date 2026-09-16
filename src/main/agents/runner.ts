@@ -104,6 +104,13 @@ function compose(agent: AgentDefinition, task: Task, workspace: string): string 
     '',
     `You are working in ${workspace}.`,
     '',
+    // An agent that does not know its budget cannot spend it. Left unsaid, a model with fourteen
+    // rounds available stops after seven and offers to continue if asked — but nobody is there to
+    // ask, so the offer is where the work ends.
+    `This run gives you ${agent.maxRounds} rounds of tool calls. Reaching the last one ends the ` +
+      `run wherever it stands, so finish inside them. There is no reason to stop short of them ` +
+      `either: nobody is waiting between rounds, and no one is there to ask you to continue.`,
+    '',
     `## Task: ${task.title}`,
     '',
     task.prompt.trim(),
