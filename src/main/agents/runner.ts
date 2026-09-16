@@ -4,7 +4,7 @@ import * as carbon from '../carbon';
 import * as mcp from '../mcp';
 import { fitToBudget } from '../context';
 import { withSituation } from '../prompt';
-import { runToolLoop, type StreamingProvider, type ToolActivity } from '../toolLoop';
+import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../toolLoop';
 import { allowedUnattended } from '../toolPolicy';
 import * as profiles from './profiles';
 import * as registry from './registry';
@@ -48,6 +48,26 @@ export interface TaskResult {
   ending: string | null;
   /** Rounds and tool calls, in the same words the queue uses. Null when it never started. */
   summary: string | null;
+  /** The run's own carbon, when it got far enough to open one. */
+  carbonId: string | null;
+}
+
+/**
+ * What a caller running a task itself may change about the run.
+ *
+ * A chat turn that hands work to an agent is still open: its permissions bound the agent's, its
+ * person is there to answer approval prompts, and stopping the turn stops the agent too.
+ */
+export interface RunOverrides {
+  /** Replaces the agent's own access for this run. The caller is responsible for never raising it. */
+  mode?: AccessMode;
+  workspaceConfirmed?: boolean;
+  /** Aborting it stops the run, as the Stop button does. */
+  signal?: AbortSignal;
+  /** Who answers an approval prompt. Absent means nobody is watching, so the call is refused. */
+  requestApproval?(activity: ToolActivity, signal?: AbortSignal): Promise<boolean>;
+  /** Sees every tool event after the runner has, with its position in the run's text. */
+  onActivity?(activity: ToolActivity): void;
 }
 
 export interface RunnerDeps {
@@ -68,7 +88,12 @@ export interface RunnerDeps {
    * name" as reliably as it hears an answer, or it waits for one that is never coming.
    */
   onResult(task: Task, result: TaskResult): void;
+  /** Where a run gets its tools. Tests supply their own; the app uses the MCP servers. */
+  createRuntime?(workspace: string, signal: AbortSignal): Promise<RunRuntime>;
 }
+
+/** The tools one run owns for its lifetime. */
+export type RunRuntime = ToolRuntime & { shutdown(): Promise<void> };
 
 let deps: RunnerDeps | null = null;
 let pumping = false;
@@ -117,15 +142,16 @@ function compose(agent: AgentDefinition, task: Task, workspace: string): string 
   ].join('\n');
 }
 
-async function runOne(task: Task): Promise<void> {
+async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskResult> {
   if (!deps) throw new Error('the agent runner has no dependencies yet');
 
   const agent = registry.find(task.agentId);
   if (!agent) {
     const missing = `no agent named ${task.agentId} is installed`;
     tasks.settle(task.id, { ok: false, error: missing });
-    deps.onResult(task, { agentName: task.agentId, content: '', ending: missing, summary: null });
-    return;
+    const result = { agentName: task.agentId, content: '', ending: missing, summary: null, carbonId: null };
+    deps.onResult(task, result);
+    return result;
   }
 
   // Under an orchestration profile the model comes from the agent's role, so a coder writes the
@@ -138,16 +164,17 @@ async function runOne(task: Task): Promise<void> {
   if (!choice) {
     const disconnected = 'no inference source is connected';
     tasks.settle(task.id, { ok: false, error: disconnected });
-    deps.onResult(task, { agentName: agent.name, content: '', ending: disconnected, summary: null });
-    return;
+    const result = { agentName: agent.name, content: '', ending: disconnected, summary: null, carbonId: null };
+    deps.onResult(task, result);
+    return result;
   }
 
   // A task that names its directory was aimed there deliberately, which is what the write guard
   // wants to know. One that falls back to the shell's directory inherits its standing too — an
   // agent must not be the way a turn gets to write somewhere nobody chose.
   const workspace = task.workspace || deps.defaultWorkspace();
-  const chosen = !!task.workspace || deps.defaultWorkspaceConfirmed();
-  const mode: AccessMode = agent.access;
+  const chosen = overrides.workspaceConfirmed ?? (!!task.workspace || deps.defaultWorkspaceConfirmed());
+  const mode: AccessMode = overrides.mode ?? agent.access;
 
   // A carbon per run, keyed by its own id: two runs of a scheduled task are two sessions.
   const sessionId = randomUUID();
@@ -158,10 +185,10 @@ async function runOne(task: Task): Promise<void> {
     workspace,
     accessMode: mode,
   });
-  // A routed run is part of the conversation that gave it away, so its record goes into that
-  // conversation's carbon as well as its own. Exporting the chat then gives the whole exchange —
-  // the ask, the handoff, every tool call, the answer — instead of stopping at "Handed to".
-  const replyCarbon = task.reply?.threadId ?? null;
+  // A run done for a conversation — routed there, or handed out by its own model — is part of
+  // that conversation, so its record goes into the conversation's carbon as well as its own.
+  // Exporting the chat then gives the whole exchange, every tool call included.
+  const replyCarbon = task.parent?.threadId ?? task.reply?.threadId ?? null;
   const keep = (entry: carbon.CarbonEntry): void => {
     carbon.add(sessionId, entry);
     if (replyCarbon) carbon.add(replyCarbon, { ...entry, label: `${agent.name} · ${entry.label ?? entry.kind}` });
@@ -171,12 +198,19 @@ async function runOne(task: Task): Promise<void> {
 
   const controller = new AbortController();
   cancels.set(task.id, controller);
+  const stopWithCaller = () => controller.abort();
+  if (overrides.signal?.aborted) controller.abort();
+  else overrides.signal?.addEventListener('abort', stopWithCaller, { once: true });
+  // Where each tool event sits in the run's text, the same anchoring the chat window gives its own
+  // calls, so a run can be drawn as a transcript rather than as two unrelated lists.
+  let written = 0;
+  const offsets = new Map<string, number>();
   const allowed = new Set(agent.tools);
   const toolFilter = allowed.size ? (name: string) => allowed.has(name) : allowedUnattended;
-  let runtime: mcp.WorkspaceRuntime | null = null;
+  let runtime: RunRuntime | null = null;
 
   try {
-    runtime = await mcp.createWorkspaceRuntime(workspace, controller.signal);
+    runtime = await (deps.createRuntime ?? mcp.createWorkspaceRuntime)(workspace, controller.signal);
     const offeredToolNames = runtime
       .enabledTools()
       .map((entry) => entry.tool.name)
@@ -223,8 +257,14 @@ async function runOne(task: Task): Promise<void> {
       requireToolCall: true,
       // Nobody can say "continue" to a background run, so one that is stopped still reports.
       reportWhenStopped: true,
-      onContent: (chunk) => deps!.onContent(task.id, chunk),
+      onContent: (chunk) => {
+        written += chunk.length;
+        deps!.onContent(task.id, chunk);
+      },
       onActivity: (activity) => {
+        const key = activity.activityId ?? activity.callId;
+        if (!offsets.has(key)) offsets.set(key, written);
+        const positioned = { ...activity, contentOffset: offsets.get(key) };
         if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
           keep({
             kind: 'tool',
@@ -232,11 +272,13 @@ async function runOne(task: Task): Promise<void> {
             body: `args: ${activity.args}\n\n${activity.result ?? ''}`,
           });
         }
-        deps!.onActivity(activity);
+        deps!.onActivity(positioned);
+        overrides.onActivity?.(positioned);
       },
-      // Nobody is here to answer, so an 'ask' decision is a refusal with a reason the model can
-      // read and work around. An agent that needs to write says so in its own access mode.
-      requestApproval: async (activity) => {
+      // Unless the caller has someone to ask, an 'ask' decision is a refusal with a reason the
+      // model can read and work around. An agent that needs to write says so in its own access mode.
+      requestApproval: async (activity, signal) => {
+        if (overrides.requestApproval) return overrides.requestApproval(activity, signal);
         note(`${activity.toolName} needed approval; nobody was watching, so it was refused.`);
         return false;
       },
@@ -262,15 +304,40 @@ async function runOne(task: Task): Promise<void> {
       summary,
       error: ending ?? undefined,
     });
-    deps!.onResult(task, { agentName: agent.name, content: result.content, ending, summary });
+    const outcome = { agentName: agent.name, content: result.content, ending, summary, carbonId: record.id };
+    deps!.onResult(task, outcome);
+    return outcome;
   } catch (error) {
     const message = (error as Error).message || String(error);
     note(`failed: ${message}`);
+    // Stopped because whoever was waiting stopped: that is a cancellation, not a failure of the
+    // agent's. Only the caller's signal counts — a shutdown aborts runs too, and those go back
+    // to the queue.
+    if (overrides.signal?.aborted) tasks.cancel(task.id);
     tasks.settle(task.id, { ok: false, carbonId: record.id, error: message });
-    deps!.onResult(task, { agentName: agent.name, content: '', ending: message, summary: null });
+    const outcome = { agentName: agent.name, content: '', ending: message, summary: null, carbonId: record.id };
+    deps!.onResult(task, outcome);
+    return outcome;
   } finally {
+    overrides.signal?.removeEventListener('abort', stopWithCaller);
     await runtime?.shutdown();
     cancels.delete(task.id);
+  }
+}
+
+/**
+ * Runs a task now, outside the queue, and resolves with how it ended.
+ *
+ * For a chat turn that hands work to an agent and waits for it. Several can run at once: every
+ * run owns its tool runtime, and the queue's one-at-a-time rule exists for unattended work, which
+ * nobody is waiting on. The task must already be marked running (tasks.add with startNow), or the
+ * queue's worker could claim it as well.
+ */
+export async function runNow(task: Task, overrides: RunOverrides = {}): Promise<TaskResult> {
+  try {
+    return await runTask(task, overrides);
+  } finally {
+    deps?.onChange();
   }
 }
 
@@ -289,7 +356,7 @@ export async function pump(): Promise<void> {
       const task = tasks.claim();
       if (!task) break;
       try {
-        await runOne(task);
+        await runTask(task);
       } catch (error) {
         // A failure inside settle or carbon must not strand the queue.
         console.error('[agents] run collapsed:', error);

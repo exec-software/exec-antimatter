@@ -12,6 +12,14 @@ export type ToolTier = 'read' | 'write' | 'danger';
 
 export type ToolStatus = 'pending' | 'running' | 'done' | 'failed' | 'denied';
 
+/** The agent run a run_agent call became. */
+export interface SubagentRef {
+  taskId: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+}
+
 /** One tool call the model made during a turn, as it progresses. */
 export interface ToolActivity {
   callId: string;
@@ -31,6 +39,8 @@ export interface ToolActivity {
   status: ToolStatus;
   result?: string;
   awaitingApproval?: boolean;
+  /** Set on a run_agent call once the main process has started the agent. */
+  subagent?: SubagentRef;
 }
 
 /** Per-turn telemetry, recorded as a message is sent or streamed (read by the Research view). */
@@ -509,7 +519,8 @@ export interface AgentDefinition {
 
 export type TaskState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 
-export type TaskSource = 'manual' | 'schedule' | 'router';
+/** `chat` is work the conversation's own model handed to an agent, with the turn waiting on it. */
+export type TaskSource = 'manual' | 'schedule' | 'router' | 'chat';
 
 export interface AgentTask {
   id: string;
@@ -519,6 +530,8 @@ export interface AgentTask {
   source: TaskSource;
   state: TaskState;
   workspace: string | null;
+  /** The chat turn this run is part of, for work handed out by the conversation's model. */
+  parent?: { threadId: string; messageId: string } | null;
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
@@ -971,6 +984,10 @@ declare global {
         cancelTask(taskId: string): Promise<AgentTask[]>;
         removeTask(taskId: string): Promise<AgentTask[]>;
         session(taskId: string): Promise<{ task: AgentTask; path: string | null; markdown: string | null } | null>;
+      };
+      outputs: {
+        /** Opens a text file the conversation wrote, or shows anything else in its folder. */
+        open(path: string): Promise<'opened' | 'revealed'>;
       };
       conversations: {
         load(): Promise<StoredConversations>;
