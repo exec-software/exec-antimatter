@@ -22,6 +22,40 @@ interface CommandResult {
   truncated: boolean;
 }
 
+const VENV = 'python3 -m venv .venv, then .venv/bin/pip install <package>, and run the program with .venv/bin/python';
+
+/**
+ * A note after output that a model tends to misread, pointing at the fix it keeps missing.
+ *
+ * Asked for a GIMP clone on Ubuntu, qwen3-coder-next-80b found the system's Pillow had no ImageTk.
+ * It tried pip (refused: the operating system manages that Python), apt-get (no root), a package
+ * that does not exist, and the insides of the PIL directory — everything except the virtual
+ * environment that would have given it a complete Pillow in one command.
+ */
+export function installHint(output: string): string | null {
+  if (/externally-managed-environment|site-packages is not writeable/.test(output)) {
+    return (
+      '[note] pip will not install into this Python: it belongs to the operating system. Make a virtual ' +
+      `environment in the project instead: ${VENV}.`
+    );
+  }
+  if (/(?:ImportError|ModuleNotFoundError)[^\n]*\/usr\/lib\/python3[^\n]*\/dist-packages\//.test(output)) {
+    return (
+      "[note] That import came from the operating system's own Python packages, which can be incomplete — " +
+      "Ubuntu's Pillow has no ImageTk, for one. A virtual environment in the project gets complete ones from " +
+      `PyPI: ${VENV}.`
+    );
+  }
+  if (/Could not open lock file \/var\/lib\/(?:apt|dpkg)|are you root\?|sudo: a (?:terminal|password) is required/.test(output)) {
+    return (
+      "[note] That needs root, and installing system packages is the user's decision. For a Python package, use " +
+      `a virtual environment in the project: ${VENV}. For anything only the system can provide, tell the user ` +
+      'what is missing and why.'
+    );
+  }
+  return null;
+}
+
 /**
  * Runs a command in the workspace. This is the one tool that can do anything, which is why
  * Antimatter classifies it as "runs commands" and gates it behind an explicit approval.
@@ -220,6 +254,8 @@ export const shellTools: ToolDef[] = [
         result.stderr.trimEnd(),
       ];
       if (result.truncated) report.push('--- output truncated or command timed out ---');
+      const hint = installHint(`${result.stdout}\n${result.stderr}`);
+      if (hint) report.push(hint);
       return clip(report.join('\n'));
     },
   },
@@ -258,6 +294,8 @@ export const shellTools: ToolDef[] = [
         );
       }
       report.push(`[log] ${launched.logPath}`, `--- output (${output.size} bytes) ---`, output.text.trimEnd());
+      const hint = launched.exit || launched.error ? installHint(output.text) : null;
+      if (hint) report.push(hint);
       return clip(report.join('\n'));
     },
   },

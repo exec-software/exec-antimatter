@@ -123,3 +123,61 @@ test('runs continuation turns on the same expanded transcript and renders retry 
   assert.deepEqual(endings, ['First turn complete.', 'Second turn complete.']);
   assert.equal(checks, 2);
 });
+
+test('an unattended run never approves a command that reaches past its workspace', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'antimatter-runner-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const command = (id: string, line: string) => ({
+    id,
+    type: 'function' as const,
+    function: { name: 'antimatter__run_command', arguments: JSON.stringify({ command: line }) },
+  });
+  const script: StreamResult[] = [
+    { content: '', toolCalls: [command('c1', 'pip3 install --break-system-packages pillow')] },
+    { content: '', toolCalls: [command('c2', 'python3 -m venv .venv')] },
+    { content: 'Done.', toolCalls: [] },
+  ];
+  const told: string[] = [];
+  const provider: StreamingProvider = {
+    async stream(request) {
+      const last = request.messages[request.messages.length - 1];
+      if (last.role === 'tool') told.push(last.content ?? '');
+      return script.shift()!;
+    },
+  };
+  const ran: string[] = [];
+  const toolRuntime: ToolRuntime = {
+    enabledTools: () => [{
+      serverId: 'antimatter', serverName: 'Antimatter tools',
+      tool: { name: 'run_command', description: 'Run.', enabled: true, inputSchema: { type: 'object', properties: {} } },
+    }],
+    async callTool(_server, _name, args) {
+      ran.push(String(args.command));
+      return { ok: true, text: 'exit 0' };
+    },
+  };
+  const logs: string[] = [];
+  const runner = createRunner({
+    toolRuntime,
+    resolveProvider: () => ({ provider, providerId: 'test', model: 'test', maxOutputTokens: 512, budgetTokens: 4_096 }),
+    onActivity: () => undefined,
+    onContent: () => undefined,
+    log: (entry) => logs.push(entry.message),
+  });
+
+  // approvalPolicy "never" is full access.
+  await runner({
+    issue,
+    workspace: { path: workspace, workspaceKey: 'AM-1', createdNow: false },
+    attempt: null,
+    config: { ...config, agent: { ...config.agent, maxTurns: 1 } },
+    promptTemplate: 'Fix it.',
+    signal: new AbortController().signal,
+    touch: () => undefined,
+    shouldContinue: async () => false,
+  });
+
+  assert.deepEqual(ran, ['python3 -m venv .venv']);
+  assert.ok(logs.some((line) => /^approval_refused run_command \(danger\): pip's --break-system-packages/.test(line)), logs.join('\n'));
+  assert.match(told[0], /^run_command was declined, so nothing ran\. It was put to the user because it reaches past the project/);
+});

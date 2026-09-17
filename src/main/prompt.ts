@@ -32,10 +32,11 @@ export interface Situation {
 /**
  * Where a turn's dependencies go. A model that cannot import a library reaches for the machine:
  * one ran `pip3 install --break-system-packages` unattended and then tried apt-get, when a
- * virtual environment was one command away.
+ * virtual environment was one command away. Told not to, it did the same again (carbon
+ * 48f42447), so the policy now asks before any such command runs, and this says how to avoid it.
  */
 const INSTALLS =
-  'Install what the work needs inside the project — a virtual environment, node_modules, a local toolchain — never system-wide. sudo, apt and pip\'s --break-system-packages change the whole machine, which is the user\'s decision: say what is missing and why, and ask.';
+  'Install what the work needs inside the project — a virtual environment for Python (python3 -m venv .venv, then .venv/bin/pip install, and run with .venv/bin/python), node_modules, a local toolchain — never system-wide. sudo, system package managers and pip\'s --break-system-packages change the whole machine, which is the user\'s decision: Antimatter puts any such command to them before it runs, whatever the permissions. When only the system can provide what is missing, say what it is and why.';
 
 /**
  * What each permission mode actually means for this turn.

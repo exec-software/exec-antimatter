@@ -174,12 +174,16 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
             job.touch(activity.status, turn);
             deps.onActivity(activity);
           },
-          // Unattended: answer from policy rather than waiting for a person (§10.5).
+          // Unattended: answer from policy rather than waiting for a person (§10.5). A command that
+          // reaches past the workspace is only asked about because it is the user's call, and no
+          // user is here to make it.
           requestApproval: async (activity) => {
-            const approved = mode === 'full' || activity.tier !== 'danger';
+            const approved = !activity.caution && (mode === 'full' || activity.tier !== 'danger');
             deps.log({
               level: approved ? 'info' : 'warn',
-              message: `${approved ? 'approval_auto_approved' : 'approval_refused'} ${activity.toolName} (${activity.tier})`,
+              message:
+                `${approved ? 'approval_auto_approved' : 'approval_refused'} ${activity.toolName} (${activity.tier})` +
+                (activity.caution ? `: ${activity.caution}` : ''),
               issueId: issue.id,
               issueIdentifier: issue.identifier,
               sessionId,

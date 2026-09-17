@@ -111,6 +111,58 @@ export const allowedUnattended = (toolName: string): boolean =>
 
 export type Decision = 'allow' | 'ask' | 'deny';
 
+/** Tools whose argument is a command line. */
+const COMMAND_TOOLS = new Set(['run_command', 'launch_program', 'coding_run_command']);
+
+/** Where a command word starts: the beginning, or after a separator. Not after a quote. */
+const AT_COMMAND = String.raw`(?:^|[;&|(\n` + '`' + String.raw`]\s*|\$\(\s*)`;
+
+/**
+ * Commands whose effects reach past the project — into the operating system, or into every
+ * program the user runs — with why, in words the person asked about them can follow.
+ *
+ * The system prompt says these are the user's call, and that was not enough. Asked for a GIMP
+ * clone, qwen3-coder-next-80b found Ubuntu's Pillow had no ImageTk. With full access it ran
+ * apt-get, which failed only for want of root, and then pip install --break-system-packages, which
+ * put Pillow 12.3 and an unrelated PyPI package called "tk" in front of every Python program on
+ * the machine.
+ */
+const MACHINE_WIDE: ReadonlyArray<readonly [RegExp, string]> = [
+  [/--break-system-packages\b/, "pip's --break-system-packages installs outside any virtual environment"],
+  [new RegExp(`${AT_COMMAND}sudo\\s`), 'sudo runs it as root'],
+  [
+    new RegExp(
+      `${AT_COMMAND}(?:(?:apt|apt-get|aptitude|snap|dnf|yum|zypper)\\s+(?:-\\S+\\s+)*` +
+        '(?:install|reinstall|remove|purge|upgrade|dist-upgrade|full-upgrade|autoremove)\\b' +
+        '|dpkg\\s+(?:-\\S+\\s+)*(?:-i|--install|-r|--remove|-P|--purge)\\b' +
+        '|pacman\\s+-[A-Za-z]*[SRU])'
+    ),
+    "it changes the operating system's packages",
+  ],
+  [
+    new RegExp(`${AT_COMMAND}(?:(?:npm|pnpm)\\s+(?:install|i|add)\\b[^;&|\\n]*\\s(?:-g|--global)\\b|yarn\\s+global\\s+add\\b)`),
+    'it installs a package for the whole machine',
+  ],
+  [
+    new RegExp(`${AT_COMMAND}(?:pip3?|python3?\\s+-m\\s+pip)\\s+install\\b[^;&|\\n]*\\s--user\\b`),
+    'pip --user installs for every Python program the user runs',
+  ],
+];
+
+/** Why a command line reaches past the project, or null when it stays inside it. */
+export function machineWide(toolName: string, args?: Record<string, unknown>): string | null {
+  if (!COMMAND_TOOLS.has(toolName)) return null;
+  const command = typeof args?.command === 'string' ? args.command : '';
+  return MACHINE_WIDE.find(([pattern]) => pattern.test(command))?.[1] ?? null;
+}
+
+/** What a model is told when such a command was not run, so that it looks for the local way. */
+export const machineWideAdvice = (why: string): string =>
+  `It was put to the user because it reaches past the project: ${why}. Keep what the work needs inside the ` +
+  'project instead. For Python, make a virtual environment: python3 -m venv .venv, then ' +
+  '.venv/bin/pip install <package>, and run the program with .venv/bin/python. If something only the system ' +
+  'can provide is missing, tell the user what it is and why it is needed, and leave installing it to them.';
+
 export interface PolicyContext {
   mode: AccessMode;
   /**
@@ -124,7 +176,7 @@ export interface PolicyContext {
   workspaceConfirmed?: boolean;
 }
 
-export function decide(toolName: string, context: AccessMode | PolicyContext): Decision {
+export function decide(toolName: string, context: AccessMode | PolicyContext, args?: Record<string, unknown>): Decision {
   const { mode, workspaceConfirmed = true } = typeof context === 'string' ? { mode: context } : context;
   const tier = tierOf(toolName);
 
@@ -133,7 +185,8 @@ export function decide(toolName: string, context: AccessMode | PolicyContext): D
   // Before permissions even come into it: a change needs a directory somebody chose.
   if (!workspaceConfirmed) return 'deny';
   if (mode === 'read') return 'deny';
-  if (mode === 'full') return 'allow';
+  // Full access is for the project. A change to the machine is still put to the person.
+  if (mode === 'full') return machineWide(toolName, args) ? 'ask' : 'allow';
   return 'ask';
 }
 
