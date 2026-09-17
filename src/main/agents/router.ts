@@ -13,7 +13,7 @@ import type { AgentDefinition } from './types';
  * and carry on. A mediocre choice is recoverable; a dispatch that never happens is not.
  *
  * A chat turn is not routed. The conversation's own model hands work to agents itself, with
- * run_agent (see delegation.ts), and keeps the conversation while they work.
+ * start_agent (see delegation.ts), and keeps the conversation while they work.
  */
 
 export interface Routed {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { ensurePrivateDirectory, writePrivateFileAtomic } from '../privateState';
 
 /**
- * Whether the conversation's model may hand work to agents (run_agent) without being asked.
+ * Whether the conversation's model may hand work to agents (start_agent) without being asked.
  *
  * On by default, because an agent nobody dispatches is a roster nobody uses — the panel was
  * complete, the events were wired, and the count never moved because the only callers were two

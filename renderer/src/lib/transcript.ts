@@ -228,10 +228,19 @@ export function toolActivitySummary(activity: ToolActivity): string {
       return 'List security patterns';
     case 'launch_program':
       return command ? `Start ${command}` : 'Start program';
+    case 'start_agent':
     case 'run_agent': {
       const agent = argument(args, 'agent') || 'an agent';
       const label = argument(args, 'title', 'task');
       return compact(label ? `Hand to ${agent}: ${label}` : `Hand work to ${agent}`);
+    }
+    case 'wait_for_agents': {
+      const named = Array.isArray(args.agents) ? args.agents.filter((entry) => typeof entry === 'string') : [];
+      return compact(named.length ? `Wait for ${named.join(', ')}` : 'Wait for agents');
+    }
+    case 'agent_report': {
+      const agent = argument(args, 'agent') || 'An agent';
+      return compact(`${agent} reported back`);
     }
     default: {
       const detail = argument(args, 'path', 'query', 'pattern', 'url', 'name', 'ref');

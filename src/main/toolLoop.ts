@@ -31,6 +31,13 @@ export const MAX_TOOL_ROUNDS = 64;
  */
 const REPEAT_LIMIT = 3;
 
+/**
+ * A turn holding for background work looks up this often — a note from the person has no event of
+ * its own — and says it is alive this often, because no stream is open to say it.
+ */
+const IDLE_POLL_MS = 1_000;
+const IDLE_ALIVE_MS = 5_000;
+
 export type StopReason = 'finished' | 'limit' | 'stalled' | 'truncated';
 
 export interface ToolActivity {
@@ -51,8 +58,8 @@ export interface ToolActivity {
   status: 'pending' | 'running' | 'done' | 'failed' | 'denied';
   result?: string;
   awaitingApproval?: boolean;
-  /** Set on a run_agent call once it has become a task, so the transcript can show whose run it is. */
-  subagent?: { taskId: string; agentId: string; agentName: string; title: string };
+  /** Set on a start_agent call, or a report from one, so the transcript can show whose run it is. */
+  subagent?: { taskId: string; agentId: string; agentName: string; title: string; finished?: boolean };
 }
 
 /** Structural, so the loop does not depend on a concrete provider class. */
@@ -71,7 +78,16 @@ export interface ToolCallOptions {
   timeoutMs?: number;
   /** The occurrence being run, as the transcript knows it, for a runtime that reports on it. */
   activity?: ToolActivity;
+  /**
+   * Holds the call the way the turn holds between steps, for a tool whose job is to wait on
+   * background work: until `ready()` is true, the person has something to say, or `timeoutMs`
+   * has passed.
+   */
+  idle?(ready: () => boolean, timeoutMs?: number): Promise<IdleOutcome>;
 }
+
+/** Why a wait ended: what it was waiting for happened, the person spoke, or time ran out. */
+export type IdleOutcome = 'ready' | 'steered' | 'timeout';
 
 export interface ToolRuntime {
   enabledTools(): ReturnType<typeof mcp.enabledTools>;
@@ -83,11 +99,33 @@ export interface ToolRuntime {
   ): Promise<mcp.ToolCallResult>;
   /** Present on run-owned runtimes; the global settings runtime reports these via status. */
   connectionErrors?(): mcp.McpConnectionError[];
-  /**
-   * Tools whose calls do not depend on one another. When a reply asks for several of them they
-   * start together; everything else still runs in the order it was asked for.
-   */
-  parallelSafe?(serverId: string, toolName: string): boolean;
+}
+
+/** Work that finished in the background, as the model is told of it and as the transcript shows it. */
+export interface BackgroundReport {
+  /** A message of its own for the model, delivered between steps. */
+  note: string;
+  /** A settled event marking where in the turn the model learned of it. */
+  activity: Omit<ToolActivity, 'runId'>;
+}
+
+/**
+ * Work a turn started that runs alongside it: the agents it handed pieces to.
+ *
+ * The model does not wait for them. It carries on, and whatever has finished is given to it at
+ * the next point it is between steps. It cannot end the turn while any is still running: the loop
+ * waits, delivers the reports, and lets it go on from there. That is what lets a turn start a
+ * review and fix a typo while the review runs, instead of standing still until it is done.
+ */
+export interface BackgroundWork {
+  /** Finished work the model has not been told about. Taking it marks it told. */
+  take(): BackgroundReport[];
+  /** How many pieces are still running. */
+  running(): number;
+  /** How many have finished and are waiting to be told. */
+  ready(): number;
+  /** Calls back each time a piece finishes, until the returned function is called. */
+  onSettle(listener: () => void): () => void;
 }
 
 /**
@@ -155,6 +193,8 @@ export interface ToolLoopOptions {
    * available", followed by nothing, delivered to the person as the result.
    */
   reportWhenStopped?: boolean;
+  /** Agents and the like that the turn's own tools started and did not wait for. */
+  background?: BackgroundWork;
   /** Injectable for unit tests; production uses the connected MCP runtime. */
   toolRuntime?: ToolRuntime;
   /** Hard ceiling for one MCP call. Defaults to five minutes. */
@@ -171,6 +211,11 @@ export interface ToolLoopOptions {
    * evidence for minutes at a time that anything is happening.
    */
   onAlive?(): void;
+  /**
+   * The turn has started or stopped holding for background work. Nothing streams meanwhile, and
+   * what it is doing is waiting, not generating.
+   */
+  onWaiting?(waiting: boolean): void;
   onActivity(activity: ToolActivity): void;
   /**
    * Decides a call the policy says to ask about. Interactive chat forwards this to the human;
@@ -241,7 +286,8 @@ async function runOne(
   activityId: string,
   target: ToolTarget,
   rawArguments: string,
-  cutOff = false
+  cutOff = false,
+  idle?: ToolCallOptions['idle']
 ): Promise<{ text: string; executed: boolean }> {
   const { runId, mode, onActivity } = options;
 
@@ -338,6 +384,7 @@ async function runOne(
     signal: options.signal,
     timeoutMs: options.toolTimeoutMs,
     activity: running,
+    idle,
   });
   onActivity({
     ...base,
@@ -400,6 +447,11 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   };
 
   let content = '';
+  /**
+   * Set when what the model writes next should start a paragraph: the last round only wrote
+   * text and the turn is going on anyway, or a note or a report has just been given to it.
+   */
+  let separate = false;
   let toolCalls = 0;
   let executedToolCalls = 0;
   let steered = 0;
@@ -455,6 +507,74 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     }
   };
 
+  /**
+   * Tells the model what finished in the background since it last looked, each as a message of
+   * its own, and marks the point in the transcript where it heard.
+   */
+  let reported = 0;
+  const absorbBackground = (): boolean => {
+    const reports = options.background?.take() ?? [];
+    for (const report of reports) {
+      options.onActivity({ ...report.activity, runId: options.runId });
+      messages.push({ id: `background_${reported}`, role: 'user', content: report.note });
+      reported += 1;
+    }
+    if (reports.length) checkpoint();
+    return reports.length > 0;
+  };
+
+  /**
+   * Holds the turn while background work runs: until `ready()` is true, the person says something
+   * — nobody should have to wait for an agent to finish to be heard — or the time is up. Stopping
+   * the turn ends the wait at once.
+   */
+  let waits = 0;
+  const idle = async (ready: () => boolean, timeoutMs?: number): Promise<IdleOutcome> => {
+    waits += 1;
+    const deadline = timeoutMs && timeoutMs > 0 ? Date.now() + timeoutMs : Number.POSITIVE_INFINITY;
+    const outcome = (): IdleOutcome | null => {
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      if (ready()) return 'ready';
+      if (options.steer?.pending()) return 'steered';
+      return Date.now() >= deadline ? 'timeout' : null;
+    };
+    const early = outcome();
+    if (early) return early;
+
+    let wake = () => {};
+    const nudge = () => wake();
+    const unsubscribe = options.background?.onSettle(nudge);
+    // "Steer now" has no stream to cut short here; it ends the wait instead.
+    const interrupt = options.steer?.interrupt;
+    options.signal?.addEventListener('abort', nudge);
+    interrupt?.addEventListener('abort', nudge);
+    options.onWaiting?.(true);
+    try {
+      let lastSign = 0;
+      for (;;) {
+        if (Date.now() - lastSign >= IDLE_ALIVE_MS) {
+          lastSign = Date.now();
+          options.onAlive?.();
+        }
+        const pauseMs = Math.max(0, Math.min(IDLE_POLL_MS, deadline - Date.now()));
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, pauseMs);
+          wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+        const settled = outcome();
+        if (settled) return settled;
+      }
+    } finally {
+      unsubscribe?.();
+      options.signal?.removeEventListener('abort', nudge);
+      interrupt?.removeEventListener('abort', nudge);
+      options.onWaiting?.(false);
+    }
+  };
+
   /** Adds a queued steer to the conversation. Returns false when there was nothing waiting. */
   const absorbSteer = (): boolean => {
     const note = options.steer?.take();
@@ -469,8 +589,11 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   for (let round = 0; round < maxRounds; round += 1) {
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
-    // The boundary: anything typed while the last round ran joins the conversation here.
-    absorbSteer();
+    // The boundary: anything typed while the last round ran joins the conversation here, and so
+    // does whatever background work finished meanwhile. What the model writes next answers
+    // those, so it starts a paragraph of its own.
+    const noted = absorbSteer();
+    if (absorbBackground() || noted) separate = true;
     options.steer?.rearm();
 
     // Keep the turn inside the model's window as its own tool results accumulate.
@@ -505,9 +628,15 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       result = await options.provider.stream(
         { ...options.request, messages, tools },
         (data) => {
-          content += data.content;
+          let chunk = data.content;
+          // Otherwise the two run together, with nothing to show where one ended.
+          if (separate && chunk) {
+            separate = false;
+            if (content && !content.endsWith('\n\n')) chunk = `${content.endsWith('\n') ? '\n' : '\n\n'}${chunk}`;
+          }
+          content += chunk;
           roundContent += data.content;
-          options.onContent(data.content);
+          options.onContent(chunk);
         },
         () => options.onAlive?.(),
         // Either signal ends this stream; only the outer one ends the turn.
@@ -539,12 +668,18 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
     if (!result.toolCalls.length || !toolset) {
-      // It was about to finish. If something is waiting, this is the moment it is ready for it.
-      if (options.steer?.pending()) {
+      // It was about to finish. If something is waiting, this is the moment it is ready for it —
+      // a note from the person, or a report from work it started. Work still running is waited
+      // for: a turn does not end with its agents still out.
+      const background = options.background;
+      const unfinished = !!background && (background.running() > 0 || background.ready() > 0);
+      if (options.steer?.pending() || unfinished) {
         if (result.content.trim()) {
           messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
           checkpoint();
+          separate = true;
         }
+        if (background) await idle(() => background.ready() > 0 || background.running() === 0);
         continue;
       }
       const missingNamedTool = !!options.requiredTool && !requiredSatisfied;
@@ -620,22 +755,6 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // Only the reply's last call can have been interrupted, and only by the output limit.
     const cutOffAt = result.finishReason === 'length' ? result.toolCalls.length - 1 : -1;
 
-    // Several independent calls in one reply — a subagent each — start together rather than one
-    // after another. Their results are still recorded below in the order they were asked for.
-    const started = new Map<number, Promise<{ text: string; executed: boolean }>>();
-    const independent = result.toolCalls.flatMap((call, callIndex) => {
-      const target = toolset.lookup.get(call.function.name);
-      return target && runtime.parallelSafe?.(target.serverId, target.toolName) ? [{ call, callIndex, target }] : [];
-    });
-    if (independent.length > 1 && !options.signal?.aborted) {
-      for (const { call, callIndex, target } of independent) {
-        const run = runOne(options, call.id, `${round}:${callIndex}:${call.id}`, target, call.function.arguments, callIndex === cutOffAt);
-        // Observed in order below; this only keeps an early failure from being reported as unhandled.
-        run.catch(() => undefined);
-        started.set(callIndex, run);
-      }
-    }
-
     for (let callIndex = 0; callIndex < result.toolCalls.length; callIndex += 1) {
       const call = result.toolCalls[callIndex];
       const activityId = `${round}:${callIndex}:${call.id}`;
@@ -654,11 +773,19 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       }
 
       const target = toolset.lookup.get(call.function.name);
+      const waitsBefore = waits;
       let text: string;
       try {
         if (target) {
-          const execution = await (started.get(callIndex) ??
-            runOne(options, call.id, activityId, target, call.function.arguments, callIndex === cutOffAt));
+          const execution = await runOne(
+            options,
+            call.id,
+            activityId,
+            target,
+            call.function.arguments,
+            callIndex === cutOffAt,
+            idle
+          );
           text = execution.text;
           if (execution.executed) {
             executedToolCalls += 1;
@@ -710,8 +837,11 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 
       messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
 
-      // Same tool, same arguments, three times running: it is not going to get anywhere.
-      recent.push(`${call.function.name}(${call.function.arguments})`);
+      // Same tool, same arguments, three times running: it is not going to get anywhere. Unless
+      // the call waited on background work — asking again after a wait is how a model waits
+      // longer, and the work it waits on moves on meanwhile.
+      if (waits !== waitsBefore) recent.length = 0;
+      else recent.push(`${call.function.name}(${call.function.arguments})`);
       if (recent.length > REPEAT_LIMIT) recent.shift();
       if (recent.length === REPEAT_LIMIT && recent.every((entry) => entry === recent[0])) stalled = true;
     }

@@ -9,6 +9,8 @@ import {
   splitPath,
   splitWork,
   startsSitting,
+  subagentPhase,
+  unfinishedSubagents,
 } from '../renderer/src/lib/conversation';
 import { buildTranscriptParts, toolActivitySummary } from '../renderer/src/lib/transcript';
 import type { Message, ToolActivity } from '../renderer/src/types';
@@ -67,25 +69,72 @@ test('outputs are the files the conversation wrote, newest first, each once', ()
   assert.deepEqual(conversationOutputs(again).map((output) => output.path), ['src/editor.py', 'docs/usage.md']);
 });
 
+const explorer = { taskId: 't1', agentId: 'explorer', agentName: 'Explorer', title: 'Map it' };
+const reviewer = { taskId: 't2', agentId: 'security-reviewer', agentName: 'Security reviewer', title: 'Review it' };
+
 test('subagents are listed in the order they were started, once they exist', () => {
-  const started = call('run_agent', { agent: 'explorer', task: 'Map it.' }, {
+  // Started, and returned at once: the call is done, the run is not.
+  const working = call('start_agent', { agent: 'explorer', task: 'Map it.' }, {
     tier: 'read',
-    status: 'running',
-    subagent: { taskId: 't1', agentId: 'explorer', agentName: 'Explorer', title: 'Map it' },
+    result: 'Started Explorer on "Map it" as task t1.',
+    subagent: explorer,
   });
-  const finished = call('run_agent', { agent: 'security-reviewer', task: 'Review it.' }, {
+  const finished = call('start_agent', { agent: 'security-reviewer', task: 'Review it.' }, {
     tier: 'read',
-    result: 'Security reviewer finished.\n\nNothing found.',
-    subagent: { taskId: 't2', agentId: 'security-reviewer', agentName: 'Security reviewer', title: 'Review it' },
+    result: 'Security reviewer finished "Review it".\n\nNothing found.',
+    subagent: { ...reviewer, finished: true },
   });
   // The main process never started this one: there was no such agent.
-  const refused = call('run_agent', { agent: 'gimp-builder', task: 'Build it.' }, { tier: 'read', status: 'failed' });
+  const refused = call('start_agent', { agent: 'gimp-builder', task: 'Build it.' }, { tier: 'read', status: 'failed' });
+  // Where the reviewer's report reached the model. It is the same agent, not another one.
+  const heard = call('agent_report', { agent: 'security-reviewer' }, { tier: 'read', subagent: { ...reviewer, finished: true } });
 
-  const subagents = conversationSubagents([asked('u', 1), reply('a', 2, [finished, refused, started])]);
+  const subagents = conversationSubagents([asked('u', 1), reply('a', 2, [finished, refused, working, heard])]);
   assert.deepEqual(subagents, [
-    { taskId: 't2', agentId: 'security-reviewer', agentName: 'Security reviewer', title: 'Review it', messageId: 'a', status: 'done', report: 'Security reviewer finished.\n\nNothing found.' },
-    { taskId: 't1', agentId: 'explorer', agentName: 'Explorer', title: 'Map it', messageId: 'a', status: 'running', report: null },
+    { ...reviewer, finished: true, messageId: 'a', status: 'done', report: 'Security reviewer finished "Review it".\n\nNothing found.' },
+    { ...explorer, finished: false, messageId: 'a', status: 'done', report: null },
   ]);
+  assert.deepEqual(unfinishedSubagents([finished, refused, working, heard]), [explorer]);
+});
+
+test('a conversation from before start_agent still lists what its agents did', () => {
+  // run_agent settled only when its run had, so a settled call is a finished run.
+  const done = call('run_agent', { agent: 'security-reviewer', task: 'Review it.' }, {
+    tier: 'read',
+    result: 'Security reviewer finished.\n\nNothing found.',
+    subagent: reviewer,
+  });
+  const cutOff = call('run_agent', { agent: 'explorer', task: 'Map it.' }, { tier: 'read', status: 'running', subagent: explorer });
+  const subagents = conversationSubagents([asked('u', 1), reply('a', 2, [done, cutOff])]);
+  assert.deepEqual(
+    subagents.map(({ taskId, finished, report }) => ({ taskId, finished, report })),
+    [
+      { taskId: 't2', finished: true, report: 'Security reviewer finished.\n\nNothing found.' },
+      { taskId: 't1', finished: false, report: null },
+    ]
+  );
+  assert.deepEqual(unfinishedSubagents([done, cutOff]), [explorer]);
+});
+
+test("a subagent's standing comes from its task, and from its start row without one", () => {
+  const task = (state: 'running' | 'done' | 'failed' | 'cancelled') =>
+    ({ id: 't1', agentId: 'explorer', title: 'Map it', state }) as unknown as Parameters<typeof subagentPhase>[1];
+  const row = (status: 'pending' | 'running' | 'done' | 'failed', started: boolean, finished: boolean) => ({ status, started, finished });
+
+  // The task is the better witness whenever the store has it.
+  assert.equal(subagentPhase(row('done', true, false), task('running'), false), 'running');
+  assert.equal(subagentPhase(row('done', true, true), task('cancelled'), true), 'cancelled');
+
+  // Without it, a start that returned is still working while its turn is.
+  assert.equal(subagentPhase(row('done', true, false), null, true), 'running');
+  assert.equal(subagentPhase(row('done', true, false), null, false), 'interrupted');
+  assert.equal(subagentPhase(row('done', true, true), null, false), 'done');
+  assert.equal(subagentPhase(row('failed', true, true), null, false), 'failed');
+
+  // A call that never became a task.
+  assert.equal(subagentPhase(row('running', false, false), null, true), 'starting');
+  assert.equal(subagentPhase(row('running', false, false), null, false), 'interrupted');
+  assert.equal(subagentPhase(row('failed', false, false), null, true), 'unstarted');
 });
 
 test('sources are the attachments, newest first, each name once', () => {
@@ -149,10 +198,13 @@ test('paths split into a name and the directory that holds it', () => {
 
 test('a handoff and a launch read as what they are in a one-line summary', () => {
   assert.equal(
-    toolActivitySummary(call('run_agent', { agent: 'explorer', task: 'Map the tree.', title: 'Map the workspace' })),
+    toolActivitySummary(call('start_agent', { agent: 'explorer', task: 'Map the tree.', title: 'Map the workspace' })),
     'Hand to explorer: Map the workspace'
   );
   assert.equal(toolActivitySummary(call('run_agent', { agent: 'explorer', task: 'Map the tree.' })), 'Hand to explorer: Map the tree.');
+  assert.equal(toolActivitySummary(call('wait_for_agents', {})), 'Wait for agents');
+  assert.equal(toolActivitySummary(call('wait_for_agents', { agents: ['explorer', 'test-writer'] })), 'Wait for explorer, test-writer');
+  assert.equal(toolActivitySummary(call('agent_report', { agent: 'explorer', title: 'Map it' })), 'explorer reported back');
   assert.equal(toolActivitySummary(call('launch_program', { command: './build/editor' })), 'Start ./build/editor');
 });
 

@@ -12,12 +12,14 @@ export type ToolTier = 'read' | 'write' | 'danger';
 
 export type ToolStatus = 'pending' | 'running' | 'done' | 'failed' | 'denied';
 
-/** The agent run a run_agent call became. */
+/** The agent run a start_agent call became. */
 export interface SubagentRef {
   taskId: string;
   agentId: string;
   agentName: string;
   title: string;
+  /** Set once the run has ended, on the row that started it: its result is then the report. */
+  finished?: boolean;
 }
 
 /** One tool call the model made during a turn, as it progresses. */
@@ -39,7 +41,7 @@ export interface ToolActivity {
   status: ToolStatus;
   result?: string;
   awaitingApproval?: boolean;
-  /** Set on a run_agent call once the main process has started the agent. */
+  /** Set on a start_agent call once the agent exists, and on the report it sends back. */
   subagent?: SubagentRef;
 }
 
@@ -864,6 +866,11 @@ export interface StreamStats {
    * says nothing for minutes, so this is what separates "working" from "hung".
    */
   lastAliveAt: number;
+  /**
+   * When the turn began holding for the agents it started, or 0 while it is not. Nothing streams
+   * then, and the turn is not generating anything, so it should not say it is.
+   */
+  waitingSince: number;
 }
 
 export interface StreamData {
@@ -1054,6 +1061,7 @@ declare global {
       };
       onStreamData(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
+      onChatWaiting(callback: (event: { id: string; waiting: boolean; at: number }) => void): () => void;
       onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;
       onChatCarbon(callback: (event: { threadId: string; id: string; path: string }) => void): () => void;
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;

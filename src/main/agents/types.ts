@@ -75,7 +75,7 @@ export interface TaskReply {
  */
 export interface TaskParent {
   threadId: string;
-  /** The assistant message whose turn called run_agent. */
+  /** The assistant message whose turn called start_agent. */
   messageId: string;
 }
 

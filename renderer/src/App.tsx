@@ -61,6 +61,7 @@ const IDLE_STATS: StreamStats = {
   chunks: 0,
   chars: 0,
   lastAliveAt: 0,
+  waitingSince: 0,
 };
 
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
@@ -438,6 +439,15 @@ export default function App() {
     []
   );
 
+  // The turn is holding for its agents. Only the turn in flight can be.
+  useEffect(
+    () =>
+      window.electronAPI.onChatWaiting(({ id, waiting, at }) => {
+        if (id === streamingMessageIdRef.current) setStreamStats((prev) => ({ ...prev, waitingSince: waiting ? at : 0 }));
+      }),
+    []
+  );
+
   useEffect(() => {
     const stopActivity = window.electronAPI.onToolActivity(mergeToolActivity);
     const stopApproval = window.electronAPI.onToolApproval((request) =>
@@ -637,7 +647,7 @@ export default function App() {
         setIsStreaming(false);
         setTurnSource(null);
         setSteer(null);
-        setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt }));
+        setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt, waitingSince: 0 }));
       }
       setThreads((prev) =>
         prev.map((thread) =>
@@ -891,7 +901,11 @@ export default function App() {
   const openSubagent = openSubagentId && activeThread
     ? conversationSubagents(activeThread.messages).find((entry) => entry.taskId === openSubagentId) ?? null
     : null;
-  const conversationUi = useMemo(() => ({ openSubagent: (taskId: string) => setOpenSubagentId(taskId) }), []);
+  const waitingOnAgents = activeThreadIsStreaming && streamStats.waitingSince > 0;
+  const conversationUi = useMemo(
+    () => ({ openSubagent: (taskId: string) => setOpenSubagentId(taskId), waitingOnAgents }),
+    [waitingOnAgents]
+  );
 
   const renderConversation = (thread: Thread) => {
     const shared = { messages: thread.messages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
@@ -1013,7 +1027,10 @@ export default function App() {
                               width={sheetWidth}
                               taskId={openSubagentId}
                               subagent={openSubagent}
-                              turnIsActive={activeThreadIsStreaming}
+                              turnIsActive={
+                                activeThreadIsStreaming &&
+                                activeThread.messages[activeThread.messages.length - 1]?.id === openSubagent?.messageId
+                              }
                               onClose={() => setOpenSubagentId(null)}
                             />
                           ) : (

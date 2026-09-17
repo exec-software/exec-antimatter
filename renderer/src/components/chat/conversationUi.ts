@@ -8,9 +8,11 @@ import { createContext, useContext } from 'react';
  */
 export interface ConversationUi {
   openSubagent(taskId: string): void;
+  /** The turn in flight has nothing to do until an agent it started reports. */
+  waitingOnAgents: boolean;
 }
 
-const ConversationUiContext = createContext<ConversationUi>({ openSubagent: () => undefined });
+const ConversationUiContext = createContext<ConversationUi>({ openSubagent: () => undefined, waitingOnAgents: false });
 
 export const ConversationUiProvider = ConversationUiContext.Provider;
 
