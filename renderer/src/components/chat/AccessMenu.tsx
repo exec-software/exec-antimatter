@@ -20,7 +20,12 @@ interface Props {
 const MODES: { id: AccessMode; label: string; description: string; icon: LucideIcon }[] = [
   { id: 'read', label: 'Read only', description: 'Browse files; no edits or commands', icon: Eye },
   { id: 'ask', label: 'Ask first', description: 'Confirm each edit and command', icon: Hand },
-  { id: 'full', label: 'Full access', description: 'Edit files and run commands without asking', icon: ShieldAlert },
+  {
+    id: 'full',
+    label: 'Full access',
+    description: 'Edit files and run commands without asking, except commands that change the machine',
+    icon: ShieldAlert,
+  },
 ];
 
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
