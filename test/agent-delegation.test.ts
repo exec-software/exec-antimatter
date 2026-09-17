@@ -237,8 +237,10 @@ test('start_agent returns at once, and the agent works on after it', async (t) =
 
   await settled;
   assert.deepEqual(setup.ran, ['write_file {"path":"notes.md","content":"hi"}']);
-  // It saw only the brief it was given, under its own standing prompt.
+  // It saw only the brief it was given, under its own standing prompt, told to stop once it is done.
   assert.match(briefOf(setup.requests[0]), /## Task: Write the notes\n\nWrite notes\.md saying hi\.$/);
+  assert.match(briefOf(setup.requests[0]), /at most 12 rounds of tool calls.*Answer as soon as the task is done: a reply with no tool call ends the run, and that reply is your report\./s);
+  assert.match(setup.requests[0].messages[0].content ?? '', /Each reply you write holds at most 1000 tokens/);
   assert.equal(tasks.find(task.id)?.state, 'done');
   assert.equal(chat.agents.background.running(), 0);
   assert.equal(chat.agents.background.ready(), 1);

@@ -25,6 +25,8 @@ export interface Situation {
   mode: AccessMode;
   /** Bare tool names that are actually connected right now. */
   tools: string[];
+  /** The most one reply can hold, tool calls included, when the source's limit is known. */
+  maxOutputTokens?: number;
 }
 
 /**
@@ -72,6 +74,22 @@ const MODE_BLOCK: Record<AccessMode, string[]> = {
   ],
 };
 
+/**
+ * How much one reply holds, in the units code is written in.
+ *
+ * write_file's description already said to write a large file in parts, and "large" meant nothing
+ * to a model that did not know its limit: asked for a GIMP clone, it wrote the whole editor in
+ * one call, three times, and was cut off every time.
+ */
+function replyLimit(tokens: number): string {
+  const lines = Math.max(50, Math.floor(tokens / 16 / 50) * 50);
+  return (
+    `Each reply you write holds at most ${tokens} tokens, and the arguments of a tool call count toward it — ` +
+    `roughly ${lines} lines of code. Write a file longer than that in parts: create it with write_file, then ` +
+    'add each further part with write_file and "append": true.'
+  );
+}
+
 /** Named because the model should know these exist rather than guess at what it has. */
 const HIGHLIGHTS = [
   'run_command',
@@ -94,7 +112,7 @@ function listTools(named: string[], total: number): string {
 }
 
 export function systemPrompt(situation: Situation): string {
-  const { workspace, workspaceConfirmed, mode, tools } = situation;
+  const { workspace, workspaceConfirmed, mode, tools, maxOutputTokens } = situation;
 
   if (!tools.length) {
     return [
@@ -118,10 +136,13 @@ export function systemPrompt(situation: Situation): string {
           'run_command waits for a command to finish. A program that keeps running — a desktop application, a server — goes through launch_program, which starts it, checks that it stays up, and leaves it running for the user.',
         ]
       : []),
+    ...(tools.includes('write_file') && maxOutputTokens ? ['', replyLimit(maxOutputTokens)] : []),
     ...(tools.includes('start_agent')
       ? [
           '',
           'start_agent hands a self-contained piece of work to one of the specialist agents it lists, and returns at once: the agent works alongside you while you carry on with your own part. Its report is given to you as a message when it finishes, and wait_for_agents is there for when you cannot go on without it. Your turn does not end while an agent you started is still working. The agent sees only the task you write, and the conversation stays yours: you answer the user.',
+          '',
+          "Hand off only work you do not need for your own next step. If what you do next depends on the answer, find it out yourself: a command or two is quicker than an agent's whole run. And never do the same work as an agent you started — its report will have it.",
         ]
       : []),
     '',

@@ -123,13 +123,15 @@ export const fileTools: ToolDef[] = [
   {
     name: 'write_file',
     description:
-      'Create or overwrite a text file in the workspace. Parent directories are created. A reply has an output limit, so write a large file in parts: the first call creates it, and each later call adds the next part with append.',
+      'Create or overwrite a text file in the workspace. Parent directories are created. A reply has an output limit, so write a large file in parts: the first call creates it, and each later call adds the next part with append. Give path and append before content: if a reply is cut off partway through the content, what arrived can then still be saved.',
     inputSchema: {
       type: 'object',
+      // append comes before content: models write keys in this order, and a call cut off inside
+      // its content has then already said whether it was adding to the file or replacing it.
       properties: {
         path: str('Path relative to the workspace root.'),
-        content: str('Full file contents to write, or the next part when appending.'),
         append: bool('Add content to the end of the file instead of replacing it. The file is created if it does not exist.'),
+        content: str('Full file contents to write, or the next part when appending.'),
       },
       required: ['path', 'content'],
     },

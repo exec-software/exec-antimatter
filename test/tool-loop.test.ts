@@ -669,3 +669,171 @@ test('unreadable arguments with no output limit involved are still reported as u
   assert.match(told?.content ?? '', /could not read the arguments for run_command/);
   assert.equal(f.calls.length, 0);
 });
+
+/** A workspace with write_file and file_info that remembers what was written. */
+function workspaceFiles(existing: Record<string, string> = {}) {
+  const disk: Record<string, string> = { ...existing };
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const offered = (name: string) => ({
+    serverId: 'antimatter',
+    serverName: 'Antimatter tools',
+    tool: { name, description: name, inputSchema: { type: 'object', properties: {} }, enabled: true },
+  });
+  const runtime: ToolRuntime = {
+    enabledTools: () => [offered('write_file'), offered('file_info')],
+    async callTool(_server, name, args) {
+      calls.push({ name, args });
+      const path = String(args.path);
+      if (name === 'file_info') {
+        return path in disk
+          ? { ok: true, text: `path: ${path}\ntype: file` }
+          : { ok: false, text: `ENOENT: no such file or directory, stat '/work/${path}'` };
+      }
+      const content = String(args.content);
+      disk[path] = args.append === true ? `${disk[path] ?? ''}${content}` : content;
+      return { ok: true, text: `Wrote ${content.length} characters to ${path}.` };
+    },
+  };
+  return { disk, calls, runtime };
+}
+
+const cutWrite = (raw: string) => ({
+  id: 'w1',
+  type: 'function' as const,
+  function: { name: 'antimatter__write_file', arguments: raw },
+});
+
+const replies = (raw: string) => {
+  const sent: ChatRequest[] = [];
+  const results: StreamResult[] = [
+    { content: '', toolCalls: [cutWrite(raw)], finishReason: 'length' },
+    { content: 'Carrying on.', toolCalls: [] },
+  ];
+  const provider: StreamingProvider = {
+    async stream(next) {
+      sent.push(next);
+      return results.shift()!;
+    },
+  };
+  return { provider, sent };
+};
+
+const toldAbout = (transcript: Array<{ role: string; toolCallId?: string; content?: string | null }>) =>
+  transcript.find((message) => message.role === 'tool' && message.toolCallId === 'w1')?.content ?? '';
+
+test('a write cut off by the output limit keeps what arrived, and says where to carry on', async () => {
+  const files = workspaceFiles();
+  const model = replies('{"path":"gimp_clone.py","content":"import tkinter as tk\\nfrom PIL import Image\\nclass Ed');
+  const activity: Array<{ status: string; args: string }> = [];
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: (event) => activity.push({ status: event.status, args: event.args }),
+    requestApproval: async () => true,
+  });
+
+  assert.equal(files.disk['gimp_clone.py'], 'import tkinter as tk\nfrom PIL import Image\n');
+  // Checked that nothing was there to overwrite, then wrote.
+  assert.deepEqual(files.calls.map((call) => call.name), ['file_info', 'write_file']);
+  assert.deepEqual(files.calls[1].args, { path: 'gimp_clone.py', content: 'import tkinter as tk\nfrom PIL import Image\n' });
+  assert.equal(activity.at(-1)?.status, 'done');
+  assert.match(activity.at(-1)?.args ?? '', /"path": "gimp_clone\.py"/);
+
+  const told = toldAbout(result.transcript);
+  assert.match(told, /reached the reply's output limit of 8192 tokens, and its content was cut off/);
+  assert.match(told, /the first 2 lines are now in gimp_clone\.py/);
+  assert.match(told, /It now ends with:\n```\nimport tkinter as tk\nfrom PIL import Image\n```/);
+  assert.match(told, /"append": true/);
+  assert.equal(result.reason, 'finished');
+});
+
+test('a cut-off write is not put over a file that exists unless it said it appends', async () => {
+  const files = workspaceFiles({ 'gimp_clone.py': 'part one\n' });
+  const model = replies('{"path":"gimp_clone.py","content":"part two\\nmore\\npar');
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(files.disk['gimp_clone.py'], 'part one\n');
+  assert.deepEqual(files.calls.map((call) => call.name), ['file_info']);
+  assert.match(toldAbout(result.transcript), /arguments were cut off and nothing ran/);
+});
+
+test('a cut-off write whose content came before its path is explained, and taught the order', async () => {
+  // What qwen3-coder-next-80b sent on its third try at a GIMP clone.
+  const files = workspaceFiles();
+  const model = replies('{"content":"#!/usr/bin/env python3\nimport tkinter as tk\nfrom PIL import Ima');
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.deepEqual(files.calls, []);
+  const told = toldAbout(result.transcript);
+  assert.match(told, /arguments were cut off and nothing ran/);
+  assert.match(told, /Give "path" and "append" before "content", so that a call which is cut off can still be saved/);
+});
+
+test('a cut-off part that said it appends is appended', async () => {
+  const files = workspaceFiles({ 'gimp_clone.py': 'part one\n' });
+  const model = replies('{"path":"gimp_clone.py","append":true,"content":"part two\\nmore\\npar');
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(files.disk['gimp_clone.py'], 'part one\npart two\nmore\n');
+  assert.deepEqual(files.calls.map((call) => call.name), ['write_file']);
+  assert.match(toldAbout(result.transcript), /the first 2 lines were added to the end of gimp_clone\.py/);
+});
+
+test('a salvaged write is still put to the person, and a refusal says the call was cut off', async () => {
+  const files = workspaceFiles();
+  const model = replies('{"path":"gimp_clone.py","content":"import tkinter as tk\\nfrom PIL import Image\\nclass Ed');
+  const asked: string[] = [];
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'ask',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async (activity) => {
+      asked.push(activity.args);
+      return false;
+    },
+  });
+
+  // The person saw what would be written, and said no.
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /"content": "import tkinter as tk\\nfrom PIL import Image\\n"/);
+  assert.equal(files.disk['gimp_clone.py'], undefined);
+  assert.match(
+    toldAbout(result.transcript),
+    /^write_file was declined, so nothing ran\. This call had also reached the reply's output limit of 8192 tokens, and its content was cut off after 2 lines, so nothing of it was written\./
+  );
+});
