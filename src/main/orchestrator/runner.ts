@@ -101,6 +101,7 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
         .enabledTools()
         .filter((entry) => allowedUnattended(entry.tool.name))
         .map((entry) => entry.tool.name),
+        maxOutputTokens: choice.maxOutputTokens,
       });
       let transcript: Message[] | null = null;
 

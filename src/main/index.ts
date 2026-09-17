@@ -467,11 +467,18 @@ let lastUsed: { providerId: string; model: string } | null = (() => {
 })();
 
 /** The facts a turn needs about its own surroundings, read fresh rather than trusted from the renderer. */
-const situation = (mode: AccessMode, tools: string[], workspace: string, workspaceConfirmed: boolean): Situation => ({
+const situation = (
+  mode: AccessMode,
+  tools: string[],
+  workspace: string,
+  workspaceConfirmed: boolean,
+  maxOutputTokens: number
+): Situation => ({
   workspace,
   workspaceConfirmed,
   mode,
   tools,
+  maxOutputTokens,
 });
 
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
@@ -593,7 +600,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     {
       id: 'system',
       role: 'system',
-      content: withSituation(own, situation(mode, toolNames, workspace, workspaceConfirmed)),
+      content: withSituation(own, situation(mode, toolNames, workspace, workspaceConfirmed, profile.maxOutputTokens)),
     },
     ...conversation.filter((message) => message.role !== 'system'),
   ];

@@ -137,10 +137,13 @@ function compose(agent: AgentDefinition, task: Task, workspace: string): string 
     '',
     // An agent that does not know its budget cannot spend it. Left unsaid, a model with fourteen
     // rounds available stops after seven and offers to continue if asked — but nobody is there to
-    // ask, so the offer is where the work ends.
-    `This run gives you ${agent.maxRounds} rounds of tool calls. Reaching the last one ends the ` +
-      `run wherever it stands, so finish inside them. There is no reason to stop short of them ` +
-      `either: nobody is waiting between rounds, and no one is there to ask you to continue.`,
+    // ask, so the offer is where the work ends. Told there was no reason to stop short of the
+    // budget, though, a shell runner asked for a Python version ran pip list four ways and was
+    // stopped at its ceiling with the answer long since in hand. Done is what ends a run.
+    `This run allows at most ${agent.maxRounds} rounds of tool calls, and reaching the last one ends ` +
+      `the run wherever it stands. Answer as soon as the task is done: a reply with no tool call ends ` +
+      `the run, and that reply is your report. Do not stop before the task is done, either: nobody is ` +
+      `there to ask you to continue.`,
     '',
     `## Task: ${task.title}`,
     '',
@@ -229,6 +232,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       workspaceConfirmed: chosen,
       mode,
       tools: offeredToolNames,
+      maxOutputTokens: choice.maxOutputTokens,
     });
 
     keep({ kind: 'system', body: system });

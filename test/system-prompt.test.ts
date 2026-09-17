@@ -40,3 +40,22 @@ test('start_agent is explained only where it is offered, as work that runs along
   assert.match(offered, /Your turn does not end while an agent you started is still working/);
   assert.doesNotMatch(at('ask', ['read_file']), /start_agent|wait_for_agents/);
 });
+
+test('the reply limit is spelled out where files can be written', () => {
+  const prompt = (tools: string[], maxOutputTokens?: number) =>
+    systemPrompt({ workspace: '/work', workspaceConfirmed: true, mode: 'full', tools, maxOutputTokens });
+  assert.match(
+    prompt(['write_file'], 8192),
+    /Each reply you write holds at most 8192 tokens, and the arguments of a tool call count toward it — roughly 500 lines of code\. Write a file longer than that in parts/
+  );
+  assert.match(prompt(['write_file'], 4096), /roughly 250 lines of code/);
+  assert.match(prompt(['write_file'], 512), /roughly 50 lines of code/);
+  assert.doesNotMatch(prompt(['write_file']), /holds at most/);
+  assert.doesNotMatch(prompt(['read_file'], 8192), /holds at most/);
+});
+
+test('work the model needs next is not handed to an agent', () => {
+  const offered = at('ask', ['read_file', 'start_agent', 'wait_for_agents']);
+  assert.match(offered, /Hand off only work you do not need for your own next step\. If what you do next depends on the answer, find it out yourself/);
+  assert.match(offered, /never do the same work as an agent you started/);
+});

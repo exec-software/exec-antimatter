@@ -1,5 +1,6 @@
 import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, ToolTier } from '../api/types';
 import * as mcp from './mcp';
+import { keptReason, notKeptReason, salvageWrite, type SalvagedWrite } from './salvage';
 import { buildToolset, decide, denialReason, tierOf, type ToolTarget } from './toolPolicy';
 
 /**
@@ -275,8 +276,33 @@ export function cutOffReason(toolName: string, maxTokens?: number): string {
     `were cut off and nothing ran. The limit applies to every reply, so trying the same call again ` +
     `fails the same way. Split the work instead: write a large file in parts — create it with ` +
     `write_file, then add each further part with write_file and "append": true — or spread it ` +
-    `across several smaller files, keeping each call well under the limit.`
+    `across several smaller files, keeping each call well under the limit.` +
+    // A write whose content came first cannot be saved as far as it got: the path never arrived.
+    (toolName === 'write_file'
+      ? ' Give "path" and "append" before "content", so that a call which is cut off can still be saved as far as it got.'
+      : '')
   );
+}
+
+/**
+ * What of a call cut off by the output limit can still be run: a write_file whose path arrived,
+ * with the content as far as it got. Only when writing that cannot destroy anything the model
+ * meant to keep — the call said whether it appends, or the file does not exist yet. An append
+ * whose flag never arrived would otherwise overwrite the parts before it.
+ */
+async function salvageable(
+  options: ToolLoopOptions,
+  target: ToolTarget,
+  rawArguments: string,
+  runtime: ToolRuntime
+): Promise<SalvagedWrite | null> {
+  if (target.toolName !== 'write_file') return null;
+  const salvaged = salvageWrite(rawArguments);
+  if (!salvaged || salvaged.append !== null) return salvaged;
+  const probe = await runtime
+    .callTool(target.serverId, 'file_info', { path: salvaged.path }, { signal: options.signal, timeoutMs: options.toolTimeoutMs })
+    .catch(() => null);
+  return probe && !probe.ok && /ENOENT|no such file/i.test(probe.text) ? salvaged : null;
 }
 
 /** Runs one tool: gates it, reports each state change, and returns the text the model sees. */
@@ -290,11 +316,20 @@ async function runOne(
   idle?: ToolCallOptions['idle']
 ): Promise<{ text: string; executed: boolean }> {
   const { runId, mode, onActivity } = options;
+  const runtime: ToolRuntime = options.toolRuntime ?? mcp;
 
   let args: Record<string, unknown> = {};
+  let unreadable = false;
   try {
     args = rawArguments ? JSON.parse(rawArguments) : {};
   } catch {
+    unreadable = true;
+  }
+  /** A cut-off write going ahead with what arrived of it. */
+  const salvaged = unreadable && cutOff ? await salvageable(options, target, rawArguments, runtime) : null;
+  if (salvaged) {
+    args = { path: salvaged.path, ...(salvaged.append ? { append: true } : {}), content: salvaged.content };
+  } else if (unreadable) {
     const text = cutOff
       ? cutOffReason(target.toolName, options.request.maxTokens)
       : `Antimatter could not read the arguments for ${target.toolName}: ${rawArguments.slice(0, 200)}`;
@@ -326,9 +361,12 @@ async function runOne(
   };
   const confirmed = options.workspaceConfirmed ?? true;
   const decision = decide(target.toolName, { mode, workspaceConfirmed: confirmed });
+  const maxTokens = options.request.maxTokens;
+  // Whatever stops a salvaged write, the model still has to hear that its call was cut off.
+  const unwritten = (text: string) => (salvaged ? `${text} ${notKeptReason(salvaged, maxTokens)}` : text);
 
   if (decision === 'deny') {
-    const text = denialReason(target.toolName, confirmed, options.workspace);
+    const text = unwritten(denialReason(target.toolName, confirmed, options.workspace));
     onActivity({ ...base, status: 'denied', result: text });
     return { text, executed: false };
   }
@@ -366,12 +404,12 @@ async function runOne(
     // Some approval adapters resolve false when their signal fires. Keep the signal as the
     // authority: closing/reloading the renderer or stopping the turn is not a human decision.
     if (interruptedWhileWaiting || options.signal?.aborted || outcome === 'interrupted') {
-      const text = `Interrupted while waiting for approval to run ${target.toolName}; nothing ran.`;
+      const text = unwritten(`Interrupted while waiting for approval to run ${target.toolName}; nothing ran.`);
       onActivity({ ...approval, status: 'failed', awaitingApproval: false, result: text });
       return { text, executed: false };
     }
     if (outcome === 'declined') {
-      const text = `${target.toolName} was declined, so nothing ran.`;
+      const text = unwritten(`${target.toolName} was declined, so nothing ran.`);
       onActivity({ ...approval, status: 'denied', awaitingApproval: false, result: text });
       return { text, executed: false };
     }
@@ -379,22 +417,24 @@ async function runOne(
 
   const running: ToolActivity = { ...base, status: 'running', awaitingApproval: false };
   onActivity(running);
-  const runtime: ToolRuntime = options.toolRuntime ?? mcp;
   const result = await runtime.callTool(target.serverId, target.toolName, args, {
     signal: options.signal,
     timeoutMs: options.toolTimeoutMs,
     activity: running,
     idle,
   });
+  const said = result.text || (result.ok ? '(the tool returned nothing)' : 'the tool reported an error');
+  // A salvaged write that went through: the model is told where the file stops and how to go on.
+  const text = !salvaged ? said : result.ok ? keptReason(salvaged, maxTokens) : unwritten(said);
   onActivity({
     ...base,
     status: result.ok ? 'done' : 'failed',
     awaitingApproval: false,
-    result: result.text.slice(0, 4000),
+    result: (salvaged ? text : result.text).slice(0, 4000),
   });
 
   return {
-    text: result.text || (result.ok ? '(the tool returned nothing)' : 'the tool reported an error'),
+    text,
     // A failed MCP result still represents a real call. Unknown, malformed, or denied calls do
     // not; nor does a call for which the runtime had already lost its transport.
     executed: result.attempted !== false,
