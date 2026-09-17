@@ -1,5 +1,5 @@
 import type { TranscriptPart } from './transcript';
-import type { Attachment, Message, SubagentRef, ToolActivity, ToolStatus } from '../types';
+import type { AgentTask, Attachment, Message, SubagentRef, ToolActivity, ToolStatus } from '../types';
 
 /**
  * What a conversation has produced and used, read from its own messages.
@@ -12,7 +12,26 @@ import type { Attachment, Message, SubagentRef, ToolActivity, ToolStatus } from 
 /** Tools that leave a file behind. The path argument is what they changed. */
 const WRITERS = new Set(['write_file', 'edit_file', 'coding_write_file', 'coding_edit_file']);
 
-export const RUN_AGENT = 'run_agent';
+/** Starts an agent and returns at once; the row is updated with the report when the run ends. */
+export const START_AGENT = 'start_agent';
+export const WAIT_FOR_AGENTS = 'wait_for_agents';
+/** Where in a turn an agent's report reached the model. */
+export const AGENT_REPORT = 'agent_report';
+/** Before start_agent: started an agent and returned only when it had finished. Kept in older conversations. */
+const RUN_AGENT = 'run_agent';
+
+/** A row that started an agent, in either form. */
+export const startsAgent = (activity: ToolActivity): boolean =>
+  activity.toolName === START_AGENT || activity.toolName === RUN_AGENT;
+
+/**
+ * Whether the run a start row made has ended. A run_agent call only settled when its run had; a
+ * start_agent call settles at once and is marked when the run ends.
+ */
+export const agentFinished = (activity: ToolActivity): boolean =>
+  activity.toolName === RUN_AGENT
+    ? activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied'
+    : activity.subagent?.finished === true;
 
 const argsOf = (activity: ToolActivity): Record<string, unknown> => {
   try {
@@ -59,22 +78,78 @@ export function conversationOutputs(messages: readonly Message[]): ConversationO
 export interface ConversationSubagent extends SubagentRef {
   /** The assistant message whose turn started it. */
   messageId: string;
-  /** How the run_agent call stands; the task store knows more once the run exists there. */
+  /** How the start row stands; the task store knows more once the run exists there. */
   status: ToolStatus;
-  /** What the call returned: the agent's report, once it has one. */
+  /** Whether the run has ended, as far as the start row knows. */
+  finished: boolean;
+  /** The agent's report, once it has one. */
   report: string | null;
 }
 
 /**
  * The agents a conversation handed work to, in the order it did so. A call the main process never
- * turned into a task — an unknown agent, an empty brief — started nothing and is not listed.
+ * turned into a task — an unknown agent, an empty brief — started nothing and is not listed, and
+ * neither is the mark where a report arrived: that agent is already listed by its start.
  */
 export function conversationSubagents(messages: readonly Message[]): ConversationSubagent[] {
-  return assistantTools(messages).flatMap(({ activity, message }) =>
-    activity.toolName === RUN_AGENT && activity.subagent
-      ? [{ ...activity.subagent, messageId: message.id, status: activity.status, report: activity.result ?? null }]
-      : []
-  );
+  return assistantTools(messages).flatMap(({ activity, message }) => {
+    if (!startsAgent(activity) || !activity.subagent) return [];
+    const finished = agentFinished(activity);
+    return [
+      {
+        ...activity.subagent,
+        messageId: message.id,
+        status: activity.status,
+        finished,
+        report: finished ? activity.result ?? null : null,
+      },
+    ];
+  });
+}
+
+export type SubagentPhase = 'starting' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted' | 'unstarted';
+
+export const PHASE_LABEL: Record<SubagentPhase, string> = {
+  starting: 'Starting',
+  running: 'Running',
+  done: 'Done',
+  failed: 'Stopped',
+  cancelled: 'Cancelled',
+  interrupted: 'Interrupted',
+  unstarted: 'Not started',
+};
+
+/**
+ * Where a subagent stands, from its task when the store has it and from the start row otherwise.
+ * The task is the better witness; the row only learns how the run went when the run is over.
+ *
+ * `started` is whether the call became a task at all, `finished` whether the row has heard the
+ * run end, and `turnIsActive` whether the turn that started it is still going. A turn waits for
+ * its agents, so once it is over, a run the row never heard end was cut off with it.
+ */
+export function subagentPhase(
+  call: { status: ToolStatus; started: boolean; finished: boolean },
+  task: AgentTask | null,
+  turnIsActive: boolean
+): SubagentPhase {
+  if (task) return task.state === 'running' || task.state === 'queued' ? 'running' : task.state;
+  if (!call.started) {
+    if (call.status === 'pending' || call.status === 'running') return turnIsActive ? 'starting' : 'interrupted';
+    return 'unstarted';
+  }
+  if (call.finished) return call.status === 'done' ? 'done' : 'failed';
+  return turnIsActive ? 'running' : 'interrupted';
+}
+
+/** The agents a turn started that it has not heard back from, each once, in the order started. */
+export function unfinishedSubagents(tools: readonly ToolActivity[]): SubagentRef[] {
+  const seen = new Set<string>();
+  return tools.flatMap((activity) => {
+    const ref = activity.subagent;
+    if (!startsAgent(activity) || !ref || agentFinished(activity) || seen.has(ref.taskId)) return [];
+    seen.add(ref.taskId);
+    return [ref];
+  });
 }
 
 /** Files attached to the conversation, most recent first, each name once. */

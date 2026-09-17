@@ -44,6 +44,12 @@ export interface TaskResult {
   agentName: string;
   /** Everything the agent wrote. Empty when it failed before writing anything. */
   content: string;
+  /**
+   * What it wrote after its last action: its report. The notes it wrote between calls ("Let me
+   * read the file.") are how it got there, and read as noise to whoever asked for the work.
+   * Empty when it ended on an action, and then `content` is all there is.
+   */
+  answer: string;
   /** Why it stopped, when that was not simply finishing. */
   ending: string | null;
   /** Rounds and tool calls, in the same words the queue uses. Null when it never started. */
@@ -149,7 +155,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   if (!agent) {
     const missing = `no agent named ${task.agentId} is installed`;
     tasks.settle(task.id, { ok: false, error: missing });
-    const result = { agentName: task.agentId, content: '', ending: missing, summary: null, carbonId: null };
+    const result = { agentName: task.agentId, content: '', answer: '', ending: missing, summary: null, carbonId: null };
     deps.onResult(task, result);
     return result;
   }
@@ -164,7 +170,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   if (!choice) {
     const disconnected = 'no inference source is connected';
     tasks.settle(task.id, { ok: false, error: disconnected });
-    const result = { agentName: agent.name, content: '', ending: disconnected, summary: null, carbonId: null };
+    const result = { agentName: agent.name, content: '', answer: '', ending: disconnected, summary: null, carbonId: null };
     deps.onResult(task, result);
     return result;
   }
@@ -304,7 +310,11 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       summary,
       error: ending ?? undefined,
     });
-    const outcome = { agentName: agent.name, content: result.content, ending, summary, carbonId: record.id };
+    // The loop records the round that ended the run as the transcript's last message: an answer,
+    // the report of a run it stopped, or a note that no answer came.
+    const last = result.transcript[result.transcript.length - 1];
+    const answer = last?.role === 'assistant' && !last.toolCalls?.length ? (last.content ?? '').trim() : '';
+    const outcome = { agentName: agent.name, content: result.content, answer, ending, summary, carbonId: record.id };
     deps!.onResult(task, outcome);
     return outcome;
   } catch (error) {
@@ -315,7 +325,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     // to the queue.
     if (overrides.signal?.aborted) tasks.cancel(task.id);
     tasks.settle(task.id, { ok: false, carbonId: record.id, error: message });
-    const outcome = { agentName: agent.name, content: '', ending: message, summary: null, carbonId: record.id };
+    const outcome = { agentName: agent.name, content: '', answer: '', ending: message, summary: null, carbonId: record.id };
     deps!.onResult(task, outcome);
     return outcome;
   } finally {

@@ -32,3 +32,11 @@ test('launch_program is explained only where it is offered', () => {
   assert.match(offered, /goes through launch_program, which starts it, checks that it stays up/);
   assert.doesNotMatch(at('full', ['run_command']), /launch_program/);
 });
+
+test('start_agent is explained only where it is offered, as work that runs alongside the turn', () => {
+  const offered = at('ask', ['read_file', 'start_agent', 'wait_for_agents']);
+  assert.match(offered, /right now — start_agent, read_file and 1 more\./);
+  assert.match(offered, /returns at once: the agent works alongside you while you carry on with your own part/);
+  assert.match(offered, /Your turn does not end while an agent you started is still working/);
+  assert.doesNotMatch(at('ask', ['read_file']), /start_agent|wait_for_agents/);
+});

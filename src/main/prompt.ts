@@ -76,7 +76,7 @@ const MODE_BLOCK: Record<AccessMode, string[]> = {
 const HIGHLIGHTS = [
   'run_command',
   'launch_program',
-  'run_agent',
+  'start_agent',
   'open_path',
   'read_file',
   'write_file',
@@ -118,10 +118,10 @@ export function systemPrompt(situation: Situation): string {
           'run_command waits for a command to finish. A program that keeps running — a desktop application, a server — goes through launch_program, which starts it, checks that it stays up, and leaves it running for the user.',
         ]
       : []),
-    ...(tools.includes('run_agent')
+    ...(tools.includes('start_agent')
       ? [
           '',
-          "run_agent hands a self-contained piece of work to one of the specialist agents it lists and returns that agent's report. Use it when a job matches an agent's description, or to run independent pieces at the same time. The agent sees only the task you write. Either way the conversation is yours: you answer the user.",
+          'start_agent hands a self-contained piece of work to one of the specialist agents it lists, and returns at once: the agent works alongside you while you carry on with your own part. Its report is given to you as a message when it finishes, and wait_for_agents is there for when you cannot go on without it. Your turn does not end while an agent you started is still working. The agent sees only the task you write, and the conversation stays yours: you answer the user.',
         ]
       : []),
     '',

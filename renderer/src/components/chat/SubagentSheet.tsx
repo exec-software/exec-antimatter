@@ -4,13 +4,12 @@ import { formatElapsedMilliseconds } from '../../lib/duration';
 import { useFollowScroll } from '../../lib/useFollowScroll';
 import { useNow } from '../../lib/useNow';
 import { actions, useAgentDefinitions, useAgentRun, useAgentTask } from '../../plugins/agents/store';
-import { carbonActions, type ConversationSubagent } from '../../lib/conversation';
+import { carbonActions, PHASE_LABEL, subagentPhase, type ConversationSubagent } from '../../lib/conversation';
 import type { Message } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 import { AgentGlyph } from './AgentGlyph';
 import { MarkdownContent } from './MarkdownContent';
 import { MessageBody } from './MessageBody';
-import { PHASE_LABEL, subagentPhase } from './SubagentRow';
 
 interface Props {
   width: number;
@@ -38,7 +37,11 @@ export function SubagentSheet({ width, taskId, subagent, turnIsActive, onClose }
 
   const agentId = task?.agentId ?? subagent?.agentId ?? 'agent';
   const definition = definitions.find((agent) => agent.id === agentId);
-  const phase = subagentPhase({ status: subagent?.status ?? 'running', started: true }, task, turnIsActive);
+  const phase = subagentPhase(
+    { status: subagent?.status ?? 'running', started: true, finished: subagent?.finished ?? false },
+    task,
+    turnIsActive
+  );
   const running = phase === 'running' || phase === 'starting';
   const now = useNow(running);
   const live = run.content.length > 0 || run.tools.length > 0;

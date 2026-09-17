@@ -4,15 +4,17 @@ import {
   conversationOutputs,
   conversationSources,
   conversationSubagents,
+  PHASE_LABEL,
   splitPath,
+  subagentPhase,
   type ConversationSubagent,
+  type SubagentPhase,
 } from '../../lib/conversation';
 import { formatElapsedMilliseconds } from '../../lib/duration';
 import { useNow } from '../../lib/useNow';
 import { useAgentDefinitions, useAgents } from '../../plugins/agents/store';
 import type { AgentTask, Message } from '../../types';
 import { AgentGlyph } from './AgentGlyph';
-import { PHASE_LABEL, subagentPhase, type SubagentPhase } from './SubagentRow';
 
 interface Props {
   width: number;
@@ -100,7 +102,11 @@ function SubagentLine({ standing, tags, now, onOpen }: { standing: Standing; tag
       </span>
       <span
         className={`shrink-0 text-[11px] tabular-nums ${
-          phase === 'failed' || phase === 'interrupted' ? 'text-danger' : running ? 'text-accent' : 'text-ink-3'
+          phase === 'failed' || phase === 'interrupted' || phase === 'unstarted'
+            ? 'text-danger'
+            : running
+              ? 'text-accent'
+              : 'text-ink-3'
         }`}
       >
         {running && took ? took : PHASE_LABEL[phase]}
@@ -130,7 +136,8 @@ export function ConversationCard({ width, messages, isActive, onOpenSubagent, on
     const task = tasks.find((candidate) => candidate.id === subagent.taskId) ?? null;
     // The turn that owns a call is only live if it is the latest assistant message.
     const live = isActive && messages[messages.length - 1]?.id === subagent.messageId;
-    return { subagent, task, phase: subagentPhase({ status: subagent.status, started: true }, task, live) };
+    const phase = subagentPhase({ status: subagent.status, started: true, finished: subagent.finished }, task, live);
+    return { subagent, task, phase };
   });
   const running = standings.filter((standing) => standing.phase === 'running' || standing.phase === 'starting');
   const done = standings.filter((standing) => standing.phase === 'done');

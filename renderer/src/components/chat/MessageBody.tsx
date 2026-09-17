@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { RUN_AGENT, splitWork } from '../../lib/conversation';
+import { AGENT_REPORT, splitWork, startsAgent, unfinishedSubagents } from '../../lib/conversation';
 import { buildTranscriptParts, type TranscriptPart } from '../../lib/transcript';
 import type { Message } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 import { AttachmentChip } from './AttachmentChip';
+import { useConversationUi } from './conversationUi';
 import { MarkdownContent } from './MarkdownContent';
-import { SubagentRow } from './SubagentRow';
+import { SubagentReportRow, SubagentRow, WaitingForAgents } from './SubagentRow';
 import { ToolActivityCard } from './ToolActivityCard';
 import { WorkedFor } from './WorkedFor';
 
@@ -30,6 +31,9 @@ export function MessageBody({ message, isActive = false }: Props) {
   const hasActiveTool = tools.some(
     (activity) => activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running'
   );
+  // Holding for agents it started: say who, rather than that it is thinking.
+  const { waitingOnAgents } = useConversationUi();
+  const waitingFor = isActive && waitingOnAgents ? unfinishedSubagents(tools) : [];
   const waitingOnPerson = isActive && tools.some((activity) => activity.awaitingApproval);
   const hasAnswer = answer.some((part) => part.kind === 'text' && part.text.trim());
   const open = waitingOnPerson || (chosenOpen ?? (isActive || !hasAnswer));
@@ -49,13 +53,12 @@ export function MessageBody({ message, isActive = false }: Props) {
       );
     }
 
-    const rows = part.tools.map((activity, index) =>
-      activity.toolName === RUN_AGENT ? (
-        <SubagentRow key={`${activity.activityId ?? activity.callId}:${index}`} activity={activity} isActive={isActive} />
-      ) : (
-        <ToolActivityCard key={`${activity.activityId ?? activity.callId}:${index}`} activity={activity} isActive={isActive} />
-      )
-    );
+    const rows = part.tools.map((activity, index) => {
+      const key = `${activity.activityId ?? activity.callId}:${index}`;
+      if (startsAgent(activity)) return <SubagentRow key={key} activity={activity} isActive={isActive} />;
+      if (activity.toolName === AGENT_REPORT) return <SubagentReportRow key={key} activity={activity} />;
+      return <ToolActivityCard key={key} activity={activity} isActive={isActive} />;
+    });
 
     if (part.legacy) {
       const count = part.tools.length;
@@ -101,7 +104,11 @@ export function MessageBody({ message, isActive = false }: Props) {
         parts.map((part) => renderPart(part, 'default'))
       )}
 
-      {isActive && !hasActiveTool && (
+      {waitingFor.length > 0 ? (
+        <div className={hasVisibleTurn ? 'mt-2' : ''}>
+          <WaitingForAgents agents={waitingFor} />
+        </div>
+      ) : isActive && !hasActiveTool && (
         <div
           role="status"
           aria-live="polite"

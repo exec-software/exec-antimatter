@@ -65,7 +65,9 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
   const now = useNow(active ? 100 : 1000);
 
   const tokens = estimateTokens(stats.chunks, stats.chars);
-  const generationEnd = stats.phase === 'streaming' ? now : stats.lastTokenAt;
+  // Holding for agents is not generating: the rate is the one it had when it stopped writing.
+  const waiting = active && stats.waitingSince > 0;
+  const generationEnd = stats.phase === 'streaming' && !waiting ? now : stats.lastTokenAt;
   const generationSeconds = stats.firstTokenAt ? (generationEnd - stats.firstTokenAt) / 1000 : 0;
   const rate = generationSeconds >= 0.25 ? tokens / generationSeconds : null;
   const turnSeconds = stats.startedAt ? ((active ? now : stats.finishedAt) - stats.startedAt) / 1000 : 0;
@@ -79,8 +81,9 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
    */
   const silentFor = active && stats.lastAliveAt ? (now - stats.lastAliveAt) / 1000 : null;
   const recentlyAlive = silentFor !== null && silentFor < 20;
-  const phaseLabel =
-    stats.phase === 'thinking'
+  const phaseLabel = waiting
+    ? 'Waiting on agents'
+    : stats.phase === 'thinking'
       ? recentlyAlive
         ? 'Source working'
         : stats.lastAliveAt
@@ -104,7 +107,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
           </h1>
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line" />
           <span className="flex min-w-[112px] shrink-0 items-baseline gap-1.5 text-xs font-medium tabular-nums">
-            <span role="status" className={PHASE_CLASS[stats.phase]}>
+            <span role="status" className={waiting ? PHASE_CLASS.thinking : PHASE_CLASS[stats.phase]}>
               {phaseLabel}
             </span>
             {stats.phase !== 'idle' && stats.phase !== 'error' && (

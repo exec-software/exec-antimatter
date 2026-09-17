@@ -263,6 +263,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // The source is alive but has produced nothing yet — a keepalive, or a frame with no content.
   onChatAlive: (callback: (beat: { id: string; at: number }) => void) => subscribe('chat:alive', callback),
 
+  // The turn is holding for the agents it started, or has stopped holding.
+  onChatWaiting: (callback: (event: { id: string; waiting: boolean; at: number }) => void) =>
+    subscribe('chat:waiting', callback),
+
   // Listen for tool activity and permission prompts
   onToolActivity: (callback: (activity: unknown) => void) => subscribe('tools:activity', callback),
   onToolApproval: (callback: (request: unknown) => void) => subscribe('tools:approval-request', callback),

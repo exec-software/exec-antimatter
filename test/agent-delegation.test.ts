@@ -3,14 +3,20 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { AccessMode, ChatRequest, StreamResult, ToolCall } from '../src/api/types';
+import type { AccessMode, ChatRequest, Message, StreamResult, ToolCall } from '../src/api/types';
 import * as delegation from '../src/main/agents/delegation';
 import * as profiles from '../src/main/agents/profiles';
 import * as registry from '../src/main/agents/registry';
 import * as runner from '../src/main/agents/runner';
 import * as tasks from '../src/main/agents/tasks';
 import * as carbon from '../src/main/carbon';
-import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../src/main/toolLoop';
+import {
+  runToolLoop,
+  type Steering,
+  type StreamingProvider,
+  type ToolActivity,
+  type ToolRuntime,
+} from '../src/main/toolLoop';
 
 const tool = (name: string) => ({
   serverId: 'antimatter',
@@ -18,25 +24,46 @@ const tool = (name: string) => ({
   tool: { name, description: name, inputSchema: { type: 'object', properties: {} }, enabled: true },
 });
 
-const call = (id: string, name: string, args: Record<string, unknown>): ToolCall => ({
+const call = (id: string, name: string, args: Record<string, unknown>, server = 'antimatter'): ToolCall => ({
   id,
   type: 'function',
-  function: { name: `antimatter__${name}`, arguments: JSON.stringify(args) },
+  function: { name: `${server}__${name}`, arguments: JSON.stringify(args) },
 });
+
+const agentCall = (id: string, name: string, args: Record<string, unknown>) =>
+  call(id, name, args, delegation.SERVER_ID.replace(/[^a-zA-Z0-9_-]/g, '_'));
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Polls until the condition holds, for state that changes on another tick. */
+async function until(condition: () => boolean, what: string, ms = 2000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await pause(5);
+  }
+}
 
 interface Setup {
   workspace: string;
-  /** What the subagent's own tools were asked to do. */
+  /** What the subagents' own tools were asked to do. */
   ran: string[];
-  /** What the subagent's model was sent, request by request. */
+  /** What the subagents' model was sent, request by request. */
   requests: ChatRequest[];
+  /** Lets every subagent that is holding on the gate finish. */
+  release(): void;
 }
+
+const briefOf = (request: ChatRequest) => request.messages.find((message) => message.role === 'user')?.content ?? '';
 
 /**
  * A world with the starter agents, a subagent model that follows a script, and tools that only
  * record what they were asked. Nothing touches the real home directory or an MCP server.
  */
-function world(t: { after(fn: () => unknown): void }, script: (request: ChatRequest, signal?: AbortSignal) => Promise<StreamResult>): Setup {
+function world(
+  t: { after(fn: () => unknown): void },
+  script: (request: ChatRequest, signal: AbortSignal | undefined, gate: Promise<void>) => Promise<StreamResult>
+): Setup {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-delegation-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   registry.useRoot(join(root, 'agents'));
@@ -45,11 +72,13 @@ function world(t: { after(fn: () => unknown): void }, script: (request: ChatRequ
   tasks.useConfigPath(join(root, 'tasks.json'));
   carbon.useRoot(join(root, 'carbons'));
 
-  const setup: Setup = { workspace: join(root, 'work'), ran: [], requests: [] };
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const setup: Setup = { workspace: join(root, 'work'), ran: [], requests: [], release: () => open() };
   const provider: StreamingProvider = {
     async stream(request, callback, _alive, signal) {
       setup.requests.push(request);
-      const result = await script(request, signal);
+      const result = await script(request, signal, gate);
       if (result.content) callback({ id: 'chunk', content: result.content });
       return result;
     },
@@ -74,16 +103,34 @@ function world(t: { after(fn: () => unknown): void }, script: (request: ChatRequ
   return setup;
 }
 
-/** The subagent writes one file and then reports. */
-const writesThenReports = async (request: ChatRequest): Promise<StreamResult> =>
+/** The subagent does one thing and then reports. */
+const oneStep = (request: ChatRequest, step: ToolCall, report: string): StreamResult =>
   request.messages.some((message) => message.role === 'tool')
-    ? { content: 'Wrote notes.md.', toolCalls: [] }
-    : { content: '', toolCalls: [call('w1', 'write_file', { path: 'notes.md', content: 'hi' })] };
+    ? { content: report, toolCalls: [] }
+    : { content: '', toolCalls: [step] };
+
+const writesThenReports = async (request: ChatRequest): Promise<StreamResult> =>
+  oneStep(request, call('w1', 'write_file', { path: 'notes.md', content: 'hi' }), 'Wrote notes.md.');
+
+/** Holds its answer until the test opens the gate, or gives up when its run is stopped. */
+const heldUntilReleased = (report: string) =>
+  async (request: ChatRequest, signal: AbortSignal | undefined, gate: Promise<void>): Promise<StreamResult> => {
+    if (!request.messages.some((message) => message.role === 'tool')) {
+      return { content: '', toolCalls: [call('r1', 'read_file', { path: 'src/main/toolPolicy.ts' })] };
+    }
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) return reject(new Error('the turn was stopped'));
+      signal?.addEventListener('abort', () => reject(new Error('the turn was stopped')), { once: true });
+      void gate.then(resolve);
+    });
+    return { content: report, toolCalls: [] };
+  };
 
 /** The chat side: whatever the conversation would do with approvals and transcript events. */
 function conversation(setup: Setup, mode: AccessMode, approve = true) {
   const asked: ToolActivity[] = [];
   const reported: ToolActivity[] = [];
+  const chatCalls: string[] = [];
   const context: delegation.DelegationContext = {
     messageId: 'reply-1',
     threadId: 'thread-1',
@@ -97,82 +144,149 @@ function conversation(setup: Setup, mode: AccessMode, approve = true) {
     report: (activity) => reported.push(activity),
   };
   const chatTools: ToolRuntime = {
-    enabledTools: () => [tool('read_file')],
-    callTool: async () => ({ ok: true, text: 'chat tool' }),
+    enabledTools: () => [tool('read_file'), tool('write_file')],
+    callTool: async (_server, name, args) => {
+      chatCalls.push(`${name} ${JSON.stringify(args)}`);
+      return { ok: true, text: `${name} ok` };
+    },
   };
-  return { asked, reported, runtime: delegation.withAgents(chatTools, context) };
+  return { asked, reported, chatCalls, agents: delegation.withAgents(chatTools, context) };
 }
 
-const running = (args: Record<string, unknown>): ToolActivity => ({
+const starting = (args: Record<string, unknown>, callId = 'c1'): ToolActivity => ({
   runId: 'reply-1',
-  callId: 'c1',
-  activityId: '0:0:c1',
+  callId,
+  activityId: `0:0:${callId}`,
   serverId: delegation.SERVER_ID,
   serverName: delegation.SERVER_NAME,
-  toolName: delegation.TOOL_NAME,
+  toolName: delegation.START_AGENT,
   tier: 'read',
   args: JSON.stringify(args),
   status: 'running',
 });
 
-test('the conversation is offered run_agent, listing the agents it can reach', (t) => {
-  const setup = world(t, writesThenReports);
-  const { runtime } = conversation(setup, 'full');
-  const offered = runtime.enabledTools();
-  const entry = offered.find((candidate) => candidate.tool.name === 'run_agent');
-  assert.ok(entry, offered.map((candidate) => candidate.tool.name).join(','));
-  assert.equal(entry.serverId, delegation.SERVER_ID);
-  assert.ok(offered.some((candidate) => candidate.tool.name === 'read_file'), 'its own tools are still there');
+/** Resolves when the next agent the turn started has finished. */
+const nextSettle = (agents: delegation.Delegation) =>
+  new Promise<void>((resolve) => {
+    const off = agents.background.onSettle(() => {
+      off();
+      resolve();
+    });
+  });
 
+const start = (agents: delegation.Delegation, args: Record<string, unknown>, options: { signal?: AbortSignal; callId?: string } = {}) =>
+  agents.runtime.callTool(delegation.SERVER_ID, delegation.START_AGENT, args, {
+    signal: options.signal,
+    activity: starting(args, options.callId),
+  });
+
+const report = /^Antimatter: an agent you started has finished\. This message is from the app, not from the user\.\n\n/;
+
+test('the conversation is offered start_agent and wait_for_agents, listing the agents it can reach', (t) => {
+  const setup = world(t, writesThenReports);
+  const { agents } = conversation(setup, 'full');
+  const offered = agents.runtime.enabledTools();
+  const names = offered.map((candidate) => candidate.tool.name);
+  assert.deepEqual(names, ['read_file', 'write_file', 'start_agent', 'wait_for_agents']);
+
+  const entry = offered.find((candidate) => candidate.tool.name === 'start_agent')!;
+  assert.equal(entry.serverId, delegation.SERVER_ID);
   const schema = entry.tool.inputSchema as { properties: { agent: { enum: string[] } }; required: string[] };
   assert.ok(schema.properties.agent.enum.includes('test-writer'));
   assert.deepEqual(schema.required, ['agent', 'task']);
+  assert.match(entry.tool.description, /returns at once/);
   assert.match(entry.tool.description, /- shell-runner: .*\(tools: run_command, read_file, list_directory; 8 rounds\)/);
 
-  // Only the conversation's calls to run_agent run at once; its other tools keep their order.
-  assert.equal(runtime.parallelSafe?.(delegation.SERVER_ID, 'run_agent'), true);
-  assert.equal(runtime.parallelSafe?.('antimatter', 'read_file'), false);
+  const wait = offered.find((candidate) => candidate.tool.name === 'wait_for_agents')!;
+  assert.equal((wait.tool.inputSchema as { required?: string[] }).required, undefined);
 });
 
 test('with no agents installed there is nothing to offer', (t) => {
   const setup = world(t, writesThenReports);
   for (const agent of registry.list()) registry.remove(agent.id);
-  const { runtime } = conversation(setup, 'full');
-  assert.deepEqual(runtime.enabledTools().map((entry) => entry.tool.name), ['read_file']);
+  const { agents } = conversation(setup, 'full');
+  assert.deepEqual(agents.runtime.enabledTools().map((entry) => entry.tool.name), ['read_file', 'write_file']);
 });
 
-test('run_agent runs the agent now, files it under the turn, and returns its report', async (t) => {
+test('start_agent returns at once, and the agent works on after it', async (t) => {
   const setup = world(t, writesThenReports);
   const chat = conversation(setup, 'full');
   const args = { agent: 'test-writer', task: 'Write notes.md saying hi.', title: 'Write the notes' };
+  const settled = nextSettle(chat.agents);
 
-  const result = await chat.runtime.callTool(delegation.SERVER_ID, 'run_agent', args, { activity: running(args) });
-
-  assert.equal(result.ok, true);
-  assert.match(result.text, /^Test writer finished \(2 round\(s\), 1 tool call\(s\)\)\.\n\nWrote notes\.md\.$/);
-  assert.deepEqual(setup.ran, ['write_file {"path":"notes.md","content":"hi"}']);
-  // It saw only the brief it was given, under its own standing prompt.
-  assert.match(setup.requests[0].messages[1].content ?? '', /## Task: Write the notes\n\nWrite notes\.md saying hi\.$/);
+  const result = await start(chat.agents, args);
 
   const [task] = tasks.list();
+  assert.equal(result.ok, true);
+  assert.equal(
+    result.text,
+    `Started Test writer on "Write the notes" as task ${task.id.slice(0, 8)}. It is working now, so carry on with your own part. ` +
+      'Its report will be given to you when it finishes.'
+  );
+  // The call came back before any of the run happened.
+  assert.equal(setup.requests.length, 0);
+  assert.equal(task.state, 'running');
   assert.equal(task.source, 'chat');
   assert.deepEqual(task.parent, { threadId: 'thread-1', messageId: 'reply-1' });
-  assert.equal(task.state, 'done');
   assert.equal(task.workspace, setup.workspace);
-
-  // The conversation hears which task its call became, before the run finishes.
+  assert.equal(chat.agents.background.running(), 1);
+  assert.equal(chat.agents.background.ready(), 0);
+  // The conversation hears at once which task its call became.
   assert.deepEqual(chat.reported[0].subagent, { taskId: task.id, agentId: 'test-writer', agentName: 'Test writer', title: 'Write the notes' });
   assert.equal(chat.reported[0].activityId, '0:0:c1');
+
+  await settled;
+  assert.deepEqual(setup.ran, ['write_file {"path":"notes.md","content":"hi"}']);
+  // It saw only the brief it was given, under its own standing prompt.
+  assert.match(briefOf(setup.requests[0]), /## Task: Write the notes\n\nWrite notes\.md saying hi\.$/);
+  assert.equal(tasks.find(task.id)?.state, 'done');
+  assert.equal(chat.agents.background.running(), 0);
+  assert.equal(chat.agents.background.ready(), 1);
+
+  // The row that started it now carries the report, and says the run is over.
+  const final = chat.reported.at(-1)!;
+  assert.equal(final.activityId, '0:0:c1');
+  assert.equal(final.status, 'done');
+  assert.equal(final.subagent?.finished, true);
+  assert.match(
+    final.result ?? '',
+    /^Test writer finished "Write the notes" \(task [0-9a-f]{8}; 2 round\(s\), 1 tool call\(s\)\)\.\n\nWrote notes\.md\.$/
+  );
   assert.equal(chat.asked.length, 0, 'full access asks nobody');
+
+  // Given to the model once, between steps, with a mark for the transcript.
+  const [delivered] = chat.agents.background.take();
+  assert.match(delivered.note, report);
+  assert.ok(delivered.note.endsWith(final.result!));
+  assert.equal(delivered.activity.toolName, delegation.AGENT_REPORT);
+  assert.equal(delivered.activity.activityId, `report:${task.id}`);
+  assert.equal(delivered.activity.status, 'done');
+  assert.equal(delivered.activity.subagent?.finished, true);
+  assert.deepEqual(chat.agents.background.take(), []);
+  assert.equal(chat.agents.background.ready(), 0);
+});
+
+test('the report is what the agent said last, not every note it wrote on the way', async (t) => {
+  const setup = world(t, async (request) =>
+    request.messages.some((message) => message.role === 'tool')
+      ? { content: 'Two problems: an unchecked path, and a missing tier.', toolCalls: [] }
+      : { content: 'Reading the policy first.', toolCalls: [call('r1', 'read_file', { path: 'src/main/toolPolicy.ts' })] }
+  );
+  const chat = conversation(setup, 'full');
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'security-reviewer', task: 'Review toolPolicy.ts.', title: 'Review' });
+  await settled;
+  const [delivered] = chat.agents.background.take();
+  assert.match(delivered.note, /Security reviewer finished "Review" \(task [0-9a-f]{8}; 2 round\(s\), 1 tool call\(s\)\)\.\n\nTwo problems: an unchecked path, and a missing tier\.$/);
+  assert.doesNotMatch(delivered.note, /Reading the policy first/);
 });
 
 test('under "ask", the agent asks the conversation, and the conversation sees how it went', async (t) => {
   const setup = world(t, writesThenReports);
   const chat = conversation(setup, 'ask');
-  const args = { agent: 'test-writer', task: 'Write notes.md.' };
-
-  const result = await chat.runtime.callTool(delegation.SERVER_ID, 'run_agent', args, { activity: running(args) });
-  assert.equal(result.ok, true);
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.md.' });
+  await settled;
 
   const [task] = tasks.list();
   assert.equal(chat.asked.length, 1);
@@ -184,28 +298,32 @@ test('under "ask", the agent asks the conversation, and the conversation sees ho
   assert.equal(question.activityId, `${task.id}:0:0:w1`);
   assert.ok(question.approvalId?.startsWith(`${task.id}:`));
 
-  const settled = chat.reported.filter((activity) => activity.activityId === question.activityId);
-  assert.deepEqual(settled.map((activity) => activity.status), ['running', 'done']);
+  const settledCall = chat.reported.filter((activity) => activity.activityId === question.activityId);
+  assert.deepEqual(settledCall.map((activity) => activity.status), ['running', 'done']);
   assert.deepEqual(setup.ran, ['write_file {"path":"notes.md","content":"hi"}']);
-  // Its other calls stay in its own transcript: only the subagent marker reached the conversation.
-  assert.equal(chat.reported.length, 3);
+  // Its other calls stay in its own transcript: the conversation heard only of the start, the
+  // approved call, and the end.
+  assert.equal(chat.reported.length, 4);
 });
 
 test('a refusal in the conversation is a refusal for the agent', async (t) => {
   const setup = world(t, writesThenReports);
   const chat = conversation(setup, 'ask', false);
-  const args = { agent: 'test-writer', task: 'Write notes.md.' };
-  await chat.runtime.callTool(delegation.SERVER_ID, 'run_agent', args, { activity: running(args) });
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.md.' });
+  await settled;
   assert.equal(chat.asked.length, 1);
   assert.deepEqual(setup.ran, []);
-  assert.equal(chat.reported.at(-1)?.status, 'denied');
+  const question = chat.reported.filter((activity) => activity.activityId === chat.asked[0].activityId);
+  assert.equal(question.at(-1)?.status, 'denied');
 });
 
 test('a read-only conversation lends its agents nothing more', async (t) => {
   const setup = world(t, writesThenReports);
   const chat = conversation(setup, 'read');
-  const args = { agent: 'test-writer', task: 'Write notes.md.' };
-  await chat.runtime.callTool(delegation.SERVER_ID, 'run_agent', args, { activity: running(args) });
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.md.' });
+  await settled;
   // Refused outright, without a question nobody could say yes to.
   assert.deepEqual(setup.ran, []);
   assert.equal(chat.asked.length, 0);
@@ -217,78 +335,422 @@ test('a read-only conversation lends its agents nothing more', async (t) => {
 test('an agent that does not exist, or a missing brief, starts nothing', async (t) => {
   const setup = world(t, writesThenReports);
   const chat = conversation(setup, 'full');
-  const missing = await chat.runtime.callTool(delegation.SERVER_ID, 'run_agent', { agent: 'gimp-builder', task: 'Build GIMP.' });
+  const missing = await start(chat.agents, { agent: 'gimp-builder', task: 'Build GIMP.' });
   assert.equal(missing.ok, false);
   assert.equal(missing.attempted, false);
   assert.match(missing.text, /no agent named "gimp-builder"\. Installed agents: .*shell-runner/);
 
-  const empty = await chat.runtime.callTool(delegation.SERVER_ID, 'run_agent', { agent: 'shell-runner', task: '  ' });
+  const empty = await start(chat.agents, { agent: 'shell-runner', task: '  ' });
   assert.equal(empty.ok, false);
   assert.deepEqual(tasks.list(), []);
+  assert.equal(chat.agents.background.running(), 0);
+  await pause(10);
   assert.equal(setup.requests.length, 0);
 });
 
-test('stopping the conversation stops its agent, and records a cancellation', async (t) => {
-  const setup = world(t, (_request, signal) => new Promise((_resolve, reject) => {
-    signal?.addEventListener('abort', () => reject(new Error('the turn was stopped')), { once: true });
-  }));
+test('stopping the conversation stops its agent, and the report says so', async (t) => {
+  const setup = world(t, heldUntilReleased('Tests pass.'));
   const chat = conversation(setup, 'full');
   const controller = new AbortController();
-  const args = { agent: 'shell-runner', task: 'Run the tests.' };
-  const pending = chat.runtime.callTool(delegation.SERVER_ID, 'run_agent', args, { signal: controller.signal, activity: running(args) });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  controller.abort();
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'shell-runner', task: 'Run the tests.' }, { signal: controller.signal });
+  await until(() => setup.requests.length === 2, 'the agent to be holding');
 
-  const result = await pending;
-  assert.equal(result.ok, false);
-  assert.match(result.text, /^Shell runner stopped: /);
+  controller.abort();
+  await settled;
+
+  const [task] = tasks.list();
+  assert.equal(task.state, 'cancelled');
+  const [delivered] = chat.agents.background.take();
+  assert.equal(delivered.activity.status, 'failed');
+  assert.match(delivered.note, /Shell runner stopped before it finished "Run the tests": the turn was stopped \(task /);
+  assert.equal(chat.reported.at(-1)?.status, 'failed');
+});
+
+test('stop() ends whatever the turn left running', async (t) => {
+  const setup = world(t, heldUntilReleased('Done.'));
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'shell-runner', task: 'Run the tests.' }, { callId: 'a' });
+  await start(chat.agents, { agent: 'explorer', task: 'Map the tree.' }, { callId: 'b' });
+  assert.equal(chat.agents.background.running(), 2);
+  await until(() => setup.requests.length === 4, 'both agents to be holding');
+
+  chat.agents.stop();
+  await until(() => chat.agents.background.running() === 0, 'both agents to end');
+  assert.deepEqual(tasks.list().map((task) => task.state), ['cancelled', 'cancelled']);
+  assert.equal(chat.agents.background.ready(), 2);
+});
+
+test('an agent stopped from its own panel is reported as the user\'s decision', async (t) => {
+  const setup = world(t, heldUntilReleased('Tests pass.'));
+  const chat = conversation(setup, 'full');
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'shell-runner', task: 'Run the tests.' });
+  await until(() => setup.requests.length === 2, 'the agent to be holding');
+
+  runner.stop(tasks.list()[0].id);
+  await settled;
+  const [delivered] = chat.agents.background.take();
+  assert.match(delivered.note, /Shell runner was stopped by the user before it finished "Run the tests" \(task /);
   assert.equal(tasks.list()[0].state, 'cancelled');
 });
 
-test('the calls a reply asks for together start together', async (t) => {
-  const started: string[] = [];
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  const runtime: ToolRuntime = {
-    enabledTools: () => [{ serverId: 'agents', serverName: 'Agents', tool: { name: 'run_agent', description: '', inputSchema: {}, enabled: true } }, tool('read_file')],
-    async callTool(_server, name, args) {
-      started.push(`${name}:${String(args.agent ?? args.path)}`);
-      if (name === 'run_agent') {
-        if (started.filter((entry) => entry.startsWith('run_agent')).length === 2) release();
-        await gate;
-      }
-      return { ok: true, text: `${name} ${String(args.agent ?? args.path)} done` };
+test('wait_for_agents gives the reports it waited for, and they are not given again', async (t) => {
+  const setup = world(t, writesThenReports);
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.md.', title: 'Notes' });
+
+  const waited = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.equal(waited.ok, true);
+  assert.match(waited.text, /^Test writer finished "Notes" \(task [0-9a-f]{8}; 2 round\(s\), 1 tool call\(s\)\)\.\n\nWrote notes\.md\.$/);
+  assert.equal(chat.agents.background.ready(), 0);
+  assert.deepEqual(chat.agents.background.take(), []);
+
+  const again = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.equal(again.text, 'No agent is running, and every report has already been given to you.');
+  const named = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, { agents: ['explorer'] });
+  assert.match(named.text, /^None of those agents is running or has a report waiting\./);
+});
+
+test('wait_for_agents can wait for one agent, and says who is still out', async (t) => {
+  const setup = world(t, (request, signal, gate) =>
+    /Run the tests/.test(briefOf(request)) ? heldUntilReleased('Tests pass.')(request, signal, gate) : writesThenReports(request)
+  );
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'shell-runner', task: 'Run the tests.' }, { callId: 'a' });
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.md.', title: 'Notes' }, { callId: 'b' });
+  const shellTask = tasks.list().find((task) => task.agentId === 'shell-runner')!;
+
+  const waited = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, { agents: ['test-writer'] });
+  assert.match(waited.text, /^Test writer finished "Notes"/);
+  assert.match(waited.text, /\n\n---\n\nStill running: Shell runner\. Each report will be given to you when it finishes\.$/);
+
+  // By the id it was given, with a limit: it gives up and says so.
+  const limited = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {
+    agents: [shellTask.id.slice(0, 8)],
+    timeout_seconds: 0.05,
+  });
+  assert.equal(
+    limited.text,
+    'Stopped waiting after 0.05 seconds.\n\n---\n\nStill running: Shell runner. Each report will be given to you when it finishes.'
+  );
+
+  const settled = nextSettle(chat.agents);
+  setup.release();
+  await settled;
+  assert.match(chat.agents.background.take()[0].note, /Shell runner finished "Run the tests"/);
+});
+
+/** A chat model that follows a script, one reply per request, and remembers what it was sent. */
+function chatModel(script: Array<(messages: Message[]) => StreamResult | Promise<StreamResult>>) {
+  const requests: Message[][] = [];
+  const provider: StreamingProvider = {
+    async stream(request, callback) {
+      requests.push([...request.messages]);
+      const step = script.shift();
+      if (!step) throw new Error('chat script exhausted');
+      const result = await step(request.messages);
+      if (result.content) callback({ id: 'chunk', content: result.content });
+      return result;
     },
-    parallelSafe: (server) => server === 'agents',
   };
-  const replies: StreamResult[] = [
-    {
+  return { provider, requests };
+}
+
+const turnRequest: ChatRequest = {
+  messages: [{ id: 'u', role: 'user', content: 'Review toolPolicy.ts for security problems, and meanwhile fix the README typo.' }],
+  model: 'chat-model',
+  providerId: 'chat',
+  useTools: true,
+};
+
+const lastMessage = (messages: Message[]) => messages[messages.length - 1];
+
+test('the turn carries on while its agent works, and answers with the report', async (t) => {
+  const setup = world(t, heldUntilReleased('Two findings: an unchecked path, and a missing tier.'));
+  const chat = conversation(setup, 'full');
+  const waiting: boolean[] = [];
+  const activities: ToolActivity[] = [];
+  let reviewRunningWhileFixing = false;
+
+  const model = chatModel([
+    () => ({
       content: '',
       toolCalls: [
-        { id: 'a', type: 'function', function: { name: 'agents__run_agent', arguments: '{"agent":"explorer","task":"x"}' } },
-        { id: 'r', type: 'function', function: { name: 'antimatter__read_file', arguments: '{"path":"README.md"}' } },
-        { id: 'b', type: 'function', function: { name: 'agents__run_agent', arguments: '{"agent":"researcher","task":"y"}' } },
+        agentCall('s1', 'start_agent', { agent: 'security-reviewer', task: 'Review src/main/toolPolicy.ts.', title: 'Review toolPolicy.ts' }),
+        call('r1', 'read_file', { path: 'README.md' }),
       ],
+    }),
+    () => {
+      reviewRunningWhileFixing = chat.agents.background.running() === 1;
+      return { content: '', toolCalls: [call('w1', 'write_file', { path: 'README.md', content: 'fixed' })] };
     },
-    { content: 'Both reported.', toolCalls: [] },
-  ];
-  const provider: StreamingProvider = { stream: async () => replies.shift()! };
+    () => ({ content: 'Fixed the typo; the review is still going.', toolCalls: [] }),
+    (messages) => {
+      assert.match(lastMessage(messages).content ?? '', report);
+      assert.equal(lastMessage(messages).role, 'user');
+      return { content: 'The review found two problems.', toolCalls: [] };
+    },
+  ]);
+
+  const turn = runToolLoop({
+    provider: model.provider,
+    toolRuntime: chat.agents.runtime,
+    background: chat.agents.background,
+    request: turnRequest,
+    runId: 'reply-1',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: (activity) => activities.push(activity),
+    onWaiting: (value) => {
+      waiting.push(value);
+      // The turn has nothing left to do: now let the review finish.
+      if (value) setup.release();
+    },
+    requestApproval: async () => true,
+  });
+  const result = await turn;
+
+  assert.equal(result.reason, 'finished');
+  assert.ok(reviewRunningWhileFixing, 'the typo was fixed while the review was still running');
+  assert.deepEqual(chat.chatCalls, ['read_file {"path":"README.md"}', 'write_file {"path":"README.md","content":"fixed"}']);
+  assert.deepEqual(waiting, [true, false]);
+  assert.equal(model.requests.length, 4);
+  // What it wrote before the report and after it are separate paragraphs.
+  assert.equal(result.content, 'Fixed the typo; the review is still going.\n\nThe review found two problems.');
+
+  // The start call returned at once; its row later carried the report.
+  const startResult = result.transcript.find((message) => message.role === 'tool' && message.toolCallId === 's1');
+  assert.match(startResult?.content ?? '', /^Started Security reviewer on "Review toolPolicy\.ts"/);
+  // Where the model heard: a mark in the transcript, and the report in its conversation.
+  const mark = activities.find((activity) => activity.toolName === delegation.AGENT_REPORT);
+  assert.equal(mark?.runId, 'reply-1');
+  assert.equal(mark?.status, 'done');
+  assert.match(mark?.result ?? '', /Two findings/);
+  assert.equal(result.transcript.filter((message) => report.test(message.content ?? '')).length, 1);
+  assert.equal(tasks.list()[0].state, 'done');
+});
+
+test('a note from the person is heard while the agents work', async (t) => {
+  const setup = world(t, heldUntilReleased('All 234 tests pass.'));
+  const chat = conversation(setup, 'full');
+  let queued: string | null = null;
+  const steer: Steering = {
+    take: () => {
+      const note = queued;
+      queued = null;
+      return note;
+    },
+    pending: () => queued !== null,
+    interrupt: new AbortController().signal,
+    rearm: () => undefined,
+  };
+  const waiting: boolean[] = [];
+  const heard: string[] = [];
+  let agentRunningWhenAnswering = false;
+
+  const model = chatModel([
+    () => ({ content: '', toolCalls: [agentCall('s1', 'start_agent', { agent: 'shell-runner', task: 'Run the tests.' })] }),
+    () => ({ content: 'The tests are running.', toolCalls: [] }),
+    (messages) => {
+      assert.deepEqual(lastMessage(messages), { id: 'steer_0', role: 'user', content: 'What is 2 + 2?' });
+      agentRunningWhenAnswering = chat.agents.background.running() === 1;
+      return { content: '4.', toolCalls: [] };
+    },
+    (messages) => {
+      assert.match(lastMessage(messages).content ?? '', /Shell runner finished "Run the tests"/);
+      return { content: 'All the tests pass.', toolCalls: [] };
+    },
+  ]);
 
   const result = await runToolLoop({
-    provider,
-    toolRuntime: runtime,
-    request: { messages: [{ id: 'u', role: 'user', content: 'go' }], model: 'm', providerId: 'p', useTools: true },
-    runId: 'run',
+    provider: model.provider,
+    toolRuntime: chat.agents.runtime,
+    background: chat.agents.background,
+    request: turnRequest,
+    runId: 'reply-1',
+    mode: 'full',
+    steer,
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    onSteer: (note) => heard.push(note),
+    onWaiting: (value) => {
+      waiting.push(value);
+      if (!value) return;
+      // First wait: the person asks something. Second: the tests finish.
+      if (waiting.length === 1) queued = 'What is 2 + 2?';
+      else setup.release();
+    },
+    requestApproval: async () => true,
+  });
+
+  assert.ok(agentRunningWhenAnswering, 'the note was answered before the agent finished');
+  assert.deepEqual(heard, ['What is 2 + 2?']);
+  assert.deepEqual(waiting, [true, false, true, false]);
+  assert.equal(result.content, 'The tests are running.\n\n4.\n\nAll the tests pass.');
+});
+
+test('"steer now" ends a wait at once rather than at the next look', async (t) => {
+  const setup = world(t, heldUntilReleased('Tests pass.'));
+  const chat = conversation(setup, 'full');
+  let queued: string | null = null;
+  let interrupt = new AbortController();
+  const steer: Steering = {
+    take: () => {
+      const note = queued;
+      queued = null;
+      return note;
+    },
+    pending: () => queued !== null,
+    get interrupt() {
+      return interrupt.signal;
+    },
+    rearm: () => {
+      if (interrupt.signal.aborted) interrupt = new AbortController();
+    },
+  };
+  let askedAt = 0;
+  let heardAfter = Number.POSITIVE_INFINITY;
+  const model = chatModel([
+    () => ({ content: '', toolCalls: [agentCall('s1', 'start_agent', { agent: 'shell-runner', task: 'Run the tests.' })] }),
+    () => ({ content: 'The tests are running.', toolCalls: [] }),
+    () => {
+      heardAfter = Date.now() - askedAt;
+      setup.release();
+      return { content: 'Noted.', toolCalls: [] };
+    },
+    () => ({ content: 'All the tests pass.', toolCalls: [] }),
+  ]);
+
+  await runToolLoop({
+    provider: model.provider,
+    toolRuntime: chat.agents.runtime,
+    background: chat.agents.background,
+    request: turnRequest,
+    runId: 'reply-1',
+    mode: 'full',
+    steer,
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    onWaiting: (value) => {
+      if (!value || askedAt) return;
+      // Wait out the first look, so only the interrupt can explain a prompt answer.
+      setTimeout(() => {
+        askedAt = Date.now();
+        queued = 'Stop after the unit tests.';
+        interrupt.abort();
+      }, 50);
+    },
+    requestApproval: async () => true,
+  });
+
+  assert.ok(heardAfter < 500, `the note reached the model ${heardAfter} ms after it was sent`);
+});
+
+test('stopping the turn while it waits stops its agents at once', async (t) => {
+  const setup = world(t, heldUntilReleased('Never.'));
+  const chat = conversation(setup, 'full');
+  const controller = new AbortController();
+  const model = chatModel([
+    () => ({ content: '', toolCalls: [agentCall('s1', 'start_agent', { agent: 'shell-runner', task: 'Run the tests.' })] }),
+    () => ({ content: 'Waiting for the tests.', toolCalls: [] }),
+  ]);
+  let stoppedAt = 0;
+
+  const turn = runToolLoop({
+    provider: model.provider,
+    toolRuntime: chat.agents.runtime,
+    background: chat.agents.background,
+    request: turnRequest,
+    runId: 'reply-1',
+    mode: 'full',
+    signal: controller.signal,
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    onWaiting: (value) => {
+      if (!value) return;
+      void until(() => setup.requests.length === 2, 'the agent to be holding').then(() => {
+        stoppedAt = Date.now();
+        controller.abort();
+      });
+    },
+    requestApproval: async () => true,
+  });
+
+  await assert.rejects(turn, /run was cancelled/);
+  assert.ok(Date.now() - stoppedAt < 500, 'the wait ended when the turn was stopped, not at the next poll');
+  await until(() => chat.agents.background.running() === 0, 'the agent to end');
+  assert.equal(tasks.list()[0].state, 'cancelled');
+});
+
+test('wait_for_agents inside a turn hands over the report, and it is not given twice', async (t) => {
+  const setup = world(t, writesThenReports);
+  const chat = conversation(setup, 'full');
+  const activities: ToolActivity[] = [];
+  const model = chatModel([
+    () => ({ content: '', toolCalls: [agentCall('s1', 'start_agent', { agent: 'test-writer', task: 'Write notes.md.', title: 'Notes' })] }),
+    () => ({ content: '', toolCalls: [agentCall('w1', 'wait_for_agents', {})] }),
+    (messages) => {
+      const waited = lastMessage(messages);
+      assert.equal(waited.role, 'tool');
+      assert.match(waited.content ?? '', /^Test writer finished "Notes"/);
+      return { content: 'The notes are written.', toolCalls: [] };
+    },
+  ]);
+
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: chat.agents.runtime,
+    background: chat.agents.background,
+    request: turnRequest,
+    runId: 'reply-1',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: (activity) => activities.push(activity),
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'finished');
+  assert.equal(result.content, 'The notes are written.');
+  assert.equal(result.transcript.filter((message) => report.test(message.content ?? '')).length, 0);
+  assert.equal(activities.filter((activity) => activity.toolName === delegation.AGENT_REPORT).length, 0);
+  const waitRow = activities.filter((activity) => activity.toolName === delegation.WAIT_FOR_AGENTS).at(-1);
+  assert.equal(waitRow?.status, 'done');
+});
+
+test('asking to wait again after a wait runs out is waiting, not going round in circles', async (t) => {
+  const setup = world(t, heldUntilReleased('Tests pass.'));
+  const chat = conversation(setup, 'full');
+  const briefly = { timeout_seconds: 0.02 };
+  const outOfTime = (messages: Message[]) => assert.match(lastMessage(messages).content ?? '', /^Stopped waiting after 0\.02 seconds\./);
+  const model = chatModel([
+    () => ({ content: '', toolCalls: [agentCall('s1', 'start_agent', { agent: 'shell-runner', task: 'Run the tests.' })] }),
+    () => ({ content: '', toolCalls: [agentCall('w1', 'wait_for_agents', briefly)] }),
+    (messages) => (outOfTime(messages), { content: '', toolCalls: [agentCall('w2', 'wait_for_agents', briefly)] }),
+    (messages) => (outOfTime(messages), { content: '', toolCalls: [agentCall('w3', 'wait_for_agents', briefly)] }),
+    (messages) => {
+      outOfTime(messages);
+      setup.release();
+      return { content: '', toolCalls: [agentCall('w4', 'wait_for_agents', {})] };
+    },
+    (messages) => {
+      assert.match(lastMessage(messages).content ?? '', /^Shell runner finished "Run the tests"/);
+      return { content: 'The tests pass.', toolCalls: [] };
+    },
+  ]);
+
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: chat.agents.runtime,
+    background: chat.agents.background,
+    request: turnRequest,
+    runId: 'reply-1',
     mode: 'full',
     onContent: () => undefined,
     onActivity: () => undefined,
     requestApproval: async () => true,
   });
 
-  // Had they run one after the other, the first would still be waiting for the second to start.
-  assert.deepEqual(started.slice(0, 2), ['run_agent:explorer', 'run_agent:researcher']);
   assert.equal(result.reason, 'finished');
-  // Results are recorded in the order the calls were made, whatever order they finished in.
-  const results = result.transcript.filter((message) => message.role === 'tool').map((message) => message.toolCallId);
-  assert.deepEqual(results, ['a', 'r', 'b']);
+  assert.equal(result.content, 'The tests pass.');
 });

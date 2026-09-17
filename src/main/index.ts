@@ -508,6 +508,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
   steering.set(runId, steer);
   let runtime: mcp.WorkspaceRuntime | null = null;
+  let delegated: delegation.Delegation | null = null;
   let partialTranscript: Message[] | null = [...conversation];
   let streamedContent = '';
   // Text and tool progress travel over separate IPC channels. Anchor each tool occurrence to
@@ -559,10 +560,10 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
 
   try {
     runtime = useTools ? await mcp.createWorkspaceRuntime(workspace, controller.signal) : null;
-    // The conversation's model can hand pieces of the turn to agents and keeps the conversation
-    // while they work. Their approval prompts come here, because this is where someone is
+    // The conversation's model can start agents and carry on while they work; the turn waits for
+    // them before it ends. Their approval prompts come here, because this is where someone is
     // watching, and the turn's own permissions bound theirs.
-    const tools: ToolRuntime | null =
+    delegated =
       runtime && routing.enabled()
         ? delegation.withAgents(runtime, {
             messageId: runId,
@@ -575,7 +576,8 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
             report: (activity) =>
               send('tools:activity', { ...positionToolActivity({ ...activity, runId }), requestId: runId }),
           })
-        : runtime;
+        : null;
+    const tools: ToolRuntime | null = delegated?.runtime ?? runtime;
     const toolNames = tools?.enabledTools().map((entry) => entry.tool.name) ?? [];
 
   /**
@@ -643,6 +645,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       workspaceConfirmed,
       workspace,
       toolRuntime: tools ?? undefined,
+      background: delegated?.background,
       // A long turn accumulates its own context; keep it inside the window between rounds.
       fit: (conversation) => fitToBudget(conversation, budget).messages,
       steer: {
@@ -687,6 +690,11 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
           );
         }
         send('chat:alive', { id: runId, at });
+      },
+      // Holding for agents the turn started. The window says so rather than "streaming".
+      onWaiting: (waiting) => {
+        send('chat:waiting', { id: runId, waiting, at: Date.now() });
+        if (waiting) carbon.note(carbonKey, 'Waiting for the agents this turn started.');
       },
       // The renderer keys activity by the message it belongs to.
       onActivity: (activity: ToolActivity) => {
@@ -780,6 +788,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     carbon.note(carbonKey, `Failed: ${(error as Error).message}`);
     throw error;
   } finally {
+    // A turn waits for its agents, so any still out here were left by a turn that was stopped or
+    // failed. Nobody is waiting for them any more.
+    delegated?.stop();
     settleApprovalsForRun(runId);
     runningTurns.delete(runId);
     runningTurnCarbons.delete(runId);
