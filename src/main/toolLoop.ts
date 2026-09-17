@@ -1,6 +1,16 @@
 import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, ToolTier } from '../api/types';
 import * as mcp from './mcp';
-import { keptReason, notKeptReason, salvageWrite, type SalvagedWrite } from './salvage';
+import {
+  keptReason,
+  notKeptReason,
+  repeatedAtSeam,
+  salvageWrite,
+  SEAM_LINES,
+  startsLike,
+  tailOf,
+  unnumbered,
+  type SalvagedWrite,
+} from './salvage';
 import { buildToolset, decide, denialReason, machineWide, machineWideAdvice, tierOf, type ToolTarget } from './toolPolicy';
 
 /**
@@ -281,16 +291,19 @@ export function cutOffReason(toolName: string, maxTokens?: number): string {
     `across several smaller files, keeping each call well under the limit.` +
     // A write whose content came first cannot be saved as far as it got: the path never arrived.
     (toolName === 'write_file'
-      ? ' Give "path" and "append" before "content", so that a call which is cut off can still be saved as far as it got.'
+      ? ' To replace a file that already exists, send its first part without "append", which replaces the file, and ' +
+        'append the rest. Give "path" and "append" before "content", so that a call which is cut off can still be ' +
+        'saved as far as it got.'
       : '')
   );
 }
 
 /**
  * What of a call cut off by the output limit can still be run: a write_file whose path arrived,
- * with the content as far as it got. Only when writing that cannot destroy anything the model
- * meant to keep — the call said whether it appends, or the file does not exist yet. An append
- * whose flag never arrived would otherwise overwrite the parts before it.
+ * with the content as far as it got. Only when what the model meant is plain — the call said
+ * whether it appends, the file does not exist yet, or the content begins the way the file does
+ * and so is a rewrite of it. Otherwise an append whose flag never arrived could overwrite the
+ * parts before it, or a rewrite be added to the end of the file it was replacing.
  */
 async function salvageable(
   options: ToolLoopOptions,
@@ -301,10 +314,42 @@ async function salvageable(
   if (target.toolName !== 'write_file') return null;
   const salvaged = salvageWrite(rawArguments);
   if (!salvaged || salvaged.append !== null) return salvaged;
-  const probe = await runtime
-    .callTool(target.serverId, 'file_info', { path: salvaged.path }, { signal: options.signal, timeoutMs: options.toolTimeoutMs })
-    .catch(() => null);
-  return probe && !probe.ok && /ENOENT|no such file/i.test(probe.text) ? salvaged : null;
+  const ask = (toolName: string, args: Record<string, unknown>) =>
+    runtime
+      .callTool(target.serverId, toolName, args, { signal: options.signal, timeoutMs: options.toolTimeoutMs })
+      .catch(() => null);
+  const info = await ask('file_info', { path: salvaged.path });
+  if (!info) return null;
+  if (!info.ok) return /ENOENT|no such file/i.test(info.text) ? salvaged : null;
+  const head = await ask('read_file', { path: salvaged.path, start_line: 1, end_line: 12 });
+  return head?.ok && startsLike(unnumbered(head.text), salvaged.content)
+    ? { ...salvaged, append: false, replaced: true }
+    : null;
+}
+
+/**
+ * Where files that a cut-off write was saved into now end, by path, for the turn that is writing
+ * them. The next part appended to one of them is checked for lines that repeat that end.
+ */
+type Continuations = Map<string, string[]>;
+
+const pathKey = (path: string) => path.trim().replace(/^(?:\.\/)+/, '');
+
+/** The first part appended after a cut, without the lines it repeats from the end of the file. */
+function withoutRepeat(
+  toolName: string,
+  args: Record<string, unknown>,
+  continuations: Continuations | undefined
+): { args: Record<string, unknown>; repeated: number } {
+  if (toolName !== 'write_file' || args.append !== true || typeof args.path !== 'string' || typeof args.content !== 'string') {
+    return { args, repeated: 0 };
+  }
+  const tail = continuations?.get(pathKey(args.path));
+  if (!tail) return { args, repeated: 0 };
+  continuations!.delete(pathKey(args.path));
+  const repeated = repeatedAtSeam(tail, args.content);
+  if (!repeated) return { args, repeated: 0 };
+  return { args: { ...args, content: args.content.split('\n').slice(repeated).join('\n') }, repeated };
 }
 
 /** Runs one tool: gates it, reports each state change, and returns the text the model sees. */
@@ -315,7 +360,8 @@ async function runOne(
   target: ToolTarget,
   rawArguments: string,
   cutOff = false,
-  idle?: ToolCallOptions['idle']
+  idle?: ToolCallOptions['idle'],
+  continuations?: Continuations
 ): Promise<{ text: string; executed: boolean }> {
   const { runId, mode, onActivity } = options;
   const runtime: ToolRuntime = options.toolRuntime ?? mcp;
@@ -328,7 +374,7 @@ async function runOne(
     unreadable = true;
   }
   /** A cut-off write going ahead with what arrived of it. */
-  const salvaged = unreadable && cutOff ? await salvageable(options, target, rawArguments, runtime) : null;
+  let salvaged = unreadable && cutOff ? await salvageable(options, target, rawArguments, runtime) : null;
   if (salvaged) {
     args = { path: salvaged.path, ...(salvaged.append ? { append: true } : {}), content: salvaged.content };
   } else if (unreadable) {
@@ -349,6 +395,18 @@ async function runOne(
     });
     return { text, executed: false };
   }
+
+  // A part appended after a cut can start by repeating where the file stopped; that is left out,
+  // before anyone is asked, so what is approved is what is written.
+  const trimmed = withoutRepeat(target.toolName, args, continuations);
+  args = trimmed.args;
+  if (salvaged && trimmed.repeated) {
+    salvaged = { ...salvaged, content: String(args.content), lines: Math.max(0, salvaged.lines - trimmed.repeated) };
+  }
+  const leftOut = trimmed.repeated
+    ? ` (Its first ${trimmed.repeated} line${trimmed.repeated === 1 ? '' : 's'} repeated the end of the file, so ` +
+      `Antimatter left ${trimmed.repeated === 1 ? 'it' : 'them'} out.)`
+    : '';
 
   const caution = machineWide(target.toolName, args);
   const base: ToolActivity = {
@@ -431,12 +489,13 @@ async function runOne(
   });
   const said = result.text || (result.ok ? '(the tool returned nothing)' : 'the tool reported an error');
   // A salvaged write that went through: the model is told where the file stops and how to go on.
-  const text = !salvaged ? said : result.ok ? keptReason(salvaged, maxTokens) : unwritten(said);
+  const text = (!salvaged ? said : result.ok ? keptReason(salvaged, maxTokens) : unwritten(said)) + (result.ok ? leftOut : '');
+  if (salvaged && result.ok) continuations?.set(pathKey(salvaged.path), tailOf(salvaged.content, SEAM_LINES));
   onActivity({
     ...base,
     status: result.ok ? 'done' : 'failed',
     awaitingApproval: false,
-    result: (salvaged ? text : result.text).slice(0, 4000),
+    result: (salvaged || leftOut ? text : result.text).slice(0, 4000),
   });
 
   return {
@@ -574,6 +633,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
    * — nobody should have to wait for an agent to finish to be heard — or the time is up. Stopping
    * the turn ends the wait at once.
    */
+  const continuations: Continuations = new Map();
   let waits = 0;
   const idle = async (ready: () => boolean, timeoutMs?: number): Promise<IdleOutcome> => {
     waits += 1;
@@ -830,7 +890,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
             target,
             call.function.arguments,
             callIndex === cutOffAt,
-            idle
+            idle,
+            continuations
           );
           text = execution.text;
           if (execution.executed) {
