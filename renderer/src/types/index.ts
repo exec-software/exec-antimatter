@@ -41,6 +41,8 @@ export interface ToolActivity {
   status: ToolStatus;
   result?: string;
   awaitingApproval?: boolean;
+  /** Why a command reaches past the project; such a command is put to the person in any mode. */
+  caution?: string;
   /** Set on a start_agent call once the agent exists, and on the report it sends back. */
   subagent?: SubagentRef;
 }

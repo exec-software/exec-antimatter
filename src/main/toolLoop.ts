@@ -1,7 +1,7 @@
 import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, ToolTier } from '../api/types';
 import * as mcp from './mcp';
 import { keptReason, notKeptReason, salvageWrite, type SalvagedWrite } from './salvage';
-import { buildToolset, decide, denialReason, tierOf, type ToolTarget } from './toolPolicy';
+import { buildToolset, decide, denialReason, machineWide, machineWideAdvice, tierOf, type ToolTarget } from './toolPolicy';
 
 /**
  * The agentic tool-call loop, shared by interactive chat and the orchestrator.
@@ -59,6 +59,8 @@ export interface ToolActivity {
   status: 'pending' | 'running' | 'done' | 'failed' | 'denied';
   result?: string;
   awaitingApproval?: boolean;
+  /** Why a command reaches past the project, which is why it is put to the person in any mode. */
+  caution?: string;
   /** Set on a start_agent call, or a report from one, so the transcript can show whose run it is. */
   subagent?: { taskId: string; agentId: string; agentName: string; title: string; finished?: boolean };
 }
@@ -348,6 +350,7 @@ async function runOne(
     return { text, executed: false };
   }
 
+  const caution = machineWide(target.toolName, args);
   const base: ToolActivity = {
     runId,
     callId,
@@ -358,9 +361,10 @@ async function runOne(
     tier: tierOf(target.toolName),
     args: JSON.stringify(args, null, 2),
     status: 'pending',
+    ...(caution ? { caution } : {}),
   };
   const confirmed = options.workspaceConfirmed ?? true;
-  const decision = decide(target.toolName, { mode, workspaceConfirmed: confirmed });
+  const decision = decide(target.toolName, { mode, workspaceConfirmed: confirmed }, args);
   const maxTokens = options.request.maxTokens;
   // Whatever stops a salvaged write, the model still has to hear that its call was cut off.
   const unwritten = (text: string) => (salvaged ? `${text} ${notKeptReason(salvaged, maxTokens)}` : text);
@@ -409,7 +413,9 @@ async function runOne(
       return { text, executed: false };
     }
     if (outcome === 'declined') {
-      const text = unwritten(`${target.toolName} was declined, so nothing ran.`);
+      const text = unwritten(
+        `${target.toolName} was declined, so nothing ran.${caution ? ` ${machineWideAdvice(caution)}` : ''}`
+      );
       onActivity({ ...approval, status: 'denied', awaitingApproval: false, result: text });
       return { text, executed: false };
     }

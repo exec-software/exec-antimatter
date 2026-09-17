@@ -162,6 +162,11 @@ export function ToolActivityCard({ activity, isActive }: Props) {
             Allow <span className="font-medium text-ink">{summary}</span> on {activity.serverName}? This tool needs{' '}
             {TIER_LABEL[activity.tier]}.
           </p>
+          {activity.caution && (
+            <p className="mt-1 text-xs leading-relaxed text-ink">
+              It reaches past this project — {activity.caution} — so it is asked about whatever the permissions.
+            </p>
+          )}
           <div className="mt-2 flex flex-wrap gap-2">
             <button
               type="button"

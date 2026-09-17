@@ -39,7 +39,9 @@ maintainer side.
 ## Features
 
 - Multi-provider LLM support (OpenAI, Anthropic, Google, custom OpenAI-compatible endpoints)
-- ChatGPT-style coding interface, with an MCP tool loop and per-tool permissions
+- ChatGPT-style coding interface, with an MCP tool loop and per-tool permissions. A command that
+  changes the machine rather than the project (sudo, a system package manager, pip's
+  --break-system-packages) is put to you even with full access
 - Subagents: the chat's model starts specialist agents on self-contained work and carries on with
   its own part while they run. Each report reaches it as that agent finishes, and it answers once
   they are all back. Every run is watchable from the panel beside the transcript, and never

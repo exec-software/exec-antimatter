@@ -145,3 +145,13 @@ test('launch_program stays inside the workspace', async (t) => {
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   await assert.rejects(launchProgram.run({ command: 'true', cwd: '../..' }, { workspace }));
 });
+
+test('run_command adds the way out to a refused install', async (t) => {
+  if (process.platform === 'win32') return t.skip('Bash contract is specific to Unix builds.');
+  const workspace = mkdtempSync(join(tmpdir(), 'antimatter-shell-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const run = shellTools.find((tool) => tool.name === 'run_command')!;
+  const result = await run.run({ command: 'echo "error: externally-managed-environment" >&2; exit 1' }, { workspace });
+  assert.match(result, /\[exit\] 1/);
+  assert.match(result, /\n\[note\] pip will not install into this Python: it belongs to the operating system\./);
+});
