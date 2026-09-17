@@ -155,3 +155,15 @@ test('run_command adds the way out to a refused install', async (t) => {
   assert.match(result, /\[exit\] 1/);
   assert.match(result, /\n\[note\] pip will not install into this Python: it belongs to the operating system\./);
 });
+
+test('run_command says a command ran out of time, and what to use instead', async (t) => {
+  if (process.platform === 'win32') return t.skip('Bash contract is specific to Unix builds.');
+  const workspace = mkdtempSync(join(tmpdir(), 'antimatter-shell-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const run = shellTools.find((tool) => tool.name === 'run_command')!;
+  const result = await run.run({ command: 'echo started; sleep 5', timeout_ms: 300 }, { workspace });
+  assert.match(result, /\[exit\] killed by SIGKILL/);
+  assert.match(result, /started/);
+  assert.match(result, /\[timeout\] It was still running after 0\.3 s, so it was killed\. .*launch_program/);
+  assert.doesNotMatch(result, /output truncated/);
+});
