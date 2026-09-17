@@ -26,6 +26,11 @@ const READ_TOOLS = new Set([
   // exceeds.
   'start_agent',
   'wait_for_agents',
+  // Showing the user a file they already have, opening a page in a panel, and asking a local
+  // model what is in a picture. None of them changes anything; screenshot does, and is below.
+  'preview_image',
+  'preview_url',
+  'look_at_image',
 
   // Beholder servers, when they are enabled.
   'audio_list_voices',
@@ -88,6 +93,9 @@ const WRITE_TOOLS = new Set([
   'coding_write_file',
   'coding_edit_file',
   'coding_apply_patch',
+  // Saves a PNG into the workspace. Photographing one named window stays inside the job;
+  // photographing the whole screen does not, and machineWide puts that to the person.
+  'screenshot',
 ]);
 
 /**
@@ -149,19 +157,46 @@ const MACHINE_WIDE: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 ];
 
-/** Why a command line reaches past the project, or null when it stays inside it. */
+/**
+ * Why a call reaches past the project, or null when it stays inside it.
+ *
+ * Command lines are one way; the other is the camera. A screenshot of a window the model named
+ * is a picture of the program it is working on. A screenshot with no window named is a picture
+ * of the whole desktop — the mail client, the password manager, whatever else happens to be open
+ * — and the file it writes into the project is then a copy of all of it. Full access was given
+ * for the project, so that one is still the person's to allow.
+ */
 export function machineWide(toolName: string, args?: Record<string, unknown>): string | null {
+  if (toolName === 'screenshot') {
+    const window = typeof args?.window === 'string' ? args.window.trim() : '';
+    return window ? null : 'it photographs the whole screen, not only this project';
+  }
   if (!COMMAND_TOOLS.has(toolName)) return null;
   const command = typeof args?.command === 'string' ? args.command : '';
   return MACHINE_WIDE.find(([pattern]) => pattern.test(command))?.[1] ?? null;
 }
 
-/** What a model is told when such a command was not run, so that it looks for the local way. */
-export const machineWideAdvice = (why: string): string =>
-  `It was put to the user because it reaches past the project: ${why}. Keep what the work needs inside the ` +
-  'project instead. For Python, make a virtual environment: python3 -m venv .venv, then ' +
-  '.venv/bin/pip install <package>, and run the program with .venv/bin/python. If something only the system ' +
-  'can provide is missing, tell the user what it is and why it is needed, and leave installing it to them.';
+/**
+ * What a model is told when such a call did not run, so that it looks for the narrower way.
+ *
+ * The narrower way differs by tool, and advice for the wrong one is worse than none: a model
+ * told to make a virtual environment after a declined screenshot will go and make one.
+ */
+export const machineWideAdvice = (why: string, toolName?: string): string => {
+  const refused = `It was put to the user because it reaches past the project: ${why}.`;
+  if (toolName === 'screenshot') {
+    return (
+      `${refused} Name the window you actually want in the window argument — the title of the program you ` +
+      'launched — and it is photographed on its own, without the rest of the desktop and without being asked about.'
+    );
+  }
+  return (
+    `${refused} Keep what the work needs inside the project instead. For Python, make a virtual environment: ` +
+    'python3 -m venv .venv, then .venv/bin/pip install <package>, and run the program with .venv/bin/python. ' +
+    'If something only the system can provide is missing, tell the user what it is and why it is needed, and ' +
+    'leave installing it to them.'
+  );
+};
 
 export interface PolicyContext {
   mode: AccessMode;

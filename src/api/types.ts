@@ -68,6 +68,11 @@ export interface Model {
   id: string;
   name: string;
   contextWindow?: number;
+  /**
+   * Whether this model can be shown a picture, as its own server reported it. Undefined means
+   * the server did not say, which is not the same as no — see probe.ts.
+   */
+  vision?: boolean;
 }
 
 export interface ProviderConfig {

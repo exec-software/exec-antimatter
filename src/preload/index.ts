@@ -145,6 +145,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
     open: (path: string): Promise<'opened' | 'revealed'> => ipcRenderer.invoke('outputs:open', path),
   },
 
+  /**
+   * Preview: what the conversation is showing.
+   *
+   * Images are fetched by path when something is about to draw one, never carried in the
+   * transcript. Pages live in a view the main process owns and lays over the pane, so the
+   * renderer sends it the rectangle it ended up with and drives it from there.
+   */
+  preview: {
+    image: (path: string, inline = false): Promise<{ dataUrl: string; width: number; height: number; bytes: number }> =>
+      ipcRenderer.invoke('preview:image', { path, inline }),
+    windows: (): Promise<string[]> => ipcRenderer.invoke('preview:windows'),
+    openPage: (url: string) => ipcRenderer.invoke('preview:page:open', url),
+    /** Fire-and-forget: this is sent on every resize and must not queue a reply each time. */
+    bounds: (rect: { x: number; y: number; width: number; height: number } | null) =>
+      ipcRenderer.send('preview:page:bounds', rect),
+    back: () => ipcRenderer.invoke('preview:page:back'),
+    reload: () => ipcRenderer.invoke('preview:page:reload'),
+    closePage: () => ipcRenderer.invoke('preview:page:close'),
+  },
+
   // The coding environment: files, running, and the debugger
   environment: {
     open: (directory: string | null) => ipcRenderer.invoke('env:open', directory),
@@ -269,6 +289,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Listen for tool activity and permission prompts
   onToolActivity: (callback: (activity: unknown) => void) => subscribe('tools:activity', callback),
+  /** A tool has something to show: an image it made, or a page it opened. */
+  onPreview: (callback: (item: unknown) => void) => subscribe('preview:show', callback),
+  /** Where the previewed page has got to: loading, loaded, or failed. */
+  onPreviewPage: (callback: (state: unknown) => void) => subscribe('preview:page', callback),
   onToolApproval: (callback: (request: unknown) => void) => subscribe('tools:approval-request', callback),
 
   // Listen for orchestrator progress. Agent runs are unattended, so these are the only

@@ -45,6 +45,41 @@ export interface ToolActivity {
   caution?: string;
   /** Set on a start_agent call once the agent exists, and on the report it sends back. */
   subagent?: SubagentRef;
+  /** Set on a call that showed something: the picture it drew, or the page it opened. */
+  preview?: { kind: 'image' | 'page'; target: string; title: string };
+}
+
+/**
+ * Something the conversation is showing: a picture, or a live page.
+ *
+ * The list in the Preview section is rebuilt from the transcript's own tool calls, the same way
+ * Outputs is, so it survives a restart without a store of its own. This is the live event that
+ * says one has just happened, so the pane can open on it while it is still news.
+ */
+export interface PreviewItem {
+  id: string;
+  kind: 'image' | 'page';
+  /** Workspace-relative path for an image; an absolute http(s) URL for a page. */
+  target: string;
+  title: string;
+  at: number;
+  threadId?: string;
+}
+
+export interface PreviewImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+/** How the previewed page is getting on, as the main process sees it. */
+export interface PreviewPageState {
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  error: string | null;
 }
 
 /** Per-turn telemetry, recorded as a message is sent or streamed (read by the Research view). */
@@ -75,6 +110,8 @@ export interface Model {
   id: string;
   name: string;
   contextWindow?: number;
+  /** Whether the source said this model can be shown a picture. Undefined means it did not say. */
+  vision?: boolean;
 }
 
 /** How Antimatter reaches a source. Every kind speaks the OpenAI-compatible HTTP API. */
@@ -998,6 +1035,18 @@ declare global {
         /** Opens a text file the conversation wrote, or shows anything else in its folder. */
         open(path: string): Promise<'opened' | 'revealed'>;
       };
+      preview: {
+        /** The pixels behind a path, fetched only when something is about to draw them. */
+        image(path: string, inline?: boolean): Promise<PreviewImage>;
+        /** Titles a screenshot could name, for when the model guessed the window wrong. */
+        windows(): Promise<string[]>;
+        openPage(url: string): Promise<void>;
+        /** Where the pane ended up, so the page can be laid over it. Null hides the page. */
+        bounds(rect: { x: number; y: number; width: number; height: number } | null): void;
+        back(): Promise<void>;
+        reload(): Promise<void>;
+        closePage(): Promise<void>;
+      };
       conversations: {
         load(): Promise<StoredConversations>;
         save(next: Partial<StoredConversations>): Promise<StoredConversations>;
@@ -1067,6 +1116,8 @@ declare global {
       onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;
       onChatCarbon(callback: (event: { threadId: string; id: string; path: string }) => void): () => void;
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;
+      onPreview(callback: (item: PreviewItem) => void): () => void;
+      onPreviewPage(callback: (state: PreviewPageState) => void): () => void;
       onToolApproval(callback: (request: ToolActivity) => void): () => void;
       onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;

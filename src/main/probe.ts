@@ -3,6 +3,15 @@ import type { Model } from '../api/types';
 export interface ProbedModel extends Model {
   /** beholdd reports whether a model is currently resident; other servers omit it. */
   loaded?: boolean;
+  /**
+   * Whether this model can be shown a picture.
+   *
+   * llama.cpp says so in two places and neither is guaranteed: `capabilities` on the model entry
+   * lists "vision" once a projector is loaded, and `/props` reports `modalities.vision`. Undefined
+   * means the server did not say, which is not the same as "no" — beholdd v1 proxies the model
+   * list from llama-server but serves neither field itself.
+   */
+  vision?: boolean;
 }
 
 export interface ProbeResult {
@@ -21,6 +30,13 @@ const withoutTrailingSlashes = (value: string) => value.replace(/\/+$/, '');
  * beats every guess Antimatter could make from the model's name.
  */
 const CONTEXT_FIELDS = ['ctx_size', 'context_length', 'max_context_length', 'max_model_len', 'n_ctx', 'context_window'];
+
+/** `capabilities: ["completion", "vision"]` on a llama.cpp model entry, when it says at all. */
+function reportedVision(entry: Record<string, unknown>): boolean | undefined {
+  const capabilities = entry.capabilities;
+  if (!Array.isArray(capabilities)) return undefined;
+  return capabilities.some((capability) => typeof capability === 'string' && capability.toLowerCase() === 'vision');
+}
 
 function reportedContext(entry: Record<string, unknown>): number | undefined {
   for (const field of CONTEXT_FIELDS) {
@@ -58,14 +74,50 @@ export async function probeSource(baseUrl: string, apiKey?: string, timeoutMs = 
         id: String(entry.id ?? ''),
         loaded: typeof entry.loaded === 'boolean' ? entry.loaded : undefined,
         contextWindow: reportedContext(entry),
+        vision: reportedVision(entry),
       }))
       .filter((entry) => entry.id)
-      .map((entry) => ({ id: entry.id, name: entry.id, loaded: entry.loaded, contextWindow: entry.contextWindow }));
+      .map((entry) => ({
+        id: entry.id,
+        name: entry.id,
+        loaded: entry.loaded,
+        contextWindow: entry.contextWindow,
+        vision: entry.vision,
+      }));
 
     return { ok: true, latencyMs, models };
   } catch (error) {
     const message = (error as Error).name === 'AbortError' ? `no answer within ${timeoutMs} ms` : (error as Error).message;
     return { ok: false, latencyMs: Date.now() - started, models: [], error: message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether the model a source has loaded can be shown a picture, asked of the server itself.
+ *
+ * llama.cpp answers `GET /props` with `modalities.vision`, which is the only honest answer to
+ * "can this see" — it is true exactly when a projector was loaded, so it follows the running
+ * process rather than a guess from the model's name. The endpoint sits at the server root, not
+ * under /v1, and a source that does not serve it (beholdd, Ollama, OpenAI) reports undefined
+ * rather than false: not knowing is not the same as knowing it cannot.
+ */
+export async function probeVision(baseUrl: string, apiKey?: string, timeoutMs = 4000): Promise<boolean | undefined> {
+  const root = withoutTrailingSlashes(baseUrl).replace(/\/v\d+$/, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${root}/props`, {
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+      signal: controller.signal,
+    });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as { modalities?: { vision?: unknown } };
+    const vision = body?.modalities?.vision;
+    return typeof vision === 'boolean' ? vision : undefined;
+  } catch {
+    return undefined;
   } finally {
     clearTimeout(timer);
   }

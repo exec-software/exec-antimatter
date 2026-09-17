@@ -1,12 +1,14 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, FileDiff, FilePlus2, Paperclip, Plus } from 'lucide-react';
+import { ChevronRight, FileDiff, FilePlus2, Globe, Image as ImageIcon, Paperclip, Plus } from 'lucide-react';
 import {
   conversationOutputs,
+  conversationPreviews,
   conversationSources,
   conversationSubagents,
   PHASE_LABEL,
   splitPath,
   subagentPhase,
+  type ConversationPreview,
   type ConversationSubagent,
   type SubagentPhase,
 } from '../../lib/conversation';
@@ -23,6 +25,10 @@ interface Props {
   isActive: boolean;
   onOpenSubagent(taskId: string): void;
   onAttach(): void;
+  /** Opens it full size over the transcript. */
+  onOpenPreview(preview: ConversationPreview): void;
+  /** The one currently open there, so the list can show which it is. */
+  openPreviewTarget: string | null;
 }
 
 /** How many rows a section shows before it offers the rest. */
@@ -122,13 +128,26 @@ function SubagentLine({ standing, tags, now, onOpen }: { standing: Standing; tag
  * it sends off are background to that — visible at a glance, open on a click, and never between
  * the person and the answer.
  */
-export function ConversationCard({ width, messages, isActive, onOpenSubagent, onAttach }: Props) {
+export function ConversationCard({
+  width,
+  messages,
+  isActive,
+  onOpenSubagent,
+  onAttach,
+  onOpenPreview,
+  openPreviewTarget,
+}: Props) {
   const { tasks } = useAgents();
   const definitions = useAgentDefinitions();
   const outputs = useMemo(() => conversationOutputs(messages), [messages]);
+  const previews = useMemo(() => conversationPreviews(messages), [messages]);
   const sources = useMemo(() => conversationSources(messages), [messages]);
   const subagents = useMemo(() => conversationSubagents(messages), [messages]);
-  const [showAll, setShowAll] = useState<{ outputs: boolean; subagents: boolean }>({ outputs: false, subagents: false });
+  const [showAll, setShowAll] = useState<{ outputs: boolean; subagents: boolean; previews: boolean }>({
+    outputs: false,
+    subagents: false,
+    previews: false,
+  });
   const [listOpen, setListOpen] = useState(false);
   const [openError, setOpenError] = useState('');
 
@@ -166,6 +185,7 @@ export function ConversationCard({ width, messages, isActive, onOpenSubagent, on
 
   const visibleOutputs = showAll.outputs ? outputs : outputs.slice(0, SHORT_LIST);
   const visibleAgents = showAll.subagents ? ordered : ordered.slice(0, SHORT_LIST);
+  const visiblePreviews = showAll.previews ? previews : previews.slice(0, SHORT_LIST);
 
   return (
     <aside
@@ -251,6 +271,45 @@ export function ConversationCard({ width, messages, isActive, onOpenSubagent, on
                   />
                 </div>
               )}
+            </>
+          )}
+        </Section>
+
+        <Section title="Preview" count={previews.length}>
+          {previews.length === 0 ? (
+            <Empty>Images and pages the conversation shows you appear here.</Empty>
+          ) : (
+            <>
+              <ul className="space-y-0.5">
+                {visiblePreviews.map((preview) => {
+                  const Icon = preview.kind === 'page' ? Globe : ImageIcon;
+                  const open = preview.target === openPreviewTarget;
+                  return (
+                    <li key={preview.id}>
+                      <button
+                        type="button"
+                        onClick={() => onOpenPreview(preview)}
+                        aria-current={open ? 'true' : undefined}
+                        title={preview.target}
+                        className={`-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 ${
+                          open ? 'bg-surface-3/80' : 'hover:bg-surface-3/70'
+                        }`}
+                      >
+                        <Icon
+                          size={15}
+                          className={`shrink-0 ${open ? 'text-accent' : 'text-ink-3'}`}
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{preview.title}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <More
+                hidden={showAll.previews ? 0 : previews.length - SHORT_LIST}
+                onClick={() => setShowAll((all) => ({ ...all, previews: true }))}
+              />
             </>
           )}
         </Section>
