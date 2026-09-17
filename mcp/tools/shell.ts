@@ -20,6 +20,8 @@ interface CommandResult {
   stdout: string;
   stderr: string;
   truncated: boolean;
+  /** Killed because it was still running when its time was up. */
+  timedOut: boolean;
 }
 
 const VENV = 'python3 -m venv .venv, then .venv/bin/pip install <package>, and run the program with .venv/bin/python';
@@ -72,6 +74,7 @@ function execute(command: string, cwd: string, timeoutMs: number, signal?: Abort
     let stdout = '';
     let stderr = '';
     let truncated = false;
+    let timedOut = false;
     let settled = false;
 
     const finish = (result: CommandResult) => {
@@ -105,6 +108,7 @@ function execute(command: string, cwd: string, timeoutMs: number, signal?: Abort
     child.stderr.on('data', (chunk) => collect(chunk, 'err'));
 
     const timer = setTimeout(() => {
+      timedOut = true;
       stop();
     }, timeoutMs);
 
@@ -113,12 +117,12 @@ function execute(command: string, cwd: string, timeoutMs: number, signal?: Abort
 
     child.on('error', (error) => {
       clearTimeout(timer);
-      finish({ code: null, signal: null, stdout, stderr: `${stderr}${error.message}`, truncated });
+      finish({ code: null, signal: null, stdout, stderr: `${stderr}${error.message}`, truncated, timedOut });
     });
 
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      finish({ code, signal, stdout, stderr, truncated });
+      finish({ code, signal, stdout, stderr, truncated, timedOut });
     });
   });
 }
@@ -253,7 +257,17 @@ export const shellTools: ToolDef[] = [
         `--- stderr (${result.stderr.length} bytes) ---`,
         result.stderr.trimEnd(),
       ];
-      if (result.truncated) report.push('--- output truncated or command timed out ---');
+      if (result.timedOut) {
+        // A validation script that opened a window sat here until it was killed, and the model
+        // read "output truncated or command timed out" as a mystery rather than as its answer.
+        report.push(
+          `[timeout] It was still running after ${seconds(timeout)}, so it was killed. A program that keeps ` +
+            'running — a desktop application, a server, a script that opens a window — belongs in launch_program. ' +
+            'A command that is only slow can be given more time with timeout_ms, up to 300000.'
+        );
+      } else if (result.truncated) {
+        report.push('--- output truncated, or the command was stopped ---');
+      }
       const hint = installHint(`${result.stdout}\n${result.stderr}`);
       if (hint) report.push(hint);
       return clip(report.join('\n'));
