@@ -73,6 +73,8 @@ export interface ToolActivity {
   caution?: string;
   /** Set on a start_agent call, or a report from one, so the transcript can show whose run it is. */
   subagent?: { taskId: string; agentId: string; agentName: string; title: string; finished?: boolean };
+  /** Set on a call that showed something: the picture it drew, or the page it opened. */
+  preview?: { kind: 'image' | 'page'; target: string; title: string };
 }
 
 /** Structural, so the loop does not depend on a concrete provider class. */
@@ -479,7 +481,7 @@ async function runOne(
     }
     if (outcome === 'declined') {
       const text = unwritten(
-        `${target.toolName} was declined, so nothing ran.${caution ? ` ${machineWideAdvice(caution)}` : ''}`
+        `${target.toolName} was declined, so nothing ran.${caution ? ` ${machineWideAdvice(caution, target.toolName)}` : ''}`
       );
       onActivity({ ...approval, status: 'denied', awaitingApproval: false, result: text });
       return { text, executed: false };
@@ -503,6 +505,9 @@ async function runOne(
     status: result.ok ? 'done' : 'failed',
     awaitingApproval: false,
     result: (salvaged || leftOut ? text : result.text).slice(0, 4000),
+    // What the call showed, if it showed anything. The transcript keeps it so the Preview
+    // section can be rebuilt from the conversation rather than from a store beside it.
+    ...(result.preview ? { preview: result.preview } : {}),
   });
 
   return {

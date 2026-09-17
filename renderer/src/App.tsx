@@ -4,6 +4,7 @@ import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
 import { ConversationCard } from './components/chat/ConversationCard';
 import { ConversationUiProvider } from './components/chat/conversationUi';
+import { PreviewPane } from './components/chat/PreviewPane';
 import { SubagentSheet } from './components/chat/SubagentSheet';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { EmptyState } from './components/chat/EmptyState';
@@ -22,7 +23,7 @@ import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
-import { conversationSubagents } from './lib/conversation';
+import { conversationSubagents, type ConversationPreview } from './lib/conversation';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import {
   mergeToolActivity as mergeTranscriptToolActivity,
@@ -202,6 +203,8 @@ export default function App() {
   const [panelOpen, setPanelOpen] = useState(loadPanelOpen);
   /** The subagent whose run is open in that panel's place, if any. */
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
+  /** The image or page open full size over the transcript, if any. */
+  const [openPreview, setOpenPreview] = useState<ConversationPreview | null>(null);
   const [conversationWidth, setConversationWidth] = useState(0);
   const conversationAreaRef = useRef<HTMLDivElement>(null);
 
@@ -458,6 +461,26 @@ export default function App() {
       stopApproval();
     };
   }, [mergeToolActivity]);
+
+  /**
+   * A tool has shown something.
+   *
+   * Only a page opens the pane by itself. Asking for a page is asking for it to be looked at,
+   * and there is nowhere else for it to appear. An image already appears in the transcript where
+   * the call happened, and a debug loop takes dozens of them — a pane that reopened on each one
+   * would be a slideshow played over the conversation the user is trying to read.
+   */
+  useEffect(
+    () =>
+      window.electronAPI.onPreview((item) => {
+        if (item.kind !== 'page') return;
+        setOpenPreview({ id: item.id, kind: item.kind, target: item.target, title: item.title, at: item.at });
+      }),
+    []
+  );
+
+  // A preview belongs to the conversation that made it; switching away puts it away.
+  useEffect(() => setOpenPreview(null), [activeThreadId]);
 
   // File tools read the workspace path when their server spawns, so push changes through.
   useEffect(() => {
@@ -902,9 +925,12 @@ export default function App() {
     ? conversationSubagents(activeThread.messages).find((entry) => entry.taskId === openSubagentId) ?? null
     : null;
   const waitingOnAgents = activeThreadIsStreaming && streamStats.waitingSince > 0;
+  const showPreview = useCallback((preview: { kind: 'image' | 'page'; target: string; title: string }) => {
+    setOpenPreview({ id: preview.target, at: Date.now(), ...preview });
+  }, []);
   const conversationUi = useMemo(
-    () => ({ openSubagent: (taskId: string) => setOpenSubagentId(taskId), waitingOnAgents }),
-    [waitingOnAgents]
+    () => ({ openSubagent: (taskId: string) => setOpenSubagentId(taskId), openPreview: showPreview, waitingOnAgents }),
+    [showPreview, waitingOnAgents]
   );
 
   const renderConversation = (thread: Thread) => {
@@ -1015,6 +1041,24 @@ export default function App() {
                       )}
 
                       {/*
+                        A preview lies over the transcript, in the room the panel leaves: the
+                        thing being looked at is the point while it is open, and the section it
+                        was opened from stays beside it so the next one is one click away.
+                      */}
+                      {activeThread && viewMode === 'transcript' && !emptyState && openPreview && (
+                        <div
+                          className="pointer-events-none absolute bottom-3 left-4 top-3"
+                          style={{ right: (insetRight || 0) + 16 }}
+                        >
+                          <PreviewPane
+                            key={`${openPreview.kind}:${openPreview.target}`}
+                            preview={openPreview}
+                            onClose={() => setOpenPreview(null)}
+                          />
+                        </div>
+                      )}
+
+                      {/*
                         Floats over the transcript's right edge, where the transcript keeps room
                         free for it. A run opened from the transcript shows even with the panel
                         hidden, over the transcript, until it is closed.
@@ -1040,6 +1084,8 @@ export default function App() {
                               isActive={activeThreadIsStreaming}
                               onOpenSubagent={setOpenSubagentId}
                               onAttach={() => composerRef.current?.openFiles()}
+                              onOpenPreview={setOpenPreview}
+                              openPreviewTarget={openPreview?.target ?? null}
                             />
                           )}
                         </div>

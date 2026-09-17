@@ -96,6 +96,9 @@ const HIGHLIGHTS = [
   'run_command',
   'launch_program',
   'start_agent',
+  'screenshot',
+  'look_at_image',
+  'preview_image',
   'open_path',
   'read_file',
   'write_file',
@@ -144,6 +147,22 @@ export function systemPrompt(situation: Situation): string {
           'start_agent hands a self-contained piece of work to one of the specialist agents it lists, and returns at once: the agent works alongside you while you carry on with your own part. Its report is given to you as a message when it finishes, and wait_for_agents is there for when you cannot go on without it. Your turn does not end while an agent you started is still working. The agent sees only the task you write, and the conversation stays yours: you answer the user.',
           '',
           "Hand off only work you do not need for your own next step. If what you do next depends on the answer, find it out yourself: a command or two is quicker than an agent's whole run. And never do the same work as an agent you started — its report will have it.",
+        ]
+      : []),
+    ...(tools.includes('look_at_image')
+      ? [
+          '',
+          'You can see. Not directly — you read and write text — but look_at_image sends a picture to a model that can, and hands back what it says is in it. Take a screenshot of a window you have just launched, ask look_at_image about it, and you are debugging what the user is actually looking at rather than re-reading your own source. Ask something specific and you get something specific back.',
+          '',
+          'Its answer is another model reading a picture, so it is a careful report rather than something you saw. When it and the code disagree, find out which is right instead of picking one.',
+        ]
+      : []),
+    ...(tools.includes('preview_image')
+      ? [
+          '',
+          tools.includes('look_at_image')
+            ? 'preview_image and preview_url go the other way: they put a picture, or a live web page, in front of the user. Show what you have made rather than only saying that you made it.'
+            : 'preview_image shows the user a picture from the workspace, in the conversation. Nothing here can see it for you, but naming a file you have made is not the same as showing it, and the user can see.',
         ]
       : []),
     '',

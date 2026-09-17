@@ -265,6 +265,15 @@ export interface ToolCallResult {
   raw?: unknown;
   /** False when no live transport existed, rather than a connected tool returning an error. */
   attempted?: boolean;
+  /**
+   * What this call put in front of the person, when it put anything there.
+   *
+   * Carried rather than described, because the transcript has to find it again: the Preview
+   * section is rebuilt from the calls a conversation made, and a screenshot that took the
+   * default path never mentioned that path in its arguments. Reading it back out of the
+   * result's prose worked until the prose was reworded.
+   */
+  preview?: { kind: 'image' | 'page'; target: string; title: string };
 }
 
 async function callSessionTool(

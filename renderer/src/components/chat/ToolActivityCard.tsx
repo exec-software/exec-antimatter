@@ -3,6 +3,8 @@ import { Check, ChevronDown, ChevronRight, CircleSlash, ShieldAlert, TriangleAle
 import { toolActivitySummary } from '../../lib/transcript';
 import type { ToolActivity } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
+import { useConversationUi } from './conversationUi';
+import { InlineImage } from './InlineImage';
 
 interface Props {
   activity: ToolActivity;
@@ -30,6 +32,7 @@ const compactPreview = (result?: string): string => {
 };
 
 export function ToolActivityCard({ activity, isActive }: Props) {
+  const { openPreview } = useConversationUi();
   const [open, setOpen] = useState(false);
   const [approvalChoice, setApprovalChoice] = useState<'approved' | 'declined' | null>(null);
   const [answering, setAnswering] = useState(false);
@@ -141,6 +144,23 @@ export function ToolActivityCard({ activity, isActive }: Props) {
           </span>
         )}
       </div>
+
+      {/*
+        What the call showed, shown. An image is drawn here; a page has nothing to draw in a
+        transcript, so it gets a line that opens it in the pane.
+      */}
+      {activity.status === 'done' && activity.preview?.kind === 'image' && (
+        <InlineImage path={activity.preview.target} title={activity.preview.title} />
+      )}
+      {activity.status === 'done' && activity.preview?.kind === 'page' && (
+        <button
+          type="button"
+          onClick={() => openPreview(activity.preview!)}
+          className="ml-6 mt-1 block max-w-full truncate rounded px-1 py-0.5 text-left text-[12px] text-accent transition hover:bg-surface-3/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+        >
+          {activity.preview.title}
+        </button>
+      )}
 
       {failure && (!open || approvalError) && (
         <p

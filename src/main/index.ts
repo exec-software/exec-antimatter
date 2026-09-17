@@ -32,6 +32,11 @@ import { UpdateService } from './updates/service';
 import type { HubSearchQuery } from './hub/types';
 import * as modelChoice from './modelChoice';
 import * as modelProfiles from './modelProfiles';
+import * as capture from './preview/capture';
+import * as eyes from './preview/eyes';
+import * as pane from './preview/pane';
+import { withPreview } from './preview/tools';
+import { previewableUrl } from './preview/targets';
 import { runToolLoop, type ToolActivity, type ToolRuntime } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
 import { readConfig, validateForDispatch } from './orchestrator/config';
@@ -177,6 +182,9 @@ async function createWindow() {
   });
 
   window.on('closed', () => {
+    // The preview page is a child of this window; leaving it alive would strand a renderer
+    // process behind a window that no longer exists.
+    pane.close();
     if (mainWindow === window) mainWindow = null;
   });
 
@@ -239,12 +247,16 @@ ipcMain.handle('providers:add', (_event, source: InferenceSource) => {
   // downloaded models registered on it by path; those are carried over rather than silently lost.
   const saved = sourceStore.save(hub.withRegisteredModels({ ...source, createdAt: source.createdAt || Date.now() }));
   providerManager.addConfig(saved);
+  // A source that was just added may be the one that can see, and a source that was just
+  // re-probed may have had a projector loaded since. Either way what was learned is now stale.
+  eyes.forget();
   return saved;
 });
 
 ipcMain.handle('providers:delete', (_event, id: string) => {
   providerManager.removeProvider(id);
   sourceStore.remove(id);
+  eyes.forget();
   return true;
 });
 
@@ -567,12 +579,24 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
 
   try {
     runtime = useTools ? await mcp.createWorkspaceRuntime(workspace, controller.signal) : null;
+    // Showing and seeing. `runtime` stays the workspace runtime, because it is what the turn
+    // shuts down; this is the toolset layered on top of it. Wrapped inside the agent tools
+    // rather than outside, so an agent this turn starts inherits a runtime that can already
+    // take a screenshot and look at it.
+    const seeing: ToolRuntime | null = runtime
+      ? withPreview(runtime, {
+          workspace,
+          workspaceConfirmed,
+          show: (item) => send('preview:show', { ...item, threadId: carbonKey }),
+          eyes: () => eyes.resolve(providerManager.listProviders()),
+        })
+      : null;
     // The conversation's model can start agents and carry on while they work; the turn waits for
     // them before it ends. Their approval prompts come here, because this is where someone is
     // watching, and the turn's own permissions bound theirs.
     delegated =
-      runtime && routing.enabled()
-        ? delegation.withAgents(runtime, {
+      seeing && routing.enabled()
+        ? delegation.withAgents(seeing, {
             messageId: runId,
             threadId: carbonKey,
             workspace,
@@ -584,7 +608,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
               send('tools:activity', { ...positionToolActivity({ ...activity, runId }), requestId: runId }),
           })
         : null;
-    const tools: ToolRuntime | null = delegated?.runtime ?? runtime;
+    const tools: ToolRuntime | null = delegated?.runtime ?? seeing;
     const toolNames = tools?.enabledTools().map((entry) => entry.tool.name) ?? [];
 
   /**
@@ -1164,6 +1188,60 @@ ipcMain.handle('outputs:open', async (_event, path: string) => {
   if (failure) throw new Error(failure);
   return 'opened';
 });
+
+/**
+ * The pixels behind a preview, for the transcript and the Preview section to draw.
+ *
+ * Images are fetched rather than carried: a tool result is text that goes into the conversation,
+ * the carbon and the model's next prompt, and a base64 screenshot in any of those would be a
+ * megabyte of noise in all three. The path in the transcript is the handle, and this turns it
+ * back into an image only when something is about to display one.
+ *
+ * `inline` is the transcript's copy and is deliberately small — it is drawn at thumbnail size and
+ * a full screenshot per row would cost more memory than the conversation it illustrates.
+ */
+ipcMain.handle('preview:image', (_event, input: { path: string; inline?: boolean }) => {
+  const root = resolve(mcpStore.workspace());
+  const target = resolve(root, String(input?.path ?? ''));
+  if (target !== root && !target.startsWith(`${root}${sep}`)) {
+    throw new Error('That file is outside the working directory.');
+  }
+  if (!existsSync(target)) throw new Error(`${input?.path} is not there any more.`);
+
+  const image = capture.loadImage(target);
+  const drawn = capture.fit(image.bytes, input?.inline ? capture.INLINE_LONG_EDGE : capture.LOOK_LONG_EDGE);
+  return {
+    dataUrl: capture.dataUrl(drawn.bytes, drawn.mediaType),
+    width: image.width,
+    height: image.height,
+    bytes: image.bytes.length,
+  };
+});
+
+/** The titles the model could name in a screenshot call, for the "which window?" case. */
+ipcMain.handle('preview:windows', () => capture.capturable());
+
+/**
+ * The live page in the Preview pane.
+ *
+ * The renderer drives this rather than the tool, because the page has to be laid over whatever
+ * area the pane ended up occupying and only the renderer knows where that is. `preview_url` just
+ * files a preview; opening it is the window's job, on the frame the pane is actually on screen.
+ */
+pane.onChange((state) => send('preview:page', state));
+
+ipcMain.handle('preview:page:open', (_event, url: string) => {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) throw new Error('There is no window to show a page in.');
+  pane.open(window, previewableUrl(String(url ?? '')));
+});
+
+ipcMain.on('preview:page:bounds', (_event, bounds: { x: number; y: number; width: number; height: number } | null) =>
+  pane.setBounds(bounds)
+);
+ipcMain.handle('preview:page:back', () => pane.goBack());
+ipcMain.handle('preview:page:reload', () => pane.reload());
+ipcMain.handle('preview:page:close', () => pane.close());
 
 ipcMain.handle('agents:session', (_event, taskId: string) => {
   const task = taskQueue.find(taskId);

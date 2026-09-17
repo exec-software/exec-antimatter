@@ -75,6 +75,45 @@ export function conversationOutputs(messages: readonly Message[]): ConversationO
   return [...latest.values()].reverse();
 }
 
+export interface ConversationPreview {
+  id: string;
+  kind: 'image' | 'page';
+  /** Workspace-relative path for an image; an absolute http(s) URL for a page. */
+  target: string;
+  title: string;
+  at: number;
+}
+
+/**
+ * What the conversation has shown, newest first, each thing once.
+ *
+ * The call itself carries what it showed — a screenshot that took the default path never
+ * mentioned that path in its arguments, so reading it back out of the arguments would miss
+ * exactly the common case. A call that failed or was refused showed nothing, whatever it was
+ * asked to show, and settled calls are the only ones with a preview on them.
+ *
+ * Deduplicated on the target rather than on the call: a debug loop screenshots the same file a
+ * dozen times, and a section listing `screenshot.png` twelve times is a list of the loop rather
+ * than a list of what there is to look at. The newest call keeps the place.
+ */
+export function conversationPreviews(messages: readonly Message[]): ConversationPreview[] {
+  const latest = new Map<string, ConversationPreview>();
+  for (const { activity, message } of assistantTools(messages)) {
+    if (activity.status !== 'done' || !activity.preview) continue;
+    const { kind, target, title } = activity.preview;
+    if (!target) continue;
+    latest.delete(target);
+    latest.set(target, {
+      id: activity.activityId ?? activity.callId,
+      kind,
+      target,
+      title: title || target,
+      at: message.meta?.createdAt ?? 0,
+    });
+  }
+  return [...latest.values()].reverse();
+}
+
 export interface ConversationSubagent extends SubagentRef {
   /** The assistant message whose turn started it. */
   messageId: string;

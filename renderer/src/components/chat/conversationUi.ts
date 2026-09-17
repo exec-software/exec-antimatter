@@ -8,11 +8,17 @@ import { createContext, useContext } from 'react';
  */
 export interface ConversationUi {
   openSubagent(taskId: string): void;
+  /** Opens an image or page the conversation showed, full size over the transcript. */
+  openPreview(preview: { kind: 'image' | 'page'; target: string; title: string }): void;
   /** The turn in flight has nothing to do until an agent it started reports. */
   waitingOnAgents: boolean;
 }
 
-const ConversationUiContext = createContext<ConversationUi>({ openSubagent: () => undefined, waitingOnAgents: false });
+const ConversationUiContext = createContext<ConversationUi>({
+  openSubagent: () => undefined,
+  openPreview: () => undefined,
+  waitingOnAgents: false,
+});
 
 export const ConversationUiProvider = ConversationUiContext.Provider;
 
