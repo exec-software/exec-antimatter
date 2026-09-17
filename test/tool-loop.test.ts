@@ -683,11 +683,17 @@ function workspaceFiles(existing: Record<string, string> = {}) {
     enabledTools: () => [offered('write_file'), offered('file_info')],
     async callTool(_server, name, args) {
       calls.push({ name, args });
-      const path = String(args.path);
+      // The real tools resolve paths against the workspace, so ./a and a are one file.
+      const path = String(args.path).replace(/^\.\//, '');
       if (name === 'file_info') {
         return path in disk
           ? { ok: true, text: `path: ${path}\ntype: file` }
           : { ok: false, text: `ENOENT: no such file or directory, stat '/work/${path}'` };
+      }
+      if (name === 'read_file') {
+        const from = Number(args.start_line ?? 1);
+        const lines = (disk[path] ?? '').split('\n').slice(from - 1, Number(args.end_line ?? 1e9));
+        return { ok: true, text: lines.map((line, index) => `${from + index}\t${line}`).join('\n') };
       }
       const content = String(args.content);
       disk[path] = args.append === true ? `${disk[path] ?? ''}${content}` : content;
@@ -746,7 +752,7 @@ test('a write cut off by the output limit keeps what arrived, and says where to 
   const told = toldAbout(result.transcript);
   assert.match(told, /reached the reply's output limit of 8192 tokens, and its content was cut off/);
   assert.match(told, /the first 2 lines are now in gimp_clone\.py/);
-  assert.match(told, /It now ends with:\n```\nimport tkinter as tk\nfrom PIL import Image\n```/);
+  assert.match(told, /they are already written:\n```\n1\timport tkinter as tk\n2\tfrom PIL import Image\n```/);
   assert.match(told, /"append": true/);
   assert.equal(result.reason, 'finished');
 });
@@ -766,8 +772,33 @@ test('a cut-off write is not put over a file that exists unless it said it appen
   });
 
   assert.equal(files.disk['gimp_clone.py'], 'part one\n');
-  assert.deepEqual(files.calls.map((call) => call.name), ['file_info']);
-  assert.match(toldAbout(result.transcript), /arguments were cut off and nothing ran/);
+  // It looked at how the file begins, found this did not begin that way, and left it alone.
+  assert.deepEqual(files.calls.map((call) => call.name), ['file_info', 'read_file']);
+  const told = toldAbout(result.transcript);
+  assert.match(told, /arguments were cut off and nothing ran/);
+  assert.match(told, /To replace a file that already exists, send its first part without "append"/);
+});
+
+test('a cut-off write that begins the way the file does replaces it', async () => {
+  // The model starting its editor over from the top, as qwen3-coder-next-80b did twice.
+  const files = workspaceFiles({ 'editor.py': '#!/usr/bin/env python3\n"""Image editor."""\nimport os\nold()\n' });
+  const raw = JSON.stringify({ path: 'editor.py', content: '#!/usr/bin/env python3\n"""Image editor."""\nimport tkinter as tk\nclass Editor:\n' });
+  const model = replies(raw.slice(0, raw.indexOf('class') + 5));
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(files.disk['editor.py'], '#!/usr/bin/env python3\n"""Image editor."""\nimport tkinter as tk\n');
+  const write = files.calls.find((call) => call.name === 'write_file');
+  assert.equal(write?.args.append, undefined);
+  assert.match(toldAbout(result.transcript), /the first 3 lines are now in editor\.py, in place of what it held before/);
 });
 
 test('a cut-off write whose content came before its path is explained, and taught the order', async () => {
@@ -836,4 +867,74 @@ test('a salvaged write is still put to the person, and a refusal says the call w
     toldAbout(result.transcript),
     /^write_file was declined, so nothing ran\. This call had also reached the reply's output limit of 8192 tokens, and its content was cut off after 2 lines, so nothing of it was written\./
   );
+});
+
+test('the part appended after a cut does not repeat where the file stopped', async () => {
+  const files = workspaceFiles();
+  const results: StreamResult[] = [
+    {
+      content: '',
+      toolCalls: [cutWrite('{"path":"editor.py","content":"class Editor:\\n    def draw(self):\\n        if self.tool == \\"line\\":\\n            self.pre')],
+      finishReason: 'length',
+    },
+    {
+      content: '',
+      toolCalls: [
+        {
+          id: 'w2',
+          type: 'function',
+          function: {
+            name: 'antimatter__write_file',
+            // Starts again from the two lines it was shown.
+            arguments: JSON.stringify({
+              path: './editor.py',
+              content: '    def draw(self):\n        if self.tool == "line":\n            self.preview()\n',
+              append: true,
+            }),
+          },
+        },
+      ],
+    },
+    { content: 'Done.', toolCalls: [] },
+  ];
+  const provider: StreamingProvider = { stream: async () => results.shift()! };
+  const result = await runToolLoop({
+    provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(files.disk['editor.py'], 'class Editor:\n    def draw(self):\n        if self.tool == "line":\n            self.preview()\n');
+  const appended = files.calls.find((call) => call.args.append === true);
+  assert.equal(appended?.args.content, '            self.preview()\n');
+  const told = result.transcript.find((message) => message.role === 'tool' && message.toolCallId === 'w2')?.content ?? '';
+  assert.match(told, /\(Its first 2 lines repeated the end of the file, so Antimatter left them out\.\)$/);
+});
+
+test('an append that was not preceded by a cut is written as asked', async () => {
+  const files = workspaceFiles({ 'notes.md': '- one\n- two\n' });
+  const results: StreamResult[] = [
+    {
+      content: '',
+      toolCalls: [{ id: 'w1', type: 'function', function: { name: 'antimatter__write_file', arguments: JSON.stringify({ path: 'notes.md', append: true, content: '- one\n- two\n' }) } }],
+    },
+    { content: 'Done.', toolCalls: [] },
+  ];
+  const provider: StreamingProvider = { stream: async () => results.shift()! };
+  await runToolLoop({
+    provider,
+    toolRuntime: files.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  assert.equal(files.disk['notes.md'], '- one\n- two\n- one\n- two\n');
 });

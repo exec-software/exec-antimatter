@@ -18,6 +18,8 @@ export interface SalvagedWrite {
   lines: number;
   /** The content arrived whole; the cut came after it. */
   complete: boolean;
+  /** Set when it was taken for a rewrite of a file that already existed. */
+  replaced?: boolean;
 }
 
 /** A JSON string literal starting just after its opening quote, and whether it was closed. */
@@ -100,16 +102,70 @@ export function salvageWrite(raw: string): SalvagedWrite | null {
   };
 }
 
+/**
+ * Whether a cut-off write begins the way an existing file does, which makes it a rewrite of that
+ * file rather than a part to add to it. qwen3-coder-next-80b writes "append" after "content", so
+ * a call cut off in its content never says; twice it was rewriting the whole file from its first
+ * line. The first two lines with anything on them must match, or one long first line.
+ */
+export function startsLike(fileHead: readonly string[], content: string): boolean {
+  const filled = (lines: readonly string[]) =>
+    lines
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim())
+      .slice(0, 2);
+  const file = filled(fileHead);
+  const part = filled(content.split('\n'));
+  if (!file.length || !part.length || file[0] !== part[0]) return false;
+  if (file.length >= 2 && part.length >= 2) return file[1] === part[1];
+  return file[0].trim().length >= 16;
+}
+
+/** The lines of a read_file result, without the numbers it puts in front of them. */
+export const unnumbered = (text: string): string[] =>
+  text.split('\n').flatMap((line) => {
+    const match = /^\d+\t(.*)$/.exec(line);
+    return match ? [match[1]] : [];
+  });
+
 /** A part size that fits: half of what fitted before the cut, in round numbers. */
 export const partLines = (keptLines: number): number => Math.max(20, Math.round(keptLines / 2 / 10) * 10);
 
-/** The end of what was kept, so the model knows exactly where to carry on. */
-export function lastLines(content: string, count = 3): string {
-  const lines = content.replace(/\n$/, '').split('\n');
-  return lines
-    .slice(-count)
+/** The last lines of what was written, as they are in the file. */
+export const tailOf = (content: string, count: number): string[] => content.replace(/\n$/, '').split('\n').slice(-count);
+
+/**
+ * The end of what was kept, so the model knows exactly where to carry on. Numbered the way
+ * read_file numbers lines when the line numbers are known, which marks them as already written.
+ */
+export function lastLines(content: string, count = 3, firstNumber?: number): string {
+  return tailOf(content, count)
     .map((line) => (line.length > 200 ? `${line.slice(0, 200)}…` : line))
+    .map((line, index) => (firstNumber === undefined ? line : `${firstNumber + index}\t${line}`))
     .join('\n');
+}
+
+/** How much of a file's end is kept to recognise a next part that starts by repeating it. */
+export const SEAM_LINES = 40;
+
+/**
+ * How many lines at the start of `content` repeat the end of the file (`tail`).
+ *
+ * Shown the three lines a cut-off file ended with, qwen3-coder-next-80b began its next part with
+ * those very lines, and the file then had its last block header twice and would not compile. A
+ * repeat counts when it is at least two lines with something on them, or one long line: a lone
+ * closing brace at both ends is more likely meant than repeated.
+ */
+export function repeatedAtSeam(tail: readonly string[], content: string): number {
+  const lines = content.split('\n');
+  const same = (a: string, b: string | undefined) => b !== undefined && a.trimEnd() === b.trimEnd();
+  for (let count = Math.min(tail.length, lines.length); count >= 1; count -= 1) {
+    const end = tail.slice(tail.length - count);
+    if (!end.every((line, index) => same(line, lines[index]))) continue;
+    const filled = end.filter((line) => line.trim());
+    if (filled.length >= 2 || filled.some((line) => line.trim().length >= 24)) return count;
+  }
+  return 0;
 }
 
 const limitOf = (maxTokens?: number) =>
@@ -123,21 +179,25 @@ export function keptReason(salvaged: SalvagedWrite, maxTokens?: number): string 
   const one = salvaged.lines === 1;
   const where = append
     ? `${one ? 'was' : 'were'} added to the end of ${path}`
-    : `${one ? 'is' : 'are'} now in ${path}`;
+    : `${one ? 'is' : 'are'} now in ${path}${salvaged.replaced ? ', in place of what it held before' : ''}`;
   const kept = complete
     ? `the call was cut off just after its content, which had arrived whole, so Antimatter wrote it: all ${lines(salvaged.lines)} ${where}.`
     : `its content was cut off. Antimatter kept what had arrived: the first ${lines(salvaged.lines)} ${where}, ` +
       'and the unfinished line after them was dropped.';
+  // Numbered from the top of the file when this part is the whole file so far.
+  const shown = Math.min(3, salvaged.lines);
+  const first = append ? undefined : salvaged.lines - shown + 1;
   return [
     `This write_file call reached ${limitOf(maxTokens)}, and ${kept} Do not write the file again from the start. ` +
-      'It now ends with:',
+      `These are its last lines${first === undefined ? '' : ', numbered as read_file numbers them'}, and they are already written:`,
     '```',
-    lastLines(salvaged.content),
+    lastLines(salvaged.content, shown, first),
     '```',
-    `${complete ? 'If the file has more to come, carry on' : 'Carry on'} from the line after that: call write_file ` +
-      `with "path": ${JSON.stringify(path)}, then "append": true, then "content" holding the next part. Keep each ` +
-      `part to about ${partLines(salvaged.lines)} lines so that it fits in one reply, and append the parts in order ` +
-      'until the file is complete.',
+    `${complete ? 'If the file has more to come, carry on' : 'Carry on'} with the line that comes after them: call ` +
+      `write_file with "path": ${JSON.stringify(path)}, then "append": true, then "content" holding the next part, ` +
+      'starting at that next line — do not repeat any line shown above. Keep each part to about ' +
+      `${partLines(salvaged.lines)} lines so that it fits in one reply, and append the parts in order until the file ` +
+      'is complete.',
   ].join('\n');
 }
 
