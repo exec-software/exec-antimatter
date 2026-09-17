@@ -938,3 +938,39 @@ test('an append that was not preceded by a cut is written as asked', async () =>
   });
   assert.equal(files.disk['notes.md'], '- one\n- two\n- one\n- two\n');
 });
+
+test('a cut-off part of a file the turn was continuing is added to it, though its flag never arrived', async () => {
+  const files = workspaceFiles();
+  const first = JSON.stringify({ path: 'editor.py', content: 'import tkinter as tk\nclass Editor:\n    def undo(self):\n        pass\n' });
+  // The next part, written path-content-append as qwen3-coder-next-80b writes it, cut off in its content.
+  const second = JSON.stringify({ path: 'editor.py', content: '    def redo(self):\n        if self.redo_stack:\n            self.apply()\n', append: true });
+  const results: StreamResult[] = [
+    { content: '', toolCalls: [cutWrite(first.slice(0, first.indexOf('pass')))], finishReason: 'length' },
+    {
+      content: '',
+      toolCalls: [{ ...cutWrite(second.slice(0, second.indexOf('self.apply') + 4)), id: 'w2' }],
+      finishReason: 'length',
+    },
+    { content: 'Done.', toolCalls: [] },
+  ];
+  const provider: StreamingProvider = { stream: async () => results.shift()! };
+  const result = await runToolLoop({
+    provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(
+    files.disk['editor.py'],
+    'import tkinter as tk\nclass Editor:\n    def undo(self):\n    def redo(self):\n        if self.redo_stack:\n'
+  );
+  const writes = files.calls.filter((call) => call.name === 'write_file');
+  assert.deepEqual(writes.map((call) => call.args.append), [undefined, true]);
+  const told = result.transcript.find((message) => message.role === 'tool' && message.toolCallId === 'w2')?.content ?? '';
+  assert.match(told, /the first 2 lines were added to the end of editor\.py/);
+});

@@ -299,17 +299,32 @@ export function cutOffReason(toolName: string, maxTokens?: number): string {
 }
 
 /**
+ * Where files that a cut-off write was saved into now end, by path, for the turn that is writing
+ * them. The next part appended to one of them is checked for lines that repeat that end.
+ */
+type Continuations = Map<string, string[]>;
+
+const pathKey = (path: string) => path.trim().replace(/^(?:\.\/)+/, '');
+
+/**
  * What of a call cut off by the output limit can still be run: a write_file whose path arrived,
- * with the content as far as it got. Only when what the model meant is plain — the call said
- * whether it appends, the file does not exist yet, or the content begins the way the file does
- * and so is a rewrite of it. Otherwise an append whose flag never arrived could overwrite the
- * parts before it, or a rewrite be added to the end of the file it was replacing.
+ * with the content as far as it got. Only when what the model meant is plain:
+ *
+ *  - the call said whether it appends;
+ *  - the file does not exist yet;
+ *  - the content begins the way the file does, and so is a rewrite of it;
+ *  - or this turn was asked to continue that file with append, and this is not a rewrite, so it
+ *    is the next part.
+ *
+ * Otherwise an append whose flag never arrived could overwrite the parts before it, or a rewrite
+ * be added to the end of the file it was replacing.
  */
 async function salvageable(
   options: ToolLoopOptions,
   target: ToolTarget,
   rawArguments: string,
-  runtime: ToolRuntime
+  runtime: ToolRuntime,
+  continuations: Continuations | undefined
 ): Promise<SalvagedWrite | null> {
   if (target.toolName !== 'write_file') return null;
   const salvaged = salvageWrite(rawArguments);
@@ -322,18 +337,10 @@ async function salvageable(
   if (!info) return null;
   if (!info.ok) return /ENOENT|no such file/i.test(info.text) ? salvaged : null;
   const head = await ask('read_file', { path: salvaged.path, start_line: 1, end_line: 12 });
-  return head?.ok && startsLike(unnumbered(head.text), salvaged.content)
-    ? { ...salvaged, append: false, replaced: true }
-    : null;
+  if (!head?.ok) return null;
+  if (startsLike(unnumbered(head.text), salvaged.content)) return { ...salvaged, append: false, replaced: true };
+  return continuations?.has(pathKey(salvaged.path)) ? { ...salvaged, append: true } : null;
 }
-
-/**
- * Where files that a cut-off write was saved into now end, by path, for the turn that is writing
- * them. The next part appended to one of them is checked for lines that repeat that end.
- */
-type Continuations = Map<string, string[]>;
-
-const pathKey = (path: string) => path.trim().replace(/^(?:\.\/)+/, '');
 
 /** The first part appended after a cut, without the lines it repeats from the end of the file. */
 function withoutRepeat(
@@ -374,7 +381,7 @@ async function runOne(
     unreadable = true;
   }
   /** A cut-off write going ahead with what arrived of it. */
-  let salvaged = unreadable && cutOff ? await salvageable(options, target, rawArguments, runtime) : null;
+  let salvaged = unreadable && cutOff ? await salvageable(options, target, rawArguments, runtime, continuations) : null;
   if (salvaged) {
     args = { path: salvaged.path, ...(salvaged.append ? { append: true } : {}), content: salvaged.content };
   } else if (unreadable) {
