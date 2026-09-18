@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Antimatter — Recovery shell</title>
+    <style>
+      /* The window became this page so the normal UI's failure is fixable from inside it. It is
+         deliberately self-contained: no shared stylesheet, no component bundle — the same
+         dependency-light carefulness that lets the page's own script run at all. */
+      :root {
+        --bg: #141414;
+        --surface: #1a1a1a;
+        --surface-2: #222222;
+        --line: #2a2a2a;
+        --ink: #ecebe9;
+        --ink-2: #9c9893;
+        --ink-3: #6e6a65;
+        --primary: #f2661a;
+        --accent: #33b7a6;
+        --danger: #e05252;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: var(--bg);
+        color: var(--ink);
+        font: 13px/1.55 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      header {
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+      header h1 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: 0.4px; }
+      #version { color: var(--ink-3); font-size: 11px; }
+      #status { font-size: 11px; color: var(--ink-2); }
+      #busy { color: var(--primary); animation: pulse 1.2s ease-in-out infinite; }
+      #busy.hidden { display: none; }
+      @keyframes pulse { 50% { opacity: 0.35; } }
+      #transcript {
+        flex: 1;
+        overflow-y: auto;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .msg { white-space: pre-wrap; word-break: break-word; }
+      .msg.system { color: var(--ink-2); font-style: italic; }
+      .msg.prompt { color: var(--ink); font-weight: 600; }
+      .msg.assistant { color: var(--ink); }
+      .msg.tool { color: var(--accent); font-size: 12px; }
+      .msg.note { color: var(--ink-3); }
+      .msg.error { color: var(--danger); }
+      #approval {
+        display: none;
+        margin: 0 14px 10px;
+        padding: 10px 12px;
+        border: 1px solid var(--primary);
+        background: var(--surface);
+        border-radius: 6px;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      #approval.show { display: flex; }
+      #approval .what { flex: 1; color: var(--ink); word-break: break-word; }
+      #approval button {
+        font: inherit;
+        font-size: 12px;
+        padding: 5px 14px;
+        border-radius: 5px;
+        border: 1px solid var(--line);
+        background: var(--surface-2);
+        color: var(--ink);
+        cursor: pointer;
+      }
+      #approval button.allow { background: var(--accent); border-color: var(--accent); color: #06130f; }
+      #approval button.deny { background: var(--danger); border-color: var(--danger); color: #fff; }
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 10px 14px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      form { display: flex; gap: 8px; }
+      input {
+        flex: 1;
+        font: inherit;
+        color: var(--ink);
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 8px 10px;
+        outline: none;
+      }
+      input:focus { border-color: var(--primary); }
+      input::placeholder { color: var(--ink-3); }
+      footer .hint { font-size: 11px; color: var(--ink-3); }
+      footer .actions { display: flex; gap: 8px; }
+      footer .actions button {
+        font: inherit;
+        font-size: 11px;
+        color: var(--ink-2);
+        background: transparent;
+        border: none;
+        cursor: pointer;
+        padding: 0;
+      }
+      footer .actions button:hover { color: var(--ink); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Antimatter · recovery shell</h1>
+      <span id="version"></span>
+      <span id="busy" class="hidden">working…</span>
+      <span id="status"></span>
+    </header>
+    <section id="transcript"></section>
+    <section id="approval">
+      <span class="what"></span>
+      <button id="allow" class="allow">Approve</button>
+      <button id="deny" class="deny">Deny</button>
+    </section>
+    <footer>
+      <form id="line">
+        <input id="prompt" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Describe the problem, or /help for the controls" />
+        <button type="submit" style="display:none"></button>
+      </form>
+      <div class="actions">
+        <button id="cancel" type="button">Stop</button>
+        <button id="clear" type="button">Clear</button>
+      </div>
+      <div class="hint" id="hint"></div>
+    </footer>
+    <script type="module" src="/recovery.ts"></script>
+  </body>
+</html>

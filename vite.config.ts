@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite';
+import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import electron, { startup as pluginElectronStartup } from 'vite-plugin-electron';
 import renderer from 'vite-plugin-electron-renderer';
@@ -107,5 +108,13 @@ export default defineConfig({
     // build successfully into renderer/src/dist-electron, which electron-builder never packed.
     outDir: '../../dist-electron/renderer',
     emptyOutDir: true,
+    // The recovery page is a second, dependency-light entry: a renderer that crashed must be
+    // able to hand the window to a page that does not import the bundle that killed it.
+    rollupOptions: {
+      input: {
+        main: resolve(__dirname, 'renderer/src/index.html'),
+        recovery: resolve(__dirname, 'renderer/src/recovery.html'),
+      },
+    },
   },
 });

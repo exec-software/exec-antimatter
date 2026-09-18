@@ -268,6 +268,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('workspace:choose-file', options),
   },
 
+  // The recovery shell: the fallback page the window becomes when the normal UI is down. Its
+  // state machine lives in the main process and is driven one line at a time from here.
+  recovery: {
+    state: () => ipcRenderer.invoke('recovery:state'),
+    send: (line: string): Promise<{ ok: boolean; content?: string }> => ipcRenderer.invoke('recovery:send', line),
+    approve: (approvalId: string, allowed: boolean): Promise<boolean> =>
+      ipcRenderer.invoke('recovery:approve', approvalId, allowed),
+    cancel: (): Promise<boolean> => ipcRenderer.invoke('recovery:cancel'),
+  },
+
   // Listen for stream data coming from main process
   onStreamData: (callback: (data: { id: string; content: string }) => void) =>
     subscribe('chat:stream-data', callback),
@@ -342,4 +352,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onTerminalData: (callback: (chunk: { id: string; data: string }) => void) => subscribe('terminal:data', callback),
   onTerminalExit: (callback: (exit: { id: string; code: number; signal?: number }) => void) =>
     subscribe('terminal:exit', callback),
+
+  // The recovery shell changed: it is driven by these pushes so a page that loaded late still
+  // catches up, and a page that watches keeps rendering without polling.
+  onRecoveryState: (callback: (state: unknown) => void) => subscribe('recovery:state', callback),
 });

@@ -17,9 +17,12 @@ import * as beholdd from './beholdd';
 import * as envDebug from './environment/debug';
 import * as envExec from './environment/exec';
 import * as envFiles from './environment/files';
+import * as editLock from './editLock';
 import { isAllowedExternalUrl } from './externalLinks';
 import * as carbon from './carbon';
 import * as conversations from './conversations';
+import type { RecoveryTrigger } from './recovery/shell';
+import { wireRecovery } from './recovery/wire';
 import * as mcp from './mcp';
 import { withMcpControl, withMcpWorkspace } from './mcpLease';
 import * as mcpStore from './mcpStore';
@@ -85,6 +88,33 @@ const send = (channel: string, payload: unknown) => {
 };
 
 /**
+ * The recovery shell: the fallback surface the window becomes when the normal UI is down. It is
+ * a real agent running on the same MCP tools as chat — a renderer crash, a page that failed to
+ * load, or the tray can hand the window over to it, type a line, and repair the app from inside
+ * the window that broke. The shell and its state live in this process (see recovery/), so they
+ * survive the renderer dying and even an in-process reload.
+ *
+ * Wired here rather than in recovery/wire.ts because it is the one place that owns the app's
+ * windows, updater and providers.
+ */
+const { shell: recoveryShell } = wireRecovery(
+  {
+    send,
+    window: () => mainWindow,
+    backToApp: (window) => loadAppInto(window),
+    relaunchApplication: () => {
+      const target = updates.restartTarget(process.argv.slice(1));
+      if (target) {
+        relaunchAfterExit(target, process.env);
+        quitApplication();
+      }
+    },
+  },
+  providerManager
+);
+recoveryShell.onChange((state) => send('recovery:state', state));
+
+/**
  * The Model Hub: Hugging Face search, resumable verified downloads into the Hub cache, and
  * registration of each finished model with the engines that can run it (see hub/engines.ts).
  */
@@ -133,6 +163,61 @@ const updates = new UpdateService({
   send: (state) => send('updates:state', state),
 });
 
+const recoveryPageName = 'recovery.html';
+
+/** Where the recovery page lives: a separate, dependency-light entry that loads even when the
+ * main renderer bundle is the thing that broke (dev: served beside index.html by Vite). */
+function recoveryPageUrl(): string {
+  if (process.env.VITE_DEV_SERVER_URL) {
+    const base = process.env.VITE_DEV_SERVER_URL.endsWith('/')
+      ? process.env.VITE_DEV_SERVER_URL
+      : `${process.env.VITE_DEV_SERVER_URL}/`;
+    return new URL(recoveryPageName, base).toString();
+  }
+  return join(__dirname, '../renderer', recoveryPageName);
+}
+
+/** True when the window is already showing the recovery page, so a crash cannot re-engage it. */
+function isRecoveryPage(window: BrowserWindow): boolean {
+  return window.webContents.getURL().endsWith(recoveryPageName);
+}
+
+/** Loads the app's own page back into a window: a repair is done, or the shell was left. */
+async function loadAppInto(window: BrowserWindow): Promise<void> {
+  if (process.env.VITE_DEV_SERVER_URL) {
+    await window.loadURL(process.env.VITE_DEV_SERVER_URL);
+  } else {
+    await window.loadFile(join(__dirname, '../renderer/index.html'));
+  }
+}
+
+/**
+ * Hands the window over to the recovery shell. Called from a crash, a page that failed to load,
+ * or the tray. The window is shown first (created if the renderer died with it), and the page is
+ * only loaded once per engagement — later crashes just push the latest state into the page.
+ */
+async function engageRecovery(trigger: RecoveryTrigger): Promise<void> {
+  recoveryShell.show(trigger);
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    try {
+      await createWindow();
+    } catch (error) {
+      console.error('[recovery] could not create a window to hold the shell:', error);
+      return;
+    }
+  }
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (!isRecoveryPage(window)) {
+    if (process.env.VITE_DEV_SERVER_URL) await window.loadURL(recoveryPageUrl());
+    else await window.loadFile(recoveryPageUrl());
+  }
+  if (window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
 async function createWindow() {
   const window = new BrowserWindow({
     width: 1200,
@@ -161,7 +246,29 @@ async function createWindow() {
     if (rendererLoaded && isMainFrame && !isInPlace) abortInteractiveTurns();
     if (isMainFrame && !isInPlace) rendererLoaded = false;
   });
-  window.webContents.on('render-process-gone', abortInteractiveTurns);
+  // A dead or failing renderer is precisely what the recovery shell exists for: abort any turn
+  // that belonged to the old page (the replacement cannot inherit its approvals), then hand the
+  // window over to the shell so it can repair whatever broke and bring the app back.
+  window.webContents.on('render-process-gone', (_event, details) => {
+    abortInteractiveTurns();
+    void engageRecovery({
+      kind: 'render-process-gone',
+      detail: `${details.reason} (exit ${details.exitCode})`,
+      at: Date.now(),
+    });
+  });
+  window.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+    // ERR_ABORTED (-3) is a normal stop — a reload cancelled, a navigation replaced — not a
+    // failure, and engaging the shell for it would bounce the very page trying to load once.
+    if (!isMainFrame || errorCode === -3) return;
+    // The recovery page itself failing is its own problem; do not engage on top of it.
+    if (isRecoveryPage(window)) return;
+    void engageRecovery({
+      kind: 'did-fail-load',
+      detail: `${errorDescription} (${errorCode})`,
+      at: Date.now(),
+    });
+  });
   window.webContents.on('destroyed', abortInteractiveTurns);
 
   window.webContents.setWindowOpenHandler((details) => {
@@ -188,11 +295,7 @@ async function createWindow() {
     if (mainWindow === window) mainWindow = null;
   });
 
-  if (process.env.VITE_DEV_SERVER_URL) {
-    await window.loadURL(process.env.VITE_DEV_SERVER_URL);
-  } else {
-    await window.loadFile(join(__dirname, '../renderer/index.html'));
-  }
+  await loadAppInto(window);
 }
 
 function showMainWindow(): void {
@@ -229,6 +332,15 @@ function createTray(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Show Antimatter', click: showMainWindow },
+      {
+        label: 'Recovery shell',
+        click: () =>
+          void engageRecovery({
+            kind: 'requested',
+            detail: 'opened from the tray',
+            at: Date.now(),
+          }),
+      },
       { type: 'separator' },
       {
         label: 'Quit',
@@ -1456,6 +1568,15 @@ ipcMain.handle('mcp:setWorkspace', async (_event, directory: string | null, conf
 
 ipcMain.handle('mcp:storeInfo', () => ({ path: mcpStore.storeLocation() }));
 
+// Recovery shell IPC. State also arrives on 'recovery:state' whenever it changes, so a page that
+// loaded late is corrected by the next change; these are the actions from the recovery page.
+ipcMain.handle('recovery:state', () => recoveryShell.state());
+ipcMain.handle('recovery:send', (_event, line: string) => recoveryShell.sendLine(String(line ?? '')));
+ipcMain.handle('recovery:approve', (_event, approvalId: string, allowed: boolean) =>
+  recoveryShell.approve(String(approvalId ?? ''), !!allowed)
+);
+ipcMain.handle('recovery:cancel', () => recoveryShell.cancel());
+
 /**
  * System vitals, for the monitor tool window.
  *
@@ -1675,7 +1796,29 @@ app.on('before-quit', () => {
 // create a replacement window. Ordinary window closes are intercepted above and never reach here.
 app.on('window-all-closed', () => {});
 
-app.on('will-quit', () => {
+/**
+ * A dev reload lands while the coding agent is mid-edit: changing the app's own source (say
+ * `src/main/index.ts`) rebuilds and restarts the main process — and that process is the one
+ * delivering the result of the very write that triggered it. Without a hold, the kill arrives
+ * after the bytes are on disk but before the tool answer crosses the MCP transport, so the
+ * model hears "failed", retries into the same restart, and the edit that did land is lost.
+ *
+ * `will-quit` therefore waits for any in-flight edit (bounded, so a quit can never hang) while
+ * the MCP server holds its own exit long enough to answer (see mcp/server.ts). The write is
+ * durable and atomic underneath, so even a kill that still lands mid-write leaves the file
+ * whole or untouched rather than half-written.
+ */
+const RELOAD_WRITE_HOLD_MS = 2_000;
+let waitForWritesHeld = false;
+
+app.on('will-quit', (event) => {
+  // One wait per quit: a second will-quit (app.quit() after the wait) proceeds straight through.
+  if (editLock.busy() && !waitForWritesHeld) {
+    event.preventDefault();
+    waitForWritesHeld = true;
+    void editLock.waitIdle(RELOAD_WRITE_HOLD_MS).finally(() => app.quit());
+    return;
+  }
   for (const { carbonKey, partial, flushedContentLength } of runningTurnCarbons.values()) {
     const unflushed = partial.slice(flushedContentLength);
     if (unflushed.trim()) {
@@ -1686,6 +1829,7 @@ app.on('will-quit', () => {
   runningTurnCarbons.clear();
   tray?.destroy();
   tray = null;
+  recoveryShell.shutdown();
   if (watchedWorkflow) unwatchFile(watchedWorkflow);
   agentRunner.shutdown();
   hub.shutdown();

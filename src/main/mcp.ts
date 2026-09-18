@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { McpServerConfig } from './mcpStore';
 import * as store from './mcpStore';
+import * as editLock from './editLock';
 
 export interface McpTool {
   name: string;
@@ -276,6 +277,30 @@ export interface ToolCallResult {
   preview?: { kind: 'image' | 'page'; target: string; title: string };
 }
 
+/** Tools that change a workspace file. Their calls hold the edit lock so a quit waits for them. */
+const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
+
+type BuiltinToolHandler = (
+  toolName: string,
+  args: Record<string, unknown>,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+) => Promise<string>;
+
+/**
+ * Calls to the built-in server that the app answers itself rather than round-tripping to the
+ * child process.
+ *
+ * The recovery shell registers recovery_status/recovery_use here (src/main/recovery/wire.ts):
+ * those tools are listed by the child so a model knows they exist, but their work — reporting on
+ * and driving a state machine that lives in this process — has no counterpart in the child, so
+ * the call is answered in-process. Anything else keeps the ordinary path.
+ */
+const builtinToolHandlers = new Map<string, BuiltinToolHandler>();
+
+export function registerBuiltinTool(toolName: string, handler: BuiltinToolHandler): void {
+  builtinToolHandlers.set(toolName, handler);
+}
+
 async function callSessionTool(
   session: Session | undefined,
   serverId: string,
@@ -283,9 +308,22 @@ async function callSessionTool(
   args: Record<string, unknown>,
   options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<ToolCallResult> {
-  if (!session || session.closed) return { ok: false, text: `${serverId} is not connected`, attempted: false };
-
+  const builtin = serverId === store.BUILTIN_ID ? builtinToolHandlers.get(toolName) : undefined;
+  if (builtin) {
+    try {
+      return { ok: true, text: await builtin(toolName, args, options), attempted: true };
+    } catch (error) {
+      return { ok: false, text: (error as Error).message, attempted: true };
+    }
+  }
+  // A dev reload can kill this process while the agent's own write is being applied: the edit
+  // that changed the watched source file also named the reload, and the write's result dies with
+  // the transport unless the quit waits for it. Hold the lock across the whole round trip — the
+  // reply has to reach the tool loop, not just the disk, or the model retries into the same kill.
+  const lease = WRITE_TOOLS.has(toolName) ? editLock.acquire() : null;
   try {
+    if (!session || session.closed) return { ok: false, text: `${serverId} is not connected`, attempted: false };
+
     const timeout = options?.timeoutMs ?? 300_000;
     const result = await session.client.callTool(
       { name: toolName, arguments: args },
@@ -308,6 +346,8 @@ async function callSessionTool(
     };
   } catch (error) {
     return { ok: false, text: (error as Error).message, attempted: true };
+  } finally {
+    lease?.release();
   }
 }
 

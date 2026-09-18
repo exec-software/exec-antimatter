@@ -44,18 +44,23 @@ test('insideWorkspace checks the nearest existing ancestor before allowing a new
   );
 });
 
-test('write_file cannot follow a planted temporary-file symlink outside the workspace', async (t) => {
+test('write_file refuses a staging directory that is a symlink outside the workspace', async (t) => {
   const { outside, workspace } = fixture(t);
   const outsideFile = join(outside, 'victim.txt');
   writeFileSync(outsideFile, 'untouched');
-  symlinkSync(outsideFile, join(workspace, 'result.txt.antimatter.tmp'));
+  // The durable write stages through .antimatter-tmp; a symlink planted there would route the
+  // staged bytes — and the mkdir call itself — outside the workspace.
+  symlinkSync(outside, join(workspace, '.antimatter-tmp'), 'dir');
   const writeFile = fileTools.find((tool) => tool.name === 'write_file');
   assert.ok(writeFile);
 
-  await writeFile.run({ path: 'result.txt', content: 'safe result' }, { workspace });
+  await assert.rejects(
+    writeFile.run({ path: 'result.txt', content: 'safe result' }, { workspace }),
+    /staging directory is not a real directory/
+  );
 
   assert.equal(readFileSync(outsideFile, 'utf8'), 'untouched');
-  assert.equal(readFileSync(join(workspace, 'result.txt'), 'utf8'), 'safe result');
+  assert.equal(existsSync(join(workspace, 'result.txt')), false);
 });
 
 test('ensureWorkspace rejects a symlink in place of an issue workspace', (t) => {

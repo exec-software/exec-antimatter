@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
+  fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -18,12 +20,105 @@ import { display, insideWorkspace, looksBinary, walkFiles } from '../workspace';
 const MAX_READ_BYTES = 2 * 1024 * 1024;
 
 /**
- * Atomically writes beside the destination using an unpredictable, exclusively-created file.
- * A fixed `target.tmp` name lets a workspace symlink that name outside the workspace and turns
- * an otherwise confined write into an overwrite elsewhere before rename() ever runs.
+ * The edits an agent writes must not be lost or half-applied when the app restarts over them —
+ * developing Antimatter from inside Antimatter means a write to the app's own source (say
+ * `src/main/index.ts`) triggers a dev reload in the middle of the tool call that made it. Three
+ * properties make that safe:
+ *
+ *  - The new content is written to a hidden directory at the workspace root, never beside the
+ *    target. Nothing that watches the tree — the app's dev build, the file picker — ever sees a
+ *    partial file next to the real one.
+ *  - The bytes are flushed to disk before the rename, and the rename is flushed before the tool
+ *    answers. After the process dies at any moment, the path holds either the old file whole or
+ *    the new file whole, never a mixture.
+ *  - Every write runs one at a time in this process. An append or edit is a read-modify-write,
+ *    and two of those racing would drop content even when each individual write is atomic.
  */
-function atomicWriteText(target: string, content: string): void {
-  const temporary = join(dirname(target), `.${basename(target)}.${randomUUID()}.antimatter.tmp`);
+
+/** How many writes are in flight, so the server can defer a shutdown signal until they have answered. */
+let activeWrites = 0;
+
+/** Whether a write is mid-flight (fs write done, reply about to be sent). The server defers exit on it. */
+export const activeWriteCount = (): number => activeWrites;
+
+/** One mutex for every file mutation, so concurrent read-modify-writes never interleave. */
+let writeTail: Promise<void> = Promise.resolve();
+
+function runWriting<T>(task: () => T): Promise<T> {
+  const run = writeTail.then(
+    () => {
+      activeWrites += 1;
+      try {
+        return task();
+      } finally {
+        activeWrites -= 1;
+      }
+    },
+    () => {
+      activeWrites += 1;
+      try {
+        return task();
+      } finally {
+        activeWrites -= 1;
+      }
+    }
+  );
+  writeTail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+/** Directory entry is durable only once the rename into it has been flushed too. */
+function fsyncDir(directory: string): void {
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(directory, constants.O_RDONLY);
+    fsyncSync(descriptor);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // Some platforms and filesystems cannot open or fsync a directory handle; the file's own
+    // fsync already happened, and the rename is the durable step this is merely complementing.
+    if (code !== 'EISDIR' && code !== 'EINVAL' && code !== 'ENOTSUP' && code !== 'EBADF' && code !== 'EPERM' && code !== 'EACCES') {
+      throw error;
+    }
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
+  }
+}
+
+/**
+ * The hidden per-workspace directory the durable write stages into. It must be a real directory:
+ * a symlink planted at this name would send every staged write outside the workspace, and the
+ * write's own `insideWorkspace` check would never see it because the staging path is built here.
+ */
+function stagingDir(workspace: string): string {
+  const directory = join(workspace, '.antimatter-tmp');
+  try {
+    const info = lstatSync(directory);
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw new Error('Refused: the workspace staging directory is not a real directory.');
+    }
+    return directory;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+/**
+ * Writes beside the destination, into a hidden per-workspace temp directory, using an
+ * unpredictable, exclusively-created file, fsynced before rename and renamed before answering.
+ * A fixed `target.tmp` beside the target would let a workspace symlink that name outside the
+ * workspace and turn an otherwise confined write into an overwrite elsewhere before rename()
+ * ever runs; a temp dotfile beside the target would also be visible to a dev watcher that scans
+ * the directory — that visibility is exactly what races an agent's own edit and the reload it
+ * triggers.
+ */
+function durableWriteText(workspace: string, target: string, content: string): void {
+  const temporary = join(stagingDir(workspace), `.${basename(target)}.${randomUUID()}.antimatter.tmp`);
   let descriptor: number | null = null;
   try {
     descriptor = openSync(
@@ -32,9 +127,11 @@ function atomicWriteText(target: string, content: string): void {
       0o666
     );
     writeFileSync(descriptor, content, 'utf8');
+    fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
     renameSync(temporary, target);
+    fsyncDir(dirname(target));
   } finally {
     if (descriptor !== null) closeSync(descriptor);
     try {
@@ -136,16 +233,18 @@ export const fileTools: ToolDef[] = [
       required: ['path', 'content'],
     },
     async run(args, { workspace }) {
-      const target = insideWorkspace(workspace, args.path);
-      const content = String(args.content ?? '');
-      mkdirSync(dirname(target), { recursive: true });
-      // Appending rewrites the whole file too, so a write cut short never leaves half a part.
-      const before = args.append === true && entryExists(target) ? readText(target) : null;
-      // Write then rename so an interrupted write never truncates an existing file.
-      atomicWriteText(target, before === null ? content : `${before}${content}`);
-      return before === null
-        ? `Wrote ${content.length} characters to ${display(workspace, target)}.`
-        : `Appended ${content.length} characters to ${display(workspace, target)}, which now holds ${before.length + content.length}.`;
+      return runWriting(() => {
+        const target = insideWorkspace(workspace, args.path);
+        const content = String(args.content ?? '');
+        mkdirSync(dirname(target), { recursive: true });
+        // Appending rewrites the whole file too, so a write cut short never leaves half a part.
+        const before = args.append === true && entryExists(target) ? readText(target) : null;
+        // A write that a reload could otherwise interrupt is flushed before it appears in place.
+        durableWriteText(workspace, target, before === null ? content : `${before}${content}`);
+        return before === null
+          ? `Wrote ${content.length} characters to ${display(workspace, target)}.`
+          : `Appended ${content.length} characters to ${display(workspace, target)}, which now holds ${before.length + content.length}.`;
+      });
     },
   },
 
@@ -164,20 +263,22 @@ export const fileTools: ToolDef[] = [
       required: ['path', 'old_string', 'new_string'],
     },
     async run(args, { workspace }) {
-      const target = insideWorkspace(workspace, args.path);
-      const content = readText(target);
-      const oldString = String(args.old_string);
-      const newString = String(args.new_string);
+      return runWriting(() => {
+        const target = insideWorkspace(workspace, args.path);
+        const content = readText(target);
+        const oldString = String(args.old_string);
+        const newString = String(args.new_string);
 
-      const occurrences = content.split(oldString).length - 1;
-      if (occurrences === 0) throw new Error('The old_string was not found in the file.');
-      if (occurrences > 1 && !args.replace_all) {
-        throw new Error(`The old_string appears ${occurrences} times. Add more context, or set replace_all.`);
-      }
+        const occurrences = content.split(oldString).length - 1;
+        if (occurrences === 0) throw new Error('The old_string was not found in the file.');
+        if (occurrences > 1 && !args.replace_all) {
+          throw new Error(`The old_string appears ${occurrences} times. Add more context, or set replace_all.`);
+        }
 
-      const updated = args.replace_all ? content.split(oldString).join(newString) : content.replace(oldString, newString);
-      atomicWriteText(target, updated);
-      return `Replaced ${args.replace_all ? occurrences : 1} occurrence(s) in ${display(workspace, target)}.`;
+        const updated = args.replace_all ? content.split(oldString).join(newString) : content.replace(oldString, newString);
+        durableWriteText(workspace, target, updated);
+        return `Replaced ${args.replace_all ? occurrences : 1} occurrence(s) in ${display(workspace, target)}.`;
+      });
     },
   },
 
