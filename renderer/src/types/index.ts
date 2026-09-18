@@ -1148,6 +1148,10 @@ declare global {
         approve(approvalId: string, allowed: boolean): Promise<boolean>;
         cancel(): Promise<boolean>;
       };
+      about: {
+        open(): Promise<boolean>;
+        close(): Promise<boolean>;
+      };
       onStreamData(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
       onChatWaiting(callback: (event: { id: string; waiting: boolean; at: number }) => void): () => void;

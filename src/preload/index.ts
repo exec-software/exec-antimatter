@@ -278,6 +278,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancel: (): Promise<boolean> => ipcRenderer.invoke('recovery:cancel'),
   },
 
+  // About window
+  about: {
+    open: (): Promise<boolean> => ipcRenderer.invoke('about:open'),
+    close: (): Promise<boolean> => ipcRenderer.invoke('about:close'),
+  },
+
   // Listen for stream data coming from main process
   onStreamData: (callback: (data: { id: string; content: string }) => void) =>
     subscribe('chat:stream-data', callback),

@@ -64,12 +64,25 @@ export function LeftRail({
     <div className="border-b border-line p-3">
       <button
         type="button"
-        onClick={() => onChangePage('chat')}
-        title={page === 'environment' ? 'Back to the agent view' : 'Antimatter'}
-        className="flex w-full items-center gap-2 rounded-md bg-primary px-3 py-2 text-surface-0 ring-1 ring-primary ring-offset-2 ring-offset-surface-2"
+        onClick={() => {
+          console.log('[LeftRail] logo clicked, page:', page);
+          if (page === 'environment') {
+            onChangePage('chat');
+          } else {
+            // Open about window on Antimatter logo click
+            console.log('[LeftRail] calling about.open()');
+            window.electronAPI.about.open().then((result) => {
+              console.log('[LeftRail] about.open() result:', result);
+            }).catch((err) => {
+              console.error('[LeftRail] about.open() error:', err);
+            });
+          }
+        }}
+        title={page === 'environment' ? 'Back to the agent view' : 'About Antimatter'}
+        className="group flex w-full cursor-pointer items-center gap-2 rounded-md bg-primary px-3 py-2 text-surface-0 ring-1 ring-primary ring-offset-2 ring-offset-surface-2 transition-all duration-300 hover:bg-black hover:text-orange-500 hover:ring-orange-500"
       >
-        <Atom size={16} strokeWidth={2.5} />
-        <span className="wordmark text-base">Antimatter</span>
+        <Atom size={16} strokeWidth={2.5} className="transition-all duration-300 group-hover:text-orange-500" />
+        <span className="wordmark text-base transition-all duration-300 group-hover:text-orange-500">Antimatter</span>
       </button>
     </div>
   );
