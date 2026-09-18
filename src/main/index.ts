@@ -271,6 +271,20 @@ async function createWindow() {
   });
   window.webContents.on('destroyed', abortInteractiveTurns);
 
+  // Developer tools keyboard shortcuts
+  window.webContents.on('before-input-event', (event, input) => {
+    // F12 or Ctrl+Shift+I to open developer tools
+    if (input.key === 'F12' || (input.control && input.shift && input.key === 'I')) {
+      event.preventDefault();
+      window.webContents.toggleDevTools();
+    }
+    // Alt+Shift+D or Ctrl+Shift+J to open console
+    if ((input.alt && input.shift && input.key === 'D') || (input.control && input.shift && input.key === 'J')) {
+      event.preventDefault();
+      window.webContents.openDevTools({ mode: 'bottom' });
+    }
+  });
+
   window.webContents.setWindowOpenHandler((details) => {
     if (isAllowedExternalUrl(details.url)) {
       void shell.openExternal(details.url).catch((error) =>
@@ -296,6 +310,60 @@ async function createWindow() {
   });
 
   await loadAppInto(window);
+}
+
+let aboutWindow: BrowserWindow | null = null;
+
+function createAboutWindow() {
+  console.log('[about] creating window...');
+  
+  if (aboutWindow && !aboutWindow.isDestroyed()) {
+    console.log('[about] window already exists, focusing...');
+    aboutWindow.focus();
+    return;
+  }
+  
+  const window = new BrowserWindow({
+    width: 600,
+    height: 500,
+    title: 'About Antimatter',
+    backgroundColor: '#141414',
+    autoHideMenuBar: true,
+    resizable: false,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: false,
+    },
+  });
+  
+  aboutWindow = window;
+  
+  // Developer tools keyboard shortcuts
+  window.webContents.on('before-input-event', (event, input) => {
+    if (input.key === 'F12' || (input.control && input.shift && input.key === 'I')) {
+      event.preventDefault();
+      window.webContents.toggleDevTools();
+    }
+  });
+  
+  window.on('closed', () => {
+    console.log('[about] window closed');
+    if (aboutWindow === window) aboutWindow = null;
+  });
+  
+  window.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
+    console.error('[about] failed to load:', errorCode, errorDescription);
+  });
+  
+  if (process.env.VITE_DEV_SERVER_URL) {
+    const url = `${process.env.VITE_DEV_SERVER_URL}about.html`;
+    console.log('[about] loading URL:', url);
+    void window.loadURL(url);
+  } else {
+    const path = 'renderer/src/about.html';
+    console.log('[about] loading file:', path);
+    void window.loadFile(path).catch((err) => console.error('[about] loadFile error:', err));
+  }
 }
 
 function showMainWindow(): void {
@@ -1576,6 +1644,43 @@ ipcMain.handle('recovery:approve', (_event, approvalId: string, allowed: boolean
   recoveryShell.approve(String(approvalId ?? ''), !!allowed)
 );
 ipcMain.handle('recovery:cancel', () => recoveryShell.cancel());
+
+/**
+ * About window IPC handlers. The about window shows copyright, build number, tech stack, and
+ * open source licenses. It is opened by clicking the Antimatter logo in the sidebar.
+ */
+ipcMain.handle('about:open', () => {
+  console.log('[about] open request received');
+  try {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      console.log('[about] main window not available');
+      return false;
+    }
+    
+    // Check if about window already exists
+    if (aboutWindow && !aboutWindow.isDestroyed()) {
+      console.log('[about] window already exists, focusing');
+      aboutWindow.focus();
+      return true;
+    }
+    
+    // Create about window
+    console.log('[about] creating new window');
+    createAboutWindow();
+    return true;
+  } catch (error) {
+    console.error('[about] error opening window:', error);
+    return false;
+  }
+});
+
+ipcMain.handle('about:close', () => {
+  if (aboutWindow && !aboutWindow.isDestroyed()) {
+    aboutWindow.close();
+    aboutWindow = null;
+  }
+  return true;
+});
 
 /**
  * System vitals, for the monitor tool window.

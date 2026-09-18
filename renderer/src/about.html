@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>About Antimatter</title>
+    <link rel="stylesheet" href="index.css" />
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+        background-color: #141414;
+        color: #ece9e5;
+        padding: 24px;
+      }
+
+      .container {
+        max-width: 550px;
+        margin: 0 auto;
+      }
+
+      .header {
+        text-align: center;
+        margin-bottom: 32px;
+      }
+
+      .logo {
+        font-family: 'USSR Stencil', 'Haettenschweiler', 'Impact', 'Arial Narrow Bold', sans-serif;
+        font-size: 32px;
+        color: #f2661a;
+        letter-spacing: 0.08em;
+        margin-bottom: 8px;
+      }
+
+      .copyright {
+        font-size: 13px;
+        color: #9c9893;
+        margin-top: 16px;
+      }
+
+      .section {
+        margin-bottom: 24px;
+      }
+
+      .section-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: #ece9e5;
+        margin-bottom: 12px;
+        padding-bottom: 6px;
+        border-bottom: 1px solid #2a2a2a;
+      }
+
+      .content {
+        font-size: 13px;
+        line-height: 1.6;
+        color: #9c9893;
+      }
+
+      .content p {
+        margin-bottom: 8px;
+      }
+
+      .content p:last-child {
+        margin-bottom: 0;
+      }
+
+      .build-info {
+        font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+        font-size: 11px;
+        color: #6e6a65;
+        background-color: #1a1a1a;
+        padding: 12px;
+        border-radius: 6px;
+        margin-top: 12px;
+      }
+
+      .license {
+        font-size: 12px;
+        background-color: #1a1a1a;
+        padding: 12px;
+        border-radius: 6px;
+        margin-bottom: 8px;
+        max-height: 100px;
+        overflow-y: auto;
+      }
+
+      .license-name {
+        font-weight: 600;
+        color: #f2661a;
+        margin-bottom: 4px;
+      }
+
+      .license-text {
+        color: #9c9893;
+        font-size: 11px;
+        line-height: 1.5;
+      }
+
+      .close-btn {
+        display: block;
+        width: 100%;
+        padding: 12px;
+        margin-top: 24px;
+        background-color: #2a2a2a;
+        color: #ece9e5;
+        border: 1px solid #2a2a2a;
+        border-radius: 6px;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.2s, border-color 0.2s;
+      }
+
+      .close-btn:hover {
+        background-color: #343434;
+        border-color: #343434;
+      }
+
+      .close-btn:active {
+        background-color: #424242;
+        border-color: #424242;
+      }
+    </style>
+  </head>
+  <body onclick="if(event.target === this) window.electronAPI?.about.close();">
+    <div class="container">
+      <div class="header">
+        <div class="logo">Antimatter</div>
+        <div class="copyright">Copyright © 2025 Execute Software. All rights reserved.</div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Build Information</div>
+        <div class="content">
+          <p>Version: <span id="version">0.1.0-alpha.1</span></p>
+          <p>Electron: <span id="electron">Loading...</span></p>
+          <p>Node.js: <span id="node">Loading...</span></p>
+          <div class="build-info" id="buildInfo">
+            <!-- Build info will be loaded here -->
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Tech Stack</div>
+        <div class="content">
+          <p><strong>Runtime:</strong> Electron 44.3.0, Node.js 22.12+</p>
+          <p><strong>Build:</strong> Vite 6.4.3, TypeScript 5.5.2</p>
+          <p><strong>UI:</strong> React 18.3.1, Tailwind CSS 3.4.4, Lucide React icons</p>
+          <p><strong>Tools:</strong> CodeMirror 6, XTerm.js, node-pty (native)</p>
+          <p><strong>Protocol:</strong> Model Context Protocol (MCP SDK 1.30.0)</p>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-title">Open Source Licenses</div>
+        <div class="content">
+          <p>Antimatter includes the following open source libraries:</p>
+          <div class="license">
+            <div class="license-name">React 18.3.1</div>
+            <div class="license-text">
+              MIT License<br><br>
+              Copyright (c) Meta Platforms, Inc. and affiliates.<br><br>
+              Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:<br><br>
+              The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+            </div>
+          </div>
+          <div class="license">
+            <div class="license-name">Electron 44.3.0</div>
+            <div class="license-text">
+              MIT License<br><br>
+              Copyright (c) Electron contributors<br><br>
+              Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions.
+            </div>
+          </div>
+          <div class="license">
+            <div class="license-name">TypeScript 5.5.2</div>
+            <div class="license-text">
+              Apache-2.0 License<br><br>
+              Copyright Microsoft Corporation.<br><br>
+              Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License.
+            </div>
+          </div>
+          <div class="license">
+            <div class="license-name">Tailwind CSS 3.4.4</div>
+            <div class="license-text">
+              MIT License<br><br>
+              Copyright (c) Adam Wathan<br><br>
+              Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction.
+            </div>
+          </div>
+          <div class="license">
+            <div class="license-name">Lucide React</div>
+            <div class="license-text">
+              ISC License<br><br>
+              Copyright (c) Lucide Contributors<br><br>
+              Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button class="close-btn" id="closeBtn">Close</button>
+    </div>
+
+    <script>
+      // Get versions from Electron
+      const versions = window.electronAPI?.providers ? process.versions : null;
+      
+      // Fallback if electronAPI is not available
+      const electronVersion = versions ? versions.electron : 'unknown';
+      const nodeVersion = versions ? versions.node : 'unknown';
+      
+      document.getElementById('version').textContent = '0.1.0-alpha.1';
+      document.getElementById('electron').textContent = electronVersion;
+      document.getElementById('node').textContent = nodeVersion;
+      
+      // Close button
+      document.getElementById('closeBtn').addEventListener('click', () => {
+        window.electronAPI?.about.close();
+      });
+      
+      // Close on Escape key
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          window.electronAPI?.about.close();
+        }
+      });
+    </script>
+  </body>
+</html>
