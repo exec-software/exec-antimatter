@@ -841,6 +841,10 @@ export interface Thread {
   modelId?: string;
   /** When the whole conversation was pinned; absent when it is not. See lib/pins.ts. */
   pinnedAt?: number;
+  /** The working directory for tools in this conversation. */
+  directory?: string | null;
+  /** The permission mode for this conversation. */
+  accessMode?: AccessMode;
 }
 
 /** A draft: what was typed into a conversation but not sent. */
@@ -921,6 +925,34 @@ export interface StreamData {
 export interface ModelChoice {
   providerId: string;
   modelId: string;
+}
+
+// The recovery shell: the fallback page the window becomes when the normal UI is down. Its state
+// travels whole over IPC, so the page needs no chat machinery to render it.
+export type RecoveryRole = 'system' | 'prompt' | 'assistant' | 'tool' | 'note' | 'error';
+
+export interface RecoveryMessage {
+  id: string;
+  role: RecoveryRole;
+  content: string;
+  at: number;
+}
+
+export interface RecoveryApproval {
+  approvalId: string;
+  what: string;
+  caution?: string;
+}
+
+export interface RecoveryState {
+  visible: boolean;
+  trigger: { kind: string; detail: string; at: number } | null;
+  messages: RecoveryMessage[];
+  busy: boolean;
+  approval: RecoveryApproval | null;
+  model: { providerId: string; model: string } | null;
+  workspace: string;
+  version: string;
 }
 
 declare global {
@@ -1110,6 +1142,12 @@ declare global {
         chooseDirectory(): Promise<string | null>;
         chooseFile(options?: { title?: string }): Promise<string | null>;
       };
+      recovery: {
+        state(): Promise<RecoveryState>;
+        send(line: string): Promise<{ ok: boolean; content?: string }>;
+        approve(approvalId: string, allowed: boolean): Promise<boolean>;
+        cancel(): Promise<boolean>;
+      };
       onStreamData(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
       onChatWaiting(callback: (event: { id: string; waiting: boolean; at: number }) => void): () => void;
@@ -1141,6 +1179,7 @@ declare global {
       onProvidersChanged(callback: (change: { at: number }) => void): () => void;
       onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
       onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;
+      onRecoveryState(callback: (state: RecoveryState) => void): () => void;
     };
   }
 }

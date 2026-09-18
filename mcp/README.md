@@ -15,6 +15,7 @@ so the tool set is versioned with this repository and does not drift.
 | `tools/security.ts` | secret and risky-code scanning |
 | `tools/shell.ts` | run_command, launch_program |
 | `tools/web.ts` | fetch_text, http_request |
+| `tools/recovery.ts` | recovery_status, recovery_use (handled in-process by the app, not here) |
 
 ## How it runs
 

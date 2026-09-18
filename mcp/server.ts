@@ -9,6 +9,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ALL_TOOLS, toolsByName } from './tools/index';
+import { activeWriteCount } from './tools/files';
 import { workspaceRoot } from './workspace';
 
 const server = new Server({ name: 'antimatter-tools', version: '1.0.0' }, { capabilities: { tools: {} } });
@@ -39,6 +40,34 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     return { content: [{ type: 'text', text: (error as Error).message }], isError: true };
   }
 });
+
+/**
+ * A dev reload kills this server's whole process group while the agent is mid-edit: the tool
+ * write lands just as the app restarts over it, and Node's default SIGTERM would drop the reply
+ * before the main process read it — the file is written, the model is told it failed, and the
+ * next attempt races the same restart. When a write is still in flight, hold the exit until it
+ * has answered (bounded, in case a write genuinely never finishes) so the result is delivered
+ * and the edit is never reported as a failure it was not.
+ */
+const HOLD_EXIT_MS = 4_000;
+const DEFER_POLL_MS = 25;
+let exiting = false;
+
+function requestExit(signal: NodeJS.Signals): void {
+  if (exiting) return;
+  const defer = (waited: number): void => {
+    if (activeWriteCount() > 0 && waited < HOLD_EXIT_MS) {
+      setTimeout(defer, DEFER_POLL_MS, waited + DEFER_POLL_MS);
+      return;
+    }
+    exiting = true;
+    process.exit(0);
+  };
+  defer(0);
+}
+
+process.on('SIGTERM', requestExit);
+process.on('SIGINT', requestExit);
 
 async function main() {
   await server.connect(new StdioServerTransport());

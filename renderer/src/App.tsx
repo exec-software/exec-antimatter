@@ -148,6 +148,8 @@ const createNewThread = (projectId: string, providerId?: string, modelId?: strin
   createdAt: Date.now(),
   providerId,
   modelId,
+  directory: null,
+  accessMode: 'ask',
 });
 
 // Attachments are inlined so any OpenAI-compatible model can read them.
@@ -254,6 +256,35 @@ export default function App() {
   );
   const viewingTurn = turnThreadId === activeThreadId;
   const activeThreadIsStreaming = isStreaming && viewingTurn;
+
+  /**
+   * Update access settings and persist them to the active thread.
+   */
+  const updateAccess = useCallback((newAccess: AccessSettings) => {
+    setAccess(newAccess);
+    if (activeThread) {
+      setThreads((prev) =>
+        prev.map((thread) => {
+          if (thread.id !== activeThread.id) return thread;
+          return { ...thread, accessMode: newAccess.mode, directory: newAccess.directory };
+        })
+      );
+    }
+  }, [activeThread]);
+
+  /**
+   * Sync access settings with the active thread's saved settings.
+   * This ensures that when a conversation is restored, its access settings are used
+   * instead of resetting to defaults.
+   */
+  useEffect(() => {
+    if (activeThread) {
+      setAccess({
+        directory: activeThread.directory ?? null,
+        mode: activeThread.accessMode ?? 'ask',
+      });
+    }
+  }, [activeThread?.id]);
 
   /**
    * The host API tool windows read. It is assembled here because this is where the shell's own
@@ -1128,7 +1159,7 @@ export default function App() {
                     modelId={selectedModel?.id ?? ''}
                     onSelectModel={handleSelectModel}
                     access={access}
-                    onChangeAccess={setAccess}
+                    onChangeAccess={updateAccess}
                     workspace={workspace}
                     workspaceConfirmed={workspaceConfirmed}
                     onConfirmWorkspace={() => {

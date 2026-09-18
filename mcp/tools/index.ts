@@ -2,11 +2,20 @@ import type { ToolDef } from '../types';
 import { desktopTools } from './desktop';
 import { fileTools } from './files';
 import { gitTools } from './git';
+import { recoveryTools } from './recovery';
 import { securityTools } from './security';
 import { shellTools } from './shell';
 import { webTools } from './web';
 
 /** Every tool Antimatter's own MCP server exposes, in the order they are listed to the model. */
-export const ALL_TOOLS: ToolDef[] = [...fileTools, ...gitTools, ...securityTools, ...shellTools, ...desktopTools, ...webTools];
+export const ALL_TOOLS: ToolDef[] = [
+  ...fileTools,
+  ...gitTools,
+  ...securityTools,
+  ...shellTools,
+  ...desktopTools,
+  ...webTools,
+  ...recoveryTools,
+];
 
 export const toolsByName = new Map(ALL_TOOLS.map((tool) => [tool.name, tool]));
