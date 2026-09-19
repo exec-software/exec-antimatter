@@ -9,7 +9,7 @@ readonly PLATFORM='linux-x86_64'
 readonly APP_ID='co.antimatter.app'
 readonly ARCHIVE_ROOT="Antimatter-$VERSION-$PLATFORM"
 readonly PACKAGE_NAME="$ARCHIVE_ROOT.tar.gz"
-readonly RELEASE_REPOSITORY='bytetroll/exec-antimatter'
+readonly RELEASE_REPOSITORY='exec-software/exec-antimatter'
 readonly MIN_GLIBC='2.34'
 readonly MANAGED_MARKER='Managed by the Antimatter user-local installer.'
 

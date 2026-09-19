@@ -28,7 +28,7 @@ hooks:
   # after_create runs once, when a workspace directory is first made. Its failure aborts
   # creation, so put anything the agent cannot work without here.
   # after_create: |
-  #   git clone git@github.com:bytetroll/exec-antimatter.git .
+  #   git clone git@github.com:exec-software/exec-antimatter.git .
   # before_run: |
   #   npm install
   timeout_ms: 60000

@@ -6,7 +6,7 @@
   "author": "Execute",
   "repository": {
     "type": "git",
-    "url": "https://github.com/bytetroll/exec-antimatter.git"
+    "url": "https://github.com/exec-software/exec-antimatter.git"
   },
   "engines": {
     "node": "^22.20.0 || ^24.12.0 || >=25.0.0"

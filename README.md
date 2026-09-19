@@ -17,7 +17,7 @@ installer, and runs it as their normal desktop user:
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
 gh release download v0.1.0-alpha.2 \
-  --repo bytetroll/exec-antimatter \
+  --repo exec-software/exec-antimatter \
   --dir "$antimatter_release_dir"
 chmod 755 "$antimatter_release_dir/install.sh"
 "$antimatter_release_dir/install.sh"
