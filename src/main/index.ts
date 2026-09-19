@@ -1,9 +1,11 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve, sep } from 'path';
+import { dirname, join, resolve } from 'path';
+import { insideWorkspace } from '../../mcp/workspace';
 import { ProviderManager } from '../api/providers';
-import type { AccessMode, ChatRequest, Message } from '../api/types';
+import type { AccessMode, ChatRequest, Message, ToolDefinition } from '../api/types';
 import * as delegation from './agents/delegation';
 import * as agentRunner from './agents/runner';
 import * as profiles from './agents/profiles';
@@ -13,7 +15,9 @@ import * as router from './agents/router';
 import * as taskQueue from './agents/tasks';
 import type { NewTask } from './agents/tasks';
 import type { Task } from './agents/types';
+import { ActiveTurns } from './activeTurns';
 import * as beholdd from './beholdd';
+import * as llamaVulkan from './llamaVulkan';
 import * as envDebug from './environment/debug';
 import * as envExec from './environment/exec';
 import * as envFiles from './environment/files';
@@ -26,7 +30,7 @@ import { wireRecovery } from './recovery/wire';
 import * as mcp from './mcp';
 import { withMcpControl, withMcpWorkspace } from './mcpLease';
 import * as mcpStore from './mcpStore';
-import { compactionNotice, fitToBudget, promptBudget } from './context';
+import { fitToBudget, fitWithCompactionNotice, isCompactionNotice, promptBudget } from './context';
 import { withSituation, type Situation } from './prompt';
 import { HubService } from './hub/service';
 import { detectInstallation } from './updates/installation';
@@ -37,20 +41,28 @@ import * as modelChoice from './modelChoice';
 import * as modelProfiles from './modelProfiles';
 import * as capture from './preview/capture';
 import * as eyes from './preview/eyes';
+import { hideWindowWithPreviewCleanup } from './preview/lifecycle';
 import * as pane from './preview/pane';
 import { withPreview } from './preview/tools';
 import { previewableUrl } from './preview/targets';
+import { boundPreviewImage, type ImagePreviewRequest } from './preview/workspace';
 import { runToolLoop, type ToolActivity, type ToolRuntime } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
+import { buildToolset } from './toolPolicy';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
-import { createRunner } from './orchestrator/runner';
+import {
+  createRunner,
+  type RunnerTranscriptSnapshot,
+  type RunnerTurnContext,
+  type RunnerTurnResult,
+} from './orchestrator/runner';
 import { createTracker, registerTracker } from './orchestrator/tracker';
 import { loadWorkflow } from './orchestrator/workflow';
 import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
-import { probeSource } from './probe';
-import type { ItemDraft, ItemKind, ItemStatus, SnitchItem, SnitchRelease } from './snitch/model';
-import { decodeIssueId, Pipeline } from './snitch/pipeline';
+import { mergeProbedModels, persistedModel, probeSource } from './probe';
+import { isActiveStage, type ItemDraft, type ItemKind, type ItemStatus, type SnitchItem, type SnitchRelease } from './snitch/model';
+import { decodeIssueId, ownsSnitchTarget, Pipeline } from './snitch/pipeline';
 import * as snitch from './snitch/store';
 import * as sourceStore from './sourceStore';
 import * as terminal from './terminal';
@@ -75,6 +87,28 @@ let desktopReady = false;
 // registry inside app.whenReady(), before the renderer can ask for its source list.
 const providerManager = new ProviderManager();
 
+/**
+ * The Vulkan bridge is a separate, temporary llama.cpp source. Starting it is tied to selecting
+ * that source, not to app launch. Every other request retires it first so the same 30B checkpoint
+ * cannot remain resident in both app-managed engines.
+ */
+providerManager.usePrepareProvider(async (providerId) => {
+  const conflict = llamaVulkan.managedSourceConflict(providerId, (id) => providerManager.busy(id));
+  if (conflict) throw new Error(conflict);
+  if (providerId === llamaVulkan.SOURCE_ID) {
+    if (beholdd.status().ownership === 'app') await beholdd.stop();
+    // The key belongs only to this app-owned process lifetime. PreparedProviderConnection carries
+    // it directly to the request; never persist it or churn the provider registry on each turn.
+    return llamaVulkan.start();
+  }
+
+  if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
+  if (providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
+    const state = await beholdd.start({});
+    if (!state.ready) throw new Error('beholdd (bundled CPU) did not become ready');
+  }
+});
+
 // Where the projects root is remembered. The projects themselves live wherever it points,
 // which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
 snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
@@ -82,6 +116,8 @@ modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json')
 modelChoice.useConfigPath(join(app.getPath('userData'), 'model.json'));
 carbon.useRoot(join(homedir(), '.antimatter', 'carbons'));
 carbon.migratePermissions();
+transcriptCache.useRoot(join(homedir(), '.antimatter', 'transcripts'));
+transcriptCache.migratePermissions();
 
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
@@ -243,13 +279,19 @@ async function createWindow() {
     rendererLoaded = true;
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (rendererLoaded && isMainFrame && !isInPlace) abortInteractiveTurns();
+    if (rendererLoaded && isMainFrame && !isInPlace) {
+      // A native child view outlives the DOM that positioned it. Tear it down before a reload,
+      // recovery navigation or renderer replacement can leave a remote page covering the new UI.
+      pane.close();
+      abortInteractiveTurns();
+    }
     if (isMainFrame && !isInPlace) rendererLoaded = false;
   });
   // A dead or failing renderer is precisely what the recovery shell exists for: abort any turn
   // that belonged to the old page (the replacement cannot inherit its approvals), then hand the
   // window over to the shell so it can repair whatever broke and bring the app back.
   window.webContents.on('render-process-gone', (_event, details) => {
+    pane.close();
     abortInteractiveTurns();
     void engageRecovery({
       kind: 'render-process-gone',
@@ -269,7 +311,10 @@ async function createWindow() {
       at: Date.now(),
     });
   });
-  window.webContents.on('destroyed', abortInteractiveTurns);
+  window.webContents.on('destroyed', () => {
+    pane.close();
+    abortInteractiveTurns();
+  });
 
   // Developer tools keyboard shortcuts
   window.webContents.on('before-input-event', (event, input) => {
@@ -299,7 +344,11 @@ async function createWindow() {
   window.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
-    window.hide();
+    hideWindowWithPreviewCleanup({
+      closePage: () => pane.close(),
+      clearRenderer: () => send('preview:dismissed', null),
+      hideWindow: () => window.hide(),
+    });
   });
 
   window.on('closed', () => {
@@ -360,7 +409,9 @@ function createAboutWindow() {
     console.log('[about] loading URL:', url);
     void window.loadURL(url);
   } else {
-    const path = 'renderer/src/about.html';
+    // Vite emits every renderer entry beneath dist-electron/renderer, beside the bundled main
+    // process. Source paths do not exist in an installed AppImage.
+    const path = join(__dirname, '../renderer/about.html');
     console.log('[about] loading file:', path);
     void window.loadFile(path).catch((err) => console.error('[about] loadFile error:', err));
   }
@@ -451,9 +502,12 @@ ipcMain.handle('providers:storeInfo', () => ({
 
 // The model chat opens on, remembered once per install rather than once per renderer origin.
 ipcMain.handle('model:get', () => modelChoice.read());
-ipcMain.handle('model:set', (_event, providerId: string, modelId: string) =>
-  modelChoice.save({ providerId, modelId })
-);
+ipcMain.handle('model:set', async (_event, providerId: string, modelId: string) => {
+  // Selecting the compatibility source starts only its lightweight router. Its preset keeps the
+  // checkpoint unloaded until the first completion, while selecting anything else retires it.
+  await providerManager.prepare(providerId);
+  return modelChoice.save({ providerId, modelId });
+});
 
 /**
  * The window and output ceiling for one model. The server's own reported context — captured by
@@ -493,7 +547,13 @@ async function summarizeDropped(
   dropped: ChatRequest['messages'],
   signal?: AbortSignal
 ): Promise<string | undefined> {
-  const transcript = dropped
+  // Previous summaries contain the highest-density retained facts. Put them before a very large
+  // dropped tool result so the 24k safety cap can never cut them off before consolidation.
+  const prioritized = [
+    ...dropped.filter(isCompactionNotice),
+    ...dropped.filter((message) => !isCompactionNotice(message)),
+  ];
+  const transcript = prioritized
     .map((message) => `${message.role}: ${message.content}`)
     .join('\n\n')
     .slice(0, 24_000);
@@ -585,6 +645,7 @@ ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) 
  * nobody will read.
  */
 const runningTurns = new Map<string, AbortController>();
+const activeThreads = new ActiveTurns();
 const RENDERER_LOST_ABORT = 'antimatter:renderer-lost';
 
 /** A replacement renderer cannot safely inherit another renderer's prompts or stream sinks. */
@@ -593,6 +654,7 @@ function abortInteractiveTurns(): void {
 }
 interface RunningTurnCarbon {
   carbonKey: string;
+  model: string;
   /** Visible assistant text accumulated so far. */
   partial: string;
   /** Prefix already written before tool entries, so shutdown never duplicates it. */
@@ -678,14 +740,13 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
   lastUsed = { providerId: request.providerId, model: request.model };
 
-  const runId = request.requestId ?? request.model;
+  const runId = request.requestId ?? randomUUID();
   const mode: AccessMode = request.accessMode ?? 'ask';
 
   // The window is the model's, not the app's. Fit the conversation to it on every turn, which
   // is what makes it a rolling window rather than a truncation that happened once.
   const profile = profileFor(request.providerId, request.model);
   const useTools = request.useTools !== false;
-  const budget = promptBudget(profile, useTools);
   const workspace = mcpStore.workspace();
   const workspaceConfirmed = mcpStore.workspaceConfirmed();
 
@@ -697,11 +758,14 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   const source = providerManager.listProviders().find((entry) => entry.id === request.providerId);
   const sourceName = source?.name ?? request.providerId;
   const asked = request.messages[request.messages.length - 1];
+  const responseAlias = request.responseMessageId ?? request.requestId ?? runId;
   const visibleAliases = [
     ...request.messages.map((message) => message.id),
-    request.responseMessageId ?? request.requestId ?? runId,
+    responseAlias,
   ];
 
+  if (runningTurns.has(runId)) throw new Error('This turn is already running.');
+  activeThreads.begin(carbonKey, runId);
   const controller = new AbortController();
   runningTurns.set(runId, controller);
   const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
@@ -710,6 +774,8 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   let delegated: delegation.Delegation | null = null;
   let partialTranscript: Message[] | null = [...conversation];
   let streamedContent = '';
+  const rememberInteractiveTranscript = (messages: Message[]): void =>
+    transcriptCache.remember(carbonKey, messages, visibleAliases, [[responseAlias, streamedContent]]);
   // Text and tool progress travel over separate IPC channels. Anchor each tool occurrence to
   // the amount of assistant text already emitted the first time we see it, then reuse that
   // anchor for pending/running/completed updates so the renderer can rebuild true chronology.
@@ -723,7 +789,10 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     }
     return { ...activity, contentOffset };
   };
-  runningTurnCarbons.set(runId, { carbonKey, partial: '', flushedContentLength: 0 });
+  runningTurnCarbons.set(runId, { carbonKey, model: request.model, partial: '', flushedContentLength: 0 });
+  const addCarbon = (entry: carbon.CarbonEntry): void =>
+    carbon.add(carbonKey, { ...entry, runId, model: request.model });
+  const noteCarbon = (body: string): void => addCarbon({ kind: 'note', label: 'note', body });
   let carbonAssistantEntries = 0;
   const flushCarbonText = (label = 'assistant'): boolean => {
     const progress = runningTurnCarbons.get(runId);
@@ -731,7 +800,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     const body = progress.partial.slice(progress.flushedContentLength);
     progress.flushedContentLength = progress.partial.length;
     if (!body.trim()) return false;
-    carbon.add(carbonKey, { kind: 'assistant', label, body });
+    addCarbon({ kind: 'assistant', label, body });
     carbonAssistantEntries += 1;
     return true;
   };
@@ -751,9 +820,12 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     });
     send('chat:carbon', { threadId: carbonKey, id: record.id, path: record.path });
     if (request.messages.length === 1 && systemPrompt) {
-      carbon.add(carbonKey, { kind: 'system', label: 'system', body: systemPrompt });
+      addCarbon({ kind: 'system', label: 'system', body: systemPrompt });
     }
-    if (asked) carbon.add(carbonKey, { kind: 'user', label: 'user', body: asked.content ?? '' });
+    if (asked) addCarbon({ kind: 'user', label: 'user', body: asked.content ?? '' });
+    if (compacted > 0) {
+      noteCarbon(`Context compaction folded ${compacted} earlier message(s) before this run.`);
+    }
     carbonTurnStarted = true;
   };
 
@@ -789,7 +861,10 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
           })
         : null;
     const tools: ToolRuntime | null = delegated?.runtime ?? seeing;
-    const toolNames = tools?.enabledTools().map((entry) => entry.tool.name) ?? [];
+    const enabledTools = tools?.enabledTools() ?? [];
+    const toolDefinitions = buildToolset(enabledTools).definitions;
+    const toolNames = enabledTools.map((entry) => entry.tool.name);
+    const budget = promptBudget(profile, toolDefinitions);
 
   /**
    * One system message, at the front, saying where the model is and that its tools are real.
@@ -809,27 +884,36 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     ...conversation.filter((message) => message.role !== 'system'),
   ];
 
-  const fit = fitToBudget(grounded, budget);
-
-  let messages = fit.messages;
-  if (fit.compacted > 0) {
+  const initialFit = fitToBudget(grounded, budget);
+  let fit = initialFit;
+  let messages = initialFit.messages;
+  let initiallySummarized = false;
+  if (initialFit.compacted > 0) {
+    // Fold previous compaction summaries into the replacement too. Otherwise bounding the notice
+    // prefix would keep the new summary but silently discard facts preserved by the old one.
+    const summaryInput = [
+      ...initialFit.dropped,
+      ...initialFit.messages.filter(isCompactionNotice),
+    ].filter((message, index, all) => all.findIndex((candidate) => candidate.id === message.id) === index);
     const summary =
       profile.compaction === 'summarize'
-        ? await summarizeDropped(provider, profile, fit.dropped, controller.signal)
+        ? await summarizeDropped(provider, profile, summaryInput, controller.signal)
         : undefined;
-    messages = [
-      ...fit.messages.slice(0, fit.headCount),
-      compactionNotice(fit.compacted, summary),
-      ...fit.messages.slice(fit.headCount),
-    ];
+    fit = fitWithCompactionNotice(grounded, budget, summary);
+    messages = fit.messages;
+    initiallySummarized = fit.messages.some(
+      (message) => isCompactionNotice(message) && /messages, summarized\]/.test(message.content)
+    );
   }
+  const initialGenericCompaction = fit.messages.some(
+    (message) => isCompactionNotice(message) && !/messages, summarized\]/.test(message.content)
+  );
   // The line that would have answered "it says it wrote files and I cannot find them" lives in
   // the carbon header. The prompt is recorded once per conversation, after tool discovery has
   // made it the exact prompt the model will receive.
   beginCarbonTurn(fit.compacted, grounded[0].content);
   dispatchedAt = Date.now();
-  carbon.note(
-    carbonKey,
+  noteCarbon(
     `Dispatched at ${new Date(dispatchedAt).toISOString()} to ${sourceName}; waiting for the source stream.`
   );
   let sawSourceHeartbeat = false;
@@ -843,7 +927,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     budgetTokens: fit.budgetTokens,
     estimatedTokens: fit.estimatedTokens,
     compacted: fit.compacted,
-    summarized: fit.compacted > 0 && profile.compaction === 'summarize',
+    summarized: initiallySummarized,
+    overflowTokens: fit.overflowTokens,
+    minimumRecentMet: fit.minimumRecentMet,
   });
 
     const result = await runToolLoop({
@@ -858,7 +944,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       toolRuntime: tools ?? undefined,
       background: delegated?.background,
       // A long turn accumulates its own context; keep it inside the window between rounds.
-      fit: (conversation) => fitToBudget(conversation, budget).messages,
+      fit: (conversation, liveTools) => fitToBudget(conversation, promptBudget(profile, liveTools)),
       steer: {
         take: () => {
           const note = steer.queued;
@@ -877,7 +963,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       },
       onSteer: (note) => {
         send('chat:steered', { id: runId, note, at: Date.now() });
-        carbon.add(carbonKey, { kind: 'note', label: 'steered', body: note });
+        addCarbon({ kind: 'note', label: 'steered', body: note });
       },
       onContent: (content) => {
         streamedContent += content;
@@ -887,6 +973,30 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       },
       onTranscript: (messages) => {
         partialTranscript = messages;
+        // Tool checkpoints are the recovery boundary. Persist them synchronously so an orderly
+        // app exit cannot restore an older transcript and repeat already completed side effects.
+        rememberInteractiveTranscript(messages);
+      },
+      onCompaction: (event) => {
+        noteCarbon(
+          `Rolling context compaction folded ${event.compacted} message(s) at round ${event.round + 1}; ` +
+            (event.noticePersisted
+              ? `${event.totalCompacted} message(s) are represented by the durable context marker.`
+              : `the optional marker was omitted to preserve the current request.`)
+        );
+        send('chat:context', {
+          runId,
+          modelId: request.model,
+          contextTokens: profile.contextTokens,
+          contextSource: profile.contextSource,
+          maxOutputTokens: profile.maxOutputTokens,
+          budgetTokens: event.budgetTokens ?? promptBudget(profile, event.tools),
+          estimatedTokens: event.estimatedTokens ?? 0,
+          compacted: (initialGenericCompaction ? 0 : fit.compacted) + event.totalCompacted,
+          summarized: initiallySummarized,
+          overflowTokens: event.overflowTokens ?? 0,
+          minimumRecentMet: event.minimumRecentMet ?? true,
+        });
       },
       // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
       // Preserve the first one in the carbon: otherwise an interrupted slow turn looks exactly
@@ -895,8 +1005,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
         const at = Date.now();
         if (!sawSourceHeartbeat) {
           sawSourceHeartbeat = true;
-          carbon.note(
-            carbonKey,
+          noteCarbon(
             `Source stream opened after ${Math.max(0, at - dispatchedAt)} ms; inference is active and has not produced visible output yet.`
           );
         }
@@ -905,7 +1014,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       // Holding for agents the turn started. The window says so rather than "streaming".
       onWaiting: (waiting) => {
         send('chat:waiting', { id: runId, waiting, at: Date.now() });
-        if (waiting) carbon.note(carbonKey, 'Waiting for the agents this turn started.');
+        if (waiting) noteCarbon('Waiting for the agents this turn started.');
       },
       // The renderer keys activity by the message it belongs to.
       onActivity: (activity: ToolActivity) => {
@@ -917,7 +1026,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
           // round cannot emit more assistant text while its tools are executing, so settling the
           // first call at this boundary is a stable place to flush the preceding span.
           flushCarbonText();
-          carbon.add(carbonKey, carbon.toolActivityEntry(activity));
+          addCarbon(carbon.toolActivityEntry(activity));
         }
       },
       requestApproval: (activity, signal) =>
@@ -927,10 +1036,9 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
 
     flushCarbonText();
     if (carbonAssistantEntries === 0) {
-      carbon.add(carbonKey, { kind: 'assistant', label: 'assistant', body: '(no text)' });
+      addCarbon({ kind: 'assistant', label: 'assistant', body: '(no text)' });
     }
-    carbon.note(
-      carbonKey,
+    noteCarbon(
       `${result.rounds} round(s), ${result.toolCalls} tool call(s); ended because it ${
         result.reason === 'finished'
           ? 'finished'
@@ -944,7 +1052,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
 
     // Keep the expanded conversation so "carry on" is a real continuation and not a fresh start
     // working from the model's own account of what it did.
-    transcriptCache.remember(carbonKey, result.transcript, visibleAliases);
+    rememberInteractiveTranscript(result.transcript);
 
     // Say which of the three ways it ended, and what to do about it. A turn that was cut off
     // reads exactly like one that gave up unless this is spelled out.
@@ -976,16 +1084,15 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       // Workspace/tool startup can fail before an inference request exists. That is still a real
       // user turn worth diagnosing, so open its carbon rather than letting every note no-op.
       beginCarbonTurn(0);
-      carbon.note(carbonKey, `Preflight failed before dispatch to ${sourceName}.`);
+      noteCarbon(`Preflight failed before dispatch to ${sourceName}.`);
     }
-    if (partialTranscript) transcriptCache.remember(carbonKey, partialTranscript, visibleAliases);
+    if (partialTranscript) rememberInteractiveTranscript(partialTranscript);
     flushCarbonText('assistant — partial');
     // A turn the user stopped is not a failure to report as one; whatever it had already
     // written stays on screen, with a line saying why it ends there.
     if (controller.signal.aborted) {
       const rendererLost = controller.signal.reason === RENDERER_LOST_ABORT;
-      carbon.note(
-        carbonKey,
+      noteCarbon(
         rendererLost
           ? 'Stopped because the conversation renderer reloaded or exited.'
           : 'Stopped by the user.'
@@ -996,7 +1103,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
       });
       return;
     }
-    carbon.note(carbonKey, `Failed: ${(error as Error).message}`);
+    noteCarbon(`Failed: ${(error as Error).message}`);
     throw error;
   } finally {
     // A turn waits for its agents, so any still out here were left by a turn that was stopped or
@@ -1004,6 +1111,7 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     delegated?.stop();
     settleApprovalsForRun(runId);
     runningTurns.delete(runId);
+    activeThreads.finish(carbonKey, runId);
     runningTurnCarbons.delete(runId);
     steering.delete(runId);
     await runtime?.shutdown();
@@ -1083,6 +1191,94 @@ const pipeline = new Pipeline({
 registerTracker('snitch', () => pipeline);
 snitch.onChange((reason) => send('snitch:changed', { reason, at: Date.now() }));
 
+interface OrchestratorCarbonRun {
+  carbonKey: string;
+  model: string;
+  content: string;
+  flushedContentLength: number;
+  seeded: boolean;
+  compactionIds: Set<string>;
+}
+
+const orchestratorCarbonRuns = new Map<string, OrchestratorCarbonRun>();
+
+const ensureOrchestratorCarbon = (issue: { id: string; identifier: string }, context: RunnerTurnContext) => {
+  let state = orchestratorCarbonRuns.get(context.runId);
+  if (!state) {
+    const record = carbon.ensure({
+      threadId: issue.id,
+      model: context.model,
+      sourceName: context.providerId,
+      workspace: context.workspace,
+      accessMode: context.accessMode,
+    });
+    state = {
+      carbonKey: issue.id,
+      model: context.model,
+      content: '',
+      flushedContentLength: 0,
+      seeded: false,
+      compactionIds: new Set(),
+    };
+    orchestratorCarbonRuns.set(context.runId, state);
+    carbon.add(issue.id, {
+      kind: 'note',
+      label: 'orchestrator turn',
+      body:
+        `${issue.identifier}; session ${context.sessionId}; turn ${context.turn}` +
+        `${context.attempt === null ? '' : `; attempt ${context.attempt}`}; access ${context.accessMode}`,
+      runId: context.runId,
+      model: context.model,
+    });
+    send('orchestrator:carbon', { issueId: issue.id, runId: context.runId, id: record.id, path: record.path });
+  }
+  return state;
+};
+
+const flushOrchestratorContent = (runId: string, label = 'assistant'): void => {
+  const state = orchestratorCarbonRuns.get(runId);
+  if (!state) return;
+  const body = state.content.slice(state.flushedContentLength);
+  state.flushedContentLength = state.content.length;
+  if (!body.trim()) return;
+  carbon.add(state.carbonKey, { kind: 'assistant', label, body, runId, model: state.model });
+};
+
+const recordOrchestratorTranscript = (
+  issue: { id: string; identifier: string },
+  snapshot: RunnerTranscriptSnapshot
+): void => {
+  const state = ensureOrchestratorCarbon(issue, snapshot);
+  if (!state.seeded) {
+    const seed = [
+      ...(snapshot.turn === 1 ? snapshot.messages.filter((message) => message.role === 'system').slice(0, 1) : []),
+      ...snapshot.messages.filter((message) => message.role === 'user').slice(-1),
+    ];
+    for (const message of seed) {
+      carbon.add(state.carbonKey, {
+        kind: message.role,
+        label: message.role,
+        body: message.content,
+        runId: snapshot.runId,
+        model: snapshot.model,
+      });
+    }
+    state.seeded = true;
+  }
+  for (const message of snapshot.messages) {
+    if (!isCompactionNotice(message) || state.compactionIds.has(message.id)) continue;
+    state.compactionIds.add(message.id);
+    carbon.add(state.carbonKey, {
+      kind: 'note',
+      label: 'context compaction',
+      body: message.content,
+      runId: snapshot.runId,
+      model: snapshot.model,
+    });
+  }
+  transcriptCache.remember(issue.id, snapshot.messages, snapshot.messages.map((message) => message.id));
+};
+
 const orchestratorRunner = createRunner({
   resolveProvider: (config) => {
     // A workflow may pin the source and model; otherwise take the first configured source.
@@ -1104,14 +1300,52 @@ const orchestratorRunner = createRunner({
       providerId: chosen.id,
       model,
       maxOutputTokens: profile.maxOutputTokens,
-      budgetTokens: promptBudget(profile, true),
+      budgetTokens: promptBudget(profile, []),
+      budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
     };
   },
-  onActivity: (activity) => send('orchestrator:activity', { ...activity, requestId: activity.runId }),
-  onContent: (runId, content) => send('orchestrator:content', { runId, content }),
+  onActivity: (activity) => {
+    send('orchestrator:activity', { ...activity, requestId: activity.runId });
+    if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
+      flushOrchestratorContent(activity.runId);
+      const state = orchestratorCarbonRuns.get(activity.runId);
+      if (state) {
+        carbon.add(state.carbonKey, {
+          ...carbon.toolActivityEntry(activity),
+          runId: activity.runId,
+          model: state.model,
+        });
+      }
+    }
+  },
+  onContent: (runId, content) => {
+    const state = orchestratorCarbonRuns.get(runId);
+    if (state) state.content += content;
+    send('orchestrator:content', { runId, content });
+  },
   // Snitch items move through their stages on the back of these; anything else ignores them.
-  onTurnStart: (issue) => pipeline.onTurnStart(issue.id),
-  onTurnEnd: (issue, result) => pipeline.onTurnEnd(issue.id, result),
+  onTurnStart: (issue, attempt, context) => {
+    ensureOrchestratorCarbon(issue, context);
+    pipeline.onTurnStart(issue.id);
+  },
+  onTranscript: (issue, snapshot) => recordOrchestratorTranscript(issue, snapshot),
+  onTurnEnd: (issue, result: RunnerTurnResult) => {
+    recordOrchestratorTranscript(issue, result);
+    const state = orchestratorCarbonRuns.get(result.runId);
+    if (state) state.content = result.content;
+    flushOrchestratorContent(result.runId, result.ok ? 'assistant' : 'assistant — partial');
+    carbon.add(issue.id, {
+      kind: 'note',
+      label: result.cancelled ? 'orchestrator cancelled' : 'orchestrator result',
+      body:
+        `${result.rounds} round(s), ${result.toolCalls} tool call(s); ${result.reason}` +
+        `${result.error ? `: ${result.error}` : '.'}`,
+      runId: result.runId,
+      model: result.model,
+    });
+    orchestratorCarbonRuns.delete(result.runId);
+    pipeline.onTurnEnd(issue.id, result);
+  },
   log: (event) => {
     const where = event.issueIdentifier ? ` ${event.issueIdentifier}` : '';
     console[event.level === 'error' ? 'error' : 'log'](`[symphony]${where} ${event.message}`);
@@ -1207,8 +1441,14 @@ const agentProvider = (providerName: string | null, model: string | null) => {
   const configs = providerManager.listProviders();
   const fallback = configs.find((entry) => entry.id === lastUsed?.providerId) ?? configs[0];
   const chosen = providerName
-    ? configs.find((entry) => entry.id === providerName || entry.name === providerName) ?? fallback
+    ? configs.find((entry) => entry.id === providerName || entry.name === providerName)
     : fallback;
+  // A pin is a constraint, not a preference. Running on a different source can mean a different
+  // model, trust boundary, cost, or machine; fail visibly instead of silently crossing it.
+  if (providerName && !chosen) {
+    console.error(`[agents] pinned inference source "${providerName}" is not configured`);
+    return null;
+  }
   if (!chosen) return null;
 
   const provider = providerManager.getProvider(chosen.id);
@@ -1224,7 +1464,8 @@ const agentProvider = (providerName: string | null, model: string | null) => {
     model: chosenModel,
     sourceName: chosen.name,
     maxOutputTokens: profile.maxOutputTokens,
-    budgetTokens: promptBudget(profile, true),
+    budgetTokens: promptBudget(profile, []),
+    budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
   };
 };
 
@@ -1355,10 +1596,7 @@ function isPlainText(path: string): boolean {
  */
 ipcMain.handle('outputs:open', async (_event, path: string) => {
   const root = resolve(mcpStore.workspace());
-  const target = resolve(root, String(path ?? ''));
-  if (target !== root && !target.startsWith(`${root}${sep}`)) {
-    throw new Error('That file is outside the working directory.');
-  }
+  const target = insideWorkspace(root, String(path ?? ''));
   if (!existsSync(target)) throw new Error(`${path} is not there any more.`);
   if (!isPlainText(target)) {
     shell.showItemInFolder(target);
@@ -1380,16 +1618,21 @@ ipcMain.handle('outputs:open', async (_event, path: string) => {
  * `inline` is the transcript's copy and is deliberately small — it is drawn at thumbnail size and
  * a full screenshot per row would cost more memory than the conversation it illustrates.
  */
-ipcMain.handle('preview:image', (_event, input: { path: string; inline?: boolean }) => {
-  const root = resolve(mcpStore.workspace());
-  const target = resolve(root, String(input?.path ?? ''));
-  if (target !== root && !target.startsWith(`${root}${sep}`)) {
-    throw new Error('That file is outside the working directory.');
+function previewHost(sender: Electron.WebContents): BrowserWindow {
+  const window = mainWindow;
+  if (!window || window.isDestroyed() || sender !== window.webContents) {
+    throw new Error('Preview is only available from the main Antimatter window.');
   }
+  return window;
+}
+
+ipcMain.handle('preview:image', (event, input: ImagePreviewRequest & { inline?: boolean }) => {
+  previewHost(event.sender);
+  const { workspace, target } = boundPreviewImage(mcpStore.workspace(), input);
   if (!existsSync(target)) throw new Error(`${input?.path} is not there any more.`);
 
-  const image = capture.loadImage(target);
-  const drawn = capture.fit(image.bytes, input?.inline ? capture.INLINE_LONG_EDGE : capture.LOOK_LONG_EDGE);
+  const image = capture.loadImage(target, workspace);
+  const drawn = capture.fit(image, input?.inline ? capture.INLINE_LONG_EDGE : capture.LOOK_LONG_EDGE);
   return {
     dataUrl: capture.dataUrl(drawn.bytes, drawn.mediaType),
     width: image.width,
@@ -1397,9 +1640,6 @@ ipcMain.handle('preview:image', (_event, input: { path: string; inline?: boolean
     bytes: image.bytes.length,
   };
 });
-
-/** The titles the model could name in a screenshot call, for the "which window?" case. */
-ipcMain.handle('preview:windows', () => capture.capturable());
 
 /**
  * The live page in the Preview pane.
@@ -1410,18 +1650,35 @@ ipcMain.handle('preview:windows', () => capture.capturable());
  */
 pane.onChange((state) => send('preview:page', state));
 
-ipcMain.handle('preview:page:open', (_event, url: string) => {
-  const window = mainWindow;
-  if (!window || window.isDestroyed()) throw new Error('There is no window to show a page in.');
+ipcMain.handle('preview:page:open', (event, url: string) => {
+  const window = previewHost(event.sender);
   pane.open(window, previewableUrl(String(url ?? '')));
 });
 
-ipcMain.on('preview:page:bounds', (_event, bounds: { x: number; y: number; width: number; height: number } | null) =>
-  pane.setBounds(bounds)
-);
-ipcMain.handle('preview:page:back', () => pane.goBack());
-ipcMain.handle('preview:page:reload', () => pane.reload());
-ipcMain.handle('preview:page:close', () => pane.close());
+ipcMain.on('preview:page:bounds', (event, bounds: { x: number; y: number; width: number; height: number } | null) => {
+  try {
+    previewHost(event.sender);
+  } catch {
+    return;
+  }
+  pane.setBounds(bounds);
+});
+ipcMain.handle('preview:page:back', (event) => {
+  previewHost(event.sender);
+  pane.goBack();
+});
+ipcMain.handle('preview:page:forward', (event) => {
+  previewHost(event.sender);
+  pane.goForward();
+});
+ipcMain.handle('preview:page:reload', (event) => {
+  previewHost(event.sender);
+  pane.reload();
+});
+ipcMain.handle('preview:page:close', (event) => {
+  previewHost(event.sender);
+  pane.close();
+});
 
 ipcMain.handle('agents:session', (_event, taskId: string) => {
   const task = taskQueue.find(taskId);
@@ -1507,9 +1764,21 @@ ipcMain.handle('env:debugStop', () => envDebug.stop());
 // but not sent. Saved here rather than in the renderer's storage so a conversation survives a
 // reload, a restart, and a look at the file.
 ipcMain.handle('conversations:load', () => conversations.load());
-ipcMain.handle('conversations:save', (_event, next: Parameters<typeof conversations.save>[0]) =>
-  conversations.save(next)
-);
+ipcMain.handle('conversations:removeTranscript', (_event, threadId: string) => {
+  if (activeThreads.runFor(threadId)) {
+    throw new Error('Stop the active turn before deleting this conversation.');
+  }
+  transcriptCache.remove(threadId);
+});
+ipcMain.handle('conversations:save', (_event, next: Parameters<typeof conversations.save>[0]) => {
+  const before = new Set(conversations.load().threads.map((thread) => thread.id));
+  const saved = conversations.save(next);
+  const live = new Set(saved.threads.map((thread) => thread.id));
+  for (const id of before) {
+    if (!live.has(id) && !activeThreads.runFor(id)) transcriptCache.remove(id);
+  }
+  return saved;
+});
 ipcMain.handle('conversations:info', () => conversations.info());
 
 // Snitch IPC handlers. Every mutating call answers with the whole project, because these are
@@ -1522,7 +1791,14 @@ ipcMain.handle('snitch:createProject', (_event, name: string, repo?: string | nu
   snitch.createProject(name, repo ?? null)
 );
 ipcMain.handle('snitch:deleteProject', (_event, name: string) => {
+  const project = snitch.loadProject(name);
+  const liveWorker = orchestrator.snapshot().running.some((entry) => ownsSnitchTarget(entry.issueId, name));
+  if (liveWorker || project.items.some((item) => isActiveStage(item.pipeline.stage))) {
+    throw new Error('Cancel active fix and QA runs and wait for them to stop before deleting this project.');
+  }
   snitch.deleteProject(name);
+  for (const item of project.items) transcriptCache.remove(item.id);
+  transcriptCache.removePrefix(`snitch:${name}/`);
   return snitch.listProjects();
 });
 ipcMain.handle('snitch:updateProject', (_event, name: string, patch: snitch.ProjectPatch) =>
@@ -1533,7 +1809,20 @@ ipcMain.handle('snitch:addItem', (_event, name: string, kind: ItemKind, draft: I
   snitch.addItem(name, kind, draft)
 );
 ipcMain.handle('snitch:updateItem', (_event, name: string, item: SnitchItem) => snitch.updateItem(name, item));
-ipcMain.handle('snitch:deleteItems', (_event, name: string, itemIds: string[]) => snitch.deleteItems(name, itemIds));
+ipcMain.handle('snitch:deleteItems', (_event, name: string, itemIds: string[]) => {
+  const wanted = new Set(itemIds);
+  const doomed = snitch.loadProject(name).items.filter((item) => wanted.has(item.id));
+  const liveWorker = orchestrator.snapshot().running.some((entry) => ownsSnitchTarget(entry.issueId, name, wanted));
+  if (liveWorker || doomed.some((item) => isActiveStage(item.pipeline.stage))) {
+    throw new Error('Cancel the active fix or QA run and wait for it to stop before deleting its item.');
+  }
+  const saved = snitch.deleteItems(name, itemIds);
+  for (const item of doomed) {
+    transcriptCache.remove(item.id);
+    transcriptCache.removePrefix(`snitch:${name}/${item.id}#`);
+  }
+  return saved;
+});
 ipcMain.handle('snitch:setStatus', (_event, name: string, itemIds: string[], status: ItemStatus) =>
   snitch.setStatus(name, itemIds, status)
 );
@@ -1818,15 +2107,18 @@ async function adoptNewModels(sources: InferenceSource[]): Promise<void> {
     }
     if (!discovered.ok || discovered.models.length === 0) continue;
 
-    const known = new Set(source.models.map((model) => model.id));
-    const added = discovered.models
-      .filter((model) => !known.has(model.id))
-      .map(({ id, name, contextWindow }) => ({ id, name, ...(contextWindow ? { contextWindow } : {}) }));
-    if (!added.length) continue;
+    const models = mergeProbedModels(source.models, discovered.models);
+    if (models === source.models) continue;
 
-    const saved = sourceStore.save({ ...source, models: [...source.models, ...added] });
+    const known = new Set(source.models.map((model) => model.id));
+    const added = models.filter((model) => !known.has(model.id));
+    const saved = sourceStore.save({ ...source, models });
     providerManager.addConfig(saved);
-    console.log(`[sources] ${source.name}: adopted ${added.map((model) => model.id).join(', ')}`);
+    console.log(
+      added.length
+        ? `[sources] ${source.name}: adopted ${added.map((model) => model.id).join(', ')} and refreshed model metadata`
+        : `[sources] ${source.name}: refreshed model metadata`
+    );
   }
 }
 
@@ -1836,19 +2128,36 @@ if (primaryInstance) {
   });
 
   app.whenReady().then(async () => {
-    const configuredSources = sourceStore.list();
+    let compatibility: InferenceSource | null = null;
+    try {
+      compatibility = llamaVulkan.sourceConfig();
+    } catch (error) {
+      console.error('[llama-vulkan] compatibility source was not seeded:', error);
+    }
+
+    let configuredSources = sourceStore.list();
+    const removedStaleCompatibility =
+      compatibility === null && configuredSources.some((source) => source.id === llamaVulkan.SOURCE_ID);
+    if (removedStaleCompatibility) {
+      // This id is reserved for Antimatter's managed bridge. A --skip-model install (or a removed
+      // checkpoint) must not leave yesterday's unusable source in the picker or provider registry.
+      sourceStore.remove(llamaVulkan.SOURCE_ID);
+      configuredSources = configuredSources.filter((source) => source.id !== llamaVulkan.SOURCE_ID);
+    }
     configuredSources.forEach((source) => providerManager.addConfig(source));
-    // A model added to a server after its source was configured was invisible until someone
-    // remembered to press Refresh models, because nothing else ever asks the server again. Ask
-    // once per launch and ADD what is new — never remove, so a curated list stays curated and a
-    // server that is down or mid-restart cannot empty the picker.
-    void adoptNewModels(configuredSources);
     // The bundled server is Antimatter's zero-configuration inference source. Bring its HTTP
     // listener up before exposing the composer, so the first message cannot beat server startup.
     const localStatus = await beholdd.start({}).catch((error) => {
       console.error('[beholdd] automatic startup failed:', error);
       return null;
     });
+
+    // A model added to a server after its source was configured was invisible until someone
+    // remembered to press Refresh models, because nothing else ever asks the server again. Probe
+    // only after the bundled listener has had its startup attempt: otherwise an ordinary relaunch
+    // races its own stopped server and never imports new capability metadata. Adoption stays
+    // additive, so a curated list remains curated and a source that is down cannot empty it.
+    void adoptNewModels(configuredSources);
 
     // A new profile should be able to send its first message without visiting Settings. Never
     // rewrite an existing source list, and describe a listener we adopted rather than spawned as
@@ -1864,7 +2173,7 @@ if (primaryInstance) {
           kind: 'beholdd',
           apiKey: '',
           baseUrl,
-          models: discovered.models.map(({ id, name, contextWindow }) => ({ id, name, contextWindow })),
+          models: discovered.models.map((model) => persistedModel(model)),
           supportsStreaming: true,
           createdAt: Date.now(),
         });
@@ -1874,6 +2183,26 @@ if (primaryInstance) {
           '[beholdd] bundled endpoint could not be seeded:',
           discovered.error ?? 'the configured server exposes no models'
         );
+      }
+    }
+    // The bridge is advertised from its pinned local model identity, so it can be selected while
+    // its authenticated router is still stopped. Starting Antimatter never allocates GPU/model
+    // memory; the model selection preflight above starts the router, and its first request loads.
+    if (compatibility) {
+      const existing = configuredSources.find((source) => source.id === compatibility.id);
+      const saved = sourceStore.save({
+        ...compatibility,
+        createdAt: existing?.createdAt ?? compatibility.createdAt,
+      });
+      providerManager.addConfig(saved);
+    } else if (removedStaleCompatibility && modelChoice.read()?.providerId === llamaVulkan.SOURCE_ID) {
+      const fallback = providerManager.listProviders().find((source) => source.models[0]);
+      if (fallback) {
+        const next = modelChoice.save({ providerId: fallback.id, modelId: fallback.models[0].id });
+        lastUsed = { providerId: next.providerId, model: next.modelId };
+      } else {
+        modelChoice.clear();
+        lastUsed = null;
       }
     }
     // After the bundled server is up, so re-registering finished downloads reads what it now serves.
@@ -1915,6 +2244,7 @@ app.on('window-all-closed', () => {});
  */
 const RELOAD_WRITE_HOLD_MS = 2_000;
 let waitForWritesHeld = false;
+let waitForLlamaVulkanHeld = false;
 
 app.on('will-quit', (event) => {
   // One wait per quit: a second will-quit (app.quit() after the wait) proceeds straight through.
@@ -1924,14 +2254,40 @@ app.on('will-quit', (event) => {
     void editLock.waitIdle(RELOAD_WRITE_HOLD_MS).finally(() => app.quit());
     return;
   }
-  for (const { carbonKey, partial, flushedContentLength } of runningTurnCarbons.values()) {
+  // A detached router owns a process group containing any model worker it launched. Hold this one
+  // quit cycle for graceful group shutdown and the bounded SIGKILL fallback; hiding to the tray
+  // never reaches will-quit and deliberately leaves inference running.
+  if (llamaVulkan.status().ownership === 'app' && !waitForLlamaVulkanHeld) {
+    event.preventDefault();
+    waitForLlamaVulkanHeld = true;
+    void llamaVulkan.stopOnQuit().finally(() => app.quit());
+    return;
+  }
+  for (const [runId, { carbonKey, model, partial, flushedContentLength }] of runningTurnCarbons) {
     const unflushed = partial.slice(flushedContentLength);
     if (unflushed.trim()) {
-      carbon.add(carbonKey, { kind: 'assistant', label: 'assistant — partial', body: unflushed });
+      carbon.add(carbonKey, { kind: 'assistant', label: 'assistant — partial', body: unflushed, runId, model });
     }
-    carbon.note(carbonKey, 'Antimatter exited while this turn was still running; the inference result is incomplete.');
+    carbon.add(carbonKey, {
+      kind: 'note',
+      label: 'note',
+      body: 'Antimatter exited while this turn was still running; the inference result is incomplete.',
+      runId,
+      model,
+    });
   }
   runningTurnCarbons.clear();
+  for (const [runId, state] of orchestratorCarbonRuns) {
+    flushOrchestratorContent(runId, 'assistant — partial');
+    carbon.add(state.carbonKey, {
+      kind: 'note',
+      label: 'orchestrator interrupted',
+      body: 'Antimatter exited while this orchestrator turn was still running; the result is incomplete.',
+      runId,
+      model: state.model,
+    });
+  }
+  orchestratorCarbonRuns.clear();
   tray?.destroy();
   tray = null;
   recoveryShell.shutdown();

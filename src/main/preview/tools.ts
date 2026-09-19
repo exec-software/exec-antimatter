@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, relative } from 'node:path';
+import { relative } from 'node:path';
 import { insideWorkspace } from '../../../mcp/workspace';
 import type { McpTool, ToolCallResult } from '../mcp';
-import type { ToolRuntime } from '../toolLoop';
+import type { ToolCallOptions, ToolRuntime } from '../toolLoop';
 import * as capture from './capture';
 import { previewableUrl, READABLE_IMAGES } from './targets';
-import { look, type VisionSource } from './vision';
+import {
+  look,
+  publicVisionDestination,
+  type ConfiguredVisionSource,
+  type PublicVisionDestination,
+} from './vision';
+import { canonicalWorkspace, writeWorkspaceBinary } from './workspace';
 
 /**
  * Preview: the model's hands for showing things, and its eyes for seeing them.
@@ -43,6 +48,8 @@ export interface PreviewItem {
   target: string;
   title: string;
   at: number;
+  /** Canonical root the image path is relative to. Absent for pages and old transcript rows. */
+  workspace?: string;
 }
 
 export interface PreviewContext {
@@ -57,13 +64,18 @@ export interface PreviewContext {
    * Resolved per call rather than held: a source can be added, and a projector loaded, while a
    * conversation is open, and a model told once that nothing can see would go on believing it.
    */
-  eyes(): Promise<VisionSource | null>;
+  eyes(): Promise<ConfiguredVisionSource | null>;
 }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
 /** The part of a preview the transcript keeps, so the section can be rebuilt from the calls. */
-const ref = (item: PreviewItem) => ({ kind: item.kind, target: item.target, title: item.title });
+const ref = (item: PreviewItem) => ({
+  kind: item.kind,
+  target: item.target,
+  title: item.title,
+  ...(item.workspace ? { workspace: item.workspace } : {}),
+});
 
 /** How the path reads back to a model that gave it relative to the workspace. */
 const shown = (workspace: string, target: string): string => relative(workspace, target) || target;
@@ -108,8 +120,8 @@ export function definitions(): McpTool[] {
       name: SCREENSHOT,
       description:
         'Take a picture of a window that is open on the screen, and save it in the workspace. Name the ' +
-        'window and only that window is photographed; leave it out and the whole screen is, which is put ' +
-        'to the user whatever the permissions because it catches everything else that is on it. Use this ' +
+        'window and only that window is photographed; leave it out and one display is. Every capture is ' +
+        'put to the user for approval because desktop pixels are outside the project. Use this ' +
         'after launch_program to see what a program you started actually drew. The picture is shown to the ' +
         'user, and the call returns its path — pass that to look_at_image to be told what is in it.',
       inputSchema: {
@@ -129,12 +141,13 @@ export function definitions(): McpTool[] {
     {
       name: LOOK_AT_IMAGE,
       description:
-        'Ask a model that can see about an image in the workspace, and get its answer as text. This is how ' +
+        'Ask a configured model that can see about an image in the workspace, and get its answer as text. This is how ' +
         'you look at a screenshot of a program you have written, a chart you have plotted, or a design you ' +
         'have been given. Ask something specific — "is the toolbar overlapping the canvas?", "what does the ' +
         'error dialog say?" — and you get a specific answer; ask nothing and you get a description. The ' +
         'answer is another model\'s reading of the picture, so treat it as a careful report rather than as ' +
-        'something you saw yourself.',
+        'something you saw yourself. Loopback analysis is automatic. A non-loopback source requires the ' +
+        'user\'s approval for this exact image and destination before the image is read or sent.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -152,8 +165,18 @@ export function definitions(): McpTool[] {
 }
 
 export function withPreview(runtime: ToolRuntime, context: PreviewContext): ToolRuntime {
+  // A preview outlives this runtime in the visible transcript. Record its canonical workspace
+  // path now, while the turn still knows exactly which live tree its relative paths belong to.
+  const workspace = canonicalWorkspace(context.workspace);
   const announce = (kind: PreviewItem['kind'], target: string, title: string): PreviewItem => {
-    const item: PreviewItem = { id: randomUUID(), kind, target, title, at: Date.now() };
+    const item: PreviewItem = {
+      id: randomUUID(),
+      kind,
+      target,
+      title,
+      at: Date.now(),
+      ...(kind === 'image' ? { workspace } : {}),
+    };
     context.show(item);
     return item;
   };
@@ -162,9 +185,9 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
     const path = text(args.path);
     if (!path) return { ok: false, text: 'preview_image needs the path of an image in the workspace.', attempted: false };
 
-    const target = insideWorkspace(context.workspace, path);
-    const image = capture.loadImage(target);
-    const where = shown(context.workspace, target);
+    const target = insideWorkspace(workspace, path);
+    const image = capture.loadImage(target, workspace);
+    const where = shown(workspace, target);
     const item = announce('image', where, text(args.caption) || where);
     return {
       ok: true,
@@ -190,11 +213,9 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
   const screenshot = async (args: Record<string, unknown>): Promise<ToolCallResult> => {
     const window = text(args.window);
     const shot = await capture.capture(window ? { window } : {});
-    const target = insideWorkspace(context.workspace, text(args.path) || DEFAULT_SHOT);
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, shot.bytes);
+    const target = writeWorkspaceBinary(workspace, text(args.path) || DEFAULT_SHOT, shot.bytes);
 
-    const where = shown(context.workspace, target);
+    const where = shown(workspace, target);
     const item = announce('image', where, `${shot.name} · ${where}`);
     return {
       ok: true,
@@ -206,35 +227,70 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
     };
   };
 
-  const lookAtImage = async (args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolCallResult> => {
+  const preparedVision = Symbol('prepared vision destination');
+  interface PreparedVision {
+    marker: typeof preparedVision;
+    source: ConfiguredVisionSource | null;
+    destination: PublicVisionDestination | null;
+  }
+  const asPreparedVision = (value: unknown): PreparedVision | null => {
+    if (!value || typeof value !== 'object') return null;
+    const prepared = value as Partial<PreparedVision>;
+    return prepared.marker === preparedVision ? (prepared as PreparedVision) : null;
+  };
+  const sameDestination = (args: Record<string, unknown>, expected: PublicVisionDestination): boolean => {
+    const supplied = args.vision_destination;
+    if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) return false;
+    const value = supplied as Record<string, unknown>;
+    return (
+      value.provider === expected.provider && value.model === expected.model && value.baseUrl === expected.baseUrl
+    );
+  };
+
+  const lookAtImage = async (args: Record<string, unknown>, options?: ToolCallOptions): Promise<ToolCallResult> => {
     const path = text(args.path);
     if (!path) return { ok: false, text: 'look_at_image needs the path of an image in the workspace.', attempted: false };
 
-    const source = await context.eyes();
+    const prepared = asPreparedVision(options?.prepared);
+    if (!prepared) {
+      return {
+        ok: false,
+        attempted: false,
+        text: 'The vision destination was not prepared, so no image was sent. Retry the look_at_image call.',
+      };
+    }
+    const { source, destination } = prepared;
     if (!source) {
       return {
         ok: false,
         attempted: false,
         text:
-          'No model that can see is configured, so there is nothing to look at this with. The user needs to ' +
-          'add a source serving a vision model — one whose server reports it can take images — in Settings › ' +
-          'Sources. Tell them that, and carry on without the picture.',
+          'No eligible vision model is configured, so no image was sent. The user needs to add an http(s) source ' +
+          'whose server reports that its model accepts images. Loopback sources run automatically; a non-loopback ' +
+          'source is put to the user for approval on every look. Tell them that, and carry on without the picture.',
+      };
+    }
+    if (!destination || !sameDestination(args, destination)) {
+      return {
+        ok: false,
+        attempted: false,
+        text: 'The prepared vision destination no longer matches this call, so no image was sent. Retry look_at_image.',
       };
     }
 
-    const target = insideWorkspace(context.workspace, path);
-    const image = capture.loadImage(target);
+    const target = insideWorkspace(workspace, path);
+    const image = capture.loadImage(target, workspace);
     // Downscaled for the look only: the file on disk keeps every pixel it had.
-    const sent = capture.fit(image.bytes, capture.LOOK_LONG_EDGE);
+    const sent = capture.fit(image, capture.LOOK_LONG_EDGE);
     const answer = await look({
       ...source,
       image: sent.bytes,
       mediaType: sent.mediaType,
       question: text(args.question),
-      signal,
+      signal: options?.signal,
     });
 
-    const where = shown(context.workspace, target);
+    const where = shown(workspace, target);
     const scaled = sent.width === image.width ? '' : `, shown to it at ${sent.width}×${sent.height}`;
     return {
       ok: true,
@@ -248,13 +304,29 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
       ...runtime.enabledTools(),
       ...definitions().map((tool) => ({ serverId: SERVER_ID, serverName: SERVER_NAME, tool })),
     ],
+    prepareTool: async (serverId, toolName, args, options) => {
+      if (serverId !== SERVER_ID) {
+        return runtime.prepareTool ? runtime.prepareTool(serverId, toolName, args, options) : { args };
+      }
+      if (toolName !== LOOK_AT_IMAGE) return { args };
+
+      // Ignore a model-supplied destination. The configured source is resolved exactly once here,
+      // before policy, and its secret-bearing form travels only in opaque runtime state.
+      const publicArgs = { ...args };
+      delete publicArgs.vision_destination;
+      const source = await context.eyes();
+      const destination = source ? publicVisionDestination(source) : null;
+      if (destination) publicArgs.vision_destination = destination;
+      const prepared: PreparedVision = { marker: preparedVision, source, destination };
+      return { args: publicArgs, prepared };
+    },
     callTool: async (serverId, toolName, args, options) => {
       if (serverId !== SERVER_ID) return runtime.callTool(serverId, toolName, args, options);
       try {
         if (toolName === PREVIEW_IMAGE) return previewImage(args);
         if (toolName === PREVIEW_URL) return previewUrl(args);
         if (toolName === SCREENSHOT) return await screenshot(args);
-        if (toolName === LOOK_AT_IMAGE) return await lookAtImage(args, options?.signal);
+        if (toolName === LOOK_AT_IMAGE) return await lookAtImage(args, options);
         return { ok: false, text: `Antimatter has no preview tool named ${toolName}.`, attempted: false };
       } catch (error) {
         // A refused path, an undecodable file, a server that would not answer: all of these are

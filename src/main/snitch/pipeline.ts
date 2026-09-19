@@ -39,6 +39,7 @@ export interface PipelineEntry {
   kind: 'issue' | 'request';
   stage: PipelineStage;
   attempt: number;
+  failures: number;
   note: string | null;
   updatedAt: string | null;
   repo: string | null;
@@ -47,13 +48,34 @@ export interface PipelineEntry {
 export interface PipelineDeps {
   /** Asks the orchestrator to poll now, because a dispatch just changed what is dispatchable. */
   wake(): void;
-  log(event: { level: 'info' | 'warn' | 'error'; message: string; itemId?: string }): void;
+  log(event: {
+    level: 'info' | 'warn' | 'error';
+    message: string;
+    itemId?: string;
+    stage?: PipelineStage;
+    previousStage?: PipelineStage;
+    attempt?: number;
+    failures?: number;
+    runId?: string;
+    sessionId?: string;
+    rounds?: number;
+    toolCalls?: number;
+    reason?: string;
+  }): void;
 }
 
 export interface TurnResult {
   ok: boolean;
+  /** Deliberate cancellation is cleanup, not a failed fix/QA attempt. */
+  cancelled?: boolean;
   content: string;
   error?: string;
+  /** Present on results emitted by the orchestrator runner; optional for tracker tests/callers. */
+  runId?: string;
+  sessionId?: string;
+  rounds?: number;
+  toolCalls?: number;
+  reason?: string;
 }
 
 const PREFIX = 'snitch:';
@@ -62,10 +84,15 @@ export interface ItemRef {
   project: string;
   itemId: string;
   stage: PipelineStage;
+  generation: number;
 }
 
-export const encodeIssueId = (project: string, itemId: string, stage: PipelineStage): string =>
-  `${PREFIX}${project}/${itemId}#${stage}`;
+export const encodeIssueId = (
+  project: string,
+  itemId: string,
+  stage: PipelineStage,
+  generation: number
+): string => `${PREFIX}${project}/${itemId}#${stage}@${generation}`;
 
 export function decodeIssueId(id: string): ItemRef | null {
   if (!id.startsWith(PREFIX)) return null;
@@ -74,11 +101,24 @@ export function decodeIssueId(id: string): ItemRef | null {
   const hash = body.lastIndexOf('#');
   if (slash === -1 || hash <= slash) return null;
 
+  const stageAndGeneration = body.slice(hash + 1);
+  const separator = stageAndGeneration.lastIndexOf('@');
+  if (separator <= 0) return null;
+  const generation = Number.parseInt(stageAndGeneration.slice(separator + 1), 10);
+  if (!Number.isSafeInteger(generation) || generation < 0) return null;
+
   return {
     project: body.slice(0, slash),
     itemId: body.slice(slash + 1, hash),
-    stage: body.slice(hash + 1) as PipelineStage,
+    stage: stageAndGeneration.slice(0, separator) as PipelineStage,
+    generation,
   };
+}
+
+/** Match an orchestrator-owned issue to the Snitch object a destructive action targets. */
+export function ownsSnitchTarget(id: string, project: string, itemIds?: ReadonlySet<string>): boolean {
+  const ref = decodeIssueId(id);
+  return !!ref && ref.project === project && (!itemIds || itemIds.has(ref.itemId));
 }
 
 const stateFor = (stage: PipelineStage): string =>
@@ -87,8 +127,20 @@ const stateFor = (stage: PipelineStage): string =>
 /** Critical first. The orchestrator sorts ascending, and treats a missing priority as last. */
 const PRIORITY: Record<ItemValue, number> = { critical: 1, high: 2, medium: 3, low: 4 };
 
-const clip = (text: string, max = NOTE_LIMIT) =>
-  text.length <= max ? text.trim() : `${text.slice(0, max).trim()}\n…[truncated]`;
+/**
+ * The next stage needs the closing report, not the opening narration.
+ *
+ * Agent content contains every prose fragment across the tool loop. Keeping its first 1,600
+ * characters routinely saved "I will inspect..." and discarded the file-by-file summary the
+ * fixer deliberately put at the end. Preserve the tail and say how much earlier material moved
+ * out of the handoff.
+ */
+export const clipHandoff = (text: string, max = NOTE_LIMIT): string => {
+  const clean = text.trim();
+  if (clean.length <= max) return clean;
+  const tail = clean.slice(-max).trimStart();
+  return `…[${clean.length - tail.length} earlier characters omitted]\n${tail}`;
+};
 
 const section = (heading: string, body: string) => (body.trim() ? `\n\n## ${heading}\n\n${body.trim()}` : '');
 
@@ -152,8 +204,12 @@ function describe(item: SnitchItem, project: ProjectDetail): string {
 }
 
 function toIssue(project: ProjectDetail, item: SnitchItem): Issue {
+  // `queued` is only the UI's pre-start state for a fixing run. The tracker id must stay stable
+  // when onTurnStart flips it to `fixing`, otherwise reconciliation thinks the live worker
+  // vanished at its very first poll and aborts it as inactive.
+  const ownedStage: PipelineStage = item.pipeline.stage === 'queued' ? 'fixing' : item.pipeline.stage;
   return {
-    id: encodeIssueId(project.name, item.id, item.pipeline.stage),
+    id: encodeIssueId(project.name, item.id, ownedStage, item.pipeline.generation),
     identifier: item.id,
     title: item.title,
     description: describe(item, project),
@@ -169,8 +225,8 @@ function toIssue(project: ProjectDetail, item: SnitchItem): Issue {
 }
 
 export class Pipeline implements Tracker {
-  /** Errors are transient, so their count lives here rather than in the item's frontmatter. */
-  private readonly failures = new Map<string, number>();
+  /** The first UI snapshot after a process restart is the safe point to wake persisted work. */
+  private resumeChecked = false;
 
   constructor(private readonly deps: PipelineDeps) {}
 
@@ -213,9 +269,17 @@ export class Pipeline implements Tracker {
     if (!item) throw new Error(`No item ${itemId} in ${project}.`);
     if (isActiveStage(item.pipeline.stage)) return this.snapshot();
 
-    this.failures.delete(encodeIssueId(project, itemId, 'fixing'));
-    store.setPipeline(project, itemId, { stage: 'queued', attempt: 0, note: null }, 'in_progress');
-    this.deps.log({ level: 'info', message: `queued for fixing`, itemId });
+    // This is live work, not recovery. dispatch() wakes it explicitly below, so its returned
+    // snapshot must not also describe the item as one restored from a previous process.
+    this.resumeChecked = true;
+    store.setPipeline(project, itemId, {
+      stage: 'queued',
+      generation: item.pipeline.generation + 1,
+      attempt: 0,
+      failures: 0,
+      note: null,
+    }, 'in_progress');
+    this.deps.log({ level: 'info', message: `queued for fixing`, itemId, stage: 'queued', attempt: 0 });
     this.deps.wake();
     return this.snapshot();
   }
@@ -225,7 +289,12 @@ export class Pipeline implements Tracker {
     const item = store.findItem(project, itemId);
     if (!item) throw new Error(`No item ${itemId} in ${project}.`);
 
-    store.setPipeline(project, itemId, { stage: 'idle', note: 'Cancelled.' }, 'open');
+    store.setPipeline(project, itemId, {
+      stage: 'idle',
+      generation: item.pipeline.generation + 1,
+      failures: 0,
+      note: 'Cancelled.',
+    }, 'open');
     this.deps.log({ level: 'info', message: 'cancelled', itemId });
     this.deps.wake();
     return this.snapshot();
@@ -241,7 +310,17 @@ export class Pipeline implements Tracker {
     if (!ref) return;
 
     const item = store.findItem(ref.project, ref.itemId);
-    if (item?.pipeline.stage === 'queued') store.setPipeline(ref.project, ref.itemId, { stage: 'fixing' });
+    if (item?.pipeline.stage === 'queued' && item.pipeline.generation === ref.generation) {
+      store.setPipeline(ref.project, ref.itemId, { stage: 'fixing' });
+      this.deps.log({
+        level: 'info',
+        message: 'fixing started',
+        itemId: ref.itemId,
+        previousStage: 'queued',
+        stage: 'fixing',
+        attempt: item.pipeline.attempt,
+      });
+    }
   }
 
   onTurnEnd(issueId: string, result: TurnResult): void {
@@ -249,27 +328,55 @@ export class Pipeline implements Tracker {
     if (!ref) return;
 
     const item = store.findItem(ref.project, ref.itemId);
-    if (!item || !isActiveStage(item.pipeline.stage)) return;
+    if (!item || item.pipeline.generation !== ref.generation || result.cancelled) return;
+    if (!isActiveStage(item.pipeline.stage) || item.pipeline.stage !== ref.stage) return;
 
     if (!result.ok) return this.recordFailure(ref.project, item, issueId, result.error ?? 'the run failed');
 
-    this.failures.delete(issueId);
-    if (item.pipeline.stage === 'qa') this.settleQa(ref.project, item, result.content);
-    else this.settleFix(ref.project, item, result.content);
+    if (item.pipeline.stage === 'qa') this.settleQa(ref.project, item, result);
+    else this.settleFix(ref.project, item, result);
   }
 
-  private settleFix(project: string, item: SnitchItem, content: string): void {
-    store.setPipeline(project, item.id, { stage: 'qa', note: clip(content) || 'The fix run reported nothing.' });
-    this.deps.log({ level: 'info', message: 'fix finished; queued for QA', itemId: item.id });
+  private settleFix(project: string, item: SnitchItem, result: TurnResult): void {
+    store.setPipeline(project, item.id, {
+      stage: 'qa',
+      failures: 0,
+      note: clipHandoff(result.content) || 'The fix run reported nothing.',
+    });
+    this.deps.log({
+      level: 'info',
+      message: 'fix finished; queued for QA',
+      itemId: item.id,
+      previousStage: item.pipeline.stage,
+      stage: 'qa',
+      attempt: item.pipeline.attempt,
+      runId: result.runId,
+      sessionId: result.sessionId,
+      rounds: result.rounds,
+      toolCalls: result.toolCalls,
+      reason: result.reason,
+    });
     this.deps.wake();
   }
 
-  private settleQa(project: string, item: SnitchItem, content: string): void {
-    const verdict = readVerdict(content);
+  private settleQa(project: string, item: SnitchItem, result: TurnResult): void {
+    const verdict = readVerdict(result.content);
 
     if (verdict.pass) {
-      store.setPipeline(project, item.id, { stage: 'verified', note: verdict.note }, 'resolved');
-      this.deps.log({ level: 'info', message: `QA passed: ${verdict.note}`, itemId: item.id });
+      store.setPipeline(project, item.id, { stage: 'verified', failures: 0, note: verdict.note }, 'resolved');
+      this.deps.log({
+        level: 'info',
+        message: `QA passed: ${verdict.note}`,
+        itemId: item.id,
+        previousStage: 'qa',
+        stage: 'verified',
+        attempt: item.pipeline.attempt,
+        runId: result.runId,
+        sessionId: result.sessionId,
+        rounds: result.rounds,
+        toolCalls: result.toolCalls,
+        reason: result.reason,
+      });
       return;
     }
 
@@ -278,14 +385,39 @@ export class Pipeline implements Tracker {
       store.setPipeline(project, item.id, {
         stage: 'failed',
         attempt,
+        failures: 0,
         note: `QA failed ${attempt} times. Last verdict: ${verdict.note}`,
       });
-      this.deps.log({ level: 'warn', message: `gave up after ${attempt} QA failures`, itemId: item.id });
+      this.deps.log({
+        level: 'warn',
+        message: `gave up after ${attempt} QA failures`,
+        itemId: item.id,
+        previousStage: 'qa',
+        stage: 'failed',
+        attempt,
+        runId: result.runId,
+        sessionId: result.sessionId,
+        rounds: result.rounds,
+        toolCalls: result.toolCalls,
+        reason: result.reason,
+      });
       return;
     }
 
-    store.setPipeline(project, item.id, { stage: 'fixing', attempt, note: verdict.note });
-    this.deps.log({ level: 'warn', message: `QA failed; re-fixing (attempt ${attempt}): ${verdict.note}`, itemId: item.id });
+    store.setPipeline(project, item.id, { stage: 'fixing', attempt, failures: 0, note: verdict.note });
+    this.deps.log({
+      level: 'warn',
+      message: `QA failed; re-fixing (attempt ${attempt}): ${verdict.note}`,
+      itemId: item.id,
+      previousStage: 'qa',
+      stage: 'fixing',
+      attempt,
+      runId: result.runId,
+      sessionId: result.sessionId,
+      rounds: result.rounds,
+      toolCalls: result.toolCalls,
+      reason: result.reason,
+    });
     this.deps.wake();
   }
 
@@ -295,35 +427,68 @@ export class Pipeline implements Tracker {
    * retrying forever.
    */
   private recordFailure(project: string, item: SnitchItem, issueId: string, error: string): void {
-    const count = (this.failures.get(issueId) ?? 0) + 1;
-    this.failures.set(issueId, count);
+    const count = item.pipeline.failures + 1;
 
     if (count < MAX_STAGE_FAILURES) {
-      this.deps.log({ level: 'warn', message: `${item.pipeline.stage} attempt failed (${count}): ${error}`, itemId: item.id });
+      store.setPipeline(project, item.id, {
+        failures: count,
+        note: `${item.pipeline.stage} attempt failed (${count}/${MAX_STAGE_FAILURES}): ${clipHandoff(error, 400)}`,
+      });
+      this.deps.log({
+        level: 'warn',
+        message: `${item.pipeline.stage} attempt failed (${count}): ${error}`,
+        itemId: item.id,
+        stage: item.pipeline.stage,
+        attempt: item.pipeline.attempt,
+      });
       return;
     }
 
-    this.failures.delete(issueId);
     store.setPipeline(project, item.id, {
       stage: 'failed',
-      note: `The ${item.pipeline.stage} stage failed ${count} times. Last error: ${clip(error, 400)}`,
+      failures: count,
+      note: `The ${item.pipeline.stage} stage failed ${count} times. Last error: ${clipHandoff(error, 400)}`,
     });
-    this.deps.log({ level: 'error', message: `gave up after ${count} failed runs: ${error}`, itemId: item.id });
+    this.deps.log({
+      level: 'error',
+      message: `gave up after ${count} failed runs: ${error}`,
+      itemId: item.id,
+      previousStage: item.pipeline.stage,
+      stage: 'failed',
+      attempt: item.pipeline.attempt,
+      failures: count,
+    });
   }
 
   /** Everything in flight, for the pipeline tool window. */
   snapshot(): PipelineEntry[] {
-    return store.activeItems().map(({ project, item }) => ({
+    const entries = store.activeItems().map(({ project, item }) => ({
       project: project.name,
       itemId: item.id,
       title: item.title,
       kind: item.kind,
       stage: item.pipeline.stage,
       attempt: item.pipeline.attempt,
+      failures: item.pipeline.failures,
       note: item.pipeline.note,
       updatedAt: item.pipeline.updatedAt,
       repo: project.repo,
     }));
+    // Pipeline stage lives in the item files, while wake timers are process-local. The renderer
+    // asks for this snapshot as it starts, after providers and the main window are ready; use that
+    // first safe observation to restore work that survived an app restart.
+    if (!this.resumeChecked) {
+      this.resumeChecked = true;
+      const pending = entries.filter((entry) => isActiveStage(entry.stage));
+      if (pending.length) {
+        this.deps.log({
+          level: 'info',
+          message: `resuming ${pending.length} persisted pipeline item${pending.length === 1 ? '' : 's'}`,
+        });
+        this.deps.wake();
+      }
+    }
+    return entries;
   }
 
   /** Clears a finished or failed dispatch out of the list without touching the item itself. */

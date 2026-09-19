@@ -10,30 +10,93 @@
 const SIGNATURES: { media: string; bytes: number[] }[] = [
   { media: 'image/png', bytes: [0x89, 0x50, 0x4e, 0x47] },
   { media: 'image/jpeg', bytes: [0xff, 0xd8, 0xff] },
-  { media: 'image/gif', bytes: [0x47, 0x49, 0x46, 0x38] },
-  { media: 'image/bmp', bytes: [0x42, 0x4d] },
 ];
 
 /**
  * What an image actually is, from its first bytes, or null when it is not one.
  *
  * The extension is a claim, not a fact, and a model that has just written a PNG to `shot.jpg` is
- * exactly the caller this has to survive. WebP is checked separately because its signature is
- * RIFF at 0 and WEBP at 8, so a prefix match alone would accept any RIFF container — a WAV file
- * among them.
+ * exactly the caller this has to survive. Electron only promises portable nativeImage decoding
+ * for PNG and JPEG, so those are the complete alpha surface rather than an optimistic extension
+ * list that behaves differently by operating system.
  */
 export function mediaTypeOf(bytes: Buffer): string | null {
   for (const { media, bytes: signature } of SIGNATURES) {
     if (signature.every((byte, index) => bytes[index] === byte)) return media;
   }
-  if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') {
-    return 'image/webp';
-  }
   return null;
 }
 
 /** The formats named in a message to the model, so a refusal says what would have worked. */
-export const READABLE_IMAGES = 'PNG, JPEG, GIF, BMP and WebP';
+export const READABLE_IMAGES = 'PNG and JPEG';
+
+/**
+ * A named capture is a window capture, never a display whose title happened to match the model's
+ * substring. Untargeted captures are the only calls allowed to ask Electron for screens.
+ */
+export const captureSourceTypes = (window?: string): Array<'window' | 'screen'> =>
+  window?.trim() ? ['window'] : ['screen'];
+
+/** All exact or substring title matches; capture proceeds only when this contains one source. */
+export const namedCaptureMatches = <T extends { name: string }>(sources: readonly T[], wanted: string): T[] => {
+  const needle = wanted.trim().toLowerCase();
+  if (!needle) return [];
+  return sources.filter((source) => {
+    const title = source.name.toLowerCase();
+    return title === needle || title.includes(needle);
+  });
+};
+
+/** Refuses both guesses and ambiguous partial matches, without disclosing candidate titles. */
+export function uniqueNamedCaptureSource<T extends { name: string }>(sources: readonly T[], wanted: string): T {
+  const matches = namedCaptureMatches(sources, wanted);
+  if (matches.length === 0) {
+    throw new Error(`No window matching "${wanted}" is open. Check its title and try again.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`More than one window matches "${wanted}". Use a more specific title and try again.`);
+  }
+  return matches[0];
+}
+
+export interface PreviewRectangle {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Turns an untrusted renderer measurement into a rectangle Electron can safely apply.
+ *
+ * A `WebContentsView` is not clipped by the renderer's DOM. A stale, negative, infinite or
+ * over-large rectangle would therefore either make `setBounds` throw or let the page cover app
+ * chrome outside the preview hole. Work in edges so clipping a rectangle that starts off-screen
+ * also reduces its width rather than moving the whole page.
+ */
+export function boundedPreviewRectangle(
+  bounds: PreviewRectangle | null,
+  viewport: { width: number; height: number }
+): PreviewRectangle | null {
+  if (!bounds) return null;
+  const values = [bounds.x, bounds.y, bounds.width, bounds.height, viewport.width, viewport.height];
+  if (
+    !values.every(Number.isFinite) ||
+    bounds.width <= 0 ||
+    bounds.height <= 0 ||
+    viewport.width <= 0 ||
+    viewport.height <= 0
+  ) {
+    return null;
+  }
+
+  const left = Math.max(0, Math.min(viewport.width, Math.round(bounds.x)));
+  const top = Math.max(0, Math.min(viewport.height, Math.round(bounds.y)));
+  const right = Math.max(left, Math.min(viewport.width, Math.round(bounds.x + bounds.width)));
+  const bottom = Math.max(top, Math.min(viewport.height, Math.round(bounds.y + bounds.height)));
+  if (right <= left || bottom <= top) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
 
 /**
  * A URL the Preview pane may load, or a refusal saying why not.

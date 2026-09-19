@@ -33,6 +33,7 @@ const expectedPublishedAssets = [
   'BEHOLDD_THIRD_PARTY_LICENSES.manifest.json',
   'BEHOLDD_THIRD_PARTY_LICENSES.txt',
   'LICENSE-APACHE-2.0.txt',
+  'LLAMA_CPP_LICENSE.txt',
   'README.md',
   'RELEASE_NOTES.md',
   'SHA256SUMS',
@@ -47,6 +48,10 @@ const expectedPublishedAssets = [
 
 const buildEnvironment = {
   ...process.env,
+  // npm is commonly found elsewhere on PATH and starts with `#!/usr/bin/env node`. Keep every
+  // npm lifecycle process on the runtime that passed the version check below instead of silently
+  // falling back to an older system Node (Electron Builder's ESM dependencies require this).
+  PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
   npm_config_devdir:
     process.env.npm_config_devdir ?? path.join(os.tmpdir(), 'antimatter-node-gyp'),
 };
@@ -58,7 +63,7 @@ const run = (command, args, options = {}) =>
     ...options,
   });
 const capture = (command, args) =>
-  execFileSync(command, args, { cwd: ROOT, encoding: 'utf8' }).trim();
+  execFileSync(command, args, { cwd: ROOT, encoding: 'utf8', env: buildEnvironment }).trim();
 const requireFile = (file, description = file) => {
   if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
     throw new Error(`Missing ${description}: ${file}`);
@@ -180,9 +185,14 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   throw new Error(`Linux x86_64 release required; found ${process.platform}/${process.arch}`);
 }
 const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
-if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 12)) {
+const supportedNode =
+  (nodeMajor === 22 && nodeMinor >= 20) ||
+  (nodeMajor === 24 && nodeMinor >= 12) ||
+  nodeMajor >= 25;
+if (!supportedNode) {
   throw new Error(
-    `Node.js 22.12 or newer is required to assemble Electron 44; found ${process.versions.node}`
+    `Node.js 22.20+, 24.12+, or 25+ is required by the locked packaging toolchain; ` +
+      `found ${process.versions.node}`
   );
 }
 if (!/^0\.\d+\.\d+-alpha\.\d+$/.test(version)) {
@@ -217,6 +227,7 @@ run(process.execPath, ['scripts/verify-release-inputs.mjs']);
 
 console.log('=== Verifying vendored dependencies');
 run(process.execPath, ['scripts/sync-deps.mjs', '--verify', 'beholdd', 'displacer']);
+run(process.execPath, ['scripts/sync-llama-vulkan.mjs', '--verify']);
 
 console.log('\n=== Running tests');
 run('npm', ['test']);
@@ -228,14 +239,39 @@ const appImage = path.join(DIST, appImageName);
 const unpacked = path.join(DIST, 'linux-unpacked');
 const appExecutable = path.join(unpacked, 'antimatter');
 const embeddedBeholdd = path.join(unpacked, 'resources', 'vendor', 'beholdd', 'bin', 'beholdd');
+const embeddedLlamaVulkanRoot = path.join(unpacked, 'resources', 'vendor', 'llama-vulkan');
+const embeddedLlamaVulkan = path.join(
+  embeddedLlamaVulkanRoot,
+  'runtime',
+  'llama-server'
+);
+const embeddedLlamaVulkanLicense = path.join(
+  embeddedLlamaVulkanRoot,
+  'runtime',
+  'LICENSE'
+);
 requireFile(appImage, 'AppImage');
 requireFile(appExecutable, 'unpacked Antimatter executable');
 requireFile(embeddedBeholdd, 'embedded Beholdd executable');
-if (!(fs.statSync(appExecutable).mode & 0o111) || !(fs.statSync(embeddedBeholdd).mode & 0o111)) {
-  throw new Error('Packaged Antimatter and Beholdd executables must retain executable mode');
+requireFile(embeddedLlamaVulkan, 'embedded llama.cpp Vulkan server');
+requireFile(embeddedLlamaVulkanLicense, 'embedded llama.cpp license');
+if (
+  !(fs.statSync(appExecutable).mode & 0o111) ||
+  !(fs.statSync(embeddedBeholdd).mode & 0o111) ||
+  !(fs.statSync(embeddedLlamaVulkan).mode & 0o111)
+) {
+  throw new Error('Packaged Antimatter, Beholdd, and llama.cpp executables must retain executable mode');
 }
 
 console.log('\n=== Smoke-testing packaged runtimes');
+// Re-run the complete manifest, file inventory, tree hash, clean-environment version, and all-ELF
+// dependency checks against what Electron Builder actually copied, not merely the source payload.
+run(process.execPath, [
+  'scripts/sync-llama-vulkan.mjs',
+  '--verify',
+  '--payload',
+  embeddedLlamaVulkanRoot,
+]);
 const packagedEnvironment = { ...buildEnvironment, ELECTRON_RUN_AS_NODE: '1' };
 const packagedMcp = path.join(
   unpacked,
@@ -259,6 +295,28 @@ if (
   throw new Error(
     `packaged Beholdd did not execute its command parser as expected: ${beholddSmoke.stderr || beholddSmoke.error}`
   );
+}
+const llamaSmoke = spawnSync(embeddedLlamaVulkan, ['--version'], {
+  cwd: path.dirname(embeddedLlamaVulkan),
+  encoding: 'utf8',
+  env: { PATH: '/usr/bin:/bin', HOME: os.tmpdir(), LANG: 'C', LC_ALL: 'C' },
+});
+const llamaSmokeOutput = `${llamaSmoke.stdout ?? ''}${llamaSmoke.stderr ?? ''}`;
+if (
+  llamaSmoke.status !== 0 ||
+  !llamaSmokeOutput.includes('version: 10361 (14e78ddef)') ||
+  !llamaSmokeOutput.includes('built with GNU 11.4.0 for Linux x86_64')
+) {
+  throw new Error(`packaged llama.cpp Vulkan server failed its clean-environment smoke test: ${llamaSmokeOutput}`);
+}
+const llamaDependencies = spawnSync('ldd', [embeddedLlamaVulkan], {
+  cwd: path.dirname(embeddedLlamaVulkan),
+  encoding: 'utf8',
+  env: { PATH: '/usr/bin:/bin', HOME: os.tmpdir(), LANG: 'C', LC_ALL: 'C' },
+});
+const llamaDependencyOutput = `${llamaDependencies.stdout ?? ''}${llamaDependencies.stderr ?? ''}`;
+if (llamaDependencies.status !== 0 || /\bnot found\b/.test(llamaDependencyOutput)) {
+  throw new Error(`packaged llama.cpp Vulkan server has unresolved shared libraries: ${llamaDependencyOutput}`);
 }
 
 const glibcCeiling = '2.34';
@@ -363,6 +421,11 @@ copyFile(
   0o644
 );
 copyFile(
+  path.join(RELEASES, 'licenses', 'llama.cpp', 'LICENSE'),
+  path.join(DIST, 'LLAMA_CPP_LICENSE.txt'),
+  0o644
+);
+copyFile(
   path.join(RELEASES, 'licenses', 'beholdd', 'THIRD_PARTY_LICENSES.txt'),
   path.join(DIST, 'BEHOLDD_THIRD_PARTY_LICENSES.txt'),
   0o644
@@ -378,7 +441,7 @@ const primaryArtifacts = [appImageName, appArchiveName, beholddArchiveName].map(
   return { name, bytes: fs.statSync(file).size, sha256: sha256(file) };
 });
 const dependencyManifests = Object.fromEntries(
-  ['beholdd', 'displacer'].map((name) => [
+  ['beholdd', 'displacer', 'llama-vulkan'].map((name) => [
     name,
     JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', name, 'manifest.json'), 'utf8')),
   ])

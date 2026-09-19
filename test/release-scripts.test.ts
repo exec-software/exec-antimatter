@@ -153,11 +153,14 @@ test('release:lich stages a verified copy in .incoming and prints the import wit
   assert.ok(printed.includes(`SHA256SUMS             ${box.anchors.checksums}`));
   assert.ok(printed.includes(`  cd /mnt/builds/antimatter/.incoming/${folder}\n`));
   assert.ok(printed.includes('  chmod 0755 Antimatter-0.1.0-alpha.2-linux-x86_64.AppImage install.sh uninstall.sh\n'));
-  const command = printed.slice(printed.indexOf('sudo -u nyoung'), printed.indexOf('sudo systemctl start buildd'));
+  const command = printed.slice(
+    printed.indexOf('/home/nyoung/.local/bin/buildd'),
+    printed.indexOf('\n\nThe published project')
+  );
   assert.equal(
     command.replace(/\\\n\s+/g, '').trim(),
     [
-      'sudo -u nyoung /usr/local/bin/buildd --config /etc/buildd.yaml import',
+      '/home/nyoung/.local/bin/buildd --config /home/nyoung/.config/buildd/bootstrap.yaml import',
       '--project antimatter',
       '--version 0.1.0-alpha.2',
       '--git-ref v0.1.0-alpha.2',
@@ -167,7 +170,8 @@ test('release:lich stages a verified copy in .incoming and prints the import wit
       `--source /mnt/builds/antimatter/.incoming/${folder}`,
     ].join(' ')
   );
-  assert.ok(printed.indexOf('sudo systemctl stop buildd') < printed.indexOf('sudo -u nyoung'), 'import holds the lock the service holds');
+  assert.doesNotMatch(printed, /\/usr\/local\/bin\/buildd|\/etc\/buildd\.yaml|sudo systemctl/);
+  assert.match(printed, /read-only releases share at releases\/antimatter/);
 
   // Staging again reuses an identical copy, refuses a different one, and names exec-lich's own path when asked.
   const again = stage(box, ['--lich-incoming', '/srv/builds/antimatter/.incoming']);

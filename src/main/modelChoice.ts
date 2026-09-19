@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
@@ -58,4 +58,10 @@ export function save(choice: ModelChoice): ModelChoice {
   writePrivateFileAtomic(configPath, `${JSON.stringify(next, null, 2)}\n`);
   cache = { providerId: next.providerId, modelId: next.modelId };
   return cache;
+}
+
+/** Forget a choice whose app-managed source can no longer be offered. */
+export function clear(): void {
+  rmSync(configPath, { force: true });
+  cache = null;
 }

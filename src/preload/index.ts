@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import packageMetadata from '../../package.json';
+import { createAboutInfo } from '../api/about';
 import type { ChatRequest, ProviderConfig } from '../api/types';
 
 /** Subscribes to a main-process channel and hands back an unsubscribe function. */
@@ -7,6 +9,12 @@ const subscribe = <T>(channel: string, callback: (payload: T) => void) => {
   ipcRenderer.on(channel, handler);
   return () => ipcRenderer.removeListener(channel, handler);
 };
+
+const aboutInfo = createAboutInfo(packageMetadata, {
+  versions: process.versions,
+  platform: process.platform,
+  architecture: process.arch,
+});
 
 contextBridge.exposeInMainWorld('electronAPI', {
   // Inference sources
@@ -104,6 +112,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Conversations, kept between runs: threads, selection, pins and unsent drafts
   conversations: {
     load: () => ipcRenderer.invoke('conversations:load'),
+    removeTranscript: (threadId: string) => ipcRenderer.invoke('conversations:removeTranscript', threadId),
     save: (next: unknown) => ipcRenderer.invoke('conversations:save', next),
     info: () => ipcRenderer.invoke('conversations:info'),
   },
@@ -153,14 +162,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * renderer sends it the rectangle it ended up with and drives it from there.
    */
   preview: {
-    image: (path: string, inline = false): Promise<{ dataUrl: string; width: number; height: number; bytes: number }> =>
-      ipcRenderer.invoke('preview:image', { path, inline }),
-    windows: (): Promise<string[]> => ipcRenderer.invoke('preview:windows'),
+    image: (
+      path: string,
+      workspace: string | undefined,
+      inline = false
+    ): Promise<{ dataUrl: string; width: number; height: number; bytes: number }> =>
+      ipcRenderer.invoke('preview:image', { path, workspace, inline }),
     openPage: (url: string) => ipcRenderer.invoke('preview:page:open', url),
     /** Fire-and-forget: this is sent on every resize and must not queue a reply each time. */
     bounds: (rect: { x: number; y: number; width: number; height: number } | null) =>
       ipcRenderer.send('preview:page:bounds', rect),
     back: () => ipcRenderer.invoke('preview:page:back'),
+    forward: () => ipcRenderer.invoke('preview:page:forward'),
     reload: () => ipcRenderer.invoke('preview:page:reload'),
     closePage: () => ipcRenderer.invoke('preview:page:close'),
   },
@@ -282,6 +295,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   about: {
     open: (): Promise<boolean> => ipcRenderer.invoke('about:open'),
     close: (): Promise<boolean> => ipcRenderer.invoke('about:close'),
+    info: aboutInfo,
   },
 
   // Listen for stream data coming from main process
@@ -309,6 +323,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onPreview: (callback: (item: unknown) => void) => subscribe('preview:show', callback),
   /** Where the previewed page has got to: loading, loaded, or failed. */
   onPreviewPage: (callback: (state: unknown) => void) => subscribe('preview:page', callback),
+  /** The native page was destroyed before the main window moved into the tray. */
+  onPreviewDismissed: (callback: () => void) => subscribe('preview:dismissed', callback),
   onToolApproval: (callback: (request: unknown) => void) => subscribe('tools:approval-request', callback),
 
   // Listen for orchestrator progress. Agent runs are unattended, so these are the only

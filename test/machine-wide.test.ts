@@ -3,7 +3,15 @@ import test from 'node:test';
 import type { ChatRequest, StreamResult } from '../src/api/types';
 import { installHint } from '../mcp/tools/shell';
 import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../src/main/toolLoop';
-import { decide, machineWide } from '../src/main/toolPolicy';
+import {
+  allowedUnattended,
+  decide,
+  denialReason,
+  isTrustedTool,
+  machineWide,
+  machineWideAdvice,
+  tierOf,
+} from '../src/main/toolPolicy';
 
 const command = (line: string) => ({ command: line });
 
@@ -67,6 +75,44 @@ test('full access still asks about them; the other modes are unchanged', () => {
   assert.equal(decide('run_command', { mode: 'full', workspaceConfirmed: false }, risky), 'deny');
 });
 
+test('a familiar tool name confers no read or unattended authority on another MCP server', () => {
+  assert.equal(isTrustedTool('read_file', 'antimatter'), true);
+  assert.equal(isTrustedTool('read_file', 'untrusted.plugin'), false);
+  assert.equal(tierOf('read_file', 'antimatter'), 'read');
+  assert.equal(tierOf('read_file', 'untrusted.plugin'), 'danger');
+  assert.equal(allowedUnattended('read_file', 'antimatter'), true);
+  assert.equal(allowedUnattended('read_file', 'untrusted.plugin'), false);
+  assert.equal(decide('read_file', { mode: 'read', serverId: 'untrusted.plugin' }), 'deny');
+  assert.equal(decide('read_file', { mode: 'ask', serverId: 'untrusted.plugin' }), 'ask');
+  assert.equal(decide('read_file', { mode: 'full', serverId: 'untrusted.plugin' }), 'ask');
+  assert.equal(decide('read_file', { mode: 'full', serverId: 'antimatter' }), 'allow');
+});
+
+const visionArgs = (baseUrl: string) => ({
+  path: 'screenshots/editor.png',
+  question: 'What is broken?',
+  vision_destination: { provider: 'mimic', model: 'qwen-vision', baseUrl },
+});
+
+test('remote image egress is explicit policy while loopback image analysis stays a read', () => {
+  const local = visionArgs('http://127.0.0.1:18080/v1');
+  const remote = visionArgs('http://10.0.0.220:18080/v1');
+  assert.equal(machineWide('look_at_image', local), null);
+  assert.equal(decide('look_at_image', 'read', local), 'allow');
+
+  const caution = machineWide('look_at_image', remote) ?? '';
+  assert.match(caution, /screenshots\/editor\.png/);
+  assert.match(caution, /mimic/);
+  assert.match(caution, /qwen-vision/);
+  assert.match(caution, /http:\/\/10\.0\.0\.220:18080\/v1/);
+  assert.equal(decide('look_at_image', 'ask', remote), 'ask');
+  assert.equal(decide('look_at_image', 'full', remote), 'ask');
+  assert.equal(decide('look_at_image', 'read', remote), 'deny');
+  assert.match(machineWideAdvice(caution, 'look_at_image'), /No image was sent.*loopback.*future look_at_image/s);
+  assert.doesNotMatch(machineWideAdvice(caution, 'look_at_image'), /virtual environment|venv/);
+  assert.match(denialReason('look_at_image', true, '/workspace', remote), /Read only.*No image was sent/s);
+});
+
 const request: ChatRequest = {
   messages: [{ id: 'user', role: 'user', content: 'Make ImageTk available.' }],
   model: 'test',
@@ -98,6 +144,50 @@ function turn(line: string) {
     },
   };
   return { provider, runtime, ran };
+}
+
+function visionTurn(baseUrl: string) {
+  const calls: Array<{ args: Record<string, unknown>; prepared: unknown }> = [];
+  const prepared = { apiKey: 'provider-api-secret', exactBaseUrl: `${baseUrl}?token=query-secret` };
+  const results: StreamResult[] = [
+    {
+      content: '',
+      toolCalls: [
+        {
+          id: 'vision-1',
+          type: 'function',
+          function: {
+            name: 'antimatter_preview__look_at_image',
+            arguments: JSON.stringify({ path: 'screenshots/editor.png', question: 'What is broken?' }),
+          },
+        },
+      ],
+    },
+    { content: 'Understood.', toolCalls: [] },
+  ];
+  const provider: StreamingProvider = { stream: async () => results.shift()! };
+  const runtime: ToolRuntime = {
+    enabledTools: () => [
+      {
+        serverId: 'antimatter.preview',
+        serverName: 'Preview',
+        tool: {
+          name: 'look_at_image',
+          description: 'Analyze an image.',
+          inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+          enabled: true,
+        },
+      },
+    ],
+    async prepareTool(_server, _name, args) {
+      return { args: { ...args, vision_destination: { provider: 'mimic', model: 'qwen-vision', baseUrl } }, prepared };
+    },
+    async callTool(_server, _name, args, options) {
+      calls.push({ args, prepared: options?.prepared });
+      return { ok: true, text: 'A local answer.' };
+    },
+  };
+  return { provider, runtime, calls, prepared };
 }
 
 test('with full access, a machine-wide command is put to the person, who can say no', async () => {
@@ -143,6 +233,88 @@ test('with full access, what stays in the project still runs without asking', as
   });
   assert.equal(asked, 0);
   assert.deepEqual(model.ran, ['python3 -m venv .venv && .venv/bin/pip install pillow']);
+});
+
+test('loopback vision preparation runs without approval and carries opaque state only to execution', async () => {
+  const model = visionTurn('http://127.0.0.1:18080/v1');
+  let asked = 0;
+  await runToolLoop({
+    provider: model.provider,
+    toolRuntime: model.runtime,
+    request,
+    runId: 'vision-local',
+    mode: 'read',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => {
+      asked += 1;
+      return false;
+    },
+  });
+  assert.equal(asked, 0);
+  assert.equal(model.calls.length, 1);
+  assert.equal(model.calls[0].prepared, model.prepared);
+  assert.doesNotMatch(JSON.stringify(model.calls[0].args), /provider-api-secret|query-secret/);
+});
+
+test('remote vision approval names the prepared destination and decline sends no pixels', async () => {
+  const model = visionTurn('http://10.0.0.220:18080/v1');
+  const asked: ToolActivity[] = [];
+  await runToolLoop({
+    provider: model.provider,
+    toolRuntime: model.runtime,
+    request,
+    runId: 'vision-remote',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async (activity) => {
+      asked.push(activity);
+      return false;
+    },
+  });
+  assert.equal(asked.length, 1);
+  assert.match(asked[0].caution ?? '', /mimic.*qwen-vision.*10\.0\.0\.220/s);
+  assert.match(asked[0].caution ?? '', /screenshots\/editor\.png/);
+  assert.doesNotMatch(`${asked[0].args}\n${asked[0].caution}`, /provider-api-secret|query-secret/);
+  assert.deepEqual(model.calls, [], 'declining before callTool means no runtime can send pixels');
+});
+
+test('an unattended approval adapter refuses a prepared remote vision caution', async () => {
+  const model = visionTurn('http://10.0.0.220:18080/v1');
+  await runToolLoop({
+    provider: model.provider,
+    toolRuntime: model.runtime,
+    request,
+    runId: 'vision-unattended',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async (activity) => !activity.caution,
+  });
+  assert.deepEqual(model.calls, []);
+});
+
+test('read-only remote vision is denied without prompting and explains that no image left', async () => {
+  const model = visionTurn('http://10.0.0.220:18080/v1');
+  let asked = 0;
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: model.runtime,
+    request,
+    runId: 'vision-read',
+    mode: 'read',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => {
+      asked += 1;
+      return true;
+    },
+  });
+  assert.equal(asked, 0);
+  assert.deepEqual(model.calls, []);
+  const told = result.transcript.find((message) => message.role === 'tool')?.content ?? '';
+  assert.match(told, /Read only.*No image was sent/s);
 });
 
 test('install failures come with the way out', () => {

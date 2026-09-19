@@ -79,6 +79,7 @@ export function ItemDetail({ project, item, busy, onBack }: Props) {
             {running ? <Hammer size={13} className="animate-pulse" /> : <FlaskConical size={13} />}
             <span className="text-xs font-semibold">{stage.label}</span>
             {pipeline.attempt > 0 && <span className="text-[10px] opacity-80">cycle {pipeline.attempt + 1}</span>}
+            {pipeline.failures > 0 && <span className="text-[10px] opacity-80">retry {pipeline.failures}/3</span>}
             <span className="ml-auto text-[10px] opacity-70">{relativeTime(pipeline.updatedAt)}</span>
           </div>
           <p className="mt-1 text-[11px] opacity-80">{stage.hint}</p>

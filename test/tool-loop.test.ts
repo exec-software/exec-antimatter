@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChatRequest, StreamResult } from '../src/api/types';
-import { runToolLoop, type StreamingProvider, type ToolRuntime } from '../src/main/toolLoop';
+import { compactionNotice, conversationTokens, fitToBudget } from '../src/main/context';
+import {
+  runToolLoop,
+  type BackgroundWork,
+  type Steering,
+  type StreamingProvider,
+  type ToolCallOptions,
+  type ToolRuntime,
+} from '../src/main/toolLoop';
 
 const request: ChatRequest = {
   messages: [{ id: 'user', role: 'user', content: 'Use bash.' }],
@@ -15,7 +23,9 @@ function fixture(results: StreamResult[]) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const provider: StreamingProvider = {
     async stream(next, callback) {
-      requests.push(next);
+      // The loop appends its result after stream() resolves; retain what the provider actually
+      // received at call time rather than a reference to the later durable transcript.
+      requests.push({ ...next, messages: [...next.messages] });
       const result = results.shift();
       if (!result) throw new Error('provider script exhausted');
       if (result.content) callback({ id: 'chunk', content: result.content });
@@ -240,6 +250,311 @@ test('transcript checkpoints keep a tool request paired with its result when the
   assert.equal(tool.content, 'exit 0');
 });
 
+test('a provider that resolves after cancellation checkpoints text it already streamed', async () => {
+  const controller = new AbortController();
+  const checkpoints: ChatRequest['messages'][] = [];
+  const provider: StreamingProvider = {
+    async stream(_next, callback, _onAlive, signal) {
+      callback({ id: 'partial', content: 'Partial answer kept.' });
+      controller.abort();
+      assert.equal(signal?.aborted, true);
+      // Some OpenAI-compatible transports settle their promise after the abort instead of
+      // rejecting it. The outer turn must still stop, but its visible prefix remains context.
+      return { content: 'Partial answer kept.', toolCalls: [] };
+    },
+  };
+
+  await assert.rejects(
+    runToolLoop({
+      provider,
+      toolRuntime: { enabledTools: () => [], callTool: async () => ({ ok: false, text: 'unreachable' }) },
+      request: { ...request, useTools: false },
+      runId: 'late-cancel',
+      mode: 'full',
+      signal: controller.signal,
+      onContent: () => undefined,
+      onActivity: () => undefined,
+      onTranscript: (messages) => checkpoints.push(messages),
+      requestApproval: async () => true,
+    }),
+    /cancelled/
+  );
+
+  assert.equal(checkpoints.at(-1)?.at(-1)?.role, 'assistant');
+  assert.equal(checkpoints.at(-1)?.at(-1)?.content, 'Partial answer kept.');
+});
+
+test('each completed call in a multi-call batch has a protocol-valid durable checkpoint', async () => {
+  const first = {
+    id: 'read-1',
+    type: 'function' as const,
+    function: { name: 'antimatter__read_file', arguments: '{"path":"first"}' },
+  };
+  const second = {
+    id: 'read-2',
+    type: 'function' as const,
+    function: { name: 'antimatter__read_file', arguments: '{"path":"second"}' },
+  };
+  const third = {
+    id: 'read-3',
+    type: 'function' as const,
+    function: { name: 'antimatter__read_file', arguments: '{"path":"third"}' },
+  };
+  const results: StreamResult[] = [
+    { content: '', toolCalls: [first, second, third] },
+    { content: 'Done.', toolCalls: [] },
+  ];
+  const provider: StreamingProvider = {
+    async stream(_next, callback) {
+      const result = results.shift();
+      if (!result) throw new Error('provider script exhausted');
+      if (result.content) callback({ id: 'chunk', content: result.content });
+      return result;
+    },
+  };
+  let releaseSecond = () => undefined;
+  let markSecondStarted = () => undefined;
+  const secondHeld = new Promise<void>((resolve) => {
+    releaseSecond = resolve;
+  });
+  const secondStarted = new Promise<void>((resolve) => {
+    markSecondStarted = resolve;
+  });
+  let secondMutated = false;
+  const runtime: ToolRuntime = {
+    enabledTools: () => [{
+      serverId: 'antimatter',
+      serverName: 'Antimatter tools',
+      tool: {
+        name: 'read_file',
+        description: 'Read a file.',
+        inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+        enabled: true,
+      },
+    }],
+    async callTool(_server, _name, args) {
+      if (args.path === 'second') {
+        // Model a side effect that happens before the transport returns its settled result.
+        secondMutated = true;
+        markSecondStarted();
+        await secondHeld;
+      }
+      return { ok: true, text: `contents:${String(args.path)}` };
+    },
+  };
+  const checkpoints: ChatRequest['messages'][] = [];
+  const turn = runToolLoop({
+    provider,
+    toolRuntime: runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    onTranscript: (messages) => checkpoints.push(messages),
+    requestApproval: async () => true,
+  });
+
+  await secondStarted;
+  try {
+    const recovery = checkpoints.at(-1) ?? [];
+    const batch = recovery.find((message) => message.toolCalls?.length === 3);
+    const firstResult = recovery.find((message) => message.toolCallId === first.id);
+    const secondPlaceholder = recovery.find((message) => message.toolCallId === second.id);
+    const thirdPlaceholder = recovery.find((message) => message.toolCallId === third.id);
+    assert.ok(batch);
+    assert.equal(secondMutated, true);
+    assert.equal(firstResult?.content, 'contents:first');
+    assert.match(secondPlaceholder?.content ?? '', /Execution began/);
+    assert.match(secondPlaceholder?.content ?? '', /Verify the target state before retrying/);
+    assert.match(thirdPlaceholder?.content ?? '', /Not run before/);
+  } finally {
+    releaseSecond();
+  }
+
+  const completed = await turn;
+  assert.equal(completed.transcript.find((message) => message.toolCallId === second.id)?.content, 'contents:second');
+  assert.equal(completed.transcript.find((message) => message.toolCallId === third.id)?.content, 'contents:third');
+});
+
+test('mid-loop fitting leaves a durable notice and reports the live toolset', async () => {
+  const f = fixture([{ content: 'Done.', toolCalls: [] }]);
+  const messages: ChatRequest['messages'] = [
+    { id: 'system', role: 'system', content: 'system' },
+    { id: 'task', role: 'user', content: 'Do the work.' },
+    { id: 'old', role: 'assistant', content: 'old '.repeat(1_000) },
+    { id: 'latest', role: 'user', content: 'Continue.' },
+  ];
+  const budget = conversationTokens([messages[0], messages[1], compactionNotice(1), messages[3]]);
+  const events: Array<{ compacted: number; tools: number; notice: string; persisted: boolean }> = [];
+  let fitTools = 0;
+
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request: { ...request, messages },
+    runId: 'run',
+    mode: 'full',
+    // Array results remain supported for current callers; the loop reconstructs what was omitted.
+    fit: (conversation, tools) => {
+      fitTools = tools.length;
+      return fitToBudget(conversation, budget).messages;
+    },
+    onCompaction: (event) =>
+      events.push({
+        compacted: event.compacted,
+        tools: event.tools.length,
+        notice: event.notice.content,
+        persisted: event.noticePersisted,
+      }),
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(fitTools, 1);
+  assert.deepEqual(events.map((event) => [event.compacted, event.tools]), [[1, 1]]);
+  assert.equal(events[0].persisted, true);
+  assert.match(events[0].notice, /1 earlier message was dropped|1 earlier messages were dropped/);
+  const notice = result.transcript.find((message) => message.id.startsWith('compaction_'));
+  assert.ok(notice, 'the compaction marker must survive in the persisted transcript');
+  assert.ok(f.requests[0].messages.some((message) => message.id === notice.id));
+  assert.equal(result.transcript.some((message) => message.id === 'old'), false);
+});
+
+test('a tight production fit omits the marker rather than the current request', async () => {
+  const f = fixture([{ content: 'Done.', toolCalls: [] }]);
+  const messages: ChatRequest['messages'] = [
+    { id: 'system', role: 'system', content: 'system' },
+    { id: 'task', role: 'user', content: 'Do the work.' },
+    { id: 'old', role: 'assistant', content: 'old '.repeat(1_000) },
+    { id: 'latest', role: 'user', content: 'Keep this request.' },
+  ];
+  const budget = conversationTokens([messages[0], messages[1], messages[3]]);
+  let persisted: boolean | undefined;
+
+  await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request: { ...request, messages },
+    runId: 'run',
+    mode: 'full',
+    fit: (conversation) => fitToBudget(conversation, budget),
+    onCompaction: (event) => {
+      persisted = event.noticePersisted;
+    },
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(persisted, false);
+  assert.ok(f.requests[0].messages.some((message) => message.id === 'latest'));
+  assert.equal(f.requests[0].messages.some((message) => message.id.startsWith('compaction_')), false);
+  assert.ok(conversationTokens(f.requests[0].messages) <= budget);
+});
+
+test('a simultaneous human steer remains newer than a background report under a tight fit', async () => {
+  const f = fixture([{ content: 'Understood.', toolCalls: [] }]);
+  const messages: ChatRequest['messages'] = [
+    { id: 'system', role: 'system', content: 'system' },
+    { id: 'task', role: 'user', content: 'Do the work.' },
+    { id: 'old', role: 'assistant', content: 'old '.repeat(1_000) },
+  ];
+  const human = 'Use the corrected requirement.';
+  const budget = conversationTokens([...messages.slice(0, 2), { id: 'steer_0', role: 'user', content: human }]);
+  let queued: string | null = human;
+  const steer: Steering = {
+    take: () => {
+      const note = queued;
+      queued = null;
+      return note;
+    },
+    pending: () => queued !== null,
+    interrupt: new AbortController().signal,
+    rearm: () => undefined,
+  };
+  let available = true;
+  const background: BackgroundWork = {
+    take: () => {
+      if (!available) return [];
+      available = false;
+      return [
+        {
+          note: 'A background review completed.',
+          activity: {
+            callId: 'background-call',
+            serverId: 'antimatter',
+            serverName: 'Antimatter',
+            toolName: 'agent_report',
+            tier: 'read',
+            args: '{}',
+            status: 'done',
+            result: 'review complete',
+          },
+        },
+      ];
+    },
+    running: () => 0,
+    ready: () => (available ? 1 : 0),
+    onSettle: () => () => undefined,
+  };
+
+  await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    background,
+    steer,
+    request: { ...request, messages },
+    runId: 'run',
+    mode: 'full',
+    fit: (conversation) => fitToBudget(conversation, budget),
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  const backgroundIndex = f.requests[0].messages.findIndex((message) => message.content.includes('background review'));
+  const steerIndex = f.requests[0].messages.findIndex((message) => message.id === 'steer_0');
+  assert.ok(backgroundIndex >= 0, 'the consumed background report must reach the model');
+  assert.ok(steerIndex > backgroundIndex, 'the human correction remains the newest boundary input');
+});
+
+test('legacy malformed calls are repaired in the durable transcript before the first request', async () => {
+  const f = fixture([{ content: 'Recovered.', toolCalls: [] }]);
+  const broken = '{"command":"printf unfinished';
+  const checkpoints: ChatRequest['messages'][] = [];
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request: {
+      ...request,
+      messages: [
+        request.messages[0],
+        {
+          id: 'old-assistant',
+          role: 'assistant',
+          content: '',
+          toolCalls: [{ ...call, id: 'old-call', function: { ...call.function, arguments: broken } }],
+        },
+        { id: 'old-call', role: 'tool', toolCallId: 'old-call', name: 'run_command', content: 'It did not run.' },
+        { id: 'continue', role: 'user', content: 'Continue.' },
+      ],
+    },
+    runId: 'run',
+    mode: 'full',
+    onTranscript: (messages) => checkpoints.push(messages),
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  const repaired = result.transcript.find((message) => message.id === 'old-assistant')?.toolCalls?.[0].function.arguments;
+  assert.equal(JSON.parse(repaired ?? '{}')._antimatter.reason, 'invalid_json');
+  assert.equal(checkpoints[0].find((message) => message.id === 'old-assistant')?.toolCalls?.[0].function.arguments, repaired);
+  assert.equal(f.requests[0].messages.find((message) => message.id === 'old-assistant')?.toolCalls?.[0].function.arguments, repaired);
+});
+
 test('cancellation on the last tool of the last round is cancellation, not the round limit', async () => {
   const controller = new AbortController();
   const f = fixture([{ content: '', toolCalls: [call] }]);
@@ -270,6 +585,7 @@ test('approval waits are cancellable and their ids are scoped to the run', async
   const f = fixture([{ content: '', toolCalls: [call] }]);
   let approvalId: string | undefined;
   const activities: Array<{ status: string; awaitingApproval?: boolean; result?: string }> = [];
+  const checkpoints: ChatRequest['messages'][] = [];
   const running = runToolLoop({
     provider: f.provider,
     toolRuntime: f.runtime,
@@ -278,6 +594,7 @@ test('approval waits are cancellable and their ids are scoped to the run', async
     mode: 'ask',
     signal: controller.signal,
     onContent: () => undefined,
+    onTranscript: (messages) => checkpoints.push(messages),
     onActivity: (activity) => {
       if (activity.awaitingApproval) approvalId = activity.approvalId;
       activities.push({
@@ -291,6 +608,10 @@ test('approval waits are cancellable and their ids are scoped to the run', async
 
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(approvalId, 'run-a:0:0:call-1');
+  const waiting = checkpoints.at(-1)?.find((message) => message.toolCallId === call.id);
+  assert.match(waiting?.content ?? '', /Not run before/);
+  assert.doesNotMatch(waiting?.content ?? '', /Execution began/);
+  assert.equal(f.calls.length, 0);
   controller.abort();
   await assert.rejects(running, /run was cancelled/);
   assert.deepEqual(
@@ -647,6 +968,16 @@ test('a call cut off by the output limit is explained as that, and never run', a
   const told = result.transcript.find((message) => message.role === 'tool' && message.toolCallId === 'call-b');
   assert.match(told?.content ?? '', /reached its output limit of 8192 tokens while it was still writing this run_command call/);
   assert.match(told?.content ?? '', /"append": true/);
+  const stored = result.transcript
+    .find((message) => message.toolCalls?.some((entry) => entry.id === 'call-b'))
+    ?.toolCalls?.find((entry) => entry.id === 'call-b');
+  const repaired = JSON.parse(stored?.function.arguments ?? '{}');
+  assert.deepEqual(repaired._antimatter, {
+    invalidToolArguments: true,
+    reason: 'output_limit',
+    originalCharacters: truncated.function.arguments.length,
+  });
+  assert.doesNotMatch(f.requests[1].messages.flatMap((message) => message.toolCalls ?? []).find((entry) => entry.id === 'call-b')?.function.arguments ?? '', /import tkin/);
   assert.equal(result.reason, 'finished');
 });
 
@@ -667,13 +998,59 @@ test('unreadable arguments with no output limit involved are still reported as u
   });
   const told = result.transcript.find((message) => message.role === 'tool');
   assert.match(told?.content ?? '', /could not read the arguments for run_command/);
+  const stored = result.transcript.find((message) => message.toolCalls?.length)?.toolCalls?.[0];
+  assert.equal(JSON.parse(stored?.function.arguments ?? '{}')._antimatter.reason, 'invalid_json');
   assert.equal(f.calls.length, 0);
 });
 
+test('valid JSON that is not an argument object is rejected and normalized for history', async () => {
+  const invalid = ['null', '[]', '1', '"text"'];
+  const calls = invalid.map((arguments_, index) => ({
+    id: `bad-shape-${index}`,
+    type: 'function' as const,
+    function: { name: 'antimatter__run_command', arguments: arguments_ },
+  }));
+  const f = fixture([
+    { content: '', toolCalls: calls },
+    { content: 'None of those calls ran.', toolCalls: [] },
+  ]);
+
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'bad-shapes',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.deepEqual(f.calls, []);
+  const stored = result.transcript.find((message) => message.toolCalls?.length === invalid.length)?.toolCalls ?? [];
+  assert.equal(stored.length, invalid.length);
+  for (const entry of stored) {
+    assert.deepEqual(JSON.parse(entry.function.arguments)._antimatter, {
+      invalidToolArguments: true,
+      reason: 'invalid_json',
+      originalCharacters: invalid[Number(entry.id.split('-').at(-1))].length,
+    });
+  }
+  for (const entry of calls) {
+    assert.match(
+      result.transcript.find((message) => message.toolCallId === entry.id)?.content ?? '',
+      /could not read the arguments/
+    );
+  }
+});
+
 /** A workspace with write_file and file_info that remembers what was written. */
-function workspaceFiles(existing: Record<string, string> = {}) {
+function workspaceFiles(
+  existing: Record<string, string> = {},
+  afterAbsent?: (disk: Record<string, string>, path: string) => void
+) {
   const disk: Record<string, string> = { ...existing };
-  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const calls: Array<{ name: string; args: Record<string, unknown>; createOnly?: boolean }> = [];
   const offered = (name: string) => ({
     serverId: 'antimatter',
     serverName: 'Antimatter tools',
@@ -681,14 +1058,14 @@ function workspaceFiles(existing: Record<string, string> = {}) {
   });
   const runtime: ToolRuntime = {
     enabledTools: () => [offered('write_file'), offered('file_info')],
-    async callTool(_server, name, args) {
-      calls.push({ name, args });
+    async callTool(_server, name, args, options?: ToolCallOptions) {
+      calls.push({ name, args, ...(options?.createOnly ? { createOnly: true } : {}) });
       // The real tools resolve paths against the workspace, so ./a and a are one file.
       const path = String(args.path).replace(/^\.\//, '');
       if (name === 'file_info') {
-        return path in disk
-          ? { ok: true, text: `path: ${path}\ntype: file` }
-          : { ok: false, text: `ENOENT: no such file or directory, stat '/work/${path}'` };
+        if (path in disk) return { ok: true, text: `path: ${path}\ntype: file` };
+        afterAbsent?.(disk, path);
+        return { ok: false, text: `ENOENT: no such file or directory, stat '/work/${path}'` };
       }
       if (name === 'read_file') {
         const from = Number(args.start_line ?? 1);
@@ -696,6 +1073,9 @@ function workspaceFiles(existing: Record<string, string> = {}) {
         return { ok: true, text: lines.map((line, index) => `${from + index}\t${line}`).join('\n') };
       }
       const content = String(args.content);
+      if (options?.createOnly && path in disk) {
+        return { ok: false, text: `Refused create-only write to ${path}; the existing file was left unchanged.` };
+      }
       disk[path] = args.append === true ? `${disk[path] ?? ''}${content}` : content;
       return { ok: true, text: `Wrote ${content.length} characters to ${path}.` };
     },
@@ -746,6 +1126,7 @@ test('a write cut off by the output limit keeps what arrived, and says where to 
   // Checked that nothing was there to overwrite, then wrote.
   assert.deepEqual(files.calls.map((call) => call.name), ['file_info', 'write_file']);
   assert.deepEqual(files.calls[1].args, { path: 'gimp_clone.py', content: 'import tkinter as tk\nfrom PIL import Image\n' });
+  assert.equal(files.calls[1].createOnly, true);
   assert.equal(activity.at(-1)?.status, 'done');
   assert.match(activity.at(-1)?.args ?? '', /"path": "gimp_clone\.py"/);
 
@@ -755,6 +1136,27 @@ test('a write cut off by the output limit keeps what arrived, and says where to 
   assert.match(told, /they are already written:\n```\n1\timport tkinter as tk\n2\tfrom PIL import Image\n```/);
   assert.match(told, /"append": true/);
   assert.equal(result.reason, 'finished');
+});
+
+test('a cut-off new-file salvage cannot replace a path that appears after its probe', async () => {
+  const files = workspaceFiles({}, (disk, path) => {
+    disk[path] = 'created by somebody else\n';
+  });
+  const model = replies('{"path":"raced.py","content":"partial generated file\\nclass Ed');
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(files.disk['raced.py'], 'created by somebody else\n');
+  assert.equal(files.calls.find((entry) => entry.name === 'write_file')?.createOnly, true);
+  assert.match(toldAbout(result.transcript), /existing file was left unchanged/i);
 });
 
 test('a cut-off write is not put over a file that exists unless it said it appends', async () => {
@@ -772,15 +1174,15 @@ test('a cut-off write is not put over a file that exists unless it said it appen
   });
 
   assert.equal(files.disk['gimp_clone.py'], 'part one\n');
-  // It looked at how the file begins, found this did not begin that way, and left it alone.
-  assert.deepEqual(files.calls.map((call) => call.name), ['file_info', 'read_file']);
+  // Existing means protected: no prefix comparison can prove that a replacement is complete.
+  assert.deepEqual(files.calls.map((call) => call.name), ['file_info']);
   const told = toldAbout(result.transcript);
   assert.match(told, /arguments were cut off and nothing ran/);
-  assert.match(told, /To replace a file that already exists, send its first part without "append"/);
+  assert.match(told, /cut-off replacement is never put over a file that already exists/i);
 });
 
-test('a cut-off write that begins the way the file does replaces it', async () => {
-  // The model starting its editor over from the top, as qwen3-coder-next-80b did twice.
+test('a cut-off write that begins the way an existing file does leaves it untouched', async () => {
+  // Matching the opening proves this was a rewrite, but never that the rewrite reached its end.
   const files = workspaceFiles({ 'editor.py': '#!/usr/bin/env python3\n"""Image editor."""\nimport os\nold()\n' });
   const raw = JSON.stringify({ path: 'editor.py', content: '#!/usr/bin/env python3\n"""Image editor."""\nimport tkinter as tk\nclass Editor:\n' });
   const model = replies(raw.slice(0, raw.indexOf('class') + 5));
@@ -795,10 +1197,29 @@ test('a cut-off write that begins the way the file does replaces it', async () =
     requestApproval: async () => true,
   });
 
-  assert.equal(files.disk['editor.py'], '#!/usr/bin/env python3\n"""Image editor."""\nimport tkinter as tk\n');
-  const write = files.calls.find((call) => call.name === 'write_file');
-  assert.equal(write?.args.append, undefined);
-  assert.match(toldAbout(result.transcript), /the first 3 lines are now in editor\.py, in place of what it held before/);
+  assert.equal(files.disk['editor.py'], '#!/usr/bin/env python3\n"""Image editor."""\nimport os\nold()\n');
+  assert.deepEqual(files.calls.map((call) => call.name), ['file_info']);
+  assert.match(toldAbout(result.transcript), /cut off and nothing ran/);
+  assert.match(toldAbout(result.transcript), /never put over a file that already exists/);
+});
+
+test('a cut-off write with explicit append false still leaves an existing file untouched', async () => {
+  const files = workspaceFiles({ 'editor.py': 'complete old file\n' });
+  const model = replies('{"path":"editor.py","append":false,"content":"partial replacement\\nclass Ed');
+  const result = await runToolLoop({
+    provider: model.provider,
+    toolRuntime: files.runtime,
+    request: { ...request, maxTokens: 8192 },
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(files.disk['editor.py'], 'complete old file\n');
+  assert.deepEqual(files.calls.map((call) => call.name), ['file_info']);
+  assert.match(toldAbout(result.transcript), /cut off and nothing ran/);
 });
 
 test('a cut-off write whose content came before its path is explained, and taught the order', async () => {
@@ -819,7 +1240,7 @@ test('a cut-off write whose content came before its path is explained, and taugh
   assert.deepEqual(files.calls, []);
   const told = toldAbout(result.transcript);
   assert.match(told, /arguments were cut off and nothing ran/);
-  assert.match(told, /Give "path" and "append" before "content", so that a call which is cut off can still be saved/);
+  assert.match(told, /give "path" and "append" before "content", so that a cut-off first part can still be saved/i);
 });
 
 test('a cut-off part that said it appends is appended', async () => {

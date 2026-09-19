@@ -1,5 +1,7 @@
 import type { ProviderConfig } from '../types';
-import { OpenAICompatibleProvider } from './openai';
+import { OpenAICompatibleProvider, type PreparedProviderConnection } from './openai';
+
+export type PrepareProvider = (providerId: string) => Promise<PreparedProviderConnection | void>;
 
 /**
  * The live registry of configured sources. Persistence belongs to the main process
@@ -13,6 +15,7 @@ export class ProviderManager {
    * replaces its provider object while a stream on the old one is still running.
    */
   private active = new Map<string, number>();
+  private prepareProvider: PrepareProvider | null = null;
 
   static fromConfigs(configs: ProviderConfig[]): ProviderManager {
     const manager = new ProviderManager();
@@ -21,8 +24,34 @@ export class ProviderManager {
   }
 
   addConfig(config: ProviderConfig) {
-    this.providers.set(config.id, new OpenAICompatibleProvider(config, () => this.begin(config.id)));
+    this.providers.set(
+      config.id,
+      new OpenAICompatibleProvider(config, () => this.begin(config.id), () =>
+        this.prepareProvider ? this.prepareProvider(config.id) : Promise.resolve()
+      )
+    );
     this.configs.set(config.id, config);
+  }
+
+  /**
+   * Run immediately before any request leaves this process. App-managed local sources use this to
+   * start lazily and return their per-process credentials; other sources simply return nothing.
+   */
+  usePrepareProvider(prepare: PrepareProvider): void {
+    this.prepareProvider = prepare;
+  }
+
+  /** Prepare a selected source before its first request, without sending model input. */
+  async prepare(id: string): Promise<PreparedProviderConnection | void> {
+    // Model selection is itself a managed-source transition. Reserve the destination while its
+    // lifecycle hook runs so a request for the other managed source cannot slip between the busy
+    // check and the stop/start operations and leave both runtimes active.
+    const end = this.begin(id);
+    try {
+      return await (this.prepareProvider?.(id) ?? Promise.resolve());
+    } finally {
+      end();
+    }
   }
 
   private begin(id: string): () => void {

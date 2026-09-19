@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { FeedArtifact } from './feed';
 
 /**
- * Copying a published artifact off the builds share, onto local disk, verified.
+ * Copying a published artifact off the releases share, onto local disk, verified.
  *
  * Installers are never run from the share: it is mounted noexec, and a network file can change
  * between being checked and being run. So everything an update needs is copied first. A copy goes
@@ -65,9 +65,9 @@ export async function copyVerified(artifact: FeedArtifact, destination: string, 
   await rm(destination, { force: true });
 
   const sourceSize = await sizeOf(artifact.path);
-  if (sourceSize === null) throw new Error(`${artifact.name} is missing from the builds share (${artifact.path}).`);
+  if (sourceSize === null) throw new Error(`${artifact.name} is missing from the releases share (${artifact.path}).`);
   if (sourceSize !== artifact.size) {
-    throw new Error(`${artifact.name} on the builds share is ${sourceSize} bytes, but buildd published ${artifact.size}.`);
+    throw new Error(`${artifact.name} on the releases share is ${sourceSize} bytes, but buildd published ${artifact.size}.`);
   }
 
   const partial = `${destination}.part`;

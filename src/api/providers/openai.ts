@@ -1,5 +1,12 @@
 import { BaseProvider } from './base';
 import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
+import { toolCallForHistory } from '../toolArguments';
+
+/** A request-time destination override supplied by an app-managed local service. */
+export interface PreparedProviderConnection {
+  baseUrl: string;
+  apiKey: string;
+}
 
 /** One streamed tool call, assembled from however many deltas the server splits it across. */
 interface PartialToolCall {
@@ -32,13 +39,14 @@ export class OpenAICompatibleProvider extends BaseProvider {
   /** Called as a request opens; the function it returns is called once it is over. */
   constructor(
     config: ProviderConfig,
-    private readonly track?: () => () => void
+    private readonly track?: () => () => void,
+    private readonly prepare?: () => Promise<PreparedProviderConnection | void>
   ) {
     super(config);
   }
 
-  private endpoint(): string {
-    return `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  private endpoint(connection?: PreparedProviderConnection | void): string {
+    return `${(connection?.baseUrl ?? this.config.baseUrl).replace(/\/+$/, '')}/chat/completions`;
   }
 
   /** Tool results and tool calls ride in fields the plain chat path never sets. */
@@ -48,7 +56,14 @@ export class OpenAICompatibleProvider extends BaseProvider {
         return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
       }
       if (message.toolCalls?.length) {
-        return { role: message.role, content: message.content || null, tool_calls: message.toolCalls };
+        // Old persisted transcripts may predate the loop-side repair. Never keep forwarding a
+        // truncated JSON fragment: compatible servers otherwise repair/log the same bad call on
+        // every request for the rest of the conversation.
+        return {
+          role: message.role,
+          content: message.content || null,
+          tool_calls: message.toolCalls.map((call) => toolCallForHistory(call)),
+        };
       }
       return { role: message.role, content: message.content };
     });
@@ -75,8 +90,12 @@ export class OpenAICompatibleProvider extends BaseProvider {
    * One place to turn transport and HTTP failures into messages a person can act on:
    * "fetch failed" alone never says which source was unreachable.
    */
-  private async post(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
-    const url = this.endpoint();
+  private async post(
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    connection?: PreparedProviderConnection | void
+  ): Promise<Response> {
+    const url = this.endpoint(connection);
     let response: Response;
 
     try {
@@ -84,7 +103,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.config.apiKey}`,
+          Authorization: `Bearer ${connection?.apiKey ?? this.config.apiKey}`,
         },
         body: JSON.stringify(body),
         // Carried into fetch so stopping a turn closes the connection, rather than leaving the
@@ -110,7 +129,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
   override async chat(chatRequest: ChatRequest, signal?: AbortSignal): Promise<string> {
     const end = this.track?.();
     try {
-      const response = await this.post(this.body(chatRequest, false), signal);
+      // Reserve the source before preparation. A managed-source preflight may need to stop a
+      // different local runtime, and that decision must see requests which are preparing as well
+      // as requests already on the wire.
+      const connection = await this.prepare?.();
+      const response = await this.post(this.body(chatRequest, false), signal, connection);
       const data = await response.json();
       const error = responseError(data);
       if (error) throw new Error(`${this.config.name} request failed: ${error}`);
@@ -128,7 +151,8 @@ export class OpenAICompatibleProvider extends BaseProvider {
   ): Promise<StreamResult> {
     const end = this.track?.();
     try {
-      return await this.streamOnce(chatRequest, callback, onAlive, signal);
+      const connection = await this.prepare?.();
+      return await this.streamOnce(chatRequest, callback, onAlive, signal, connection);
     } finally {
       end?.();
     }
@@ -138,9 +162,10 @@ export class OpenAICompatibleProvider extends BaseProvider {
     chatRequest: ChatRequest,
     callback: StreamCallback,
     onAlive?: LivenessCallback,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    connection?: PreparedProviderConnection | void
   ): Promise<StreamResult> {
-    const response = await this.post(this.body(chatRequest, true), signal);
+    const response = await this.post(this.body(chatRequest, true), signal, connection);
 
     const partials: PartialToolCall[] = [];
     let content = '';
@@ -199,7 +224,6 @@ export class OpenAICompatibleProvider extends BaseProvider {
     const decoder = new TextDecoder();
     let buffer = '';
     let done = false;
-    let parsedFrames = 0;
     let malformedFrames = 0;
 
     /** Processes one physical SSE line. True means the [DONE] sentinel was reached. */
@@ -233,7 +257,6 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
       // Keep this outside the JSON parse catch: a real SSE error must reach the caller rather
       // than being mistaken for malformed JSON and then reported as a successful empty answer.
-      parsedFrames += 1;
       applyPayload(payload);
       return false;
     };
@@ -267,8 +290,12 @@ export class OpenAICompatibleProvider extends BaseProvider {
       reader.releaseLock();
     }
 
-    if (malformedFrames > 0 && parsedFrames === 0) {
-      throw new Error(`${this.config.name} returned only malformed streaming data.`);
+    // Opening role deltas and other protocol-only frames are valid JSON, but they do not make a
+    // completion usable. If malformed frames were the only place the answer could have lived,
+    // fail the turn instead of silently recording an empty assistant response.
+    const hasMeaningfulPayload = Boolean(content || reasoning || partials.some((partial) => partial?.name));
+    if (malformedFrames > 0 && !hasMeaningfulPayload) {
+      throw new Error(`${this.config.name} returned malformed streaming data without usable output.`);
     }
 
     return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason };

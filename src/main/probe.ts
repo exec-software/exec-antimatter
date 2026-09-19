@@ -21,6 +21,57 @@ export interface ProbeResult {
   error?: string;
 }
 
+/**
+ * The durable part of a model observation.
+ *
+ * `loaded` is a point-in-time server status and must not become source configuration. Context and
+ * capability metadata are different: later routing decisions need exactly what the server said,
+ * including an explicit `vision: false` (which is stronger than not saying).
+ */
+export function persistedModel(model: ProbedModel, previous?: Model): Model {
+  const contextWindow = model.contextWindow ?? previous?.contextWindow;
+  const vision = model.vision ?? previous?.vision;
+  return {
+    id: model.id,
+    name: previous?.name ?? model.name,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(vision !== undefined ? { vision } : {}),
+  };
+}
+
+/**
+ * Add models newly observed on a source and refresh durable metadata on IDs already configured.
+ * Models absent from the observation remain untouched: launch-time adoption is deliberately
+ * additive so a starting or curated server cannot empty the user's picker.
+ */
+export function mergeProbedModels(configured: Model[], observed: ProbedModel[]): Model[] {
+  const byId = new Map(observed.map((model) => [model.id, model]));
+  const known = new Set(configured.map((model) => model.id));
+  let changed = false;
+  const models = configured.map((model) => {
+    const probe = byId.get(model.id);
+    if (!probe) return model;
+    const merged = persistedModel(probe, model);
+    if (
+      merged.name === model.name &&
+      merged.contextWindow === model.contextWindow &&
+      merged.vision === model.vision
+    ) {
+      return model;
+    }
+    changed = true;
+    return merged;
+  });
+
+  for (const model of observed) {
+    if (known.has(model.id)) continue;
+    known.add(model.id);
+    models.push(persistedModel(model));
+    changed = true;
+  }
+  return changed ? models : configured;
+}
+
 const withoutTrailingSlashes = (value: string) => value.replace(/\/+$/, '');
 
 /**

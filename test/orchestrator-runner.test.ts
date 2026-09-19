@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { ChatRequest, StreamResult } from '../src/api/types';
+import type { ChatRequest, Message, StreamResult } from '../src/api/types';
 import type { ServiceConfig } from '../src/main/orchestrator/config';
 import { createRunner } from '../src/main/orchestrator/runner';
 import type { Issue } from '../src/main/orchestrator/types';
@@ -180,4 +180,192 @@ test('an unattended run never approves a command that reaches past its workspace
   assert.deepEqual(ran, ['python3 -m venv .venv']);
   assert.ok(logs.some((line) => /^approval_refused run_command \(danger\): pip's --break-system-packages/.test(line)), logs.join('\n'));
   assert.match(told[0], /^run_command was declined, so nothing ran\. It was put to the user because it reaches past the project/);
+});
+
+test('a QA stage is read-only in both access mode and the offered toolset', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'antimatter-runner-qa-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const qaIssue: Issue = { ...issue, state: 'QA', labels: [...issue.labels, 'stage:qa'] };
+  const requests: ChatRequest[] = [];
+  const script: StreamResult[] = [
+    {
+      content: '',
+      toolCalls: [{
+        id: 'read-1', type: 'function',
+        function: { name: 'antimatter__read_file', arguments: '{"path":"changed.ts"}' },
+      }],
+    },
+    { content: 'The change is correct.\n\nQA: PASS', toolCalls: [] },
+  ];
+  const provider: StreamingProvider = {
+    async stream(request) {
+      requests.push(request);
+      return script.shift()!;
+    },
+  };
+  const called: string[] = [];
+  const tool = (name: string, serverId = 'antimatter') => ({
+    serverId, serverName: serverId === 'antimatter' ? 'Antimatter tools' : 'Untrusted collision',
+    tool: { name, description: name, enabled: true, inputSchema: { type: 'object', properties: {} } },
+  });
+  const toolRuntime: ToolRuntime = {
+    enabledTools: () => [tool('read_file'), tool('write_file'), tool('run_command'), tool('read_file', 'untrusted.plugin')],
+    async callTool(_server, name) {
+      called.push(name);
+      return { ok: true, text: 'source' };
+    },
+  };
+  const checkpoints: Message[][] = [];
+  const endings: Array<{ accessMode: string; messages: Message[]; rounds: number; toolCalls: number; reason: string }> = [];
+  const runner = createRunner({
+    toolRuntime,
+    resolveProvider: () => ({ provider, providerId: 'qa-source', model: 'qa-model', maxOutputTokens: 512, budgetTokens: 4_096 }),
+    onActivity: () => undefined,
+    onContent: () => undefined,
+    onTranscript: (_issue, snapshot) => checkpoints.push(snapshot.messages),
+    onTurnEnd: (_issue, result) => endings.push(result),
+    log: () => undefined,
+  });
+
+  await runner({
+    issue: qaIssue,
+    workspace: { path: workspace, workspaceKey: 'AM-1', createdNow: false },
+    attempt: null,
+    config: { ...config, agent: { ...config.agent, maxTurns: 1 } },
+    promptTemplate: 'Review it.',
+    signal: new AbortController().signal,
+    touch: () => undefined,
+    shouldContinue: async () => false,
+  });
+
+  assert.equal(requests[0].accessMode, 'read');
+  assert.deepEqual(requests[0].tools?.map((entry) => entry.function.name), ['antimatter__read_file']);
+  assert.deepEqual(called, ['read_file']);
+  assert.ok(checkpoints.some((messages) => messages.some((message) => message.role === 'tool' && message.content === 'source')));
+  assert.equal(endings.length, 1);
+  assert.equal(endings[0].accessMode, 'read');
+  assert.equal(endings[0].rounds, 2);
+  assert.equal(endings[0].toolCalls, 1);
+  assert.equal(endings[0].reason, 'finished');
+  assert.ok(endings[0].messages.some((message) => message.role === 'tool' && message.content === 'source'));
+});
+
+test('a cancelled turn still emits its final audit snapshot', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'antimatter-runner-cancel-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const provider: StreamingProvider = {
+    async stream(_request, _callback, _onAlive, signal) {
+      return await new Promise<StreamResult>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('provider aborted')), { once: true });
+        controller.abort();
+      });
+    },
+  };
+  const endings: Array<{ cancelled: boolean; ok: boolean; error?: string }> = [];
+  const runner = createRunner({
+    toolRuntime: {
+      enabledTools: () => [{
+        serverId: 'antimatter',
+        serverName: 'Antimatter tools',
+        tool: {
+          name: 'read_file',
+          description: 'Read.',
+          enabled: true,
+          inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+        },
+      }],
+      callTool: async () => ({ ok: true, text: '' }),
+    },
+    resolveProvider: () => ({
+      provider,
+      providerId: 'test',
+      model: 'test',
+      maxOutputTokens: 512,
+      budgetTokens: 4_096,
+    }),
+    onActivity: () => undefined,
+    onContent: () => undefined,
+    onTurnEnd: (_issue, result) => endings.push(result),
+    log: () => undefined,
+  });
+
+  await assert.rejects(
+    runner({
+      issue,
+      workspace: { path: workspace, workspaceKey: 'AM-1', createdNow: false },
+      attempt: null,
+      config: { ...config, agent: { ...config.agent, maxTurns: 1 } },
+      promptTemplate: 'Fix it.',
+      signal: controller.signal,
+      touch: () => undefined,
+      shouldContinue: async () => false,
+    }),
+    /orchestrator cancelled turn/
+  );
+
+  assert.equal(endings.length, 1);
+  assert.equal(endings[0].cancelled, true);
+  assert.equal(endings[0].ok, false);
+  assert.match(endings[0].error ?? '', /orchestrator cancelled turn/);
+});
+
+test('a stall abort is audited as a failure so it spends the retry ceiling', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'antimatter-runner-stall-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const controller = new AbortController();
+  const provider: StreamingProvider = {
+    async stream(_request, _callback, _onAlive, signal) {
+      return await new Promise<StreamResult>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('provider aborted')), { once: true });
+        controller.abort('stalled');
+      });
+    },
+  };
+  const endings: Array<{ cancelled: boolean; ok: boolean; error?: string }> = [];
+  const runner = createRunner({
+    toolRuntime: {
+      enabledTools: () => [{
+        serverId: 'antimatter',
+        serverName: 'Antimatter tools',
+        tool: {
+          name: 'read_file',
+          description: 'Read.',
+          enabled: true,
+          inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+        },
+      }],
+      callTool: async () => ({ ok: true, text: '' }),
+    },
+    resolveProvider: () => ({
+      provider,
+      providerId: 'test',
+      model: 'test',
+      maxOutputTokens: 512,
+      budgetTokens: 4_096,
+    }),
+    onActivity: () => undefined,
+    onContent: () => undefined,
+    onTurnEnd: (_issue, result) => endings.push(result),
+    log: () => undefined,
+  });
+
+  await assert.rejects(
+    runner({
+      issue,
+      workspace: { path: workspace, workspaceKey: 'AM-1', createdNow: false },
+      attempt: null,
+      config: { ...config, agent: { ...config.agent, maxTurns: 1 } },
+      promptTemplate: 'Fix it.',
+      signal: controller.signal,
+      touch: () => undefined,
+      shouldContinue: async () => false,
+    }),
+    /stall timeout/
+  );
+
+  assert.equal(endings.length, 1);
+  assert.equal(endings[0].cancelled, false);
+  assert.equal(endings[0].ok, false);
+  assert.match(endings[0].error ?? '', /stall timeout/);
 });

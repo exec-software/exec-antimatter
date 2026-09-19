@@ -150,7 +150,11 @@ export function ToolActivityCard({ activity, isActive }: Props) {
         transcript, so it gets a line that opens it in the pane.
       */}
       {activity.status === 'done' && activity.preview?.kind === 'image' && (
-        <InlineImage path={activity.preview.target} title={activity.preview.title} />
+        <InlineImage
+          path={activity.preview.target}
+          title={activity.preview.title}
+          workspace={activity.preview.workspace}
+        />
       )}
       {activity.status === 'done' && activity.preview?.kind === 'page' && (
         <button

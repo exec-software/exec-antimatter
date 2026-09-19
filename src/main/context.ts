@@ -1,4 +1,4 @@
-import type { Message } from '../api/types';
+import type { Message, ToolDefinition } from '../api/types';
 import type { ModelProfile } from './modelProfiles';
 
 /**
@@ -25,15 +25,9 @@ import type { ModelProfile } from './modelProfiles';
 const CHARS_PER_TOKEN = 3.2;
 /** Every message carries role and delimiter tokens the content does not account for. */
 const PER_MESSAGE_OVERHEAD = 4;
-/**
- * Tool definitions are re-sent on every turn and every round of the tool loop. Antimatter's
- * seventeen serialize to about 6,900 characters — some 2,150 tokens by the estimate above — so
- * this reserves a little more, to leave room for the set growing without the prompt overflowing.
- */
-const TOOLSET_TOKENS = 2_400;
 /** Leave the window this much slack, for the toolset growing and the estimate being an estimate. */
 const SAFETY = 0.1;
-/** Never compact below this many recent messages; less is not a conversation. */
+/** Preferred recent tail; a tight budget may keep fewer rather than knowingly overflow. */
 const MIN_RECENT = 4;
 
 export const estimateTokens = (text: string): number => Math.ceil(text.length / CHARS_PER_TOKEN);
@@ -41,10 +35,19 @@ export const estimateTokens = (text: string): number => Math.ceil(text.length / 
 export const messageTokens = (message: Message): number =>
   estimateTokens(message.content ?? '') +
   PER_MESSAGE_OVERHEAD +
-  (message.toolCalls?.reduce((total, call) => total + estimateTokens(call.function.arguments) + 8, 0) ?? 0);
+  (message.toolCalls?.length ? estimateTokens(JSON.stringify(message.toolCalls)) : 0);
 
 export const conversationTokens = (messages: Message[]): number =>
   messages.reduce((total, message) => total + messageTokens(message), 0);
+
+/**
+ * Tool definitions are part of every inference request, so their real serialized size belongs in
+ * the budget. Counting the definitions that are actually offered also means a specialist with
+ * three tools gets that space back while a newly connected forty-tool server cannot overflow a
+ * stale fixed allowance.
+ */
+export const toolDefinitionTokens = (tools: readonly ToolDefinition[]): number =>
+  tools.length ? estimateTokens(JSON.stringify(tools)) + PER_MESSAGE_OVERHEAD : 0;
 
 export interface FitResult {
   messages: Message[];
@@ -54,16 +57,87 @@ export interface FitResult {
   compacted: number;
   estimatedTokens: number;
   budgetTokens: number;
+  /** Tokens the mandatory opening/current group exceed the budget by; zero in every normal fit. */
+  overflowTokens: number;
+  /** Whether the preferred conversational tail survived. It is a goal, never a reason to overflow. */
+  minimumRecentMet: boolean;
   /** Set when the caller should summarize `dropped` and re-fit with the summary. */
   dropped: Message[];
 }
 
 /**
- * The room a prompt has: the window, less the reply, less the tools, less a safety margin.
+ * The room a prompt has: the window, less the reply, less the actual tools, less a safety margin.
+ *
+ * `boolean` is retained while call sites that discover tools after choosing a model migrate. It
+ * cannot know the serialized toolset and therefore reserves none; callers with tools should pass
+ * the definitions. The loop hands those definitions to its `fit` callback on every round.
  */
-export function promptBudget(profile: ModelProfile, useTools: boolean): number {
-  const reserved = profile.maxOutputTokens + (useTools ? TOOLSET_TOKENS : 0);
+export function promptBudget(profile: ModelProfile, tools: boolean | readonly ToolDefinition[]): number {
+  const reserved = profile.maxOutputTokens + (Array.isArray(tools) ? toolDefinitionTokens(tools) : 0);
   return Math.max(512, Math.floor((profile.contextTokens - reserved) * (1 - SAFETY)));
+}
+
+/** Messages made by `compactionNotice`, including summaries inserted by the initial turn fit. */
+export const isCompactionNotice = (message?: Message): boolean => !!message?.id.startsWith('compaction_');
+
+const isSummaryNotice = (message: Message): boolean =>
+  isCompactionNotice(message) && /messages, summarized\]/.test(message.content);
+
+const noticeCount = (message: Message): number => {
+  if (!isCompactionNotice(message)) return 0;
+  const generic = /^\[(\d+) earlier messages? (?:was|were) dropped\b/.exec(message.content);
+  const summary = /^\[Earlier in this conversation — (\d+) messages, summarized\]/.exec(message.content);
+  return Number(generic?.[1] ?? summary?.[1] ?? 0);
+};
+
+interface MessageGroup {
+  messages: Message[];
+  tokens: number;
+}
+
+/**
+ * Protocol-atomic groups in the rolling tail. An assistant's tool calls and every consecutive
+ * result belong together: keeping only one side makes the next OpenAI-compatible request invalid.
+ */
+function tailGroups(messages: Message[], from: number): MessageGroup[] {
+  const groups: MessageGroup[] = [];
+  for (let index = from; index < messages.length; ) {
+    const first = messages[index];
+    const grouped = [first];
+    index += 1;
+
+    if (first.role === 'assistant' && first.toolCalls?.length) {
+      while (index < messages.length && messages[index].role === 'tool') {
+        grouped.push(messages[index]);
+        index += 1;
+      }
+    } else if (
+      first.role === 'user' &&
+      (first.id.startsWith('background_') || first.id.startsWith('steer_'))
+    ) {
+      // Reports consumed from completed agents and a simultaneous human steer enter at one
+      // inference boundary. They must survive or compact together: `take()` has already marked
+      // the reports delivered, so dropping just one would lose delegated work permanently.
+      while (
+        index < messages.length &&
+        messages[index].role === 'user' &&
+        (messages[index].id.startsWith('background_') || messages[index].id.startsWith('steer_'))
+      ) {
+        grouped.push(messages[index]);
+        index += 1;
+      }
+    } else if (first.role === 'tool') {
+      // Invalid source transcripts occasionally contain a run of orphaned results. Keep the run
+      // atomic as well, so a boundary can discard it as a whole instead of exposing one orphan.
+      while (index < messages.length && messages[index].role === 'tool') {
+        grouped.push(messages[index]);
+        index += 1;
+      }
+    }
+
+    groups.push({ messages: grouped, tokens: conversationTokens(grouped) });
+  }
+  return groups;
 }
 
 /**
@@ -81,47 +155,212 @@ export function fitToBudget(messages: Message[], budgetTokens: number): FitResul
   const firstUser = messages[head.length];
   if (firstUser?.role === 'user') head.push(firstUser);
 
+  // Notices sit beside the opening, but they cannot all become mandatory forever: a long-lived
+  // conversation can accumulate several summaries and eventually leave no room for the current
+  // request. Keep at most one below, preferring a model-written summary to a generic gap marker.
+  const noticeStart = head.length;
+  let bodyStart = noticeStart;
+  while (isCompactionNotice(messages[bodyStart])) bodyStart += 1;
+  const openingNotices = messages.slice(noticeStart, bodyStart);
+
   const total = conversationTokens(messages);
-  if (total <= budgetTokens || messages.length <= MIN_RECENT + head.length) {
-    return { messages, headCount: 0, compacted: 0, estimatedTokens: total, budgetTokens, dropped: [] };
+  if (total <= budgetTokens) {
+    return {
+      messages,
+      headCount: 0,
+      compacted: 0,
+      estimatedTokens: total,
+      budgetTokens,
+      overflowTokens: 0,
+      minimumRecentMet: messages.length - bodyStart >= MIN_RECENT,
+      dropped: [],
+    };
   }
 
-  const headTokens = head.reduce((sum, message) => sum + messageTokens(message), 0);
+  let headTokens = head.reduce((sum, message) => sum + messageTokens(message), 0);
 
-  // Walk backwards taking whole exchanges until the next one would not fit.
+  const groups = tailGroups(messages, bodyStart);
+  const latestGroupTokens = groups.at(-1)?.tokens ?? 0;
+  const preferredNotice =
+    [...openingNotices].reverse().find(isSummaryNotice) ?? openingNotices.at(-1);
+  if (
+    preferredNotice &&
+    headTokens + messageTokens(preferredNotice) + latestGroupTokens <= budgetTokens
+  ) {
+    head.push(preferredNotice);
+    headTokens += messageTokens(preferredNotice);
+  }
+
+  // Walk backwards taking whole protocol groups until the next one would not fit. The newest
+  // complete group is mandatory: silently dropping the current user request would produce a
+  // numerically valid prompt that answers the wrong turn. MIN_RECENT remains a preference, not
+  // permission for older history to overflow.
   const tail: Message[] = [];
   let used = headTokens;
-  for (let index = messages.length - 1; index >= head.length; index -= 1) {
-    const message = messages[index];
-    const cost = messageTokens(message);
-    if (used + cost > budgetTokens && tail.length >= MIN_RECENT) break;
-    tail.unshift(message);
-    used += cost;
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index];
+    if (used + group.tokens > budgetTokens && index !== groups.length - 1) break;
+    tail.unshift(...group.messages);
+    used += group.tokens;
   }
 
-  // A tool result whose assistant call was left behind would arrive with nothing to answer.
+  // A malformed source transcript can already contain orphaned results. Never make one the first
+  // message after compaction, even though valid assistant/result groups cannot reach this branch.
   while (tail.length && tail[0].role === 'tool') {
     used -= messageTokens(tail[0]);
     tail.shift();
   }
 
-  const dropped = messages.slice(head.length, messages.length - tail.length);
+  const kept = new Set([...head, ...tail]);
+  const dropped = messages.filter((message) => !kept.has(message));
   return {
     messages: [...head, ...tail],
     headCount: head.length,
     compacted: dropped.length,
     estimatedTokens: used,
     budgetTokens,
+    overflowTokens: Math.max(0, used - budgetTokens),
+    minimumRecentMet: tail.length >= MIN_RECENT,
     dropped,
   };
 }
 
+let noticeSequence = 0;
+
 /** The marker that stands in for what was dropped, so the model knows the gap is there. */
-export const compactionNotice = (count: number, summary?: string): Message => ({
-  id: `compaction_${Date.now()}`,
-  role: 'user',
-  content: summary
-    ? `[Earlier in this conversation — ${count} messages, summarized]\n\n${summary}`
-    : `[${count} earlier messages were dropped to stay inside this model's context window. ` +
-      `Ask if you need something from them.]`,
-});
+export const compactionNotice = (count: number, summary?: string): Message => {
+  noticeSequence += 1;
+  return {
+    id: `compaction_${Date.now()}_${noticeSequence}`,
+    role: 'user',
+    content: summary
+      ? `[Earlier in this conversation — ${count} messages, summarized]\n\n${summary}`
+      : `[${count} earlier ${count === 1 ? 'message was' : 'messages were'} dropped to stay inside this model's context window. ` +
+        `Ask if you need something from them.]`,
+  };
+};
+
+/**
+ * Fit a conversation and insert its durable gap marker without letting that marker (or a model
+ * summary) push the request back over budget. If a summary alone makes the preserved opening too
+ * large, the compact generic marker wins: an optional summary is never permission to overflow.
+ */
+export function fitWithCompactionNotice(
+  messages: Message[],
+  budgetTokens: number,
+  summary?: string
+): FitResult {
+  const base = fitToBudget(messages, budgetTokens);
+  if (!base.compacted) return base;
+
+  const newlyDroppedCount = base.dropped.filter((message) => !isCompactionNotice(message)).length;
+
+  const assemble = (noticeSummary?: string): FitResult => {
+    // A fresh model summary replaces every older notice because the caller summarized those too.
+    // A generic marker retains the preferred old summary, and only carries counts from notices
+    // that no longer survive. This avoids claiming the same summarized history twice.
+    const seed = noticeSummary
+      ? base.messages.filter((message) => !isCompactionNotice(message))
+      : base.messages.filter((message) => !isCompactionNotice(message) || isSummaryNotice(message));
+    const retainedNoticeIds = new Set(seed.filter(isCompactionNotice).map((message) => message.id));
+    const carriedNoticeCount = messages
+      .filter((message) => isCompactionNotice(message) && !retainedNoticeIds.has(message.id))
+      .reduce((total, message) => total + noticeCount(message), 0);
+    let totalCompacted = newlyDroppedCount + carriedNoticeCount;
+    const dropped = [...base.dropped];
+    let notice = compactionNotice(totalCompacted, noticeSummary);
+    let insertion = seed[0]?.role === 'system' ? 1 : 0;
+    if (seed[insertion]?.role === 'user') insertion += 1;
+    while (isCompactionNotice(seed[insertion])) insertion += 1;
+    let candidate = [
+      ...seed.slice(0, insertion),
+      notice,
+      ...seed.slice(insertion),
+    ];
+    let previous = '';
+
+    // Every non-terminal pass removes at least one message or changes the marker count once, so
+    // this bound is defensive rather than a normal exit.
+    for (let pass = 0; pass <= messages.length + 2; pass += 1) {
+      const fitted = fitToBudget(candidate, budgetTokens);
+      const extra = fitted.dropped.filter((message) => !isCompactionNotice(message));
+      if (extra.length) {
+        dropped.push(...extra);
+        totalCompacted += extra.length;
+      }
+
+      const replacement = compactionNotice(totalCompacted, noticeSummary);
+      notice = { ...notice, content: replacement.content };
+      // Only the marker created by this fit changes as more tail messages fall out. Replacing all
+      // compaction notices here used to duplicate this id and erase earlier model-written summaries.
+      candidate = fitted.messages.map((message) => (message.id === notice.id ? notice : message));
+      const estimatedTokens = conversationTokens(candidate);
+      const overflowTokens = Math.max(0, estimatedTokens - budgetTokens);
+      const signature = `${totalCompacted}:${candidate.length}:${estimatedTokens}:${notice.content}`;
+
+      if (!overflowTokens || signature === previous) {
+        let headCount = candidate[0]?.role === 'system' ? 1 : 0;
+        if (candidate[headCount]?.role === 'user') headCount += 1;
+        while (isCompactionNotice(candidate[headCount])) headCount += 1;
+        return {
+          ...fitted,
+          messages: candidate,
+          headCount,
+          compacted: totalCompacted,
+          estimatedTokens,
+          overflowTokens,
+          dropped,
+        };
+      }
+      previous = signature;
+    }
+
+    // Unreachable for finite input, but keep the safety property explicit if the grouping rules
+    // ever change: report the actual final size instead of claiming it fit.
+    const estimatedTokens = conversationTokens(candidate);
+    return {
+      ...base,
+      messages: candidate,
+      compacted: totalCompacted,
+      estimatedTokens,
+      overflowTokens: Math.max(0, estimatedTokens - budgetTokens),
+      dropped,
+    };
+  };
+
+  const preservesBaseMessages = (candidate: FitResult): boolean => {
+    if (candidate.overflowTokens > base.overflowTokens) return false;
+    const candidateIds = new Map<string, number>();
+    for (const message of candidate.messages) {
+      if (!isCompactionNotice(message)) {
+        const key = `${message.role}\0${message.id}\0${message.toolCallId ?? ''}`;
+        candidateIds.set(key, (candidateIds.get(key) ?? 0) + 1);
+      }
+    }
+    return base.messages
+      .filter((message) => !isCompactionNotice(message))
+      .every((message) => {
+        const key = `${message.role}\0${message.id}\0${message.toolCallId ?? ''}`;
+        const count = candidateIds.get(key) ?? 0;
+        if (!count) return false;
+        candidateIds.set(key, count - 1);
+        return true;
+      });
+  };
+
+  const withSummary = assemble(summary);
+  const originalIds = new Set(messages.map((message) => message.id));
+  const summaryPersisted = withSummary.messages.some(
+    (message) => isSummaryNotice(message) && !originalIds.has(message.id)
+  );
+  if ((!summary || summaryPersisted) && preservesBaseMessages(withSummary)) return withSummary;
+
+  // A large summary may technically fit only by displacing useful tail history. Try the compact
+  // marker before giving up on a notice entirely; it often fits in exactly that leftover space.
+  const withGeneric = summary ? assemble(undefined) : withSummary;
+  if (preservesBaseMessages(withGeneric)) return withGeneric;
+
+  // A marker is useful context, not mandatory context. If even the generic one would displace
+  // real history (especially the current request), omit it and keep the base fit honest.
+  return base;
+}

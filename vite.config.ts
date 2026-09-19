@@ -108,12 +108,13 @@ export default defineConfig({
     // build successfully into renderer/src/dist-electron, which electron-builder never packed.
     outDir: '../../dist-electron/renderer',
     emptyOutDir: true,
-    // The recovery page is a second, dependency-light entry: a renderer that crashed must be
-    // able to hand the window to a page that does not import the bundle that killed it.
+    // Recovery and About are dependency-light entries. They still have to be emitted beside the
+    // main renderer: electron-builder packages dist-electron, not the renderer source directory.
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'renderer/src/index.html'),
         recovery: resolve(__dirname, 'renderer/src/recovery.html'),
+        about: resolve(__dirname, 'renderer/src/about.html'),
       },
     },
   },

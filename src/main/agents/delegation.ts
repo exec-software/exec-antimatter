@@ -402,6 +402,10 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
           { serverId: SERVER_ID, serverName: SERVER_NAME, tool: waitDefinition() },
         ];
       },
+      prepareTool: async (serverId, toolName, args, options) => {
+        if (serverId === SERVER_ID || !runtime.prepareTool) return { args };
+        return runtime.prepareTool(serverId, toolName, args, options);
+      },
       callTool: (serverId, toolName, args, options) => {
         if (serverId !== SERVER_ID) return runtime.callTool(serverId, toolName, args, options);
         if (toolName === START_AGENT) return start(args, options);

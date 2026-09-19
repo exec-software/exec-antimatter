@@ -42,7 +42,7 @@ function Engines({ architecture, providers }: { architecture: string | null; pro
       <p className={bundled ? 'text-accent' : 'text-ink-3'}>
         {bundled
           ? 'The bundled beholdd can run this architecture; it restarts to load a finished download.'
-          : `The bundled beholdd runs ${[...BUNDLED_ARCHITECTURES].join(', ')} only${architecture ? `, not ${architecture}` : ''}.`}
+          : `The bundled beholdd runs ${[...BUNDLED_ARCHITECTURES].join(' and ')} only${architecture ? `, not ${architecture}` : ''}.`}
       </p>
       {external.map((source) => (
         <p key={source.id} className="text-accent">

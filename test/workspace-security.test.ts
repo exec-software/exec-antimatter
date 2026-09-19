@@ -106,3 +106,30 @@ test('terminal cleanup unlinks a substituted workspace symlink without running i
   assert.equal(existsSync(issuePath), false);
   assert.equal(existsSync(join(outside, 'hook-ran')), false);
 });
+
+test('terminal cleanup reports a failing before_remove hook and still removes the workspace', async (t) => {
+  const { workspace } = fixture(t);
+  const issuePath = join(workspace, 'ABC-126');
+  mkdirSync(issuePath);
+  writeFileSync(join(issuePath, 'work.txt'), 'finished');
+  const warnings: string[] = [];
+
+  assert.equal(
+    await removeWorkspace(
+      workspace,
+      'ABC-126',
+      {
+        afterCreate: null,
+        beforeRun: null,
+        afterRun: null,
+        beforeRemove: 'echo cleanup-detail >&2; exit 7',
+        timeoutMs: 1_000,
+      },
+      (message) => warnings.push(message)
+    ),
+    true
+  );
+
+  assert.equal(existsSync(issuePath), false);
+  assert.deepEqual(warnings, ['before_remove hook exited 7: cleanup-detail']);
+});

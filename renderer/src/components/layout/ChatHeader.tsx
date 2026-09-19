@@ -143,16 +143,21 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
               title={
                 `${context.estimatedTokens.toLocaleString()} of ~${context.budgetTokens.toLocaleString()} prompt tokens used, ` +
                 `in a ${context.contextTokens.toLocaleString()}-token window (${SOURCE_NOTE[context.contextSource]}). ` +
-                `Replies are capped at ${context.maxOutputTokens.toLocaleString()} tokens. Counts are estimated from text length.`
+                `Replies are capped at ${context.maxOutputTokens.toLocaleString()} tokens. ` +
+                `${context.compacted ? `${context.compacted} earlier message(s) were compacted. ` : ''}` +
+                `${context.minimumRecentMet ? '' : 'The safe fit kept a shorter recent tail. '}` +
+                `${context.overflowTokens ? `The required opening is about ${context.overflowTokens.toLocaleString()} tokens over budget. ` : ''}` +
+                `Counts are estimated from text length.`
               }
             >
               <Layers size={13} className={context.compacted > 0 ? 'text-primary' : 'text-ink-3'} />
               {thousands(context.estimatedTokens)}
               <span className="text-ink-3">/ {thousands(context.contextTokens)}</span>
               {context.compacted > 0 && (
-                <span className="text-primary">
-                  · {context.compacted} {context.summarized ? 'summarized' : 'dropped'}
-                </span>
+                <span className="text-primary">· {context.compacted} compacted</span>
+              )}
+              {context.overflowTokens > 0 && (
+                <span className="text-danger">· {thousands(context.overflowTokens)} over</span>
               )}
             </span>
           )}

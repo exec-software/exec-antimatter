@@ -502,7 +502,8 @@ export function setPipeline(name: string, itemId: string, patch: Partial<Pipelin
 }
 
 export function clearPipeline(name: string, itemId: string, status?: ItemStatus): void {
-  setPipeline(name, itemId, idlePipeline(), status);
+  const generation = findItem(name, itemId)?.pipeline.generation ?? 0;
+  setPipeline(name, itemId, { ...idlePipeline(), generation }, status);
 }
 
 const nextVersion = (releases: SnitchRelease[]): string =>

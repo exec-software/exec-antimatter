@@ -7,7 +7,8 @@
  *
  * buildd publishes only what it imports itself: it re-verifies the release manifest and SHA256SUMS
  * against two SHA-256 values supplied out of band, copies everything into its own staging, and
- * renames the finished build into /mnt/builds/managed/antimatter (exec-snitch/buildd/readme.md).
+ * renames the finished build into /mnt/builds/managed/antimatter. Lich exports that managed root
+ * separately as the read-only `releases` share used by people and installed applications.
  * This script does the half that belongs to this machine — checks releases/dist the way
  * release:publish does, copies it atomically into the share's .incoming directory, and prints the
  * import to run on exec-lich with those trust anchors filled in. It never touches the managed tree.
@@ -180,7 +181,7 @@ Trust anchors for ${version} (${commit}):
   release-manifest.json  ${identities.get('release-manifest.json')}
   SHA256SUMS             ${identities.get('SHA256SUMS')}
 
-On exec-lich:
+On exec-lich, logged in as nyoung:
 
   cd ${source}
   # Samba decides the modes of files written from other machines. buildd accepts exactly these,
@@ -188,8 +189,7 @@ On exec-lich:
   chmod 0755 .
   find . -maxdepth 1 -type f -exec chmod 0644 {} +
   chmod 0755 ${executables.join(' ')}
-  sudo systemctl stop buildd
-  sudo -u nyoung /usr/local/bin/buildd --config /etc/buildd.yaml import \\
+  /home/nyoung/.local/bin/buildd --config /home/nyoung/.config/buildd/bootstrap.yaml import \\
     --project antimatter \\
     --version ${version} \\
     --git-ref ${tag} \\
@@ -197,6 +197,6 @@ On exec-lich:
     --manifest-sha256 ${identities.get('release-manifest.json')} \\
     --checksums-sha256 ${identities.get('SHA256SUMS')} \\
     --source ${source}
-  sudo systemctl start buildd
 
-Installed copies pick it up on their next update check (Settings → Updates → Check now).`);
+The published project appears under the read-only releases share at releases/antimatter. Installed
+copies pick it up on their next update check (Settings → Updates → Check now).`);

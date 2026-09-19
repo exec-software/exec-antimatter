@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ExternalLink, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ExternalLink, RotateCw, X } from 'lucide-react';
 import type { ConversationPreview } from '../../lib/conversation';
 import type { PreviewImage, PreviewPageState } from '../../types';
+import { useConversationUi } from './conversationUi';
 
 interface Props {
   preview: ConversationPreview;
@@ -21,7 +22,7 @@ export function PreviewPane({ preview, onClose }: Props) {
   return preview.kind === 'page' ? (
     <PagePreview url={preview.target} title={preview.title} onClose={onClose} />
   ) : (
-    <ImagePreview path={preview.target} title={preview.title} onClose={onClose} />
+    <ImagePreview path={preview.target} title={preview.title} workspace={preview.workspace} onClose={onClose} />
   );
 }
 
@@ -89,26 +90,44 @@ const IconButton = ({
 
 const kilobytes = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1048576).toFixed(1)} MB`);
 
-function ImagePreview({ path, title, onClose }: { path: string; title: string; onClose(): void }) {
+const messageOf = (error: unknown): string =>
+  (error instanceof Error ? error.message : String(error)).replace(
+    /^Error invoking remote method '[^']+':\s*(Error:\s*)?/,
+    ''
+  );
+
+function ImagePreview({
+  path,
+  title,
+  workspace,
+  onClose,
+}: {
+  path: string;
+  title: string;
+  workspace?: string;
+  onClose(): void;
+}) {
+  const { activeWorkspace } = useConversationUi();
   const [image, setImage] = useState<PreviewImage | null>(null);
   const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setImage(null);
     setError('');
     window.electronAPI.preview
-      .image(path)
+      .image(path, workspace)
       .then((loaded) => {
         if (!cancelled) setImage(loaded);
       })
       .catch((failure: Error) => {
-        if (!cancelled) setError(failure.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''));
+        if (!cancelled) setError(messageOf(failure));
       });
     return () => {
       cancelled = true;
     };
-  }, [path]);
+  }, [path, workspace, activeWorkspace, revision]);
 
   const subtitle = image ? `${path} · ${image.width}×${image.height} · ${kilobytes(image.bytes)}` : path;
 
@@ -118,20 +137,26 @@ function ImagePreview({ path, title, onClose }: { path: string; title: string; o
       subtitle={subtitle}
       onClose={onClose}
       controls={
-        <IconButton label="Open in the desktop application" onClick={() => void window.electronAPI.outputs.open(path)}>
-          <ExternalLink size={14} />
+        <IconButton label="Reload image" onClick={() => setRevision((value) => value + 1)}>
+          <RotateCw size={14} />
         </IconButton>
       }
     >
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-surface-0 p-3">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto bg-surface-0 p-3">
         {error ? (
-          <p className="max-w-md text-center text-[13px] leading-6 text-danger">{error}</p>
+          <p role="alert" className="max-w-md text-center text-[13px] leading-6 text-danger">
+            {error}
+          </p>
         ) : image ? (
           <img
             src={image.dataUrl}
             alt={title}
             className="max-h-full max-w-full object-contain"
             style={{ imageRendering: 'auto' }}
+            onError={() => {
+              setImage(null);
+              setError(`Could not display ${title}.`);
+            }}
           />
         ) : (
           <p className="text-[13px] text-ink-3">Loading…</p>
@@ -149,8 +174,23 @@ function PagePreview({ url, title, onClose }: { url: string; title: string; onCl
   useEffect(() => window.electronAPI.onPreviewPage(setState), []);
 
   useEffect(() => {
+    let cancelled = false;
     setError('');
-    window.electronAPI.preview.openPage(url).catch((failure: Error) => setError(failure.message));
+    setState(null);
+    window.electronAPI.preview
+      .openPage(url)
+      .then(() => {
+        // A keyed page switch unmounts the old pane before mounting this one. Its close request
+        // can clear the rectangle the new layout effect just sent, so confirm it after open.
+        const element = hole.current;
+        if (!cancelled && element) reportPageBounds(element);
+      })
+      .catch((failure: Error) => {
+        if (!cancelled) setError(messageOf(failure));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [url]);
 
   /**
@@ -165,12 +205,7 @@ function PagePreview({ url, title, onClose }: { url: string; title: string; onCl
     const element = hole.current;
     if (!element) return;
 
-    const report = () => {
-      const box = element.getBoundingClientRect();
-      window.electronAPI.preview.bounds(
-        box.width < 1 || box.height < 1 ? null : { x: box.x, y: box.y, width: box.width, height: box.height }
-      );
-    };
+    const report = () => reportPageBounds(element);
 
     report();
     const observer = new ResizeObserver(report);
@@ -188,11 +223,23 @@ function PagePreview({ url, title, onClose }: { url: string; title: string; onCl
     };
   }, []);
 
-  // Closing the pane for good tears the page down; hiding it only takes it off screen, so a
-  // preview reopened from the section comes back where it was rather than reloading.
+  // The bounds cleanup hides the native surface immediately; this then tears its isolated page
+  // process down rather than leaving it running behind the transcript.
   useEffect(() => () => void window.electronAPI.preview.closePage(), []);
 
   const failure = error || state?.error || '';
+
+  const reloadPage = async () => {
+    setError('');
+    try {
+      if (state) await window.electronAPI.preview.reload();
+      else await window.electronAPI.preview.openPage(url);
+      const element = hole.current;
+      if (element) reportPageBounds(element);
+    } catch (failure) {
+      setError(messageOf(failure));
+    }
+  };
 
   return (
     <Frame
@@ -204,7 +251,14 @@ function PagePreview({ url, title, onClose }: { url: string; title: string; onCl
           <IconButton label="Back" onClick={() => void window.electronAPI.preview.back()} disabled={!state?.canGoBack}>
             <ArrowLeft size={14} />
           </IconButton>
-          <IconButton label="Reload" onClick={() => void window.electronAPI.preview.reload()}>
+          <IconButton
+            label="Forward"
+            onClick={() => void window.electronAPI.preview.forward()}
+            disabled={!state?.canGoForward}
+          >
+            <ArrowRight size={14} />
+          </IconButton>
+          <IconButton label="Reload" onClick={() => void reloadPage()}>
             <RotateCw size={14} className={state?.loading ? 'animate-spin' : undefined} />
           </IconButton>
           {/*
@@ -225,14 +279,30 @@ function PagePreview({ url, title, onClose }: { url: string; title: string; onCl
         </>
       }
     >
-      <div className="relative min-h-0 flex-1 bg-surface-0">
+      <div className="relative min-h-0 flex-1 bg-surface-0" aria-busy={state?.loading || undefined}>
         <div ref={hole} className="absolute inset-0" />
         {failure && (
-          <div className="absolute inset-0 flex items-center justify-center p-6">
-            <p className="max-w-md text-center text-[13px] leading-6 text-danger">{failure}</p>
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6">
+            <p role="alert" className="max-w-md text-center text-[13px] leading-6 text-danger">
+              {failure}
+            </p>
+            <button
+              type="button"
+              onClick={() => void reloadPage()}
+              className="rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 transition hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+            >
+              Try again
+            </button>
           </div>
         )}
       </div>
     </Frame>
+  );
+}
+
+function reportPageBounds(element: HTMLElement): void {
+  const box = element.getBoundingClientRect();
+  window.electronAPI.preview.bounds(
+    box.width < 1 || box.height < 1 ? null : { x: box.x, y: box.y, width: box.width, height: box.height }
   );
 }

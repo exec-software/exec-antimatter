@@ -188,7 +188,6 @@ async function runRecoveryTurn(
   const workspace = mcpStore.workspace();
   const workspaceConfirmed = mcpStore.workspaceConfirmed();
   const profile = profileFor(providerManager, providerId, model);
-  const budget = promptBudget(profile, true);
 
   const runtime = await mcp.createWorkspaceRuntime(workspace, options.signal);
   try {
@@ -227,7 +226,7 @@ async function runRecoveryTurn(
       workspace,
       workspaceConfirmed,
       toolFilter: (name) => !RECOVERY_TOOLS.has(name),
-      fit: (conversation) => fitToBudget(conversation, budget).messages,
+      fit: (conversation, tools) => fitToBudget(conversation, promptBudget(profile, tools)),
       onContent: options.onContent,
       onActivity: options.onActivity,
       // Machine-changing calls are put to whoever is watching the shell. If no window is

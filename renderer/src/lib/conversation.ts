@@ -82,7 +82,13 @@ export interface ConversationPreview {
   target: string;
   title: string;
   at: number;
+  /** Canonical root the image path belongs to. Missing only on legacy rows and pages. */
+  workspace?: string;
 }
+
+/** Same relative filename in two workspaces is two different previews. */
+export const previewIdentity = (preview: Pick<ConversationPreview, 'kind' | 'target' | 'workspace'>): string =>
+  `${preview.kind}\u0000${preview.workspace ?? ''}\u0000${preview.target}`;
 
 /**
  * What the conversation has shown, newest first, each thing once.
@@ -92,23 +98,29 @@ export interface ConversationPreview {
  * exactly the common case. A call that failed or was refused showed nothing, whatever it was
  * asked to show, and settled calls are the only ones with a preview on them.
  *
- * Deduplicated on the target rather than on the call: a debug loop screenshots the same file a
- * dozen times, and a section listing `screenshot.png` twelve times is a list of the loop rather
- * than a list of what there is to look at. The newest call keeps the place.
+ * Deduplicated on kind, workspace and target rather than on the call: a debug loop screenshots the
+ * same file a dozen times, and a section listing `screenshot.png` twelve times is a list of the
+ * loop rather than a list of what there is to look at. The newest call keeps the place, while two
+ * workspaces with the same relative filename remain distinct.
  */
 export function conversationPreviews(messages: readonly Message[]): ConversationPreview[] {
   const latest = new Map<string, ConversationPreview>();
   for (const { activity, message } of assistantTools(messages)) {
     if (activity.status !== 'done' || !activity.preview) continue;
-    const { kind, target, title } = activity.preview;
+    const { kind, target, title, workspace } = activity.preview;
     if (!target) continue;
-    latest.delete(target);
-    latest.set(target, {
-      id: activity.activityId ?? activity.callId,
+    const key = previewIdentity({ kind, target, workspace });
+    latest.delete(key);
+    latest.set(key, {
+      // Activity ids are scoped to one model run (round:index:provider-id), so a provider that
+      // reuses call ids can produce the same value in a later turn. The owning message makes the
+      // React identity stable within a transcript and collision-free across turns.
+      id: `${message.id}:${activity.activityId ?? activity.callId}`,
       kind,
       target,
       title: title || target,
       at: message.meta?.createdAt ?? 0,
+      ...(workspace ? { workspace } : {}),
     });
   }
   return [...latest.values()].reverse();

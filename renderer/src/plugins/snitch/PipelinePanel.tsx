@@ -125,6 +125,7 @@ export function PipelinePanel() {
                   </div>
                   <p className="mt-0.5 text-[10px] text-ink-3">
                     {entry.attempt > 0 ? `cycle ${entry.attempt + 1} · ` : ''}
+                    {entry.failures > 0 ? `retry ${entry.failures}/${3} · ` : ''}
                     {live ? `${live.phase} · turn ${live.turnCount} · ` : ''}
                     {relativeTime(entry.updatedAt)}
                     {entry.repo ? ` · ${entry.repo}` : ' · no repository set'}

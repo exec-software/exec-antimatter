@@ -41,6 +41,16 @@ test('a choice without a source is refused rather than written', (t) => {
   assert.equal(modelChoice.read(), null);
 });
 
+test('a stale app-managed choice can be cleared without leaving a cached selection', (t) => {
+  const path = scratch(t);
+  modelChoice.useConfigPath(path);
+  modelChoice.save({ providerId: 'bundled-llama-vulkan', modelId: 'qwen3-coder-30b' });
+  modelChoice.clear();
+  assert.equal(modelChoice.read(), null);
+  modelChoice.useConfigPath(path);
+  assert.equal(modelChoice.read(), null);
+});
+
 test('an unreadable or foreign file reads as no choice', (t) => {
   const path = scratch(t);
   mkdirSync(join(path, '..'), { recursive: true });

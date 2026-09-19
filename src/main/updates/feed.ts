@@ -6,14 +6,14 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseVersion } from './version';
 
 /**
- * Reading what buildd has published for Antimatter on exec-lich's builds share.
+ * Reading what buildd has published for Antimatter on exec-lich's releases share.
  *
  * buildd is the only writer: it assembles a release under a hidden staging directory, verifies
  * every artifact, renames the finished build folder into `builds/`, and only then rewrites
  * `latest.json` (exec-snitch/buildd/readme.md). A published build folder never changes afterwards,
  * so the SHA-256 values in `latest.json` are the identities every copied file is checked against.
  *
- *   /mnt/builds/managed/antimatter/
+ *   /mnt/releases/antimatter/
  *     latest.json                      execute.buildd/latest-v2 — the machine-readable pointer
  *     builds/<stamp>__<version>__<id>/
  *       build.json, build.log
@@ -23,8 +23,14 @@ import { parseVersion } from './version';
 export const LATEST_SCHEMA = 'execute.buildd/latest-v2';
 export const PROJECT = 'antimatter';
 
-/** Where exec-lich's builds share is mounted on team machines (/etc/fstab). */
-export const DEFAULT_FEED = '/mnt/builds/managed/antimatter';
+/**
+ * Where exec-lich's read-only `releases` share is mounted on team machines. The share itself maps
+ * to buildd's managed root, so the project directory is directly beneath the mount.
+ */
+export const DEFAULT_FEED = '/mnt/releases/antimatter';
+
+/** The original writable `builds` share remains a supported mount for existing installations. */
+export const LEGACY_FEED = '/mnt/builds/managed/antimatter';
 
 export interface FeedArtifact {
   name: string;
@@ -151,23 +157,26 @@ export async function readNotes(build: FeedBuild): Promise<string | null> {
 }
 
 /**
- * Where the feed might be, most conventional first: the /etc/fstab mount the team uses, then the
- * builds share opened through GNOME Files (GVFS mounts it under the runtime directory).
+ * Where the feed might be, most conventional first: the dedicated read-only `releases` mount,
+ * the older `builds` mount, then either share opened through GNOME Files (GVFS mounts it under the
+ * runtime directory). The `releases` share already starts at buildd's managed root, while the
+ * legacy `builds` share starts two levels above the project.
  *
  * Everything that touches these paths is asynchronous. A synchronous stat of a network path that
  * has lost its server blocks the whole main process until the mount gives up.
  */
 export async function feedCandidates(env: NodeJS.ProcessEnv = process.env, uid = process.getuid?.() ?? 1000): Promise<string[]> {
-  const candidates = [DEFAULT_FEED];
+  const candidates = [DEFAULT_FEED, LEGACY_FEED];
   const gvfs = join(env.XDG_RUNTIME_DIR || `/run/user/${uid}`, 'gvfs');
   try {
     for (const entry of await readdir(gvfs)) {
+      if (/^smb-share:.*\bshare=releases\b/i.test(entry)) candidates.push(join(gvfs, entry, PROJECT));
       if (/^smb-share:.*\bshare=builds\b/i.test(entry)) candidates.push(join(gvfs, entry, 'managed', PROJECT));
     }
   } catch {
     // No GVFS mounts on this machine.
   }
-  return candidates;
+  return [...new Set(candidates)];
 }
 
 interface MountEntry {

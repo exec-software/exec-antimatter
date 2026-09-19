@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { ChevronRight, FileDiff, FilePlus2, Globe, Image as ImageIcon, Paperclip, Plus } from 'lucide-react';
+import { ChevronRight, FileDiff, FilePlus2, Paperclip, Plus } from 'lucide-react';
 import {
   conversationOutputs,
   conversationPreviews,
@@ -17,6 +17,7 @@ import { useNow } from '../../lib/useNow';
 import { useAgentDefinitions, useAgents } from '../../plugins/agents/store';
 import type { AgentTask, Message } from '../../types';
 import { AgentGlyph } from './AgentGlyph';
+import { PreviewGrid } from './PreviewGrid';
 
 interface Props {
   width: number;
@@ -28,11 +29,13 @@ interface Props {
   /** Opens it full size over the transcript. */
   onOpenPreview(preview: ConversationPreview): void;
   /** The one currently open there, so the list can show which it is. */
-  openPreviewTarget: string | null;
+  openPreviewIdentity: string | null;
 }
 
-/** How many rows a section shows before it offers the rest. */
-const SHORT_LIST = 5;
+/** Keep the floating panel useful before any one section takes over its scroll area. */
+const OUTPUT_LIMIT = 5;
+const AGENT_LIMIT = 5;
+const PREVIEW_LIMIT = 4;
 
 const kilobytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`);
 
@@ -52,7 +55,7 @@ function Section({
       <div className="flex min-w-0 items-center gap-2">
         <h2 className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-2">
           {title}
-          {count ? <span className="ml-1.5 tabular-nums text-ink-3">{count}</span> : null}
+          {count !== undefined ? <span className="ml-1.5 tabular-nums text-ink-3">{count}</span> : null}
         </h2>
         {action && (
           <button
@@ -75,11 +78,26 @@ const Empty = ({ children }: { children: ReactNode }) => (
   <p className="text-[13px] leading-5 text-ink-3">{children}</p>
 );
 
-function More({ hidden, onClick }: { hidden: number; onClick(): void }) {
-  if (hidden <= 0) return null;
+function More({
+  total,
+  limit,
+  expanded,
+  onChange,
+}: {
+  total: number;
+  limit: number;
+  expanded: boolean;
+  onChange(expanded: boolean): void;
+}) {
+  if (total <= limit) return null;
   return (
-    <button type="button" onClick={onClick} className="mt-1 text-[12px] text-ink-3 transition hover:text-ink-2">
-      {hidden} more
+    <button
+      type="button"
+      onClick={() => onChange(!expanded)}
+      aria-expanded={expanded}
+      className="mt-1 rounded px-1 py-0.5 text-[12px] text-ink-3 transition hover:bg-surface-3/70 hover:text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+    >
+      {expanded ? 'Show fewer' : `${total - limit} more`}
     </button>
   );
 }
@@ -135,7 +153,7 @@ export function ConversationCard({
   onOpenSubagent,
   onAttach,
   onOpenPreview,
-  openPreviewTarget,
+  openPreviewIdentity,
 }: Props) {
   const { tasks } = useAgents();
   const definitions = useAgentDefinitions();
@@ -143,11 +161,7 @@ export function ConversationCard({
   const previews = useMemo(() => conversationPreviews(messages), [messages]);
   const sources = useMemo(() => conversationSources(messages), [messages]);
   const subagents = useMemo(() => conversationSubagents(messages), [messages]);
-  const [showAll, setShowAll] = useState<{ outputs: boolean; subagents: boolean; previews: boolean }>({
-    outputs: false,
-    subagents: false,
-    previews: false,
-  });
+  const [showAll, setShowAll] = useState({ outputs: false, subagents: false, previews: false });
   const [listOpen, setListOpen] = useState(false);
   const [openError, setOpenError] = useState('');
 
@@ -183,9 +197,8 @@ export function ConversationCard({
     }
   };
 
-  const visibleOutputs = showAll.outputs ? outputs : outputs.slice(0, SHORT_LIST);
-  const visibleAgents = showAll.subagents ? ordered : ordered.slice(0, SHORT_LIST);
-  const visiblePreviews = showAll.previews ? previews : previews.slice(0, SHORT_LIST);
+  const visibleOutputs = showAll.outputs ? outputs : outputs.slice(0, OUTPUT_LIMIT);
+  const visibleAgents = showAll.subagents ? ordered : ordered.slice(0, AGENT_LIMIT);
 
   return (
     <aside
@@ -219,7 +232,12 @@ export function ConversationCard({
                   );
                 })}
               </ul>
-              <More hidden={showAll.outputs ? 0 : outputs.length - SHORT_LIST} onClick={() => setShowAll((all) => ({ ...all, outputs: true }))} />
+              <More
+                total={outputs.length}
+                limit={OUTPUT_LIMIT}
+                expanded={showAll.outputs}
+                onChange={(expanded) => setShowAll((current) => ({ ...current, outputs: expanded }))}
+              />
               {openError && <p className="mt-1 text-[11px] text-danger">{openError}</p>}
             </>
           )}
@@ -266,8 +284,10 @@ export function ConversationCard({
                     />
                   ))}
                   <More
-                    hidden={showAll.subagents ? 0 : ordered.length - SHORT_LIST}
-                    onClick={() => setShowAll((all) => ({ ...all, subagents: true }))}
+                    total={ordered.length}
+                    limit={AGENT_LIMIT}
+                    expanded={showAll.subagents}
+                    onChange={(expanded) => setShowAll((current) => ({ ...current, subagents: expanded }))}
                   />
                 </div>
               )}
@@ -275,43 +295,15 @@ export function ConversationCard({
           )}
         </Section>
 
-        <Section title="Preview" count={previews.length}>
-          {previews.length === 0 ? (
-            <Empty>Images and pages the conversation shows you appear here.</Empty>
-          ) : (
-            <>
-              <ul className="space-y-0.5">
-                {visiblePreviews.map((preview) => {
-                  const Icon = preview.kind === 'page' ? Globe : ImageIcon;
-                  const open = preview.target === openPreviewTarget;
-                  return (
-                    <li key={preview.id}>
-                      <button
-                        type="button"
-                        onClick={() => onOpenPreview(preview)}
-                        aria-current={open ? 'true' : undefined}
-                        title={preview.target}
-                        className={`-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 ${
-                          open ? 'bg-surface-3/80' : 'hover:bg-surface-3/70'
-                        }`}
-                      >
-                        <Icon
-                          size={15}
-                          className={`shrink-0 ${open ? 'text-accent' : 'text-ink-3'}`}
-                          aria-hidden="true"
-                        />
-                        <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{preview.title}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              <More
-                hidden={showAll.previews ? 0 : previews.length - SHORT_LIST}
-                onClick={() => setShowAll((all) => ({ ...all, previews: true }))}
-              />
-            </>
-          )}
+        <Section title="Previews" count={previews.length}>
+          <PreviewGrid
+            previews={previews}
+            limit={PREVIEW_LIMIT}
+            expanded={showAll.previews}
+            onExpandedChange={(expanded) => setShowAll((current) => ({ ...current, previews: expanded }))}
+            onOpenPreview={onOpenPreview}
+            openPreviewIdentity={openPreviewIdentity}
+          />
         </Section>
 
         <Section title="Sources" count={sources.length} action={{ label: 'Attach files', onClick: onAttach }}>

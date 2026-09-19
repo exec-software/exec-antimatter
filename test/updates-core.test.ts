@@ -4,7 +4,18 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { feedReachable, networkEndpoint, parseLatest, parseMounts, readLatest, readNotes, resolveFeed } from '../src/main/updates/feed';
+import {
+  DEFAULT_FEED,
+  LEGACY_FEED,
+  feedCandidates,
+  feedReachable,
+  networkEndpoint,
+  parseLatest,
+  parseMounts,
+  readLatest,
+  readNotes,
+  resolveFeed,
+} from '../src/main/updates/feed';
 import { detectInstallation } from '../src/main/updates/installation';
 import { copyVerified } from '../src/main/updates/stage';
 import { compareVersions, isNewer, parseVersion } from '../src/main/updates/version';
@@ -111,6 +122,23 @@ test('a network mount is probed by its server before its path is touched', async
   assert.equal(await feedReachable('/mnt/builds/managed/antimatter', { mounts: table, probe }), false);
   assert.equal(await feedReachable('/home/nathan/feed', { mounts: table, probe }), true);
   assert.deepEqual(probed, ['10.0.0.85:445']);
+});
+
+test('feed discovery understands the read-only releases share and preserves legacy builds mounts', async (t) => {
+  const runtime = scratch(t, 'antimatter-gvfs-');
+  const gvfs = join(runtime, 'gvfs');
+  const releases = 'smb-share:server=exec-lich,share=releases';
+  const builds = 'smb-share:server=exec-lich,share=builds';
+  mkdirSync(join(gvfs, releases), { recursive: true });
+  mkdirSync(join(gvfs, builds), { recursive: true });
+  mkdirSync(join(gvfs, 'smb-share:server=exec-lich,share=weights'), { recursive: true });
+
+  const candidates = await feedCandidates({ XDG_RUNTIME_DIR: runtime }, 4242);
+  assert.deepEqual(candidates.slice(0, 2), [DEFAULT_FEED, LEGACY_FEED]);
+  assert.deepEqual(
+    new Set(candidates.slice(2)),
+    new Set([join(gvfs, builds, 'managed', 'antimatter'), join(gvfs, releases, 'antimatter')])
+  );
 });
 
 test('a configured feed wins; otherwise the first reachable candidate with a latest.json', async (t) => {
@@ -232,5 +260,5 @@ test('copies from the share resume from a partial file and are verified whole be
   assert.equal(existsSync(destination) || existsSync(`${destination}.part`), false, 'a copy that fails verification is discarded');
 
   await assert.rejects(copyVerified({ ...artifact, size: content.length + 1 }, destination), /buildd published/);
-  await assert.rejects(copyVerified({ ...artifact, path: join(root, 'share', 'missing') }, destination), /missing from the builds share/);
+  await assert.rejects(copyVerified({ ...artifact, path: join(root, 'share', 'missing') }, destination), /missing from the releases share/);
 });

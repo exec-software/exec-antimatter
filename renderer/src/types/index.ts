@@ -46,7 +46,7 @@ export interface ToolActivity {
   /** Set on a start_agent call once the agent exists, and on the report it sends back. */
   subagent?: SubagentRef;
   /** Set on a call that showed something: the picture it drew, or the page it opened. */
-  preview?: { kind: 'image' | 'page'; target: string; title: string };
+  preview?: { kind: 'image' | 'page'; target: string; title: string; workspace?: string };
 }
 
 /**
@@ -63,6 +63,8 @@ export interface PreviewItem {
   target: string;
   title: string;
   at: number;
+  /** Canonical root the image path was relative to. Absent on pages and legacy rows. */
+  workspace?: string;
   threadId?: string;
 }
 
@@ -79,6 +81,7 @@ export interface PreviewPageState {
   title: string;
   loading: boolean;
   canGoBack: boolean;
+  canGoForward: boolean;
   error: string | null;
 }
 
@@ -240,6 +243,7 @@ export type PipelineStage = 'idle' | 'queued' | 'fixing' | 'qa' | 'verified' | '
 export interface PipelineState {
   stage: PipelineStage;
   attempt: number;
+  failures: number;
   updatedAt: string | null;
   note: string | null;
 }
@@ -328,6 +332,7 @@ export interface PipelineEntry {
   kind: ItemKind;
   stage: PipelineStage;
   attempt: number;
+  failures: number;
   note: string | null;
   updatedAt: string | null;
   repo: string | null;
@@ -452,6 +457,10 @@ export interface ContextReport {
   estimatedTokens: number;
   compacted: number;
   summarized: boolean;
+  /** Nonzero only when the mandatory system/task opening cannot fit in the advertised window. */
+  overflowTokens: number;
+  /** False when a tight fit safely kept fewer than the preferred recent-message tail. */
+  minimumRecentMet: boolean;
 }
 
 export interface CarbonSummary {
@@ -1069,18 +1078,18 @@ declare global {
       };
       preview: {
         /** The pixels behind a path, fetched only when something is about to draw them. */
-        image(path: string, inline?: boolean): Promise<PreviewImage>;
-        /** Titles a screenshot could name, for when the model guessed the window wrong. */
-        windows(): Promise<string[]>;
+        image(path: string, workspace: string | undefined, inline?: boolean): Promise<PreviewImage>;
         openPage(url: string): Promise<void>;
         /** Where the pane ended up, so the page can be laid over it. Null hides the page. */
         bounds(rect: { x: number; y: number; width: number; height: number } | null): void;
         back(): Promise<void>;
+        forward(): Promise<void>;
         reload(): Promise<void>;
         closePage(): Promise<void>;
       };
       conversations: {
         load(): Promise<StoredConversations>;
+        removeTranscript(threadId: string): Promise<void>;
         save(next: Partial<StoredConversations>): Promise<StoredConversations>;
         info(): Promise<{ path: string; bytes: number; threads: number }>;
       };
@@ -1151,6 +1160,17 @@ declare global {
       about: {
         open(): Promise<boolean>;
         close(): Promise<boolean>;
+        info: {
+          name: string;
+          description: string;
+          version: string;
+          copyrightYear: number;
+          electron: string;
+          chrome: string;
+          node: string;
+          platform: string;
+          architecture: string;
+        };
       };
       onStreamData(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
@@ -1160,6 +1180,7 @@ declare global {
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;
       onPreview(callback: (item: PreviewItem) => void): () => void;
       onPreviewPage(callback: (state: PreviewPageState) => void): () => void;
+      onPreviewDismissed(callback: () => void): () => void;
       onToolApproval(callback: (request: ToolActivity) => void): () => void;
       onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;

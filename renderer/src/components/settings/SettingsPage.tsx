@@ -86,7 +86,7 @@ export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
         <section className="mt-5" id="updates">
           <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Updates</h2>
           <p className="mt-1 text-xs text-ink-2">
-            New Antimatter releases, published by buildd to exec-lich's builds share and checked every few hours.
+            New Antimatter releases, published by buildd to exec-lich's read-only releases share and checked every few hours.
           </p>
           <div className="mt-3">
             <UpdatesPanel />

@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
+import { BUNDLED_BEHOLDD_ARCHITECTURES } from '../../../../src/api/beholdd';
 import { isBundledCpuSource } from '../../lib/inferenceUx';
 import type { HubDownload, ProviderConfig } from '../../types';
 
 export { bytes, rate } from '../../plugins/vitals/format';
 
 /**
- * The one architecture the bundled beholdd serves (vendor/beholdd/share/serving.md). The main
- * process decides registration from the file's own header; this only labels a search result.
+ * The architectures the bundled beholdd serves (vendor/beholdd/share/serving.md). The main process
+ * decides registration from the file's own header; this only labels a search result.
  */
-export const BUNDLED_ARCHITECTURES = new Set(['qwen3moe']);
+export const BUNDLED_ARCHITECTURES: ReadonlySet<string> = new Set<string>(BUNDLED_BEHOLDD_ARCHITECTURES);
 
 /** 12834876 → "12.8M". Download counts want a glance, not a digit count. */
 export function compact(value: number): string {
