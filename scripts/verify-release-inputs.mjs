@@ -75,7 +75,7 @@ assertEqual(
 assertEqual(packageJson.devDependencies?.electron, '44.3.0', 'pinned Electron version');
 
 const repository = packageJson.repository?.url?.replace(/\.git$/, '');
-assertEqual(repository, 'https://github.com/bytetroll/exec-antimatter', 'release repository');
+assertEqual(repository, 'https://github.com/exec-software/exec-antimatter', 'release repository');
 const repositorySlug = new URL(repository).pathname.replace(/^\//, '');
 assertEqual(bashLiteral(installer, 'RELEASE_REPOSITORY'), repositorySlug, 'installer release repository');
 assert(installer.includes('gh release download "$RELEASE_TAG"'), 'installer lacks authenticated release download support');

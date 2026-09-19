@@ -16,7 +16,7 @@ inputs locally rather than piping a network response into a shell:
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
 gh release download v0.1.0-alpha.2 \
-  --repo bytetroll/exec-antimatter \
+  --repo exec-software/exec-antimatter \
   --pattern install.sh \
   --pattern uninstall.sh \
   --pattern Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz \
