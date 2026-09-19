@@ -62,7 +62,12 @@ export function AddSourceForm({ onAdded, prefill }: Props) {
         name: name.trim() || kind.label,
         apiKey: apiKey.trim(),
         baseUrl: baseUrl.trim(),
-        models: result.models.map((model) => ({ id: model.id, name: model.name })),
+        models: result.models.map((model) => ({
+          id: model.id,
+          name: model.name,
+          ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+          ...(model.vision !== undefined ? { vision: model.vision } : {}),
+        })),
         supportsStreaming: true,
         kind: kind.id,
         createdAt: Date.now(),

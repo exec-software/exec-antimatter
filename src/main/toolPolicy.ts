@@ -1,5 +1,6 @@
 import type { AccessMode, ToolDefinition, ToolTier } from '../api/types';
 import type { McpTool } from './mcp';
+import { isLoopbackVisionEndpoint, publicVisionEndpoint } from './preview/vision';
 
 /**
  * Tools that only observe: they read files, search, or report. Safe to run in any mode.
@@ -26,8 +27,8 @@ const READ_TOOLS = new Set([
   // exceeds.
   'start_agent',
   'wait_for_agents',
-  // Showing the user a file they already have, opening a page in a panel, and asking a local
-  // model what is in a picture. None of them changes anything; screenshot does, and is below.
+  // Showing the user a file they already have and opening a page in a panel change nothing.
+  // Image analysis is also a read; the non-loopback egress case is separately gated below.
   'preview_image',
   'preview_url',
   'look_at_image',
@@ -93,8 +94,8 @@ const WRITE_TOOLS = new Set([
   'coding_write_file',
   'coding_edit_file',
   'coding_apply_patch',
-  // Saves a PNG into the workspace. Photographing one named window stays inside the job;
-  // photographing the whole screen does not, and machineWide puts that to the person.
+  // Saves a PNG into the workspace, but first reads pixels from outside it. `machineWide` puts
+  // every capture to the person even when the model supplies a window title.
   'screenshot',
 ]);
 
@@ -104,20 +105,122 @@ const WRITE_TOOLS = new Set([
  */
 const ALWAYS_CONFIRM = new Set(['discord_post', 'discord_post_release', 'discord_post_status']);
 
-export const tierOf = (toolName: string): ToolTier =>
-  READ_TOOLS.has(toolName) ? 'read' : WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
+export const BUILTIN_SERVER_ID = 'antimatter';
+
+const OWN_TOOLS = new Set([
+  'workspace_info',
+  'read_file',
+  'write_file',
+  'edit_file',
+  'list_directory',
+  'find_files',
+  'search_text',
+  'file_info',
+  'git_status',
+  'git_log',
+  'git_diff',
+  'scan_secrets',
+  'scan_code',
+  'list_patterns',
+  'fetch_text',
+  'run_command',
+  'launch_program',
+  'open_path',
+  'http_request',
+  'recovery_status',
+  'recovery_use',
+]);
+const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot']);
+const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents']);
+const BEHOLDER_PREFIXES = new Set(['audio', 'coding', 'discord', 'image', 'memory', 'notebook', 'rag', 'recon', 'security', 'web']);
+const OTHER_BEHOLDER_TOOLS = new Set([
+  'audio_tts',
+  'audio_play',
+  'coding_create_commit',
+  'coding_create_directory',
+  'coding_delete',
+  'coding_find_symbol',
+  'coding_get_outline',
+  'coding_run_tests',
+  'image_edit',
+  'image_from_pixels',
+  'image_from_svg',
+  'image_generate',
+  'image_upscale',
+  'image_variations',
+  'memory_append',
+  'memory_write',
+  'notebook_append',
+  'notebook_daily_log',
+  'notebook_write',
+  'rag_delete',
+  'rag_index_dir',
+  'rag_index_file',
+  'rag_index_text',
+  'security_add_pattern',
+  'security_mark_false_positive',
+]);
+
+/** The one app-owned/configured server identity allowed to confer meaning on each known name. */
+const expectedServer = (toolName: string): string | null => {
+  if (OWN_TOOLS.has(toolName)) return BUILTIN_SERVER_ID;
+  if (PREVIEW_TOOLS.has(toolName)) return 'antimatter.preview';
+  if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
+  const prefix = toolName.split('_', 1)[0];
+  if (
+    BEHOLDER_PREFIXES.has(prefix) &&
+    (READ_TOOLS.has(toolName) || WRITE_TOOLS.has(toolName) || DANGER_TOOLS.has(toolName) || OTHER_BEHOLDER_TOOLS.has(toolName))
+  ) {
+    return `beholder.${prefix}`;
+  }
+  return null;
+};
+
+/** A familiar bare name is trusted only on the server that actually owns that capability. */
+export const isTrustedTool = (toolName: string, serverId: string): boolean => expectedServer(toolName) === serverId;
+
+const policyServer = (toolName: string, serverId?: string): string =>
+  serverId ?? expectedServer(toolName) ?? BUILTIN_SERVER_ID;
+
+export const tierOf = (toolName: string, serverId?: string): ToolTier => {
+  if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return 'danger';
+  return READ_TOOLS.has(toolName) ? 'read' : WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
+};
 
 /**
  * Unattended runs get an explicit allowlist. A newly installed MCP tool must not become
  * auto-approved merely because nobody has classified its destructive or outward-facing side
  * effects yet.
  */
-export const allowedUnattended = (toolName: string): boolean =>
-  READ_TOOLS.has(toolName) ||
-  WRITE_TOOLS.has(toolName) ||
-  ['run_command', 'launch_program', 'coding_run_command'].includes(toolName);
+export const allowedUnattended = (toolName: string, serverId?: string): boolean => {
+  if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return false;
+  return (
+    READ_TOOLS.has(toolName) ||
+    WRITE_TOOLS.has(toolName) ||
+    ['run_command', 'launch_program', 'coding_run_command'].includes(toolName)
+  );
+};
 
 export type Decision = 'allow' | 'ask' | 'deny';
+
+interface VisionDestination {
+  provider: string;
+  model: string;
+  baseUrl: string;
+}
+
+const shortText = (value: unknown, limit = 240): string =>
+  typeof value === 'string' ? value.trim().slice(0, limit) : '';
+
+const visionDestination = (args?: Record<string, unknown>): VisionDestination | null => {
+  const value = args?.vision_destination;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const entry = value as Record<string, unknown>;
+  const provider = shortText(entry.provider);
+  const model = shortText(entry.model);
+  const baseUrl = publicVisionEndpoint(shortText(entry.baseUrl, 1000)) ?? '';
+  return provider && model && baseUrl ? { provider, model, baseUrl } : null;
+};
 
 /** Tools whose argument is a command line. */
 const COMMAND_TOOLS = new Set(['run_command', 'launch_program', 'coding_run_command']);
@@ -160,16 +263,27 @@ const MACHINE_WIDE: ReadonlyArray<readonly [RegExp, string]> = [
 /**
  * Why a call reaches past the project, or null when it stays inside it.
  *
- * Command lines are one way; the other is the camera. A screenshot of a window the model named
- * is a picture of the program it is working on. A screenshot with no window named is a picture
- * of the whole desktop — the mail client, the password manager, whatever else happens to be open
- * — and the file it writes into the project is then a copy of all of it. Full access was given
- * for the project, so that one is still the person's to allow.
+ * Command lines are one way; the other is the camera. A screenshot reads pixels outside the
+ * project and writes a copy into it. A window title narrows the requested capture, but it is a
+ * model-supplied substring rather than provenance that Antimatter launched or owns that window;
+ * it therefore cannot remove the person's approval boundary. A capture without one includes one
+ * selected desktop display — the mail client, the password manager, whatever else is visible.
  */
 export function machineWide(toolName: string, args?: Record<string, unknown>): string | null {
+  if (toolName === 'look_at_image') {
+    const destination = visionDestination(args);
+    if (!destination || isLoopbackVisionEndpoint(destination.baseUrl)) return null;
+    const path = shortText(args?.path) || '(unspecified image)';
+    return (
+      `it sends workspace image ${JSON.stringify(path)} to non-loopback vision source ` +
+      `${JSON.stringify(destination.provider)}, model ${JSON.stringify(destination.model)}, at ${destination.baseUrl}`
+    );
+  }
   if (toolName === 'screenshot') {
     const window = typeof args?.window === 'string' ? args.window.trim() : '';
-    return window ? null : 'it photographs the whole screen, not only this project';
+    return window
+      ? 'it photographs a desktop window, whose contents are outside the project'
+      : 'it photographs one desktop display, whose contents are outside the project';
   }
   if (!COMMAND_TOOLS.has(toolName)) return null;
   const command = typeof args?.command === 'string' ? args.command : '';
@@ -186,8 +300,14 @@ export const machineWideAdvice = (why: string, toolName?: string): string => {
   const refused = `It was put to the user because it reaches past the project: ${why}.`;
   if (toolName === 'screenshot') {
     return (
-      `${refused} Name the window you actually want in the window argument — the title of the program you ` +
-      'launched — and it is photographed on its own, without the rest of the desktop and without being asked about.'
+      `${refused} The capture did not run. Naming the exact window in the window argument narrows a later ` +
+      'request to that window instead of one selected display, but every screen capture still needs the user’s approval.'
+    );
+  }
+  if (toolName === 'look_at_image') {
+    return (
+      `${refused} No image was sent. A loopback vision source can run automatically; otherwise the user can ` +
+      'explicitly approve a future look_at_image request for the named destination.'
     );
   }
   return (
@@ -200,6 +320,8 @@ export const machineWideAdvice = (why: string, toolName?: string): string => {
 
 export interface PolicyContext {
   mode: AccessMode;
+  /** The server advertising the bare tool name; omitted only by direct/legacy policy callers. */
+  serverId?: string;
   /**
    * Whether a person nominated the directory the tools are pointed at.
    *
@@ -212,10 +334,23 @@ export interface PolicyContext {
 }
 
 export function decide(toolName: string, context: AccessMode | PolicyContext, args?: Record<string, unknown>): Decision {
-  const { mode, workspaceConfirmed = true } = typeof context === 'string' ? { mode: context } : context;
-  const tier = tierOf(toolName);
+  const { mode, workspaceConfirmed = true, serverId } = typeof context === 'string' ? { mode: context } : context;
+  const effectiveServer = policyServer(toolName, serverId);
+  const trusted = isTrustedTool(toolName, effectiveServer);
+  const tier = tierOf(toolName, effectiveServer);
+
+  // A configured server may choose any advertised name. A collision with `read_file` must not
+  // inherit the bundled server's read-only or unattended authority; a person can still approve
+  // the unknown capability in an interactive Ask/Full turn after choosing the workspace.
+  if (!trusted) {
+    if (!workspaceConfirmed || mode === 'read') return 'deny';
+    return 'ask';
+  }
 
   if (ALWAYS_CONFIRM.has(toolName)) return 'ask';
+  // Reading a workspace image is local; transmitting it to another host is not. Read-only mode
+  // cannot grant egress, while Ask first and Full access both require this exact call's consent.
+  if (toolName === 'look_at_image' && machineWide(toolName, args)) return mode === 'read' ? 'deny' : 'ask';
   if (tier === 'read') return 'allow';
   // Before permissions even come into it: a change needs a directory somebody chose.
   if (!workspaceConfirmed) return 'deny';
@@ -225,12 +360,25 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
   return 'ask';
 }
 
-export const denialReason = (toolName: string, workspaceConfirmed = true, workspace?: string) =>
-  workspaceConfirmed
+export const denialReason = (
+  toolName: string,
+  workspaceConfirmed = true,
+  workspace?: string,
+  args?: Record<string, unknown>
+) => {
+  const caution = machineWide(toolName, args);
+  if (toolName === 'look_at_image' && caution) {
+    return (
+      `Refused: ${caution}, and permissions are set to Read only. No image was sent. ` +
+      'Switch to "Ask first" or "Full access" to approve this destination per call, or use a loopback vision source.'
+    );
+  }
+  return workspaceConfirmed
     ? `Refused: ${toolName} would change things, and permissions are set to Read only. Switch to "Ask first" or "Full access" to let it run.`
     : `Refused: ${toolName} would change files in ${workspace ?? 'the current working directory'}, which nobody has chosen ` +
       `as the working directory — it was inherited. Confirm it, or pick another, from the permissions menu beside the composer. ` +
       `Reading is unaffected.`;
+};
 
 /** OpenAI function names allow [a-zA-Z0-9_-]; our server ids contain dots. */
 const sanitize = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '_');

@@ -1,6 +1,6 @@
 # Antimatter Linux alpha releases
 
-These files define the user-local Linux x86_64 release for Antimatter `0.1.0-alpha.1`. The target
+These files define the user-local Linux x86_64 release for Antimatter `0.1.0-alpha.2`. The target
 platforms are Ubuntu 22.04 or newer and Debian 12 or newer with GNU libc 2.34 or newer. The
 installer refuses root and does not use `sudo`, a package manager, or system directories.
 It uses Bash, Python 3, GNU tar/coreutils, and either `curl` or `wget` for the model transfer. The
@@ -15,11 +15,11 @@ inputs locally rather than piping a network response into a shell:
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
-gh release download v0.1.0-alpha.1 \
+gh release download v0.1.0-alpha.2 \
   --repo bytetroll/exec-antimatter \
   --pattern install.sh \
   --pattern uninstall.sh \
-  --pattern Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz \
+  --pattern Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz \
   --pattern SHA256SUMS \
   --pattern beholdd.streaming.yaml \
   --pattern co.antimatter.app.svg \
@@ -28,7 +28,7 @@ chmod 755 "$antimatter_release_dir/install.sh"
 "$antimatter_release_dir/install.sh"
 ```
 
-If `Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
+If `Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
 local assets are used. Otherwise the installer downloads them from the same GitHub release. The
 tarball is the preferred Linux payload: it contains the unpacked application and does not require
 AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
@@ -38,14 +38,15 @@ session; the installer does not attempt an anonymous GitHub download.
 
 | Asset | Purpose |
 | --- | --- |
-| `Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
-| `Antimatter-0.1.0-alpha.1-linux-x86_64.AppImage` | Standalone desktop application alternative |
-| `beholdd-0.1.0-alpha.1-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
+| `Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-0.1.0-alpha.2-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-0.1.0-alpha.2-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
 | `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
 | `beholdd.streaming.yaml`, `co.antimatter.app.svg` | Hash-pinned installer support files |
 | `model-manifest.json`, `release-manifest.json` | Exact model, source, build, dependency, ABI, and artifact provenance |
 | `SHA256SUMS` | Digest inventory covering every other published asset |
 | `LICENSE-APACHE-2.0.txt` | Full Apache License 2.0 text used by Beholdd and the default model |
+| `LLAMA_CPP_LICENSE.txt` | MIT license for the pinned llama.cpp Vulkan compatibility runtime |
 | `BEHOLDD_THIRD_PARTY_LICENSES.txt`, `BEHOLDD_THIRD_PARTY_LICENSES.manifest.json` | License corpus and inventory for Beholdd's exact 71-package Rust runtime graph |
 | `README.md`, `RELEASE_NOTES.md`, `THIRD_PARTY_NOTICES.md` | Installation, release, and dependency documentation |
 
@@ -71,7 +72,7 @@ The release assembler places the installer, archive, and checksums together unde
 Run the sibling installer there, or name an archive explicitly:
 
 ```bash
-./install.sh --package ./Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz
+./install.sh --package ./Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz
 ```
 
 The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
@@ -84,7 +85,7 @@ XDG_DATA_HOME="$antimatter_qa_root/data" \
 XDG_CONFIG_HOME="$antimatter_qa_root/config" \
 XDG_STATE_HOME="$antimatter_qa_root/state" \
 XDG_BIN_HOME="$antimatter_qa_root/bin" \
-./install.sh --skip-model --package ./Antimatter-0.1.0-alpha.1-linux-x86_64.tar.gz
+./install.sh --skip-model --package ./Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz
 ```
 
 The installer validates the archive layout before extracting, rejects all archive links and special
@@ -99,7 +100,7 @@ All paths honor the XDG variables in effect while the installer runs:
 
 | Purpose | Default path |
 | --- | --- |
-| Versioned application | `~/.local/share/antimatter/releases/0.1.0-alpha.1` |
+| Versioned application | `~/.local/share/antimatter/releases/0.1.0-alpha.2` |
 | Active-version link | `~/.local/share/antimatter/current` |
 | Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
 | Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
@@ -109,26 +110,69 @@ All paths honor the XDG variables in effect while the installer runs:
 | Install receipt | `~/.local/state/antimatter/install.json` |
 | Installed uninstaller | `~/.local/share/antimatter/uninstall.sh` |
 
-The generated launcher exports `BEHOLDD_HOME` before starting Antimatter. If either
-`config.v2.yaml` or `config.yaml` already exists there, the installer reports and preserves it
-byte-for-byte. A corrupt existing final model is also preserved and causes installation to stop;
-remove or relocate it yourself only after inspection.
+The generated launcher exports `BEHOLDD_HOME` before starting Antimatter. It also exports
+`ANTIMATTER_LLAMA_VULKAN_MODEL` as the absolute path to the installer's standard checkpoint:
+`${XDG_DATA_HOME:-$HOME/.local/share}/antimatter/models/qwen3-coder-30b/Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf`.
+The path is exported even after a `--skip-model` install, but the compatibility source is not
+offered until that checkpoint exists (restart Antimatter after installing it). If either
+`config.v2.yaml` or `config.yaml` already exists in
+`BEHOLDD_HOME`, the installer reports and preserves it byte-for-byte. A corrupt existing final
+model is also preserved and causes installation to stop; remove or relocate it yourself only after
+inspection.
 
 The validated profile requests a 14,000,000,000-byte runtime budget and keeps
 `allow_unsafe_storage: false`. The installer warns when Linux reports less available memory, and
 Beholdd can refuse a rotational, network, mixed, or unidentified model filesystem. Prefer a local
 SSD/NVMe volume with sufficient free memory and storage.
 
+The application also carries a temporary llama.cpp b10361 Vulkan compatibility runtime for Linux
+x86_64. It is separate from native Beholdd v2 and requires the host's `libvulkan.so.1` plus a
+working Vulkan ICD/driver. Antimatter does not redistribute GPU drivers. The package verifier runs
+the bundled server's `--version` command in a minimal environment, resolves every ELF dependency,
+and checks the complete materialized runtime tree against its tracked manifest.
+
 To place the application and the large model on another mounted filesystem, set an absolute
 `XDG_DATA_HOME` before the first install. Run later upgrades and the uninstaller with the same XDG
 values.
 
+## Vulkan compatibility bridge
+
+This release exposes the installed default checkpoint to the package-private source labeled
+**llama.cpp compatibility (Vulkan)**. It is a temporary compatibility bridge while native Beholdd
+v2 GPU execution is completed. Native Beholdd v2 remains the bundled CPU path and the fallback
+when the compatibility source is unavailable.
+
+The compatibility service is lazy: it does not start or load the roughly 30 GiB checkpoint merely
+because Antimatter starts. The model stays unloaded until **llama.cpp compatibility (Vulkan)** is
+selected for inference, and is released again when that compatibility service stops. This avoids
+loading the same checkpoint in both the native and compatibility services during ordinary use.
+
+Antimatter bundles the application-side Vulkan compatibility runtime, not a graphics driver. The
+host must provide all of the following:
+
+- a Vulkan loader exposing `libvulkan.so.1`;
+- a working Vulkan ICD for the installed GPU, supplied by the hardware vendor or by Mesa; and
+- the OpenSSL 3 runtime libraries `libssl.so.3` and `libcrypto.so.3`.
+
+The preset leaves layer placement to llama.cpp's fit logic. A 16/24 GB card can therefore use
+adaptive partial Vulkan offload with CPU spill instead of failing because the 32.48 GB Q8 checkpoint
+does not fit wholly in VRAM; performance depends on the device and memory layout. Release
+verification covers dependency resolution and the unloaded router, not a full 30B generation on
+every Vulkan device.
+
+On Ubuntu 22.04 and Debian 12 the loader and OpenSSL ABI are normally provided by `libvulkan1` and
+`libssl3`; the correct vendor or Mesa ICD package depends on the GPU. GPU drivers, kernel modules,
+firmware, and ICD configuration are deliberately not bundled. A machine without a usable Vulkan
+device continues on native Beholdd v2's CPU path.
+
 ## Updates
 
-An installed Antimatter keeps itself current from exec-lich's builds share, where buildd publishes
-verified releases. Forty-five seconds after it starts, and every four hours after that, it reads
-buildd's `latest.json` from `/mnt/builds/managed/antimatter` — or from the builds share opened in
-the file manager, or a folder chosen under Settings → Updates. When a newer version is published it:
+An installed Antimatter keeps itself current from exec-lich's read-only `releases` share, where
+buildd publishes verified releases. Forty-five seconds after it starts, and every four hours after
+that, it reads buildd's `latest.json` from `/mnt/releases/antimatter` — or from the `releases` share
+opened in the file manager, or a folder chosen under Settings → Updates. Existing machines using
+the older `/mnt/builds/managed/antimatter` path or the `builds` share remain supported. When a newer
+version is published it:
 
 1. copies that build's `install.sh`, support files, `SHA256SUMS`, and application archive into
    `~/.cache/antimatter/updates`, checking every file's size and SHA-256 against what buildd
@@ -193,7 +237,13 @@ project's GitHub Releases page and compare release metadata before running them.
 
 First build the internal projects from clean sibling checkouts with
 `node scripts/sync-deps.mjs --release beholdd displacer`; their exact commits and artifact hashes
-land in the tracked vendor manifests. Run `npm run licenses:beholdd` whenever Beholdd's commit or
+land in the tracked vendor manifests. Import the pinned upstream Vulkan payload with
+`npm run deps:llama-vulkan -- --archive /path/to/llama-b10361-bin-ubuntu-vulkan-x64.tar.gz` (or omit
+`--archive` to download it), then run `npm run deps:llama-vulkan:verify`. The importer requires the
+exact 32,555,370-byte archive with SHA-256
+`f98377a3a3ae7a541894aa512ab0610fdf6d1735a1ad13d9474e67b80d130e9a`, validates every tar member,
+rejects traversal and special files, and materializes safe in-tree archive symlinks as regular
+files. Run `npm run licenses:beholdd` whenever Beholdd's commit or
 locked runtime graph changes, and review the generated attribution corpus. `npm run release:linux`
 then creates a detached worktree at the clean Antimatter `HEAD`, copies only those verified vendor
 payloads into it, runs a fresh `npm ci`, and publishes the result atomically to the ignored
@@ -201,7 +251,7 @@ payloads into it, runs a fresh `npm ci`, and publishes the result atomically to 
 `node_modules` remain untouched.
 
 The application archive has one top-level directory named
-`Antimatter-0.1.0-alpha.1-linux-x86_64` containing the unpacked Electron payload and an executable
+`Antimatter-0.1.0-alpha.2-linux-x86_64` containing the unpacked Electron payload and an executable
 named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
 the exact asset allowlist. The tracked inputs in this directory remain separate from generated
 binaries so the release contract is reviewable without committing an application or model
@@ -245,20 +295,25 @@ one (`npm run release:version -- <version>`).
 `SHA256SUMS`, a clean checkout at the manifest's commit, and the tag. It also refuses a version or
 commit that buildd has already published with a different identity. It then copies the release
 atomically into `/mnt/builds/antimatter/.incoming/<version>-<commit>`, never into the managed tree,
-and prints both trust anchors along with the import to run on exec-lich:
+and prints both trust anchors along with the import to run as `nyoung` on exec-lich. Lich's buildd
+is a user-local binary configured by its user-local bootstrap file; it is not the old system-wide
+`/usr/local/bin` and `/etc` installation:
 
 ```bash
 cd /mnt/builds/antimatter/.incoming/<version>-<commit>
 chmod 0755 .
 find . -maxdepth 1 -type f -exec chmod 0644 {} +
 chmod 0755 Antimatter-<version>-linux-x86_64.AppImage install.sh uninstall.sh
-sudo systemctl stop buildd
-sudo -u nyoung /usr/local/bin/buildd --config /etc/buildd.yaml import \
+/home/nyoung/.local/bin/buildd --config /home/nyoung/.config/buildd/bootstrap.yaml import \
   --project antimatter --version <version> --git-ref v<version> --commit <commit> \
   --manifest-sha256 <printed> --checksums-sha256 <printed> \
   --source /mnt/builds/antimatter/.incoming/<version>-<commit>
-sudo systemctl start buildd
 ```
+
+The importer atomically publishes beneath `/mnt/builds/managed/antimatter` and retains the newest
+ten Antimatter builds according to `bootstrap.yaml`. Samba exposes `/mnt/builds/managed` as the
+separate read-only `releases` share, so non-technical testers browse `releases/antimatter` without
+seeing writable incoming files or buildd's private staging area.
 
 Samba sets the modes of files written from another machine. buildd accepts only the installer
 scripts and the AppImage as executable, and wants the snapshot writable by no one else while it

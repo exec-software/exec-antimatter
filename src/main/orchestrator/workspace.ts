@@ -154,8 +154,15 @@ export async function runHookOrThrow(
   return result;
 }
 
+export type WorkspaceCleanupWarning = (message: string, result: HookResult) => void;
+
 /** §8.6 / §9 — remove a workspace for a terminal issue, after its before_remove hook. */
-export async function removeWorkspace(root: string, identifier: string, hooks: HooksConfig): Promise<boolean> {
+export async function removeWorkspace(
+  root: string,
+  identifier: string,
+  hooks: HooksConfig,
+  onWarning?: WorkspaceCleanupWarning
+): Promise<boolean> {
   let path: string;
   try {
     path = workspacePath(root, identifier);
@@ -189,8 +196,14 @@ export async function removeWorkspace(root: string, identifier: string, hooks: H
     throw new OrchestratorError('workspace_escape', `Refused to remove workspace outside ${realRoot}: ${realPath}`);
   }
 
-  // before_remove failures are logged by the caller and never block cleanup (§9.4).
-  await runHook(hooks.beforeRemove, path, hooks.timeoutMs);
+  // A cleanup hook is advisory: report the failure, then remove the workspace anyway (§9.4).
+  // Previously the result was discarded here, while callers assumed this function logged it.
+  const before = await runHook(hooks.beforeRemove, path, hooks.timeoutMs);
+  if (before.ran && (before.timedOut || before.code !== 0)) {
+    const ending = before.timedOut ? `timed out after ${hooks.timeoutMs} ms` : `exited ${before.code}`;
+    const output = before.output.trim();
+    onWarning?.(`before_remove hook ${ending}${output ? `: ${output.slice(0, 400)}` : ''}`, before);
+  }
   // The hook itself may move or replace the directory. lstat again and unlink a replacement
   // symlink rather than handing a recursive remover a path whose identity changed underneath us.
   try {

@@ -20,6 +20,7 @@ const INSTALLER_PATH = path.join(LINUX, 'install.sh');
 const UNINSTALLER_PATH = path.join(LINUX, 'uninstall.sh');
 const MODEL_MANIFEST_PATH = path.join(RELEASES, 'model-manifest.json');
 const APACHE_LICENSE_PATH = path.join(RELEASES, 'licenses', 'Apache-2.0.txt');
+const LLAMA_CPP_LICENSE_PATH = path.join(RELEASES, 'licenses', 'llama.cpp', 'LICENSE');
 
 const read = (file) => fs.readFileSync(file, 'utf8');
 const sha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -41,6 +42,11 @@ assertEqual(
   sha256(APACHE_LICENSE_PATH),
   'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30',
   'canonical Apache-2.0 license text'
+);
+assertEqual(
+  sha256(LLAMA_CPP_LICENSE_PATH),
+  '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d',
+  'pinned llama.cpp MIT license text'
 );
 
 const bashLiteral = (source, name) => {
@@ -87,6 +93,16 @@ for (const [constant, expected] of modelMappings) {
 assertEqual(bashInteger(installer, 'MODEL_BYTES'), model.bytes, 'installer MODEL_BYTES');
 assertEqual(model.source?.provider, 'Hugging Face', 'model source provider');
 assertEqual(model.installRelativePath, `models/${model.id}/${model.source.filename}`, 'model install path');
+assert(
+  installer.includes(`printf -v quoted_llama_vulkan_model '%q' "$model_file"\n`),
+  'installer must shell-quote the installed default model path for the generated launcher'
+);
+assert(
+  installer.includes(
+    `  printf 'export ANTIMATTER_LLAMA_VULKAN_MODEL=%s\\n' "$quoted_llama_vulkan_model"\n`
+  ),
+  'generated launcher must export ANTIMATTER_LLAMA_VULKAN_MODEL'
+);
 assert(/^https:\/\/huggingface\.co\//.test(model.source?.url ?? ''), 'model URL must use Hugging Face HTTPS');
 assert(model.source.url.includes(`/${model.source.revision}/`), 'model URL must contain its pinned revision');
 assert(model.source.url.endsWith(`/${model.source.filename}?download=true`), 'model URL filename does not match');

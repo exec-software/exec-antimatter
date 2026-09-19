@@ -9,7 +9,7 @@ import { copyVerified } from './stage';
 import { isNewer } from './version';
 
 /**
- * Keeping an installed Antimatter current from exec-lich's builds share.
+ * Keeping an installed Antimatter current from exec-lich's releases share.
  *
  * It checks a little after startup and every few hours, and when the share has something newer it
  * copies it down and installs it in the background — never restarting on its own, because a
@@ -22,7 +22,7 @@ export type UpdateStatus =
   | 'checking'
   /** Nothing newer is published. */
   | 'current'
-  /** The builds share is not reachable from here; nothing to do until it is. */
+  /** The releases share is not reachable from here; nothing to do until it is. */
   | 'offline'
   | 'available'
   | 'downloading'
@@ -231,7 +231,7 @@ export class UpdateService {
     let build: FeedBuild;
     try {
       if (!feed.path) {
-        throw Object.assign(new Error(`No Antimatter builds were found at ${DEFAULT_FEED}; is exec-lich's builds share mounted?`), { offline: true });
+        throw Object.assign(new Error(`No Antimatter builds were found at ${DEFAULT_FEED}; is exec-lich's releases share mounted?`), { offline: true });
       }
       if (!feed.reachable) {
         throw Object.assign(new Error(`exec-lich is not reachable from this network, so ${feed.path} cannot be read.`), { offline: true });
@@ -241,7 +241,7 @@ export class UpdateService {
       const code = (error as NodeJS.ErrnoException).code;
       const offline =
         (error as { offline?: boolean }).offline || ['ENOENT', 'EHOSTDOWN', 'EHOSTUNREACH', 'ETIMEDOUT', 'EIO'].includes(code ?? '');
-      this.error = offline && code === 'ENOENT' ? `No update feed at ${feed.path}; is exec-lich's builds share mounted?` : (error as Error).message;
+      this.error = offline && code === 'ENOENT' ? `No update feed at ${feed.path}; is exec-lich's releases share mounted?` : (error as Error).message;
       // An installed update still only needs a restart, whatever the share is doing.
       this.status = this.readyVersion ? 'ready' : offline ? 'offline' : 'failed';
       this.emit();

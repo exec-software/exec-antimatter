@@ -23,7 +23,7 @@ import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
-import { conversationSubagents, type ConversationPreview } from './lib/conversation';
+import { conversationSubagents, previewIdentity, type ConversationPreview } from './lib/conversation';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import {
   mergeToolActivity as mergeTranscriptToolActivity,
@@ -462,7 +462,7 @@ export default function App() {
 
   useEffect(() => {
     refreshWorkspace();
-  }, [refreshWorkspace, access.directory]);
+  }, [refreshWorkspace]);
 
   // A keepalive from the source. Only meaningful for the turn in flight.
   useEffect(
@@ -505,10 +505,27 @@ export default function App() {
     () =>
       window.electronAPI.onPreview((item) => {
         if (item.kind !== 'page') return;
-        setOpenPreview({ id: item.id, kind: item.kind, target: item.target, title: item.title, at: item.at });
+        // A turn is allowed to keep working while the user reads another conversation. Do not
+        // let a page from that background turn cover the conversation currently on screen.
+        if (item.threadId && item.threadId !== conversationSnapshotRef.current.activeThreadId) return;
+        // Both surfaces float over the transcript, and a native web preview always sits above
+        // renderer content. Keep them mutually exclusive instead of letting it cover an agent.
+        setOpenSubagentId(null);
+        setOpenPreview({
+          id: item.id,
+          kind: item.kind,
+          target: item.target,
+          title: item.title,
+          at: item.at,
+          ...(item.workspace ? { workspace: item.workspace } : {}),
+        });
       }),
     []
   );
+
+  // The main process destroys a native page before hiding to the tray. Clear the React shell as
+  // part of the same transition so showing the window again cannot reveal an empty stale pane.
+  useEffect(() => window.electronAPI.onPreviewDismissed(() => setOpenPreview(null)), []);
 
   // A preview belongs to the conversation that made it; switching away puts it away.
   useEffect(() => setOpenPreview(null), [activeThreadId]);
@@ -516,7 +533,18 @@ export default function App() {
   // File tools read the workspace path when their server spawns, so push changes through.
   useEffect(() => {
     if (!access.directory) return;
-    window.electronAPI.mcp.setWorkspace(access.directory).catch(console.error);
+    let cancelled = false;
+    window.electronAPI.mcp
+      .setWorkspace(access.directory)
+      .then((applied) => {
+        if (cancelled) return;
+        setWorkspace(applied);
+        setWorkspaceConfirmed(true);
+      })
+      .catch(console.error);
+    return () => {
+      cancelled = true;
+    };
   }, [access.directory]);
 
   useEffect(() => {
@@ -841,7 +869,7 @@ export default function App() {
    * replaced rather than left empty — with the most recent one in the same project, or a fresh
    * one, because the chat view always has a thread.
    */
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     const doomed = pendingDelete;
     setPendingDelete(null);
     if (!doomed) return;
@@ -852,6 +880,20 @@ export default function App() {
       setActiveThreadId(doomed.id);
       setActiveProjectId(doomed.projectId);
       setStreamError('Stop the active turn before deleting this conversation.');
+      setPage('chat');
+      return;
+    }
+
+    // This cannot wait for the 400 ms conversation-save debounce: a just-created thread may not
+    // exist in the previous disk snapshot, so diff-based cleanup alone cannot see its deletion.
+    try {
+      await window.electronAPI.conversations.removeTranscript(doomed.id);
+    } catch (error) {
+      // Main owns the authoritative live-turn check. This also covers a replacement renderer,
+      // which cannot reconstruct the response id belonging to the page that just reloaded.
+      setActiveThreadId(doomed.id);
+      setActiveProjectId(doomed.projectId);
+      setStreamError(error instanceof Error ? error.message : 'Stop the active turn before deleting this conversation.');
       setPage('chat');
       return;
     }
@@ -956,12 +998,23 @@ export default function App() {
     ? conversationSubagents(activeThread.messages).find((entry) => entry.taskId === openSubagentId) ?? null
     : null;
   const waitingOnAgents = activeThreadIsStreaming && streamStats.waitingSince > 0;
-  const showPreview = useCallback((preview: { kind: 'image' | 'page'; target: string; title: string }) => {
-    setOpenPreview({ id: preview.target, at: Date.now(), ...preview });
+  const showSubagent = useCallback((taskId: string) => {
+    setOpenPreview(null);
+    setOpenSubagentId(taskId);
+  }, []);
+  const showPreview = useCallback((preview: { kind: 'image' | 'page'; target: string; title: string; workspace?: string }) => {
+    // A screenshot commonly overwrites the same path. Give each explicit open a new identity so
+    // clicking it again fetches the new pixels instead of preserving an older component state.
+    setOpenSubagentId(null);
+    setOpenPreview({ id: crypto.randomUUID(), at: Date.now(), ...preview });
+  }, []);
+  const showStoredPreview = useCallback((preview: ConversationPreview) => {
+    setOpenSubagentId(null);
+    setOpenPreview(preview);
   }, []);
   const conversationUi = useMemo(
-    () => ({ openSubagent: (taskId: string) => setOpenSubagentId(taskId), openPreview: showPreview, waitingOnAgents }),
-    [showPreview, waitingOnAgents]
+    () => ({ openSubagent: showSubagent, openPreview: showPreview, waitingOnAgents, activeWorkspace: workspace }),
+    [showPreview, showSubagent, waitingOnAgents, workspace]
   );
 
   const renderConversation = (thread: Thread) => {
@@ -1082,7 +1135,7 @@ export default function App() {
                           style={{ right: (insetRight || 0) + 16 }}
                         >
                           <PreviewPane
-                            key={`${openPreview.kind}:${openPreview.target}`}
+                            key={`${openPreview.kind}:${openPreview.id}`}
                             preview={openPreview}
                             onClose={() => setOpenPreview(null)}
                           />
@@ -1113,10 +1166,10 @@ export default function App() {
                               width={panelWidth}
                               messages={activeThread.messages}
                               isActive={activeThreadIsStreaming}
-                              onOpenSubagent={setOpenSubagentId}
+                              onOpenSubagent={showSubagent}
                               onAttach={() => composerRef.current?.openFiles()}
-                              onOpenPreview={setOpenPreview}
-                              openPreviewTarget={openPreview?.target ?? null}
+                              onOpenPreview={showStoredPreview}
+                              openPreviewIdentity={openPreview ? previewIdentity(openPreview) : null}
                             />
                           )}
                         </div>

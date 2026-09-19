@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { ProviderManager } from '../src/api/providers';
 import { OpenAICompatibleProvider } from '../src/api/providers/openai';
 import type { ChatRequest, ProviderConfig, ToolCall } from '../src/api/types';
 
@@ -126,8 +127,31 @@ test('does not accept an entirely malformed SSE response as an empty success', a
 
   await assert.rejects(
     withFetch(response, () => new OpenAICompatibleProvider(config).stream(request, () => undefined)),
-    /returned only malformed streaming data/
+    /returned malformed streaming data without usable output/
   );
+});
+
+test('does not let a role-only delta mask a malformed SSE completion', async () => {
+  const role = JSON.stringify({ choices: [{ delta: { role: 'assistant' } }] });
+  const response = chunkedSseResponse(`data: ${role}\n\ndata: {not-json}\n\ndata: [DONE]\n\n`, []);
+
+  await assert.rejects(
+    withFetch(response, () => new OpenAICompatibleProvider(config).stream(request, () => undefined)),
+    /returned malformed streaming data without usable output/
+  );
+});
+
+test('keeps usable output when one SSE frame is malformed', async () => {
+  const content = JSON.stringify({ choices: [{ delta: { content: 'Survived.' } }] });
+  const response = chunkedSseResponse(`data: ${content}\n\ndata: {not-json}\n\ndata: [DONE]\n\n`, []);
+  const streamed: string[] = [];
+
+  const result = await withFetch(response, () =>
+    new OpenAICompatibleProvider(config).stream(request, ({ content: part }) => streamed.push(part))
+  );
+
+  assert.deepEqual(streamed, ['Survived.']);
+  assert.equal(result.content, 'Survived.');
 });
 
 test('propagates an error envelope delivered by the non-streaming endpoint', async () => {
@@ -155,6 +179,80 @@ test('forwards cancellation to the non-streaming inference request', async () =>
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('prepares an app-managed source and uses its request-time endpoint and credential', async () => {
+  const originalFetch = globalThis.fetch;
+  const observed: Array<{ url: string; authorization: string | null }> = [];
+  let prepared = 0;
+  globalThis.fetch = (async (input, init) => {
+    observed.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get('authorization'),
+    });
+    return Response.json({ choices: [{ message: { content: 'Ready.' } }] });
+  }) as typeof fetch;
+
+  try {
+    const provider = new OpenAICompatibleProvider(
+      config,
+      undefined,
+      async () => {
+        prepared += 1;
+        return { baseUrl: 'http://127.0.0.1:6769/v1', apiKey: 'per-start-key' };
+      }
+    );
+    assert.equal(await provider.chat(request), 'Ready.');
+    assert.equal(prepared, 1);
+    assert.deepEqual(observed, [
+      {
+        url: 'http://127.0.0.1:6769/v1/chat/completions',
+        authorization: 'Bearer per-start-key',
+      },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('marks a source busy before managed-service preparation and releases it after failure', async () => {
+  const events: string[] = [];
+  const provider = new OpenAICompatibleProvider(
+    config,
+    () => {
+      events.push('busy');
+      return () => events.push('idle');
+    },
+    async () => {
+      events.push('prepare');
+      throw new Error('conflicting source is active');
+    }
+  );
+
+  await assert.rejects(provider.chat(request), /conflicting source is active/);
+  assert.deepEqual(events, ['busy', 'prepare', 'idle']);
+});
+
+test('explicit source preparation reserves the destination for the lifecycle transition', async () => {
+  const manager = ProviderManager.fromConfigs([config]);
+  let observedBusy = false;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  manager.usePrepareProvider(async (providerId) => {
+    observedBusy = manager.busy(providerId);
+    await held;
+  });
+
+  const preparing = manager.prepare(config.id);
+  await Promise.resolve();
+  assert.equal(observedBusy, true);
+  assert.equal(manager.busy(config.id), true);
+
+  release();
+  await preparing;
+  assert.equal(manager.busy(config.id), false);
 });
 
 test('accepts a complete JSON message when a server ignores streaming', async () => {
@@ -253,4 +351,55 @@ test('advertises tools without sending tool_choice', async () => {
   ]);
   assert.equal(Object.hasOwn(postedBody ?? {}, 'tool_choice'), false);
   assert.equal(postedBody?.stream, true);
+});
+
+test('repairs malformed tool arguments in legacy history before sending them', async () => {
+  const originalFetch = globalThis.fetch;
+  let postedBody: any;
+  const malformed = '{"command":"cat > app.py <<EOF\nclass App';
+  globalThis.fetch = (async (_input, init) => {
+    postedBody = JSON.parse(String(init?.body));
+    return chunkedSseResponse('data: [DONE]\n\n', []);
+  }) as typeof fetch;
+
+  try {
+    await new OpenAICompatibleProvider(config).stream(
+      {
+        ...request,
+        messages: [
+          request.messages[0],
+          {
+            id: 'assistant-1',
+            role: 'assistant',
+            content: '',
+            toolCalls: [
+              {
+                id: 'broken',
+                type: 'function',
+                function: { name: 'run_command', arguments: malformed },
+              },
+            ],
+          },
+          {
+            id: 'broken',
+            role: 'tool',
+            toolCallId: 'broken',
+            name: 'run_command',
+            content: 'The call was cut off and did not run.',
+          },
+        ],
+      },
+      () => undefined
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const args = postedBody.messages[1].tool_calls[0].function.arguments;
+  assert.doesNotMatch(args, /class App/);
+  assert.deepEqual(JSON.parse(args)._antimatter, {
+    invalidToolArguments: true,
+    reason: 'invalid_json',
+    originalCharacters: malformed.length,
+  });
 });

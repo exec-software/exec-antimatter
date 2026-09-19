@@ -30,8 +30,12 @@ export const ACTIVE_STAGES: PipelineStage[] = ['queued', 'fixing', 'qa'];
 
 export interface PipelineState {
   stage: PipelineStage;
+  /** Monotonic dispatch ownership token; stale workers cannot settle a later dispatch. */
+  generation: number;
   /** Completed fix→QA cycles. Capped, so a bug that cannot be fixed stops rather than loops. */
   attempt: number;
+  /** Consecutive runner failures in this stage. Persisted so restarting cannot reset the ceiling. */
+  failures: number;
   updatedAt: string | null;
   /** The last thing that happened: a fix summary, a QA verdict, or why it stopped. */
   note: string | null;
@@ -110,7 +114,14 @@ export interface ItemDraft {
   versionFound?: string | null;
 }
 
-export const idlePipeline = (): PipelineState => ({ stage: 'idle', attempt: 0, updatedAt: null, note: null });
+export const idlePipeline = (): PipelineState => ({
+  stage: 'idle',
+  generation: 0,
+  attempt: 0,
+  failures: 0,
+  updatedAt: null,
+  note: null,
+});
 
 export const isOpen = (status: ItemStatus): boolean => status === 'open' || status === 'in_progress';
 

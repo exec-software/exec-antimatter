@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { CREATE_ONLY_TOOL_ARGUMENT } from '../api/toolArguments';
 import type { McpServerConfig } from './mcpStore';
 import * as store from './mcpStore';
 import * as editLock from './editLock';
@@ -274,16 +275,35 @@ export interface ToolCallResult {
    * default path never mentioned that path in its arguments. Reading it back out of the
    * result's prose worked until the prose was reworded.
    */
-  preview?: { kind: 'image' | 'page'; target: string; title: string };
+  preview?: { kind: 'image' | 'page'; target: string; title: string; workspace?: string };
 }
 
 /** Tools that change a workspace file. Their calls hold the edit lock so a quit waits for them. */
 const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
 
+interface ToolTransportOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** Internal precondition for a salvaged, truncated first write. Never advertised to a model. */
+  createOnly?: boolean;
+}
+
+/** Adds app-private execution preconditions only on the bundled tool that understands them. */
+export function toolArgumentsForTransport(
+  serverId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  createOnly = false
+): Record<string, unknown> {
+  return createOnly && serverId === store.BUILTIN_ID && toolName === 'write_file'
+    ? { ...args, [CREATE_ONLY_TOOL_ARGUMENT]: true }
+    : args;
+}
+
 type BuiltinToolHandler = (
   toolName: string,
   args: Record<string, unknown>,
-  options?: { signal?: AbortSignal; timeoutMs?: number }
+  options?: ToolTransportOptions
 ) => Promise<string>;
 
 /**
@@ -306,7 +326,7 @@ async function callSessionTool(
   serverId: string,
   toolName: string,
   args: Record<string, unknown>,
-  options?: { signal?: AbortSignal; timeoutMs?: number }
+  options?: ToolTransportOptions
 ): Promise<ToolCallResult> {
   const builtin = serverId === store.BUILTIN_ID ? builtinToolHandlers.get(toolName) : undefined;
   if (builtin) {
@@ -325,8 +345,9 @@ async function callSessionTool(
     if (!session || session.closed) return { ok: false, text: `${serverId} is not connected`, attempted: false };
 
     const timeout = options?.timeoutMs ?? 300_000;
+    const transportedArgs = toolArgumentsForTransport(serverId, toolName, args, options?.createOnly);
     const result = await session.client.callTool(
-      { name: toolName, arguments: args },
+      { name: toolName, arguments: transportedArgs },
       undefined,
       { signal: options?.signal, timeout, maxTotalTimeout: timeout }
     );
@@ -355,7 +376,7 @@ export async function callTool(
   serverId: string,
   toolName: string,
   args: Record<string, unknown>,
-  options?: { signal?: AbortSignal; timeoutMs?: number }
+  options?: ToolTransportOptions
 ): Promise<ToolCallResult> {
   return callSessionTool(sessions.get(serverId), serverId, toolName, args, options);
 }
@@ -389,7 +410,7 @@ export interface WorkspaceRuntime {
     serverId: string,
     toolName: string,
     args: Record<string, unknown>,
-    options?: { signal?: AbortSignal; timeoutMs?: number }
+    options?: ToolTransportOptions
   ): Promise<ToolCallResult>;
   connectionErrors(): McpConnectionError[];
   shutdown(): Promise<void>;

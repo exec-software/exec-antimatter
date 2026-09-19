@@ -12,5 +12,5 @@
     "strict": true,
     "outDir": "./dist"
   },
-  "include": ["vite.config.ts", "src/api/**/*.ts", "src/main/**/*.ts", "src/preload/**/*.ts", "mcp/**/*.ts"]
+  "include": ["package.json", "vite.config.ts", "src/api/**/*.ts", "src/main/**/*.ts", "src/preload/**/*.ts", "mcp/**/*.ts"]
 }

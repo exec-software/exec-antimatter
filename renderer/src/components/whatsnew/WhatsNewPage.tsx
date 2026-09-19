@@ -7,81 +7,47 @@ interface ChangeLogEntry {
   changes: string[];
 }
 
+const changeLog: ChangeLogEntry[] = [
+  {
+    version: 'v0.1.0-alpha.2',
+    date: '2026-09-19',
+    changes: [
+      'Interleaved assistant text and tool activity in true transcript order',
+      'Durable conversations, partial responses, Carbons, and orchestrator recovery',
+      'Accurate context budgeting and protocol-safe rolling compaction',
+      'Tool execution checkpoints that prevent unsafe blind retries after interruption',
+      'Strict OpenAI-compatible stream validation and repaired persisted tool arguments',
+      'Tray-backed desktop lifetime, automatic bundled Beholdd startup, and managed updates',
+      'Preserved source vision capabilities and an explicit native Beholdd vision boundary',
+    ],
+  },
+  {
+    version: 'v0.1.0-alpha.1',
+    date: '2026-09-13',
+    changes: [
+      'First Linux alpha release of Antimatter',
+      'Multi-source inference with local tools and permissions',
+      'Persistent conversations and Codex-style orchestration',
+      'Snitch issue tracking, system vitals, terminal, previews, and the Model Hub',
+      'User-local installer with a pinned Qwen3-Coder 30B model',
+    ],
+  },
+];
+
 export function WhatsNewPage({ onClose }: { onClose: () => void }) {
-  const [changeLog, setChangeLog] = useState<ChangeLogEntry[]>([]);
   const [currentVersion, setCurrentVersion] = useState<string>('');
 
   useEffect(() => {
-    // Load version from local storage
     const savedVersion = localStorage.getItem('antimatter.lastSeenVersion') || '';
     setCurrentVersion(savedVersion);
-    
-    // Load changelog
-    const loadChangeLog = () => {
-      // In a real implementation, this would come from a changelog file or API
-      const log: ChangeLogEntry[] = [
-        {
-          version: 'v0.1.0-alpha.1',
-          date: '2024-01-15',
-          changes: [
-            'Initial alpha release of Antimatter',
-            'Multi-provider LLM support (OpenAI, Anthropic, Google, local)',
-            'ChatGPT-style coding interface',
-            'Symphony orchestrator for unattended agent runs',
-            'Plugin system with tool windows',
-            'Snitch for issue and request tracking',
-            'Vitals for system health monitoring',
-            'Terminal with Quake-style console'
-          ]
-        },
-        {
-          version: 'v0.1.0-alpha.2',
-          date: '2024-02-01',
-          changes: [
-            'Improved plugin architecture and tool window system',
-            'Enhanced Snitch plugin with better issue tracking',
-            'Better terminal integration with pty support',
-            'Performance improvements in the orchestrator',
-            'Fixed several UI responsiveness issues',
-            'Added support for custom OpenAI-compatible endpoints'
-          ]
-        },
-        {
-          version: 'v0.1.0-alpha.3',
-          date: '2024-02-15',
-          changes: [
-            'Added support for GPU-accelerated inference',
-            'Improved model profile management',
-            'Enhanced system vitals monitoring',
-            'Better error handling and reporting',
-            'Fixed terminal session persistence issues',
-            'Improved plugin loading performance'
-          ]
-        },
-        {
-          version: 'v0.1.0-alpha.4',
-          date: '2024-03-01',
-          changes: [
-            'Added support for custom model profiles',
-            'Improved conversation management',
-            'Enhanced plugin API with better lifecycle management',
-            'Fixed several security vulnerabilities',
-            'Added comprehensive changelog system',
-            'Improved system resource monitoring'
-          ]
-        }
-      ];
-      setChangeLog(log);
-    };
-
-    loadChangeLog();
   }, []);
 
   const handleVersionChange = (newVersion: string) => {
     localStorage.setItem('antimatter.lastSeenVersion', newVersion);
   };
 
-  const latestVersion = changeLog.length > 0 ? changeLog[0].version : '';
+  const packagedVersion = `v${window.electronAPI.about.info.version}`;
+  const latestVersion = changeLog.find((entry) => entry.version === packagedVersion)?.version ?? changeLog[0]?.version ?? '';
 
   return (
     <div className="absolute inset-0 overflow-y-auto bg-surface">
@@ -145,8 +111,8 @@ export function WhatsNewPage({ onClose }: { onClose: () => void }) {
         <div className="mt-8 rounded-lg border border-line bg-surface-2 p-4">
           <h3 className="font-medium text-ink">Stay Updated</h3>
           <p className="mt-2 text-sm text-ink-2">
-            We recommend checking for updates regularly to stay informed about new features and improvements. 
-            Antimatter is actively developed with frequent updates.
+            Antimatter checks the configured release share automatically. It installs verified updates in the
+            background but waits for you to choose when to restart.
           </p>
           <div className="mt-3 flex items-center gap-2">
             <button 

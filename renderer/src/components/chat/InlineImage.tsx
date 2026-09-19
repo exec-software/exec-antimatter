@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Maximize2 } from 'lucide-react';
+import { AlertTriangle, Maximize2 } from 'lucide-react';
 import type { PreviewImage } from '../../types';
 import { useConversationUi } from './conversationUi';
 
@@ -7,6 +7,7 @@ interface Props {
   /** Workspace-relative path of the image the call showed. */
   path: string;
   title: string;
+  workspace?: string;
 }
 
 /**
@@ -21,35 +22,48 @@ interface Props {
  * megabyte; the conversation it illustrates is a few kilobytes, and putting the one inside the
  * other would mean carrying it into the carbon and the model's next prompt as well.
  */
-export function InlineImage({ path, title }: Props) {
-  const { openPreview } = useConversationUi();
+const messageOf = (error: unknown): string =>
+  (error instanceof Error ? error.message : String(error)).replace(
+    /^Error invoking remote method '[^']+':\s*(Error:\s*)?/,
+    ''
+  );
+
+export function InlineImage({ path, title, workspace }: Props) {
+  const { activeWorkspace, openPreview } = useConversationUi();
   const [image, setImage] = useState<PreviewImage | null>(null);
-  const [gone, setGone] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     let cancelled = false;
+    setImage(null);
+    setError('');
     window.electronAPI.preview
-      .image(path, true)
+      .image(path, workspace, true)
       .then((loaded) => {
         if (!cancelled) setImage(loaded);
       })
-      .catch(() => {
-        // A file deleted since the call is not an error worth a red box in the transcript: the
-        // row above already says what happened, and the picture is simply no longer there.
-        if (!cancelled) setGone(true);
+      .catch((failure: unknown) => {
+        if (!cancelled) setError(messageOf(failure));
       });
     return () => {
       cancelled = true;
     };
-  }, [path]);
+  }, [path, workspace, activeWorkspace]);
 
-  if (gone) return null;
+  if (error) {
+    return (
+      <p className="ml-6 mt-1.5 flex max-w-md items-center gap-1.5 text-[11px] text-ink-3" title={error}>
+        <AlertTriangle size={13} className="shrink-0 text-danger" aria-hidden="true" />
+        Preview unavailable
+      </p>
+    );
+  }
 
   return (
     <div className="ml-6 mt-1.5">
       <button
         type="button"
-        onClick={() => openPreview({ kind: 'image', target: path, title })}
+        onClick={() => openPreview({ kind: 'image', target: path, title, workspace })}
         aria-label={`Open ${title} full size`}
         title={`${path}${image ? ` · ${image.width}×${image.height}` : ''}`}
         className="group relative block max-w-md overflow-hidden rounded-lg border border-line bg-surface-0 transition hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"

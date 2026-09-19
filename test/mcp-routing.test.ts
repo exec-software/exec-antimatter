@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { childEnvironment, connectEnabledServers, readTools } from '../src/main/mcp';
+import { CREATE_ONLY_TOOL_ARGUMENT } from '../src/api/toolArguments';
+import { childEnvironment, connectEnabledServers, readTools, toolArgumentsForTransport } from '../src/main/mcp';
+
+test('create-only execution metadata is sent only to the bundled write tool', () => {
+  const args = { path: 'new.txt', content: 'partial\n' };
+  assert.deepEqual(toolArgumentsForTransport('antimatter', 'write_file', args, true), {
+    ...args,
+    [CREATE_ONLY_TOOL_ARGUMENT]: true,
+  });
+  assert.equal(toolArgumentsForTransport('third-party', 'write_file', args, true), args);
+  assert.equal(toolArgumentsForTransport('antimatter', 'read_file', args, true), args);
+  assert.equal(toolArgumentsForTransport('antimatter', 'write_file', args, false), args);
+});
 
 test('workspace retargeting visits every enabled MCP server, including existing sessions', async () => {
   const calls: Array<{ id: string; workspace: string | undefined }> = [];

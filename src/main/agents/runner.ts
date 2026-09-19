@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { AccessMode } from '../../api/types';
+import type { AccessMode, ToolDefinition } from '../../api/types';
 import * as carbon from '../carbon';
 import * as mcp from '../mcp';
 import { fitToBudget } from '../context';
 import { withSituation } from '../prompt';
 import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../toolLoop';
-import { allowedUnattended } from '../toolPolicy';
+import { allowedUnattended, isTrustedTool } from '../toolPolicy';
 import * as profiles from './profiles';
 import * as registry from './registry';
 import * as tasks from './tasks';
@@ -31,6 +31,8 @@ export interface ProviderChoice {
   maxOutputTokens: number;
   /** What is left of the window for the prompt, so a long run can be trimmed back into it. */
   budgetTokens: number;
+  /** Recomputes that budget from the definitions actually offered on a particular round. */
+  budgetForTools?(tools: readonly ToolDefinition[]): number;
   sourceName: string;
 }
 
@@ -199,8 +201,9 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   // Exporting the chat then gives the whole exchange, every tool call included.
   const replyCarbon = task.parent?.threadId ?? task.reply?.threadId ?? null;
   const keep = (entry: carbon.CarbonEntry): void => {
-    carbon.add(sessionId, entry);
-    if (replyCarbon) carbon.add(replyCarbon, { ...entry, label: `${agent.name} · ${entry.label ?? entry.kind}` });
+    const recorded = { ...entry, runId: task.id, model: choice.model };
+    carbon.add(sessionId, recorded);
+    if (replyCarbon) carbon.add(replyCarbon, { ...recorded, label: `${agent.name} · ${entry.label ?? entry.kind}` });
   };
   const note = (text: string): void => keep({ kind: 'note', label: 'note', body: text });
   note(`${agent.name} — ${task.title} (${task.source}); model ${choice.model} on ${choice.sourceName}; carbon ${record.id}`);
@@ -215,15 +218,17 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   let written = 0;
   const offsets = new Map<string, number>();
   const allowed = new Set(agent.tools);
-  const toolFilter = allowed.size ? (name: string) => allowed.has(name) : allowedUnattended;
+  const toolFilter = allowed.size
+    ? (name: string, serverId: string) => allowed.has(name) && isTrustedTool(name, serverId)
+    : allowedUnattended;
   let runtime: RunRuntime | null = null;
 
   try {
     runtime = await (deps.createRuntime ?? mcp.createWorkspaceRuntime)(workspace, controller.signal);
     const offeredToolNames = runtime
       .enabledTools()
-      .map((entry) => entry.tool.name)
-      .filter(toolFilter);
+      .filter((entry) => toolFilter(entry.tool.name, entry.serverId))
+      .map((entry) => entry.tool.name);
     const prompt = compose(agent, task, workspace);
     // The same grounding interactive chat gets: an unattended agent that decides it cannot run
     // commands fails the task and leaves a transcript that reads like a refusal.
@@ -261,7 +266,8 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       workspaceConfirmed: chosen,
       workspace,
       // Agents run many rounds by design; their own tool results would otherwise overflow.
-      fit: (conversation) => fitToBudget(conversation, choice.budgetTokens).messages,
+      fit: (conversation, tools) =>
+        fitToBudget(conversation, choice.budgetForTools?.(tools) ?? choice.budgetTokens),
       toolFilter,
       toolRuntime: runtime,
       requireToolCall: true,
@@ -285,6 +291,13 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
         deps!.onActivity(positioned);
         overrides.onActivity?.(positioned);
       },
+      onCompaction: (event) =>
+        note(
+          `Context compaction folded ${event.compacted} message(s) at round ${event.round + 1}; ` +
+            (event.noticePersisted
+              ? `${event.totalCompacted} message(s) are represented by the transcript marker.`
+              : 'the optional marker was omitted to preserve the current request.')
+        ),
       // Unless the caller has someone to ask, an 'ask' decision is a refusal with a reason the
       // model can read and work around. An agent that needs to write says so in its own access mode.
       requestApproval: async (activity, signal) => {

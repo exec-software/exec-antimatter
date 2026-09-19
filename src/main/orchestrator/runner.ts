@@ -1,10 +1,15 @@
-import type { AccessMode } from '../../api/types';
-import type { Message } from '../../api/types';
+import type { AccessMode, Message, ToolDefinition } from '../../api/types';
 import { fitToBudget } from '../context';
 import * as mcp from '../mcp';
 import { withSituation } from '../prompt';
-import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../toolLoop';
-import { allowedUnattended } from '../toolPolicy';
+import {
+  runToolLoop,
+  type StopReason,
+  type StreamingProvider,
+  type ToolActivity,
+  type ToolRuntime,
+} from '../toolLoop';
+import { allowedUnattended, tierOf } from '../toolPolicy';
 import type { ServiceConfig } from './config';
 import type { AgentJob, LogEvent } from './orchestrator';
 import { FALLBACK_PROMPT, renderPrompt } from './workflow';
@@ -36,6 +41,45 @@ export interface ProviderChoice {
   maxOutputTokens: number;
   /** Prompt-side budget after reserving output and tool headroom. */
   budgetTokens: number;
+  /** Recomputes the prompt budget from the definitions offered on this exact round. */
+  budgetForTools?(tools: readonly ToolDefinition[]): number;
+}
+
+/** Stable identity and policy facts attached to every record emitted for one runner turn. */
+export interface RunnerTurnContext {
+  runId: string;
+  sessionId: string;
+  turn: number;
+  attempt: number | null;
+  providerId: string;
+  model: string;
+  accessMode: AccessMode;
+  workspace: string;
+  startedAt: number;
+}
+
+/**
+ * The expanded conversation at an atomic tool-loop checkpoint.
+ *
+ * Visible stream text is not enough to audit or resume an agent: the decisions are in the
+ * assistant tool calls and their tool results. This callback carries exactly the transcript the
+ * model has seen, at the same safe checkpoints the interactive transcript store uses.
+ */
+export interface RunnerTranscriptSnapshot extends RunnerTurnContext {
+  content: string;
+  messages: Message[];
+}
+
+/** A complete, persistence-ready account of how one turn ended. */
+export interface RunnerTurnResult extends RunnerTranscriptSnapshot {
+  ok: boolean;
+  /** True when reconciliation or app shutdown deliberately stopped this turn. */
+  cancelled: boolean;
+  endedAt: number;
+  rounds: number;
+  toolCalls: number;
+  reason: StopReason | 'error';
+  error?: string;
 }
 
 export interface RunnerDeps {
@@ -47,14 +91,16 @@ export interface RunnerDeps {
   onContent(runId: string, chunk: string): void;
   log(event: LogEvent): void;
   /** A turn is about to stream. Lets a multi-stage pipeline mark the work as actually started. */
-  onTurnStart?(issue: Issue, attempt: number | null): void;
+  onTurnStart?(issue: Issue, attempt: number | null, context: RunnerTurnContext): void;
+  /** Expanded transcript checkpoints, suitable for durable audit/Carbon storage. */
+  onTranscript?(issue: Issue, snapshot: RunnerTranscriptSnapshot): void;
   /**
    * How the turn ended, before the orchestrator sees it. The pipeline that dispatched the issue
    * reads the transcript here — a QA verdict is in the text, not in the exit status — and
    * decides what the next stage is. Errors are reported and then rethrown unchanged, so the
    * orchestrator's own retry and backoff are untouched.
    */
-  onTurnEnd?(issue: Issue, result: { ok: boolean; content: string; error?: string }): void;
+  onTurnEnd?(issue: Issue, result: RunnerTurnResult): void;
 }
 
 /** §12.2 — the template sees a plain object, with keys the prompt can reach by dot path. */
@@ -80,6 +126,10 @@ const continuationGuidance = (issue: Issue, turn: number): string =>
   `you have already done are above. Check what is actually finished before doing more, then either ` +
   `carry on or state plainly that it is done or blocked.`;
 
+/** A QA stage is an auditor: prompt wording is not a permission boundary. */
+export const isQaIssue = (issue: Issue): boolean =>
+  issue.state.trim().toLowerCase() === 'qa' || issue.labels.some((label) => label.trim().toLowerCase() === 'stage:qa');
+
 export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void> {
   return async function runAgent(job: AgentJob): Promise<void> {
     const { issue, workspace, config, attempt } = job;
@@ -87,7 +137,10 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
     // §9.5 invariant 1 — refuse to work anywhere but this issue's own workspace.
     assertRunnableIn(workspace, workspace.path);
     const choice = deps.resolveProvider(config);
-    const mode: AccessMode = config.runner.approvalPolicy === 'never' ? 'full' : 'ask';
+    const qa = isQaIssue(issue);
+    const mode: AccessMode = qa ? 'read' : config.runner.approvalPolicy === 'never' ? 'full' : 'ask';
+    const toolAllowed = (toolName: string, serverId: string): boolean =>
+      allowedUnattended(toolName, serverId) && (!qa || tierOf(toolName, serverId) === 'read');
     const threadId = `${issue.id}-${attempt ?? 0}-${Date.now().toString(36)}`;
     const ownedRuntime = deps.toolRuntime ? null : await mcp.createWorkspaceRuntime(workspace.path, job.signal);
     const runtime = deps.toolRuntime ?? ownedRuntime!;
@@ -98,9 +151,9 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
         workspaceConfirmed: true,
         mode,
         tools: runtime
-        .enabledTools()
-        .filter((entry) => allowedUnattended(entry.tool.name))
-        .map((entry) => entry.tool.name),
+          .enabledTools()
+          .filter((entry) => toolAllowed(entry.tool.name, entry.serverId))
+          .map((entry) => entry.tool.name),
         maxOutputTokens: choice.maxOutputTokens,
       });
       let transcript: Message[] | null = null;
@@ -121,14 +174,37 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
             { id: `${turnId}-user`, role: 'user', content: prompt },
           ];
 
+      const startedAt = Date.now();
+      const context: RunnerTurnContext = {
+        runId: turnId,
+        sessionId,
+        turn,
+        attempt,
+        providerId: choice.providerId,
+        model: choice.model,
+        accessMode: mode,
+        workspace: workspace.path,
+        startedAt,
+      };
+      let streamedContent = '';
+      let latestTranscript = [...messages];
+
       job.touch('turn_started', turn);
-      deps.onTurnStart?.(issue, attempt);
+      deps.onTurnStart?.(issue, attempt, context);
       deps.log({
         level: 'info',
         message: `turn started turn=${turn} model=${choice.model} mode=${mode} workspace=${workspace.path}`,
         issueId: issue.id,
         issueIdentifier: issue.identifier,
         sessionId,
+        runId: turnId,
+        turn,
+        attempt,
+        providerId: choice.providerId,
+        model: choice.model,
+        accessMode: mode,
+        qaReadOnly: qa,
+        startedAt,
       });
 
       const turnController = new AbortController();
@@ -161,13 +237,46 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
           workspace: workspace.path,
           workspaceConfirmed: true,
           requireToolCall: true,
-          fit: (conversation) => fitToBudget(conversation, choice.budgetTokens).messages,
-          toolFilter: allowedUnattended,
+          fit: (conversation, tools) =>
+            fitToBudget(conversation, choice.budgetForTools?.(tools) ?? choice.budgetTokens),
+          toolFilter: toolAllowed,
           toolRuntime: runtime,
           // Every chunk and every tool transition is a sign of life; reconcile() reads these.
           onContent: (chunk) => {
+            streamedContent += chunk;
             job.touch('content', turn);
             deps.onContent(turnId, chunk);
+          },
+          onTranscript: (next) => {
+            latestTranscript = [...next];
+            deps.onTranscript?.(issue, {
+              ...context,
+              content: streamedContent,
+              messages: latestTranscript,
+            });
+          },
+          onCompaction: (event) => {
+            job.touch('compaction', turn);
+            deps.log({
+              level: 'info',
+              message:
+                `context compacted round=${event.round + 1} removed=${event.compacted} ` +
+                `represented=${event.noticePersisted ? event.totalCompacted : 0} ` +
+                `marker=${event.noticePersisted ? 'persisted' : 'omitted'}`,
+              issueId: issue.id,
+              issueIdentifier: issue.identifier,
+              sessionId,
+              runId: turnId,
+              turn,
+              attempt,
+              providerId: choice.providerId,
+              model: choice.model,
+              compacted: event.compacted,
+              totalCompacted: event.totalCompacted,
+              budgetTokens: event.budgetTokens,
+              estimatedTokens: event.estimatedTokens,
+              overflowTokens: event.overflowTokens,
+            });
           },
           onAlive: () => job.touch('alive', turn),
           onActivity: (activity) => {
@@ -178,7 +287,10 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
           // reaches past the workspace is only asked about because it is the user's call, and no
           // user is here to make it.
           requestApproval: async (activity) => {
-            const approved = !activity.caution && (mode === 'full' || activity.tier !== 'danger');
+            // QA should never reach this path because mutating tools are not offered, but keep
+            // the approval boundary defensive too: a read-only run cannot auto-approve a write
+            // if a provider fabricates or replays a stale call.
+            const approved = mode !== 'read' && !activity.caution && (mode === 'full' || activity.tier !== 'danger');
             deps.log({
               level: approved ? 'info' : 'warn',
               message:
@@ -192,12 +304,29 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
           },
         });
       } catch (error) {
+        // A reconciliation stop is deliberate and must not spend the pipeline's persisted failure
+        // budget. A stall is different: it is a failed attempt which will otherwise retry forever.
+        const stalled = job.signal.aborted && job.signal.reason === 'stalled';
         const failure = timedOut
           ? new OrchestratorError('turn_timeout', `${issue.identifier}: turn ${turn} timed out after ${config.runner.turnTimeoutMs} ms.`)
-          : job.signal.aborted
+          : stalled
+            ? new OrchestratorError('turn_timeout', `${issue.identifier}: turn ${turn} exceeded the orchestrator stall timeout.`)
+            : job.signal.aborted
             ? new OrchestratorError('turn_cancelled', `${issue.identifier}: the orchestrator cancelled turn ${turn}.`)
             : (error as Error);
-        if (!job.signal.aborted) deps.onTurnEnd?.(issue, { ok: false, content: '', error: failure.message });
+        const endedAt = Date.now();
+        deps.onTurnEnd?.(issue, {
+          ...context,
+          ok: false,
+          cancelled: job.signal.aborted && !stalled,
+          content: streamedContent,
+          messages: latestTranscript,
+          endedAt,
+          rounds: 0,
+          toolCalls: latestTranscript.filter((message) => message.role === 'tool').length,
+          reason: 'error',
+          error: failure.message,
+        });
         throw failure;
       } finally {
         clearTimeout(timer);
@@ -210,6 +339,18 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
         issueId: issue.id,
         issueIdentifier: issue.identifier,
         sessionId,
+        runId: turnId,
+        turn,
+        attempt,
+        providerId: choice.providerId,
+        model: choice.model,
+        accessMode: mode,
+        reason: result.reason,
+        rounds: result.rounds,
+        toolCalls: result.toolCalls,
+        transcriptMessages: result.transcript.length,
+        startedAt,
+        endedAt: Date.now(),
       });
 
       const failure =
@@ -221,7 +362,19 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
             ? new OrchestratorError('turn_timeout', `${issue.identifier}: the tool loop reached its round ceiling.`)
             : null;
 
-      deps.onTurnEnd?.(issue, { ok: !failure, content: result.content, ...(failure ? { error: failure.message } : {}) });
+      const endedAt = Date.now();
+      deps.onTurnEnd?.(issue, {
+        ...context,
+        ok: !failure,
+        cancelled: false,
+        content: result.content,
+        messages: result.transcript,
+        endedAt,
+        rounds: result.rounds,
+        toolCalls: result.toolCalls,
+        reason: result.reason,
+        ...(failure ? { error: failure.message } : {}),
+      });
       if (failure) throw failure;
 
       transcript = result.transcript;
@@ -229,7 +382,7 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
       // A terminal transition there is what marks this workspace for cleanup before the worker
       // exits; short-circuiting on maxTurns used to strand it until the next app restart.
       const shouldContinue = await job.shouldContinue();
-        if (turn >= config.agent.maxTurns || !shouldContinue) return;
+      if (turn >= config.agent.maxTurns || !shouldContinue) return;
       }
     } finally {
       await ownedRuntime?.shutdown();

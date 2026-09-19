@@ -19,6 +19,7 @@ license texts control.
 | react-markdown and remark-gfm | MIT | <https://github.com/remarkjs/react-markdown> |
 | js-yaml | MIT | <https://github.com/nodeca/js-yaml> |
 | ws | MIT | <https://github.com/websockets/ws> |
+| llama.cpp b10361 Vulkan runtime | MIT | <https://github.com/ggml-org/llama.cpp/releases/tag/b10361> |
 
 The packaged JavaScript dependency tree contains additional transitive components. Their package
 metadata and license files are retained in the packaged application where supplied. Electron's MIT
@@ -39,6 +40,14 @@ application payloads, and included at the root of the FUSE-free and standalone B
 `BEHOLDD_THIRD_PARTY_LICENSES.txt` carries the complete license and attribution corpus for the exact
 71-package Rust runtime graph; its machine-readable manifest pins the source commit, Cargo lockfile,
 resolved graph, package licenses, input-file hashes, and bundle hash.
+
+The temporary Linux GPU compatibility service uses the official llama.cpp Ubuntu Vulkan x86_64
+asset from tag `b10361`, commit `14e78ddef7a2061e7d5a31dce4eb7ee0bcdbc840`. Its source archive
+and every materialized runtime file are pinned by SHA-256 in `vendor/llama-vulkan/manifest.json`.
+The upstream MIT license is preserved beside the runtime at
+`resources/vendor/llama-vulkan/runtime/LICENSE`, embedded again under
+`resources/licenses/llama.cpp/LICENSE`, and published as `LLAMA_CPP_LICENSE.txt`. The Vulkan loader
+and a vendor-appropriate Vulkan ICD/driver are host dependencies and are not redistributed.
 
 ## Optional model provisioned by the installer
 

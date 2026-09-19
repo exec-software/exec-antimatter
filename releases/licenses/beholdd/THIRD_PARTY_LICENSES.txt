@@ -2,7 +2,7 @@ BEHOLDD THIRD-PARTY LICENSES
 ================================
 
 Source: https://github.com/exec-software/exec-beholdd
-Commit: 782bcfb8ace22019abf1f6c569b643042054bb8e
+Commit: 7dbcc3962029359d65cab3f08af1d2c8292a48e5
 Cargo.lock SHA-256: 689e306413545ce1517fba8e82f754307d297f1625fc800ccef7e504ef96e4ac
 Target: x86_64-unknown-linux-gnu
 Graph SHA-256: ba8ff57e29a479c122c5d6d6203b4383e151bff865d40909610c7f9448ceadac
@@ -10124,7 +10124,7 @@ DEALINGS IN THE SOFTWARE.
 ===============================================================================
 Package: unicode-properties 0.1.4
 SPDX: MIT OR Apache-2.0
-Source: https://github.com/exec-software/exec-beholdd/tree/782bcfb8ace22019abf1f6c569b643042054bb8e
+Source: https://github.com/exec-software/exec-beholdd/tree/7dbcc3962029359d65cab3f08af1d2c8292a48e5
 File: LICENSE-APACHE
 SHA-256: a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2
 -------------------------------------------------------------------------------
@@ -10333,7 +10333,7 @@ limitations under the License.
 ===============================================================================
 Package: unicode-properties 0.1.4
 SPDX: MIT OR Apache-2.0
-Source: https://github.com/exec-software/exec-beholdd/tree/782bcfb8ace22019abf1f6c569b643042054bb8e
+Source: https://github.com/exec-software/exec-beholdd/tree/7dbcc3962029359d65cab3f08af1d2c8292a48e5
 File: LICENSE-MIT
 SHA-256: 7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0
 -------------------------------------------------------------------------------

@@ -110,15 +110,23 @@ export function SourceList({ sources, onChanged }: Props) {
       setResults((prev) => ({ ...prev, [source.id]: result }));
 
       if (save && result.ok) {
+        const previous = new Map(source.models.map((model) => [model.id, model]));
         await window.electronAPI.providers.add({
           ...source,
           // contextWindow comes from the probe when the server reports one; dropping it here
-          // would send every model back to a guessed context window.
-          models: result.models.map((model) => ({
-            id: model.id,
-            name: model.name,
-            ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
-          })),
+          // would send every model back to a guessed context window. Vision is also server
+          // evidence: `false` must survive as surely as `true`, because undefined means unknown.
+          models: result.models.map((model) => {
+            const before = previous.get(model.id);
+            const contextWindow = model.contextWindow ?? before?.contextWindow;
+            const vision = model.vision ?? before?.vision;
+            return {
+              id: model.id,
+              name: model.name,
+              ...(contextWindow !== undefined ? { contextWindow } : {}),
+              ...(vision !== undefined ? { vision } : {}),
+            };
+          }),
         });
         onChanged();
       }

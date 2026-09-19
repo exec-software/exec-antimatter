@@ -1,6 +1,8 @@
 import { desktopCapturer, nativeImage, screen, type NativeImage } from 'electron';
-import { readFileSync, statSync } from 'node:fs';
-import { mediaTypeOf, READABLE_IMAGES } from './targets';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { boundedDimensions, boundedEncodedImageDimensions } from './imageDimensions';
+import { captureSourceTypes, mediaTypeOf, READABLE_IMAGES, uniqueNamedCaptureSource } from './targets';
+import { insideWorkspace } from '../../../mcp/workspace';
 
 /**
  * Pictures: taking them, reading them, and shrinking them for whoever is going to look.
@@ -27,31 +29,93 @@ export const INLINE_LONG_EDGE = 900;
 /** Beyond this a file is not a screenshot, and turning it into base64 would cost more than it is worth. */
 export const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 
+/** A 1920×1920 RGBA image is under 15 MiB; leave headroom for encoder overhead, not metadata. */
+export const MAX_RENDERED_IMAGE_BYTES = 24 * 1024 * 1024;
+
 export interface LoadedImage {
   bytes: Buffer;
   mediaType: string;
   width: number;
   height: number;
+  /** Main-process-only decoded pixels, retained so fitting does not decode the same 40 MP twice. */
+  native: NativeImage;
 }
 
-/** Reads an image file, or says why it is not one. The caller has already bounded the path. */
-export function loadImage(path: string): LoadedImage {
-  const size = statSync(path).size;
-  if (size === 0) throw new Error(`${path} is empty.`);
-  if (size > MAX_IMAGE_BYTES) {
-    throw new Error(`${path} is ${Math.round(size / 1e6)} MB, which is too large to look at.`);
-  }
+/**
+ * Opens and reads the same regular file descriptor, then proves its inode still belongs to the
+ * workspace. This closes both ordinary symlink substitution and the stat/read growth race.
+ */
+function readWorkspaceFile(path: string, workspace: string): Buffer {
+  // Refuse an out-of-root name before opening it, then re-prove the opened inode below so a
+  // symlink or parent-directory swap between these operations cannot change the decision.
+  insideWorkspace(workspace, path);
+  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const before = fstatSync(descriptor);
+    if (!before.isFile()) throw new Error(`${path} is not a regular image file.`);
+    if (before.size === 0) throw new Error(`${path} is empty.`);
+    if (before.size > MAX_IMAGE_BYTES) {
+      throw new Error(`${path} is ${Math.round(before.size / 1e6)} MB, which is too large to look at.`);
+    }
 
-  const bytes = readFileSync(path);
+    const realTarget = realpathSync(path);
+    insideWorkspace(workspace, realTarget);
+    const named = statSync(realTarget);
+    if (named.dev !== before.dev || named.ino !== before.ino) {
+      throw new Error(`${path} changed while it was being opened; try again.`);
+    }
+
+    // Allocate from the trusted pre-read size plus one sentinel byte, never from a later size.
+    // If the file grows, the sentinel proves it without allowing readFileSync to keep allocating.
+    const bounded = Buffer.allocUnsafe(Number(before.size) + 1);
+    let offset = 0;
+    while (offset < bounded.length) {
+      const read = readSync(descriptor, bounded, offset, bounded.length - offset, null);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset > before.size) {
+      throw new Error(`${path} changed while it was being read; try again.`);
+    }
+    const bytes = bounded.subarray(0, offset);
+    const after = fstatSync(descriptor);
+    // Recheck the descriptor after the bounded read and reject a moving target rather than
+    // handing a torn image to a native decoder.
+    if (bytes.length > MAX_IMAGE_BYTES) {
+      throw new Error(`${path} is ${Math.round(bytes.length / 1e6)} MB, which is too large to look at.`);
+    }
+    if (bytes.length === 0) throw new Error(`${path} is empty.`);
+    if (
+      before.size !== after.size ||
+      after.size !== bytes.length ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs
+    ) {
+      throw new Error(`${path} changed while it was being read; try again.`);
+    }
+    return bytes;
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/** Reads an image file, or says why it is not one. The path is rebound to its workspace here. */
+export function loadImage(path: string, workspace: string): LoadedImage {
+  const bytes = readWorkspaceFile(path, workspace);
   const mediaType = mediaTypeOf(bytes);
   if (!mediaType) {
     throw new Error(`${path} is not an image Antimatter can read — ${READABLE_IMAGES} are.`);
   }
 
+  // Header inspection happens before nativeImage is allowed to allocate decoded pixels. The
+  // compressed byte ceiling above does not protect against a tiny decompression bomb.
+  boundedEncodedImageDimensions(bytes, mediaType);
+
   const image = nativeImage.createFromBuffer(bytes);
   if (image.isEmpty()) throw new Error(`${path} is a ${mediaType} file that could not be decoded.`);
   const { width, height } = image.getSize();
-  return { bytes, mediaType, width, height };
+  boundedDimensions(width, height);
+  return { bytes, mediaType, width, height, native: image };
 }
 
 /**
@@ -60,23 +124,28 @@ export function loadImage(path: string): LoadedImage {
  * Scaling up never happens: a 400px screenshot asked to fit 1920 comes back as itself, because
  * inventing pixels only costs the model time.
  */
-export function fit(bytes: Buffer, longEdge: number): { bytes: Buffer; mediaType: string; width: number; height: number } {
-  const image = nativeImage.createFromBuffer(bytes);
-  if (image.isEmpty()) throw new Error('That image could not be decoded.');
-  const { width, height } = image.getSize();
+export function fit(
+  loaded: LoadedImage,
+  longEdge: number
+): { bytes: Buffer; mediaType: string; width: number; height: number } {
+  const { native: image, width, height } = loaded;
   const longest = Math.max(width, height);
-  if (longest <= longEdge) {
-    return { bytes, mediaType: mediaTypeOf(bytes) ?? 'image/png', width, height };
-  }
-
-  const scale = longEdge / longest;
-  const resized = image.resize({
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale)),
-    quality: 'good',
-  });
+  const resized =
+    longest <= longEdge
+      ? image
+      : image.resize({
+          width: Math.max(1, Math.round(width * (longEdge / longest))),
+          height: Math.max(1, Math.round(height * (longEdge / longest))),
+          quality: 'good',
+        });
   const size = resized.getSize();
-  return { bytes: resized.toPNG(), mediaType: 'image/png', width: size.width, height: size.height };
+  const rendered = resized.toPNG();
+  if (rendered.length > MAX_RENDERED_IMAGE_BYTES) {
+    throw new Error('The rendered preview is too large to send to the interface safely.');
+  }
+  // Always encode a fresh PNG, even when no resize was needed. This strips arbitrarily large
+  // metadata and animation payloads before base64 expands the bytes across IPC.
+  return { bytes: rendered, mediaType: 'image/png', width: size.width, height: size.height };
 }
 
 /** What the renderer puts in an <img src>. */
@@ -84,7 +153,7 @@ export const dataUrl = (bytes: Buffer, mediaType: string): string =>
   `data:${mediaType};base64,${bytes.toString('base64')}`;
 
 export interface CaptureTarget {
-  /** Part of a window's title, matched case-insensitively. Absent captures the whole screen. */
+  /** Part of a window's title, matched case-insensitively. Absent captures one display. */
   window?: string;
 }
 
@@ -117,47 +186,30 @@ const asBuffer = (image: NativeImage): Buffer => image.toPNG();
 export async function capture(target: CaptureTarget = {}): Promise<Capture> {
   const wanted = target.window?.trim().toLowerCase() ?? '';
   const sources = await desktopCapturer.getSources({
-    types: wanted ? ['window', 'screen'] : ['screen'],
+    types: captureSourceTypes(wanted),
     thumbnailSize: fullSize(),
     fetchWindowIcons: false,
   });
 
   if (!sources.length) {
-    throw new Error('The system returned no capturable windows or screens.');
-  }
-
-  const chosen = wanted
-    ? (sources.find((source) => source.name.toLowerCase() === wanted) ??
-      sources.find((source) => source.name.toLowerCase().includes(wanted)))
-    : sources[0];
-
-  if (!chosen) {
-    const names = sources
-      .map((source) => source.name)
-      .filter(Boolean)
-      .slice(0, 20);
     throw new Error(
-      `No window matching "${target.window}" is open. Open windows: ${names.join(', ') || 'none with a title'}.`
+      wanted
+        ? 'The system returned no capturable windows.'
+        : 'The system returned no capturable displays. Check screen-capture permissions and try again.'
     );
   }
+
+  // Window titles can contain document names, account names and message text. Selection either
+  // proves one title match or refuses without inventorying the other windows.
+  const chosen = wanted ? uniqueNamedCaptureSource(sources, target.window?.trim() ?? '') : sources[0];
 
   if (chosen.thumbnail.isEmpty()) {
-    throw new Error(
-      `"${chosen.name}" was captured as an empty image. A window that is minimised or on another ` +
-        'workspace cannot be photographed; bring it to the front and try again.'
-    );
+    throw new Error(wanted
+      ? `"${chosen.name}" was captured as an empty image. A window that is minimised or on another ` +
+          'workspace cannot be photographed; bring it to the front and try again.'
+      : `The selected display, "${chosen.name}", returned an empty image. Check screen-capture permissions and try again.`);
   }
 
   const { width, height } = chosen.thumbnail.getSize();
   return { bytes: asBuffer(chosen.thumbnail), width, height, name: chosen.name };
-}
-
-/** The titles of what could be captured, for a model that guessed wrong. */
-export async function capturable(): Promise<string[]> {
-  const sources = await desktopCapturer.getSources({
-    types: ['window', 'screen'],
-    thumbnailSize: { width: 1, height: 1 },
-    fetchWindowIcons: false,
-  });
-  return sources.map((source) => source.name).filter(Boolean);
 }

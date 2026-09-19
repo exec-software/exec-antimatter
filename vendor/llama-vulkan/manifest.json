@@ -1,0 +1,542 @@
+{
+  "schemaVersion": 1,
+  "name": "llama-vulkan",
+  "description": "Pinned llama.cpp Vulkan runtime for the temporary Linux compatibility service",
+  "source": {
+    "repository": "https://github.com/ggml-org/llama.cpp",
+    "tag": "b10361",
+    "commit": "14e78ddef7a2061e7d5a31dce4eb7ee0bcdbc840",
+    "releasedAt": "2026-08-11T17:12:37Z"
+  },
+  "platform": {
+    "os": "linux",
+    "architecture": "x86_64",
+    "accelerator": "Vulkan"
+  },
+  "archive": {
+    "name": "llama-b10361-bin-ubuntu-vulkan-x64.tar.gz",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10361/llama-b10361-bin-ubuntu-vulkan-x64.tar.gz",
+    "bytes": 32555370,
+    "sha256": "f98377a3a3ae7a541894aa512ab0610fdf6d1735a1ad13d9474e67b80d130e9a"
+  },
+  "extraction": {
+    "archiveRoot": "llama-b10361",
+    "policy": "validated-in-tree-symlinks-as-regular-files-v1",
+    "sourceEntries": 64,
+    "materializedSymlinks": 10
+  },
+  "runtime": {
+    "path": "runtime",
+    "type": "directory",
+    "hashPolicy": "antimatter-directory-artifact-v1",
+    "files": 63,
+    "bytes": 119567246,
+    "sha256": "98407143639d1e6052e824a2ba40a4e1d20d75aabb17d7955820785d2dcbe345"
+  },
+  "artifacts": [
+    {
+      "path": "runtime/llama-server",
+      "type": "file",
+      "bytes": 17896,
+      "sha256": "2e12cb592296dcb11372a2fb407de9770ccc2413408cbea5fd76d16648d6b1d8"
+    },
+    {
+      "path": "runtime/libggml-vulkan.so",
+      "type": "file",
+      "bytes": 51707224,
+      "sha256": "b3b35bc2b16f46db1db5eaf5543e85e6b94533cdab1d79c6d67c8bb6d2e42351"
+    },
+    {
+      "path": "runtime/LICENSE",
+      "type": "file",
+      "bytes": 1078,
+      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+    }
+  ],
+  "files": [
+    {
+      "path": "ggml-rpc-server",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 194744,
+      "sha256": "71aee55927792db0693aa23e6bfcb1c753e8792b17f511a12bb1bda60a9a7a48"
+    },
+    {
+      "path": "libggml-base.so",
+      "sourceType": "symlink",
+      "linkTarget": "libggml-base.so.0",
+      "resolvedTarget": "libggml-base.so.0.19.0",
+      "executable": true,
+      "bytes": 910784,
+      "sha256": "6bc7716a94ca50c34115169108fb315739924676733356c83cee0214663407a0"
+    },
+    {
+      "path": "libggml-base.so.0",
+      "sourceType": "symlink",
+      "linkTarget": "libggml-base.so.0.19.0",
+      "resolvedTarget": "libggml-base.so.0.19.0",
+      "executable": true,
+      "bytes": 910784,
+      "sha256": "6bc7716a94ca50c34115169108fb315739924676733356c83cee0214663407a0"
+    },
+    {
+      "path": "libggml-base.so.0.19.0",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 910784,
+      "sha256": "6bc7716a94ca50c34115169108fb315739924676733356c83cee0214663407a0"
+    },
+    {
+      "path": "libggml-cpu-alderlake.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1141184,
+      "sha256": "066906c06e12fa6c8a72a3b87d7be76137dd8ff687e559fc45713c108c367613"
+    },
+    {
+      "path": "libggml-cpu-cannonlake.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1286176,
+      "sha256": "1cff542b64e417fcf1f71ed7177e12eb4e7c1022fa959525d340d212cbca0cbf"
+    },
+    {
+      "path": "libggml-cpu-cascadelake.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1282080,
+      "sha256": "a742e3b1576a6d9c16c50fcb4e045af880fb49634356fff1c4c1053433162fa5"
+    },
+    {
+      "path": "libggml-cpu-cooperlake.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1282144,
+      "sha256": "4ed30298f402d1b3f2cf3c6995c34c2f0b90ead9834294f151a93b032e004d87"
+    },
+    {
+      "path": "libggml-cpu-haswell.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1141184,
+      "sha256": "155eb9bbd263822346f33d1f0612dc69b3269ee2fa18e9b4dbf637e1ab240dae"
+    },
+    {
+      "path": "libggml-cpu-icelake.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1282080,
+      "sha256": "282a2f11091e9aacd7efda3cd33e0cc92e53ddf5e0e90d15b2393b6196d039d6"
+    },
+    {
+      "path": "libggml-cpu-ivybridge.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1094656,
+      "sha256": "abd957ac6f41d0ba22682602e063deea3861d28088934135097f0043a2ae1e08"
+    },
+    {
+      "path": "libggml-cpu-piledriver.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1090560,
+      "sha256": "6b4e6f00f936791a0b5e66b7c8a8a0fb2a6cd3b0150acfb14dc5dc11757407e1"
+    },
+    {
+      "path": "libggml-cpu-sandybridge.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1081248,
+      "sha256": "fd8d67a1ea8f2e37ccd3a1308731af903d698d6069980711e3483909f14aa7f1"
+    },
+    {
+      "path": "libggml-cpu-sapphirerapids.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1548480,
+      "sha256": "d9092412e44f9d2ec07432c0a9110065863ac8d01d972df6c0e9a06d3963021f"
+    },
+    {
+      "path": "libggml-cpu-skylakex.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1286176,
+      "sha256": "d5256e9738827e0c1d4f13107e2d284950e117e303cbb598649abd399a30415d"
+    },
+    {
+      "path": "libggml-cpu-sse42.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 882048,
+      "sha256": "cdbca7612d26f574ecc696a142701b9d13b7c947834e7785df5eee34c1511630"
+    },
+    {
+      "path": "libggml-cpu-x64.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 878128,
+      "sha256": "e0027ee90105a950198866d9704dc2e8d5e63b4fb52deaf1bced671b8996700b"
+    },
+    {
+      "path": "libggml-cpu-zen4.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1282144,
+      "sha256": "ce81e04328400f170dc973304a996bfe49e1eef09a7d516d327c822e6acdbf99"
+    },
+    {
+      "path": "libggml-rpc.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 159272,
+      "sha256": "78195d07074ff422ef2a75c7ed681456ed7dfca39b27cbafd3e56c49d96d23dc"
+    },
+    {
+      "path": "libggml-vulkan.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 51707224,
+      "sha256": "b3b35bc2b16f46db1db5eaf5543e85e6b94533cdab1d79c6d67c8bb6d2e42351"
+    },
+    {
+      "path": "libggml.so",
+      "sourceType": "symlink",
+      "linkTarget": "libggml.so.0",
+      "resolvedTarget": "libggml.so.0.19.0",
+      "executable": true,
+      "bytes": 54936,
+      "sha256": "ffd6a736ad58e2d9407ed427252520ffbd4bca8dd5de467ecb2bd446a7a3d75b"
+    },
+    {
+      "path": "libggml.so.0",
+      "sourceType": "symlink",
+      "linkTarget": "libggml.so.0.19.0",
+      "resolvedTarget": "libggml.so.0.19.0",
+      "executable": true,
+      "bytes": 54936,
+      "sha256": "ffd6a736ad58e2d9407ed427252520ffbd4bca8dd5de467ecb2bd446a7a3d75b"
+    },
+    {
+      "path": "libggml.so.0.19.0",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 54936,
+      "sha256": "ffd6a736ad58e2d9407ed427252520ffbd4bca8dd5de467ecb2bd446a7a3d75b"
+    },
+    {
+      "path": "libllama-batched-bench-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 48728,
+      "sha256": "9fb8ec4704e0129ff1bbc40afe142f0a250662f56691193be7bddd35b758bd80"
+    },
+    {
+      "path": "libllama-bench-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 477200,
+      "sha256": "1b9daf4b1e78178a4ef6b4a430049269aaeef30d7c71b520e8cc6023a98efafd"
+    },
+    {
+      "path": "libllama-cli-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 461328,
+      "sha256": "9807ef121730badf24c02e889b33501aeaf182fc0efcb2b65de8b1d6576f9a01"
+    },
+    {
+      "path": "libllama-common.so",
+      "sourceType": "symlink",
+      "linkTarget": "libllama-common.so.0",
+      "resolvedTarget": "libllama-common.so.0.0.10361",
+      "executable": true,
+      "bytes": 6231880,
+      "sha256": "7c2b9a7989bc95b17cf1b86d5584cd174c9be33cbe6d9c93db6b3d6af7ebdc15"
+    },
+    {
+      "path": "libllama-common.so.0",
+      "sourceType": "symlink",
+      "linkTarget": "libllama-common.so.0.0.10361",
+      "resolvedTarget": "libllama-common.so.0.0.10361",
+      "executable": true,
+      "bytes": 6231880,
+      "sha256": "7c2b9a7989bc95b17cf1b86d5584cd174c9be33cbe6d9c93db6b3d6af7ebdc15"
+    },
+    {
+      "path": "libllama-common.so.0.0.10361",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 6231880,
+      "sha256": "7c2b9a7989bc95b17cf1b86d5584cd174c9be33cbe6d9c93db6b3d6af7ebdc15"
+    },
+    {
+      "path": "libllama-completion-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 118440,
+      "sha256": "efe7fc932254ffe345310eddff38a132bab5ddcc11e10cacc2ab78ca01ff79dc"
+    },
+    {
+      "path": "libllama-fit-params-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 39608,
+      "sha256": "4add3b587751db9a9df96109fe3c9f26beafb94104bf01be4482b00f5831e803"
+    },
+    {
+      "path": "libllama-perplexity-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 171400,
+      "sha256": "cdd42e180f9aaca3ef3dc8426099fd8e80e5351553e02e60a11a3594d4017069"
+    },
+    {
+      "path": "libllama-quantize-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 85880,
+      "sha256": "8f5dcd1a6517e4a88d3bc6e4ed4d76b2237d3237ef93f5fd8fde1f4045d17c75"
+    },
+    {
+      "path": "libllama-server-impl.so",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 7560800,
+      "sha256": "ea9a6ab4d18548c21f343679f0238ff88a7271576b451895f4950c1400c9b20d"
+    },
+    {
+      "path": "libllama.so",
+      "sourceType": "symlink",
+      "linkTarget": "libllama.so.0",
+      "resolvedTarget": "libllama.so.0.0.10361",
+      "executable": true,
+      "bytes": 4214760,
+      "sha256": "2471f2728f9af51c04271531788a99c99b4b6cd947c0645c7170b85c2357f925"
+    },
+    {
+      "path": "libllama.so.0",
+      "sourceType": "symlink",
+      "linkTarget": "libllama.so.0.0.10361",
+      "resolvedTarget": "libllama.so.0.0.10361",
+      "executable": true,
+      "bytes": 4214760,
+      "sha256": "2471f2728f9af51c04271531788a99c99b4b6cd947c0645c7170b85c2357f925"
+    },
+    {
+      "path": "libllama.so.0.0.10361",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 4214760,
+      "sha256": "2471f2728f9af51c04271531788a99c99b4b6cd947c0645c7170b85c2357f925"
+    },
+    {
+      "path": "libmtmd.so",
+      "sourceType": "symlink",
+      "linkTarget": "libmtmd.so.0",
+      "resolvedTarget": "libmtmd.so.0.0.10361",
+      "executable": true,
+      "bytes": 1676768,
+      "sha256": "157843b66fb7926594f8e3c1e2a56a90f14675fdd704f03f2f5fb01782862d82"
+    },
+    {
+      "path": "libmtmd.so.0",
+      "sourceType": "symlink",
+      "linkTarget": "libmtmd.so.0.0.10361",
+      "resolvedTarget": "libmtmd.so.0.0.10361",
+      "executable": true,
+      "bytes": 1676768,
+      "sha256": "157843b66fb7926594f8e3c1e2a56a90f14675fdd704f03f2f5fb01782862d82"
+    },
+    {
+      "path": "libmtmd.so.0.0.10361",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1676768,
+      "sha256": "157843b66fb7926594f8e3c1e2a56a90f14675fdd704f03f2f5fb01782862d82"
+    },
+    {
+      "path": "LICENSE",
+      "sourceType": "file",
+      "executable": false,
+      "bytes": 1078,
+      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+    },
+    {
+      "path": "llama",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 62160,
+      "sha256": "014abf423422c9209b1e387174dba270af6a87fc2c2cf8f98434506973a36dbe"
+    },
+    {
+      "path": "llama-batched-bench",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 15976,
+      "sha256": "3b70e62c5c5cf43c8c436622a845ad4b80c01837d6ba3a10c90e39b219bbd2ab"
+    },
+    {
+      "path": "llama-bench",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 17896,
+      "sha256": "27d29891f728be7583419afdcbc8a8d7b010986e4c3ca25d0fbbfc81875fd8ed"
+    },
+    {
+      "path": "llama-cli",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 1414128,
+      "sha256": "78506c150cac1a1f7fc90755801510edec7ca09af0204b17b34af834f7c801aa"
+    },
+    {
+      "path": "llama-completion",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 15968,
+      "sha256": "7119bef261611b26f326f7c4da4dc3fdeb7bb28e2faf1ec392bda7b21215ef52"
+    },
+    {
+      "path": "llama-debug-template-parser",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 208448,
+      "sha256": "a7837f52d90a99262c2b04a52abb68f969ef1f7bb5102149b9084eeca07608e2"
+    },
+    {
+      "path": "llama-fit-params",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 15968,
+      "sha256": "b2ad073a0c093706e5dfdfe2c9864d199ed921e49ea0383a7d0013e2ad8a81c8"
+    },
+    {
+      "path": "llama-gemma3-cli",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 16952,
+      "sha256": "053ff1b820407b8a1836b0b05d1ffcc91e56b6531f08d9b00b8dfb97a41de294"
+    },
+    {
+      "path": "llama-gguf-split",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 48192,
+      "sha256": "44700af32e182d2b34b4cdfb7769ff2ad526dc63ee8b5944f23210cec1c6d26f"
+    },
+    {
+      "path": "llama-imatrix",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 335368,
+      "sha256": "f8575db7ebdf2b59f9f2e2b3ebda99003c3e74652e0c4a19ac884b5ab8caddf7"
+    },
+    {
+      "path": "llama-llava-cli",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 16952,
+      "sha256": "053ff1b820407b8a1836b0b05d1ffcc91e56b6531f08d9b00b8dfb97a41de294"
+    },
+    {
+      "path": "llama-minicpmv-cli",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 16952,
+      "sha256": "053ff1b820407b8a1836b0b05d1ffcc91e56b6531f08d9b00b8dfb97a41de294"
+    },
+    {
+      "path": "llama-mtmd-cli",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 78984,
+      "sha256": "6b83714424f2c12d670bef24f96b33d758ff704ee931fb82c38e556496fd1ec6"
+    },
+    {
+      "path": "llama-mtmd-debug",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 54264,
+      "sha256": "42205c805ab136f613b6c67186126fe503d1947693a4aa19cecc08faa4680f02"
+    },
+    {
+      "path": "llama-perplexity",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 15968,
+      "sha256": "1c06240ed8594fd377d655aef2dab0865431e3e779c06638474c96b38e6d74a0"
+    },
+    {
+      "path": "llama-quantize",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 17896,
+      "sha256": "8b0df15474e57866da3b8cf585943e977ea3b68f84584848a57f25c1a514a36c"
+    },
+    {
+      "path": "llama-qwen2vl-cli",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 16952,
+      "sha256": "053ff1b820407b8a1836b0b05d1ffcc91e56b6531f08d9b00b8dfb97a41de294"
+    },
+    {
+      "path": "llama-results",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 50120,
+      "sha256": "cdd67cef7e05e0ea39d0329643ab3a96fc0d446be2bb07f034a7cb922db0a693"
+    },
+    {
+      "path": "llama-server",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 17896,
+      "sha256": "2e12cb592296dcb11372a2fb407de9770ccc2413408cbea5fd76d16648d6b1d8"
+    },
+    {
+      "path": "llama-template-analysis",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 192992,
+      "sha256": "3e6e90c6d460a519eab12b848a83fa5bee635ab570f7e3d304b18375168801f9"
+    },
+    {
+      "path": "llama-tokenize",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 40960,
+      "sha256": "4fb780056b100a386e77d8d3c10025fe73c7a4fbac65cb46966d17e91116a072"
+    },
+    {
+      "path": "llama-tts",
+      "sourceType": "file",
+      "executable": true,
+      "bytes": 44880,
+      "sha256": "20415baeba4183cb86901e0f9c701da77e067ae8c68c558d19b1e3fc44e08186"
+    }
+  ],
+  "systemSharedLibraries": [
+    "ld-linux-x86-64.so.2",
+    "libc.so.6",
+    "libcrypto.so.3",
+    "libgcc_s.so.1",
+    "libgomp.so.1",
+    "libm.so.6",
+    "libssl.so.3",
+    "libstdc++.so.6",
+    "libvulkan.so.1"
+  ],
+  "smokeTest": {
+    "command": "runtime/llama-server --version",
+    "contains": [
+      "version: 10361 (14e78ddef)",
+      "built with GNU 11.4.0 for Linux x86_64"
+    ]
+  },
+  "license": {
+    "path": "runtime/LICENSE",
+    "identifier": "MIT",
+    "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+  }
+}

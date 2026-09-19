@@ -2,18 +2,20 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { dump, load } from 'js-yaml';
 import type { Model } from '../../api/types';
+import { BUNDLED_BEHOLDD_ARCHITECTURES } from '../../api/beholdd';
 import type { InferenceSource } from '../sourceStore';
 import { forkQuantizationReason } from './gguf';
 import type { DownloadRecord, Registration } from './types';
 import { writePrivateFileAtomic } from '../privateState';
+import { persistedModel } from '../probe';
 
 /**
  * Getting a downloaded model in front of an engine that can run it.
  *
  * Neither beholdd takes a new model while it runs, so each gets what it can actually use:
  *
- * - The bundled beholdd (v2) reads its model list at startup and serves only the `qwen3moe`
- *   architecture (vendor/beholdd/share/serving.md). A qwen3moe download is added to a generated
+ * - The bundled beholdd (v2) reads its model list at startup and serves the `qwen3` and `qwen3moe`
+ *   architectures (vendor/beholdd/share/serving.md). A supported download is added to a generated
  *   copy of its configuration and the server restarts — once nothing is mid-request on it, since
  *   a restart drops the stream of whoever is using it. Its base configuration is never edited.
  * - An external beholdd v1 (exec-bog, the GPU server) resolves an absolute GGUF path given as the
@@ -21,8 +23,8 @@ import { writePrivateFileAtomic } from '../privateState';
  *   that path to the source's model list: no configuration, no restart, usable immediately.
  */
 
-/** serving.md: "GGUF checkpoints with `general.architecture: qwen3moe` only". */
-export const BUNDLED_ARCHITECTURES: ReadonlySet<string> = new Set(['qwen3moe']);
+/** Architectures the bundled native beholdd runtime can execute end to end. */
+export const BUNDLED_ARCHITECTURES: ReadonlySet<string> = new Set<string>(BUNDLED_BEHOLDD_ARCHITECTURES);
 
 /**
  * The model-entry dials of the validated streaming profile (releases/linux-x86_64/beholdd.streaming.yaml),
@@ -324,7 +326,7 @@ export class Registrar {
         ...base,
         status: 'unsupported',
         modelId: null,
-        detail: `The bundled engine runs ${[...BUNDLED_ARCHITECTURES].join(', ')} models; this one is ${record.architecture}.`,
+        detail: `The bundled engine runs ${[...BUNDLED_ARCHITECTURES].join(' and ')} models; this one is ${record.architecture}.`,
       };
     }
     const modelId = served.get(record.id) ?? record.modelId;
@@ -495,7 +497,8 @@ export class Registrar {
       return;
     }
 
-    const models = probe.models.map(({ id, name, contextWindow }) => ({ id, name, ...(contextWindow ? { contextWindow } : {}) }));
+    const previous = new Map(existing?.models.map((model) => [model.id, model]) ?? []);
+    const models = probe.models.map((model) => persistedModel(model, previous.get(model.id)));
     this.deps.saveSource(
       existing
         ? { ...existing, models }

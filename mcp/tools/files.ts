@@ -4,6 +4,7 @@ import {
   constants,
   fsyncSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -13,11 +14,96 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
+import { CREATE_ONLY_TOOL_ARGUMENT } from '../../src/api/toolArguments';
 import { bool, clip, num, str, type ToolDef } from '../types';
 import { display, insideWorkspace, looksBinary, walkFiles } from '../workspace';
 
 const MAX_READ_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Source files in which a prose stand-in can turn a large rewrite into a plausible-looking,
+ * compilable truncation. Documentation and tests are deliberately outside this guard: examples
+ * commonly discuss these phrases, and a TODO is not by itself evidence that content was lost.
+ */
+const SOURCE_EXTENSIONS = new Set([
+  '.c',
+  '.cc',
+  '.cpp',
+  '.cs',
+  '.go',
+  '.h',
+  '.hpp',
+  '.java',
+  '.js',
+  '.jsx',
+  '.kt',
+  '.mjs',
+  '.py',
+  '.rb',
+  '.rs',
+  '.svelte',
+  '.swift',
+  '.ts',
+  '.tsx',
+  '.vue',
+]);
+
+const OMITTED_IMPLEMENTATION = [
+  /\b(?:rest|remainder)\s+of\s+(?:the\s+)?(?:file|code|component|implementation)\s+(?:(?:is|remains)\s+)?(?:unchanged|omitted)\b/gi,
+  /\b(?:code|implementation)\s+(?:is\s+)?omitted\s+for\s+brevity\b/gi,
+  /\b(?:insert|paste)\s+(?:the\s+)?(?:rest|remaining|existing)\s+(?:of\s+the\s+)?(?:code|implementation|file)\s+here\b/gi,
+  /\b(?:same|existing)\s+(?:code|implementation)\s+as\s+(?:before|above)\b/gi,
+];
+
+const lineCount = (content: string): number => content.split('\n').length;
+
+function guardedSource(target: string): boolean {
+  const normalized = target.replace(/\\/g, '/').toLowerCase();
+  if (/\/(?:test|tests|__tests__)\//.test(normalized) || /\.(?:test|spec)\.[^.]+$/.test(normalized)) return false;
+  return SOURCE_EXTENSIONS.has(extname(normalized));
+}
+
+const omissionMarkers = (content: string): string[] =>
+  OMITTED_IMPLEMENTATION.flatMap((pattern) =>
+    [...content.matchAll(pattern)].map((match) => match[0].toLowerCase().replace(/\s+/g, ' '))
+  );
+
+function introducesOmission(before: string, after: string): boolean {
+  const available = new Map<string, number>();
+  for (const marker of omissionMarkers(before)) available.set(marker, (available.get(marker) ?? 0) + 1);
+  for (const marker of omissionMarkers(after)) {
+    const count = available.get(marker) ?? 0;
+    if (!count) return true;
+    available.set(marker, count - 1);
+  }
+  return false;
+}
+
+function destructivelyShrank(before: string, after: string): boolean {
+  const lostCharacters = before.length - after.length;
+  const beforeLines = lineCount(before);
+  const afterLines = lineCount(after);
+  return (
+    (before.length >= 4_096 && lostCharacters >= 2_048 && after.length * 2 < before.length) ||
+    (beforeLines >= 200 && beforeLines - afterLines >= 100 && afterLines * 2 < beforeLines)
+  );
+}
+
+/**
+ * Rejects only the high-confidence combination seen in failed model rewrites: most of an existing
+ * source file disappeared and a new prose marker says that the missing implementation is still
+ * elsewhere. Ordinary refactors, small edits, existing markers, tests, and documentation pass.
+ */
+function refuseOmittedRewrite(target: string, before: string | null, after: string): void {
+  if (!before || !guardedSource(target) || !destructivelyShrank(before, after)) return;
+  if (!introducesOmission(before, after)) return;
+  throw new Error(
+    `Refused a destructive rewrite of ${basename(target)}: it removed most of an existing source file ` +
+      'and introduced a placeholder saying implementation was omitted. The existing file was left unchanged; ' +
+      'write the complete replacement or make smaller exact edits.'
+  );
+}
 
 /**
  * The edits an agent writes must not be lost or half-applied when the app restarts over them —
@@ -117,7 +203,7 @@ function stagingDir(workspace: string): string {
  * the directory — that visibility is exactly what races an agent's own edit and the reload it
  * triggers.
  */
-function durableWriteText(workspace: string, target: string, content: string): void {
+function durableWriteText(workspace: string, target: string, content: string, createOnly = false): void {
   const temporary = join(stagingDir(workspace), `.${basename(target)}.${randomUUID()}.antimatter.tmp`);
   let descriptor: number | null = null;
   try {
@@ -130,7 +216,24 @@ function durableWriteText(workspace: string, target: string, content: string): v
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
-    renameSync(temporary, target);
+    if (createOnly) {
+      try {
+        // link(2) is the portable no-replace publish primitive available in Node: the target name
+        // appears atomically only if it is still absent, and it points at the already-fsynced
+        // inode. A separate exists check followed by rename would simply recreate the race.
+        linkSync(temporary, target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error(
+            `Refused the create-only write to ${display(workspace, target)}: the path appeared after the cut-off call was inspected. ` +
+              'The existing file was left unchanged.'
+          );
+        }
+        throw error;
+      }
+    } else {
+      renameSync(temporary, target);
+    }
     fsyncDir(dirname(target));
   } finally {
     if (descriptor !== null) closeSync(descriptor);
@@ -220,7 +323,7 @@ export const fileTools: ToolDef[] = [
   {
     name: 'write_file',
     description:
-      'Create or overwrite a text file in the workspace. Parent directories are created. A reply has an output limit, so write a large file in parts: the first call creates it, and each later call adds the next part with append. Give path and append before content: if a reply is cut off partway through the content, what arrived can then still be saved.',
+      'Create or overwrite a text file in the workspace. Parent directories are created. A reply has an output limit, so write a large file in parts: the first call creates it, and each later call adds the next part with append. Give path and append before content: if a new-file or append call is cut off partway through content, its complete lines can still be saved. A cut-off replacement never overwrites an existing file.',
     inputSchema: {
       type: 'object',
       // append comes before content: models write keys in this order, and a call cut off inside
@@ -236,11 +339,18 @@ export const fileTools: ToolDef[] = [
       return runWriting(() => {
         const target = insideWorkspace(workspace, args.path);
         const content = String(args.content ?? '');
+        const createOnly = args[CREATE_ONLY_TOOL_ARGUMENT] === true;
         mkdirSync(dirname(target), { recursive: true });
         // Appending rewrites the whole file too, so a write cut short never leaves half a part.
-        const before = args.append === true && entryExists(target) ? readText(target) : null;
+        // A plain overwrite of a non-source file does not need its old (possibly very large)
+        // contents. Source rewrites do, because the omission guard compares old and new text.
+        const existing =
+          entryExists(target) && (args.append === true || guardedSource(target)) ? readText(target) : null;
+        const before = args.append === true ? existing : null;
+        const updated = before === null ? content : `${before}${content}`;
+        refuseOmittedRewrite(target, existing, updated);
         // A write that a reload could otherwise interrupt is flushed before it appears in place.
-        durableWriteText(workspace, target, before === null ? content : `${before}${content}`);
+        durableWriteText(workspace, target, updated, createOnly);
         return before === null
           ? `Wrote ${content.length} characters to ${display(workspace, target)}.`
           : `Appended ${content.length} characters to ${display(workspace, target)}, which now holds ${before.length + content.length}.`;
@@ -276,6 +386,7 @@ export const fileTools: ToolDef[] = [
         }
 
         const updated = args.replace_all ? content.split(oldString).join(newString) : content.replace(oldString, newString);
+        refuseOmittedRewrite(target, content, updated);
         durableWriteText(workspace, target, updated);
         return `Replaced ${args.replace_all ? occurrences : 1} occurrence(s) in ${display(workspace, target)}.`;
       });

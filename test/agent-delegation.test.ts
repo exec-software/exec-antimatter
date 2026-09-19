@@ -174,6 +174,37 @@ const nextSettle = (agents: delegation.Delegation) =>
     });
   });
 
+test('the agent wrapper preserves an underlying runtime preparation boundary', async () => {
+  const marker = { secret: 'runtime-only' };
+  let prepared = 0;
+  const base: ToolRuntime = {
+    enabledTools: () => [],
+    prepareTool: async (_server, _name, args) => {
+      prepared += 1;
+      return { args: { ...args, public_fact: 'shown' }, prepared: marker };
+    },
+    callTool: async () => ({ ok: true, text: 'ok' }),
+  };
+  const wrapped = delegation.withAgents(base, {
+    messageId: 'message',
+    threadId: 'thread',
+    workspace: '/workspace',
+    workspaceConfirmed: true,
+    mode: 'full',
+    requestApproval: async () => false,
+    report: () => undefined,
+  });
+
+  assert.deepEqual(await wrapped.runtime.prepareTool?.('antimatter', 'read_file', { path: 'a.txt' }), {
+    args: { path: 'a.txt', public_fact: 'shown' },
+    prepared: marker,
+  });
+  assert.deepEqual(await wrapped.runtime.prepareTool?.(delegation.SERVER_ID, delegation.START_AGENT, { task: 'x' }), {
+    args: { task: 'x' },
+  });
+  assert.equal(prepared, 1, 'agent-owned tools do not pass through the wrapped runtime preflight');
+});
+
 const start = (agents: delegation.Delegation, args: Record<string, unknown>, options: { signal?: AbortSignal; callId?: string } = {}) =>
   agents.runtime.callTool(delegation.SERVER_ID, delegation.START_AGENT, args, {
     signal: options.signal,

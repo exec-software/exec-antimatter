@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { Message } from '../src/api/types';
-import { clear, remember, resume } from '../src/main/transcripts';
+import { clear, location, remember, remove, removePrefix, resume, useRoot } from '../src/main/transcripts';
 
 const expanded: Message[] = [
   { id: 'grounding', role: 'system', content: 'grounded' },
@@ -16,7 +19,16 @@ const expanded: Message[] = [
   { id: 'assistant-final-internal', role: 'assistant', content: 'Found it.' },
 ];
 
-test.beforeEach(() => clear());
+const originalRoot = location();
+
+test.beforeEach((t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-transcripts-'));
+  useRoot(root);
+  t.after(() => {
+    useRoot(originalRoot);
+    rmSync(root, { recursive: true, force: true });
+  });
+});
 
 test('resumes hidden tool history through the visible assistant alias', () => {
   remember('thread-1', expanded, ['user-1', 'visible-answer-1']);
@@ -42,6 +54,45 @@ test('supports a response id that differs from the request/run id', () => {
   );
 });
 
+test('restores live assistant text that arrived after the latest durable checkpoint', () => {
+  const beforeResponse: Message[] = expanded.slice(0, 2);
+  remember('live', beforeResponse, ['user-1', 'response-live'], [['response-live', '']]);
+  clear();
+
+  const next = resume('live', [
+    { id: 'user-1', role: 'user', content: 'inspect it' },
+    { id: 'response-live', role: 'assistant', content: 'A partial answer survived in the renderer.' },
+    { id: 'user-2', role: 'user', content: 'continue after restart' },
+  ]);
+
+  assert.deepEqual(next, [
+    ...beforeResponse,
+    { id: 'response-live', role: 'assistant', content: 'A partial answer survived in the renderer.' },
+    { id: 'user-2', role: 'user', content: 'continue after restart' },
+  ]);
+});
+
+test('restores only the live suffix that was not already represented by tool history', () => {
+  const checkpointed: Message[] = [
+    ...expanded.slice(0, 2),
+    { id: 'assistant-round', role: 'assistant', content: 'First part.' },
+  ];
+  remember('live', checkpointed, ['user-1', 'response-live'], [['response-live', 'First part.\n\n']]);
+  clear();
+
+  const next = resume('live', [
+    { id: 'user-1', role: 'user', content: 'inspect it' },
+    { id: 'response-live', role: 'assistant', content: 'First part.\n\nSecond partial.' },
+    { id: 'user-2', role: 'user', content: 'continue after restart' },
+  ]);
+
+  assert.deepEqual(next, [
+    ...checkpointed,
+    { id: 'response-live', role: 'assistant', content: 'Second partial.' },
+    { id: 'user-2', role: 'user', content: 'continue after restart' },
+  ]);
+});
+
 test('rejects unknown visible history and other threads', () => {
   remember('thread-1', expanded, ['user-1', 'visible-answer-1']);
   const incoming: Message[] = [
@@ -50,4 +101,65 @@ test('rejects unknown visible history and other threads', () => {
   ];
   assert.equal(resume('thread-1', incoming), null);
   assert.equal(resume('thread-2', incoming), null);
+});
+
+test('restores expanded tool history after the in-memory cache is lost', () => {
+  remember('thread-1', expanded, ['user-1', 'visible-answer-1']);
+  clear();
+
+  const next = resume('thread-1', [
+    { id: 'user-1', role: 'user', content: 'inspect it' },
+    { id: 'visible-answer-1', role: 'assistant', content: 'Found it.' },
+    { id: 'user-2', role: 'user', content: 'continue after restart' },
+  ]);
+
+  assert.deepEqual(next, [
+    ...expanded,
+    { id: 'user-2', role: 'user', content: 'continue after restart' },
+  ]);
+});
+
+test('does not restore a transcript under a different thread id', () => {
+  remember('thread-1', expanded, ['user-1']);
+  clear();
+  assert.equal(
+    resume('thread-2', [
+      { id: 'user-1', role: 'user', content: 'inspect it' },
+      { id: 'user-2', role: 'user', content: 'continue' },
+    ]),
+    null
+  );
+});
+
+test('removing a conversation also removes its durable hidden transcript', () => {
+  remember('thread-1', expanded, ['user-1']);
+  clear();
+  remove('thread-1');
+  clear();
+
+  assert.equal(
+    resume('thread-1', [
+      { id: 'user-1', role: 'user', content: 'inspect it' },
+      { id: 'user-2', role: 'user', content: 'continue' },
+    ]),
+    null
+  );
+});
+
+test('removing a Snitch item prefix deletes every stage generation and nothing else', () => {
+  remember('snitch:Project/BUG-1#fixing@1', expanded, ['user-1']);
+  remember('snitch:Project/BUG-1#qa@1', expanded, ['user-1']);
+  remember('snitch:Project/BUG-2#fixing@1', expanded, ['user-1']);
+  clear();
+
+  removePrefix('snitch:Project/BUG-1#');
+  clear();
+
+  const incoming: Message[] = [
+    { id: 'user-1', role: 'user', content: 'inspect it' },
+    { id: 'user-2', role: 'user', content: 'continue' },
+  ];
+  assert.equal(resume('snitch:Project/BUG-1#fixing@1', incoming), null);
+  assert.equal(resume('snitch:Project/BUG-1#qa@1', incoming), null);
+  assert.ok(resume('snitch:Project/BUG-2#fixing@1', incoming));
 });

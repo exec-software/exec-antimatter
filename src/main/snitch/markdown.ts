@@ -96,8 +96,18 @@ export function toMarkdown(item: SnitchItem): string {
   if (item.releaseId) lines.push(`release_id: ${item.releaseId}`);
 
   // Written only once a dispatch has happened, so untouched items stay byte-identical to Snitch.
-  if (item.pipeline.stage !== 'idle' || item.pipeline.attempt > 0) {
-    lines.push(`pipeline: ${item.pipeline.stage}`, `pipeline_attempt: ${item.pipeline.attempt}`);
+  if (
+    item.pipeline.stage !== 'idle' ||
+    item.pipeline.generation > 0 ||
+    item.pipeline.attempt > 0 ||
+    item.pipeline.failures > 0
+  ) {
+    lines.push(
+      `pipeline: ${item.pipeline.stage}`,
+      `pipeline_generation: ${item.pipeline.generation}`,
+      `pipeline_attempt: ${item.pipeline.attempt}`
+    );
+    if (item.pipeline.failures > 0) lines.push(`pipeline_failures: ${item.pipeline.failures}`);
     if (item.pipeline.updatedAt) lines.push(`pipeline_updated: ${item.pipeline.updatedAt}`);
     if (item.pipeline.note) lines.push(`pipeline_note: "${escape(item.pipeline.note.replace(/\s+/g, ' ').trim())}"`);
   }
@@ -151,7 +161,9 @@ export function fromMarkdown(content: string, kind: ItemKind): SnitchItem {
     actual: text(collected.actual),
     pipeline: {
       stage: parseStage(field(fields, 'pipeline')),
+      generation: Math.max(0, Number.parseInt(field(fields, 'pipeline_generation') ?? '0', 10) || 0),
       attempt: Number.parseInt(field(fields, 'pipeline_attempt') ?? '0', 10) || 0,
+      failures: Number.parseInt(field(fields, 'pipeline_failures') ?? '0', 10) || 0,
       updatedAt: field(fields, 'pipeline_updated') ?? null,
       note: field(fields, 'pipeline_note') ?? null,
     },

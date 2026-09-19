@@ -1,17 +1,32 @@
-import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, ToolTier } from '../api/types';
+import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, ToolDefinition, ToolTier } from '../api/types';
+import { isToolArgumentObject, toolCallForHistory } from '../api/toolArguments';
 import * as mcp from './mcp';
+import {
+  compactionNotice,
+  conversationTokens,
+  fitWithCompactionNotice,
+  isCompactionNotice,
+  type FitResult,
+} from './context';
 import {
   keptReason,
   notKeptReason,
   repeatedAtSeam,
   salvageWrite,
   SEAM_LINES,
-  startsLike,
   tailOf,
-  unnumbered,
   type SalvagedWrite,
 } from './salvage';
-import { buildToolset, decide, denialReason, machineWide, machineWideAdvice, tierOf, type ToolTarget } from './toolPolicy';
+import {
+  BUILTIN_SERVER_ID,
+  buildToolset,
+  decide,
+  denialReason,
+  machineWide,
+  machineWideAdvice,
+  tierOf,
+  type ToolTarget,
+} from './toolPolicy';
 
 /**
  * The agentic tool-call loop, shared by interactive chat and the orchestrator.
@@ -74,7 +89,7 @@ export interface ToolActivity {
   /** Set on a start_agent call, or a report from one, so the transcript can show whose run it is. */
   subagent?: { taskId: string; agentId: string; agentName: string; title: string; finished?: boolean };
   /** Set on a call that showed something: the picture it drew, or the page it opened. */
-  preview?: { kind: 'image' | 'page'; target: string; title: string };
+  preview?: { kind: 'image' | 'page'; target: string; title: string; workspace?: string };
 }
 
 /** Structural, so the loop does not depend on a concrete provider class. */
@@ -93,6 +108,10 @@ export interface ToolCallOptions {
   timeoutMs?: number;
   /** The occurrence being run, as the transcript knows it, for a runtime that reports on it. */
   activity?: ToolActivity;
+  /** Runtime-private state returned by prepareTool. It is never serialized into an activity. */
+  prepared?: unknown;
+  /** A salvaged first part must create a still-absent path, never replace a file that appeared meanwhile. */
+  createOnly?: boolean;
   /**
    * Holds the call the way the turn holds between steps, for a tool whose job is to wait on
    * background work: until `ready()` is true, the person has something to say, or `timeoutMs`
@@ -104,8 +123,25 @@ export interface ToolCallOptions {
 /** Why a wait ended: what it was waiting for happened, the person spoke, or time ran out. */
 export type IdleOutcome = 'ready' | 'steered' | 'timeout';
 
+export interface PreparedToolCall {
+  /** Effective public arguments used for policy, approval, activity display, and execution. */
+  args: Record<string, unknown>;
+  /** Runtime-private state carried to callTool without entering a transcript or approval prompt. */
+  prepared?: unknown;
+}
+
 export interface ToolRuntime {
   enabledTools(): ReturnType<typeof mcp.enabledTools>;
+  /**
+   * Resolves facts a policy decision needs but the model cannot safely or reliably supply.
+   * Called exactly once before policy; secrets belong in `prepared`, never in returned args.
+   */
+  prepareTool?(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: Pick<ToolCallOptions, 'signal'>
+  ): Promise<PreparedToolCall>;
   callTool(
     serverId: string,
     toolName: string,
@@ -185,13 +221,14 @@ export interface ToolLoopOptions {
    * this, raising the round ceiling just moves the failure from "stopped early" to "the server
    * refused a prompt that was too long".
    */
-  fit?(messages: Message[]): Message[];
+  fit?(messages: Message[], tools: readonly ToolDefinition[]): Message[] | FitResult;
   /**
-   * Narrows which tools are offered at all, by their bare name. An agent with a short allowlist
-   * sees a short toolset, which is the difference between a specialist and a generalist holding
-   * back. It can only ever subtract: the policy still gates whatever survives.
+   * Narrows which tools are offered at all, by both their bare name and advertising server. An
+   * agent with a short allowlist sees a short toolset, which is the difference between a
+   * specialist and a generalist holding back. It can only ever subtract: policy still gates
+   * whatever survives.
    */
-  toolFilter?(toolName: string): boolean;
+  toolFilter?(toolName: string, serverId: string): boolean;
   /**
    * A bare MCP tool name that must be called before a prose-only answer can finish the turn.
    * Used only for explicit requests such as "use Bash"; ordinary prompts remain auto-select.
@@ -218,6 +255,8 @@ export interface ToolLoopOptions {
   onContent(chunk: string): void;
   /** Snapshot after hidden tool/history mutations, so callers can preserve interrupted work. */
   onTranscript?(messages: Message[]): void;
+  /** A rolling-window fit removed history; `noticePersisted` says whether its marker fit too. */
+  onCompaction?(event: ToolLoopCompaction): void;
   /** A steer message was taken up, so the transcript can show where it landed. */
   onSteer?(note: string): void;
   /**
@@ -237,6 +276,27 @@ export interface ToolLoopOptions {
    * an unattended runner answers from its own policy so the turn cannot hang.
    */
   requestApproval(activity: ToolActivity, signal?: AbortSignal): Promise<boolean>;
+}
+
+export interface ToolLoopCompaction {
+  /** The zero-based inference round whose request was compacted. */
+  round: number;
+  /** Messages removed at this boundary, excluding an older compaction marker. */
+  compacted: number;
+  /** All rolling removals represented by the notice, or reported as telemetry when it could not fit. */
+  totalCompacted: number;
+  /** The exact messages omitted by this fit, when the fitter supplied or preserved them. */
+  dropped: Message[];
+  /** The marker text for this compaction event. */
+  notice: Message;
+  /** False when preserving the current request left no room for the optional marker. */
+  noticePersisted: boolean;
+  /** The live definitions whose serialized size the fitter should budget for. */
+  tools: readonly ToolDefinition[];
+  estimatedTokens?: number;
+  budgetTokens?: number;
+  overflowTokens?: number;
+  minimumRecentMet?: boolean;
 }
 
 export interface ToolLoopResult {
@@ -293,9 +353,9 @@ export function cutOffReason(toolName: string, maxTokens?: number): string {
     `across several smaller files, keeping each call well under the limit.` +
     // A write whose content came first cannot be saved as far as it got: the path never arrived.
     (toolName === 'write_file'
-      ? ' To replace a file that already exists, send its first part without "append", which replaces the file, and ' +
-        'append the rest. Give "path" and "append" before "content", so that a call which is cut off can still be ' +
-        'saved as far as it got.'
+      ? ' A cut-off replacement is never put over a file that already exists; use edit_file for a smaller exact ' +
+        'change, or send the complete replacement in one call. For a new file, give "path" and "append" before ' +
+        '"content", so that a cut-off first part can still be saved as far as it got.'
       : '')
   );
 }
@@ -312,14 +372,15 @@ const pathKey = (path: string) => path.trim().replace(/^(?:\.\/)+/, '');
  * What of a call cut off by the output limit can still be run: a write_file whose path arrived,
  * with the content as far as it got. Only when what the model meant is plain:
  *
- *  - the call said whether it appends;
+ *  - the call explicitly said it appends;
  *  - the file does not exist yet;
- *  - the content begins the way the file does, and so is a rewrite of it;
  *  - or this turn was asked to continue that file with append, and this is not a rewrite, so it
  *    is the next part.
  *
- * Otherwise an append whose flag never arrived could overwrite the parts before it, or a rewrite
- * be added to the end of the file it was replacing.
+ * A cut-off replacement is never put over an existing file. Matching its first lines only proves
+ * that the model started a rewrite; it does not prove that the replacement reached its end. The
+ * old behaviour deliberately replaced the file with that prefix, turning an output-limit event
+ * into a plausible-looking truncation of the user's dirty work.
  */
 async function salvageable(
   options: ToolLoopOptions,
@@ -328,9 +389,9 @@ async function salvageable(
   runtime: ToolRuntime,
   continuations: Continuations | undefined
 ): Promise<SalvagedWrite | null> {
-  if (target.toolName !== 'write_file') return null;
+  if (target.serverId !== BUILTIN_SERVER_ID || target.toolName !== 'write_file') return null;
   const salvaged = salvageWrite(rawArguments);
-  if (!salvaged || salvaged.append !== null) return salvaged;
+  if (!salvaged || salvaged.append === true) return salvaged;
   const ask = (toolName: string, args: Record<string, unknown>) =>
     runtime
       .callTool(target.serverId, toolName, args, { signal: options.signal, timeoutMs: options.toolTimeoutMs })
@@ -338,9 +399,7 @@ async function salvageable(
   const info = await ask('file_info', { path: salvaged.path });
   if (!info) return null;
   if (!info.ok) return /ENOENT|no such file/i.test(info.text) ? salvaged : null;
-  const head = await ask('read_file', { path: salvaged.path, start_line: 1, end_line: 12 });
-  if (!head?.ok) return null;
-  if (startsLike(unnumbered(head.text), salvaged.content)) return { ...salvaged, append: false, replaced: true };
+  if (salvaged.append === false) return null;
   return continuations?.has(pathKey(salvaged.path)) ? { ...salvaged, append: true } : null;
 }
 
@@ -370,7 +429,8 @@ async function runOne(
   rawArguments: string,
   cutOff = false,
   idle?: ToolCallOptions['idle'],
-  continuations?: Continuations
+  continuations?: Continuations,
+  onExecutionStart?: () => void
 ): Promise<{ text: string; executed: boolean }> {
   const { runId, mode, onActivity } = options;
   const runtime: ToolRuntime = options.toolRuntime ?? mcp;
@@ -378,7 +438,9 @@ async function runOne(
   let args: Record<string, unknown> = {};
   let unreadable = false;
   try {
-    args = rawArguments ? JSON.parse(rawArguments) : {};
+    const parsed: unknown = rawArguments ? JSON.parse(rawArguments) : {};
+    if (!isToolArgumentObject(parsed)) throw new TypeError('tool arguments must be a JSON object');
+    args = parsed;
   } catch {
     unreadable = true;
   }
@@ -397,7 +459,7 @@ async function runOne(
       serverId: target.serverId,
       serverName: target.serverName,
       toolName: target.toolName,
-      tier: tierOf(target.toolName),
+      tier: tierOf(target.toolName, target.serverId),
       args: rawArguments.slice(0, 400),
       status: 'failed',
       result: text,
@@ -417,6 +479,18 @@ async function runOne(
       `Antimatter left ${trimmed.repeated === 1 ? 'it' : 'them'} out.)`
     : '';
 
+  // Some policy facts exist only at execution time. In particular, image analysis chooses one
+  // configured vision source here so the approval names the exact destination that callTool will
+  // later use. Only public args are displayed; opaque prepared state stays inside the runtime.
+  let prepared: unknown;
+  if (runtime.prepareTool) {
+    const preparation = await runtime.prepareTool(target.serverId, target.toolName, args, {
+      signal: options.signal,
+    });
+    args = preparation.args;
+    prepared = preparation.prepared;
+  }
+
   const caution = machineWide(target.toolName, args);
   const base: ToolActivity = {
     runId,
@@ -425,19 +499,19 @@ async function runOne(
     serverId: target.serverId,
     serverName: target.serverName,
     toolName: target.toolName,
-    tier: tierOf(target.toolName),
+    tier: tierOf(target.toolName, target.serverId),
     args: JSON.stringify(args, null, 2),
     status: 'pending',
     ...(caution ? { caution } : {}),
   };
   const confirmed = options.workspaceConfirmed ?? true;
-  const decision = decide(target.toolName, { mode, workspaceConfirmed: confirmed }, args);
+  const decision = decide(target.toolName, { mode, workspaceConfirmed: confirmed, serverId: target.serverId }, args);
   const maxTokens = options.request.maxTokens;
   // Whatever stops a salvaged write, the model still has to hear that its call was cut off.
   const unwritten = (text: string) => (salvaged ? `${text} ${notKeptReason(salvaged, maxTokens)}` : text);
 
   if (decision === 'deny') {
-    const text = unwritten(denialReason(target.toolName, confirmed, options.workspace));
+    const text = unwritten(denialReason(target.toolName, confirmed, options.workspace, args));
     onActivity({ ...base, status: 'denied', result: text });
     return { text, executed: false };
   }
@@ -490,10 +564,16 @@ async function runOne(
 
   const running: ToolActivity = { ...base, status: 'running', awaitingApproval: false };
   onActivity(running);
+  // This is the exact recovery boundary: validation and any required approval completed, and
+  // the runtime is about to receive the call. From here its side effect may happen even if the
+  // transport never returns a settled result.
+  onExecutionStart?.();
   const result = await runtime.callTool(target.serverId, target.toolName, args, {
     signal: options.signal,
     timeoutMs: options.toolTimeoutMs,
     activity: running,
+    prepared,
+    createOnly: !!salvaged && salvaged.append !== true,
     idle,
   });
   const said = result.text || (result.ok ? '(the tool returned nothing)' : 'the tool reported an error');
@@ -518,6 +598,41 @@ async function runOne(
   };
 }
 
+const summaryNotice = (message: Message): boolean => isCompactionNotice(message) && /messages, summarized\]/.test(message.content);
+
+const noticeCount = (message: Message): number => {
+  if (!isCompactionNotice(message)) return 0;
+  const generic = /^\[(\d+) earlier messages? (?:was|were) dropped\b/.exec(message.content);
+  const summary = /^\[Earlier in this conversation — (\d+) messages, summarized\]/.exec(message.content);
+  return Number(generic?.[1] ?? summary?.[1] ?? 0);
+};
+
+/** The stable opening in front of which no compaction marker belongs. */
+const openingCount = (messages: readonly Message[]): number => {
+  let count = messages[0]?.role === 'system' ? 1 : 0;
+  if (messages[count]?.role === 'user') count += 1;
+  return count;
+};
+
+const omittedBy = (before: readonly Message[], after: readonly Message[]): Message[] => {
+  const key = (message: Message) => `${message.role}\u0000${message.id}\u0000${message.toolCallId ?? ''}`;
+  const kept = new Map<string, number>();
+  for (const message of after) kept.set(key(message), (kept.get(key(message)) ?? 0) + 1);
+  return before.filter((message) => {
+    const name = key(message);
+    const count = kept.get(name) ?? 0;
+    if (!count) return true;
+    kept.set(name, count - 1);
+    return false;
+  });
+};
+
+/** Repairs persisted history from builds that stored partial JSON verbatim. */
+const messageForHistory = (message: Message): Message =>
+  message.toolCalls?.length
+    ? { ...message, toolCalls: message.toolCalls.map((call) => toolCallForHistory(call)) }
+    : message;
+
 /**
  * Streams a turn, executes any tools the model asked for, feeds the results back, and repeats
  * until it answers without calling a tool or the round limit is reached.
@@ -528,11 +643,32 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   const toolsetForRound = () => {
     if (options.request.useTools === false) return null;
     const enabled = runtime.enabledTools();
-    const offered = options.toolFilter ? enabled.filter((entry) => options.toolFilter!(entry.tool.name)) : enabled;
+    const offered = options.toolFilter
+      ? enabled.filter((entry) => options.toolFilter!(entry.tool.name, entry.serverId))
+      : enabled;
     return buildToolset(offered);
   };
-  const messages: Message[] = [...options.request.messages];
+  const messages: Message[] = options.request.messages.map(messageForHistory);
   const checkpoint = () => options.onTranscript?.([...messages]);
+  const checkpointToolBatch = (pending: StreamResult['toolCalls'], firstStarted = false): void => {
+    if (!pending.length) return checkpoint();
+    // A provider requires one result for every call in an assistant batch. Persist placeholders
+    // only in the recovery snapshot—not the live transcript—so each completed side effect and
+    // each begun-but-unsettled call is durable while recovery history remains protocol-valid.
+    options.onTranscript?.([
+      ...messages,
+      ...pending.map((call, index) => ({
+        id: call.id,
+        role: 'tool' as const,
+        toolCallId: call.id,
+        name: call.function.name,
+        content:
+          firstStarted && index === 0
+            ? 'Execution began, but its outcome was not durably recorded. Verify the target state before retrying this tool call.'
+            : 'Not run before this multi-call response was interrupted.',
+      })),
+    ]);
+  };
   checkpoint();
   const reportedConnectionErrors = new Set<string>();
 
@@ -710,25 +846,118 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // The boundary: anything typed while the last round ran joins the conversation here, and so
     // does whatever background work finished meanwhile. What the model writes next answers
     // those, so it starts a paragraph of its own.
+    // Put completed background reports in first so a simultaneous human correction remains the
+    // newest mandatory group when an extremely tight context can preserve only one of them.
+    const reportedNow = absorbBackground();
     const noted = absorbSteer();
-    if (absorbBackground() || noted) separate = true;
+    if (reportedNow || noted) separate = true;
     options.steer?.rearm();
-
-    // Keep the turn inside the model's window as its own tool results accumulate.
-    if (options.fit) {
-      const fitted = options.fit(messages);
-      if (fitted.length !== messages.length) {
-        messages.length = 0;
-        messages.push(...fitted);
-        checkpoint();
-      }
-    }
 
     // MCP processes can disappear while a long turn is running. Rebuild the offered set at each
     // inference boundary so a closed server is neither advertised nor mistaken for a real call.
     reportConnectionErrors();
     const toolset = toolsetForRound();
     const tools = toolset?.definitions.length ? toolset.definitions : undefined;
+
+    // Keep the turn inside the model's window as its own tool results accumulate. The exact live
+    // definitions go with it: they are serialized into this same request and can be larger than
+    // the transcript on a many-server setup.
+    if (options.fit) {
+      const before = [...messages];
+      const fittedValue = options.fit(messages, tools ?? []);
+      const fit = Array.isArray(fittedValue) ? undefined : fittedValue;
+      const fitted = Array.isArray(fittedValue) ? fittedValue : fittedValue.messages;
+      let dropped = fit?.dropped ?? omittedBy(before, fitted);
+      let newlyDropped = dropped.filter((message) => !isCompactionNotice(message)).length;
+      const changed =
+        fitted.length !== before.length || fitted.some((message, index) => message !== before[index]);
+
+      if (changed || newlyDropped > 0) {
+        let next = [...fitted];
+        let compaction: ToolLoopCompaction | undefined;
+        if (newlyDropped > 0) {
+          // Preserve an initial summarized marker verbatim, but fold repeated generic loop
+          // markers into one. This makes the gap durable without spending more context every
+          // time another old exchange rolls out.
+          const summaries = before.filter(summaryNotice);
+          const uniqueSummaries = summaries.filter(
+            (message, index) => summaries.findIndex((candidate) => candidate.id === message.id) === index
+          );
+          const previousGeneric = before
+            .filter((message) => isCompactionNotice(message) && !summaryNotice(message))
+            .reduce((total, message) => total + noticeCount(message), 0);
+          let totalCompacted = previousGeneric + newlyDropped;
+          let notice: Message;
+          let noticePersisted = false;
+          let finalMinimumRecentMet = fit?.minimumRecentMet;
+
+          if (fit?.budgetTokens !== undefined) {
+            // Production fitters return their budget. Re-run the whole fit with the marker as an
+            // input so inserting it can never push the actual provider request back over budget.
+            const finalFit = fitWithCompactionNotice(before, fit.budgetTokens);
+            next = [...finalFit.messages];
+            finalMinimumRecentMet = finalFit.minimumRecentMet;
+            dropped = omittedBy(before, next).filter((message) => !isCompactionNotice(message));
+            newlyDropped = dropped.length;
+            totalCompacted = previousGeneric + newlyDropped;
+            const oldIds = new Set(before.map((message) => message.id));
+            const inserted = next.find(
+              (message) =>
+                isCompactionNotice(message) && !summaryNotice(message) && !oldIds.has(message.id)
+            );
+            noticePersisted = !!inserted;
+            notice = inserted ?? compactionNotice(totalCompacted);
+            if (inserted) totalCompacted = noticeCount(inserted);
+          } else {
+            // Legacy array fitters cannot report a numeric budget. Still feed the marker back
+            // through that fitter until the fitted request and its represented count stabilize.
+            notice = compactionNotice(totalCompacted);
+            next = next.filter((message) => !isCompactionNotice(message));
+            next.splice(openingCount(next), 0, ...uniqueSummaries, notice);
+            let previousSignature = '';
+            for (let pass = 0; pass <= before.length + 2; pass += 1) {
+              const refittedValue = options.fit(next, tools ?? []);
+              const refitted = Array.isArray(refittedValue) ? refittedValue : refittedValue.messages;
+              dropped = omittedBy(before, refitted).filter((message) => !isCompactionNotice(message));
+              newlyDropped = dropped.length;
+              totalCompacted = previousGeneric + newlyDropped;
+              const replacement = compactionNotice(totalCompacted);
+              notice = { ...notice, content: replacement.content };
+              noticePersisted = refitted.some((message) => message.id === notice.id);
+              next = refitted.map((message) => (message.id === notice.id ? notice : message));
+              if (!noticePersisted) break;
+              const signature = `${totalCompacted}:${next.map((message) => message.id).join('\0')}:${notice.content}`;
+              if (signature === previousSignature) break;
+              previousSignature = signature;
+            }
+          }
+
+          const estimatedTokens = conversationTokens(next);
+          compaction = {
+            round,
+            compacted: newlyDropped,
+            totalCompacted,
+            dropped,
+            notice,
+            noticePersisted,
+            tools: tools ?? [],
+            estimatedTokens,
+            budgetTokens: fit?.budgetTokens,
+            overflowTokens:
+              fit?.budgetTokens === undefined
+                ? fit?.overflowTokens
+                : Math.max(0, estimatedTokens - fit.budgetTokens),
+            minimumRecentMet: finalMinimumRecentMet,
+          };
+        }
+
+        messages.length = 0;
+        messages.push(...next);
+        checkpoint();
+        if (compaction) options.onCompaction?.(compaction);
+      }
+    }
+
     const requiredEntry = options.requiredTool
       ? [...(toolset?.lookup.entries() ?? [])].find(([, target]) => target.toolName === options.requiredTool)
       : undefined;
@@ -783,7 +1012,13 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 
     // A provider is allowed to settle its promise even after abort. Cancellation still belongs
     // to the outer run, so never accept that late completion as a normal answer.
-    if (options.signal?.aborted) throw new Error('the run was cancelled');
+    if (options.signal?.aborted) {
+      if (roundContent.trim()) {
+        messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
+        checkpoint();
+      }
+      throw new Error('the run was cancelled');
+    }
 
     if (!result.toolCalls.length || !toolset) {
       // It was about to finish. If something is waiting, this is the moment it is ready for it —
@@ -863,15 +1098,20 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       };
     }
 
+    // Only the reply's last call can have been interrupted, and only by the output limit.
+    const cutOffAt = result.finishReason === 'length' ? result.toolCalls.length - 1 : -1;
+
+    // Execution still receives the raw stream (a cut-off write may be salvageable), but history
+    // must always be valid JSON. Otherwise this one truncated call is re-sent and repaired by the
+    // server on every later round, long after its tool result already explained the failure.
     messages.push({
       id: `assistant_${round}`,
       role: 'assistant',
       content: result.content,
-      toolCalls: result.toolCalls,
+      toolCalls: result.toolCalls.map((call, index) =>
+        toolCallForHistory(call, index === cutOffAt ? 'output_limit' : 'invalid_json')
+      ),
     });
-
-    // Only the reply's last call can have been interrupted, and only by the output limit.
-    const cutOffAt = result.finishReason === 'length' ? result.toolCalls.length - 1 : -1;
 
     for (let callIndex = 0; callIndex < result.toolCalls.length; callIndex += 1) {
       const call = result.toolCalls[callIndex];
@@ -890,6 +1130,10 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         throw new Error('the run was cancelled');
       }
 
+      // Pair the assistant batch immediately. Until validation and approval finish, every
+      // remaining call is still accurately recoverable as not run.
+      checkpointToolBatch(result.toolCalls.slice(callIndex));
+
       const target = toolset.lookup.get(call.function.name);
       const waitsBefore = waits;
       let text: string;
@@ -903,7 +1147,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
             call.function.arguments,
             callIndex === cutOffAt,
             idle,
-            continuations
+            continuations,
+            () => checkpointToolBatch(result.toolCalls.slice(callIndex), true)
           );
           text = execution.text;
           if (execution.executed) {
@@ -919,7 +1164,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
             serverId: 'unknown',
             serverName: 'Unknown server',
             toolName: call.function.name,
-            tier: tierOf(call.function.name),
+            tier: tierOf(call.function.name, 'unknown'),
             args: call.function.arguments.slice(0, 400),
             status: 'failed',
             result: text,
@@ -934,7 +1179,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           serverId: target?.serverId ?? 'unknown',
           serverName: target?.serverName ?? 'Unknown server',
           toolName: target?.toolName ?? call.function.name,
-          tier: tierOf(target?.toolName ?? call.function.name),
+          tier: tierOf(target?.toolName ?? call.function.name, target?.serverId ?? 'unknown'),
           args: call.function.arguments.slice(0, 400),
           status: 'failed',
           result: text,
@@ -955,6 +1200,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       toolCalls += 1;
 
       messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
+      checkpointToolBatch(result.toolCalls.slice(callIndex + 1));
 
       // Same tool, same arguments, three times running: it is not going to get anywhere. Unless
       // the call waited on background work — asking again after a wait is how a model waits
@@ -964,10 +1210,6 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       if (recent.length > REPEAT_LIMIT) recent.shift();
       if (recent.length === REPEAT_LIMIT && recent.every((entry) => entry === recent[0])) stalled = true;
     }
-    // Checkpoint a tool-call response atomically: every call now has exactly one result, which
-    // keeps the transcript valid for OpenAI-compatible continuation after an interruption.
-    checkpoint();
-
     // callTool reports transport aborts as ordinary failed results so they can be shown in the
     // transcript. Reassert the run-level cancellation here, including on the final allowed round.
     if (options.signal?.aborted) throw new Error('the run was cancelled');

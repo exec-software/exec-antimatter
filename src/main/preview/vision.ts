@@ -11,9 +11,12 @@
  * other. That keeps `Message.content` a string, keeps carbons and transcripts as they are, and
  * means the coder needs no vision of its own: it gets a colleague who has some.
  *
- * The request is built here and nowhere else, because two servers disagree about it. beholdd v1
- * proxies the body straight through to llama-server, so a content array survives; beholdd v2
- * deserializes strictly and rejects one. The model that can see is on mimic, reached directly.
+ * The request is built here and nowhere else, because vision support is a capability rather than
+ * a model-name guess. beholdd v1 can proxy the multimodal array through to llama-server; native
+ * beholdd v2 accepts text-only arrays but deliberately rejects `image_url` until it has a real
+ * projector path. Loopback sources are selected first and run automatically. A configured remote
+ * source remains a compatibility path, but the tool loop names its redacted destination and asks
+ * for approval on every call before it reads the image or sends any pixels.
  */
 
 /** What a look costs at most. Long enough for a real description, short enough to stay a step. */
@@ -21,6 +24,10 @@ const DEFAULT_MAX_TOKENS = 800;
 
 /** A look that has not answered by now is not going to; the turn should not hang on it. */
 const DEFAULT_TIMEOUT_MS = 180_000;
+
+/** A vision answer is hundreds of tokens, not an unbounded download into Electron's main process. */
+export const MAX_VISION_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const MAX_VISION_ERROR_BYTES = 64 * 1024;
 
 /**
  * What the seeing model is told it is for.
@@ -49,15 +56,102 @@ export interface VisionSource {
   model: string;
 }
 
+/** A configured source, including the human-facing provider name used in an approval prompt. */
+export interface ConfiguredVisionSource extends VisionSource {
+  provider: string;
+}
+
+/** The only destination facts allowed into activities, approvals, and durable transcripts. */
+export interface PublicVisionDestination {
+  provider: string;
+  model: string;
+  baseUrl: string;
+}
+
 export interface LookRequest extends VisionSource {
   image: Buffer;
-  /** `image/png`, `image/jpeg`, `image/webp` — whatever the file actually is. */
+  /** `image/png` or `image/jpeg` — whatever the file actually is. */
   mediaType: string;
   /** What the caller wants to know. Empty asks for a plain description. */
   question: string;
   maxTokens?: number;
   timeoutMs?: number;
   signal?: AbortSignal;
+}
+
+/** A non-secret identity for an HTTP endpoint: no URL credentials, query tokens, or fragment. */
+export function publicVisionEndpoint(value: string): string | null {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+export function publicVisionDestination(source: ConfiguredVisionSource): PublicVisionDestination {
+  const baseUrl = publicVisionEndpoint(source.baseUrl);
+  if (!baseUrl) throw new Error('A vision source must use an http or https URL.');
+  const provider = source.provider.trim().slice(0, 240) || 'Unnamed source';
+  const model = source.model.trim().slice(0, 240);
+  if (!model) throw new Error('A vision source must name a model.');
+  return { provider, model, baseUrl };
+}
+
+/** Whether a configured URL is a usable HTTP endpoint for vision transport. */
+export function isVisionEndpoint(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The only URLs eligible to receive workspace pixels without a per-call approval prompt. */
+export function isLoopbackVisionEndpoint(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    if (!isVisionEndpoint(value)) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '[::1]') return true;
+    const octets = host.split('.');
+    return (
+      octets.length === 4 &&
+      octets.every((octet) => /^\d+$/.test(octet) && Number(octet) >= 0 && Number(octet) <= 255) &&
+      Number(octets[0]) === 127
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The pixel-bearing endpoint for a source that has already crossed the tool-policy boundary.
+ *
+ * Query parameters are retained because some compatible servers require them, but fragments are
+ * never sent. Embedded URL credentials are rejected even though the public identity redacts them:
+ * secrets belong in `apiKey`, where they cannot be confused with the approved destination.
+ */
+function visionCompletionEndpoint(value: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error('The configured vision source is not a valid URL, so no image was sent.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('The configured vision source must use http or https, so no image was sent.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('The configured vision source has URL credentials; move them to its API-key field. No image was sent.');
+  }
+  parsed.hash = '';
+  parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/chat/completions`;
+  return parsed.toString();
 }
 
 /**
@@ -111,12 +205,44 @@ function failureText(status: number, body: string): string {
   try {
     const error = (JSON.parse(body) as { error?: { message?: string } | string })?.error;
     const message = typeof error === 'string' ? error : error?.message;
-    if (message) return message;
+    if (message) return message.slice(0, 400);
   } catch {
     // Not JSON; the body itself is the best we have.
   }
   const trimmed = body.trim();
   return trimmed ? trimmed.slice(0, 400) : `HTTP ${status}`;
+}
+
+/**
+ * Reads a fetch body with a decoded-byte ceiling and cancels the stream as soon as it crosses it.
+ * `response.text()` and `response.json()` otherwise keep allocating until a peer stops sending.
+ */
+async function boundedResponseText(response: Response, limit: number, kind: string): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`The vision server's ${kind} exceeded the ${Math.round(limit / 1024)} KiB response limit.`);
+  }
+  if (!response.body) return '';
+
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`The vision server's ${kind} exceeded the ${Math.round(limit / 1024)} KiB response limit.`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
 }
 
 /**
@@ -127,7 +253,10 @@ function failureText(status: number, body: string): string {
  * sentence that explains the whole failure, and summarising it would lose it.
  */
 export async function look(request: LookRequest): Promise<string> {
-  const url = `${request.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  // This is the transport primitive. `withPreview` calls it only with the opaque source prepared
+  // before policy; non-loopback use therefore reaches here only after this exact call is approved.
+  const url = visionCompletionEndpoint(request.baseUrl);
+  const publicEndpoint = publicVisionEndpoint(request.baseUrl) ?? 'the configured endpoint';
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(), request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const stopWithCaller = () => timeout.abort();
@@ -136,6 +265,8 @@ export async function look(request: LookRequest): Promise<string> {
   try {
     const response = await fetch(url, {
       method: 'POST',
+      // No endpoint may redirect this pixel-bearing POST to an unapproved Location.
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         ...(request.apiKey ? { authorization: `Bearer ${request.apiKey}` } : {}),
@@ -145,10 +276,18 @@ export async function look(request: LookRequest): Promise<string> {
     });
 
     if (!response.ok) {
-      throw new Error(`${request.model} could not look at it: ${failureText(response.status, await response.text())}`);
+      const body = await boundedResponseText(response, MAX_VISION_ERROR_BYTES, 'error body');
+      throw new Error(`${request.model} could not look at it: ${failureText(response.status, body)}`);
     }
 
-    const answer = answerOf(await response.json());
+    const body = await boundedResponseText(response, MAX_VISION_RESPONSE_BYTES, 'answer');
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      throw new Error(`${request.model} returned an invalid JSON answer.`);
+    }
+    const answer = answerOf(payload);
     if (!answer) throw new Error(`${request.model} returned an empty answer.`);
     return answer;
   } catch (error) {
@@ -159,7 +298,7 @@ export async function look(request: LookRequest): Promise<string> {
       );
     }
     if (error instanceof Error && /fetch failed|ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/.test(error.message)) {
-      throw new Error(`Could not reach the seeing model at ${request.baseUrl}: ${error.message}`);
+      throw new Error(`Could not reach the seeing model at ${publicEndpoint}: the network request failed.`);
     }
     throw error;
   } finally {

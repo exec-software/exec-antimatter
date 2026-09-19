@@ -1,6 +1,6 @@
 {
   "name": "antimatter",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "description": "Multi-model AI coding assistant with local tools and orchestration",
   "desktopName": "Antimatter",
   "author": "Execute",
@@ -9,7 +9,7 @@
     "url": "https://github.com/bytetroll/exec-antimatter.git"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": "^22.20.0 || ^24.12.0 || >=25.0.0"
   },
   "main": "./dist-electron/main/index.js",
   "scripts": {
@@ -29,6 +29,8 @@
     "build": "npm run package",
     "preview": "vite preview",
     "deps:sync": "node scripts/sync-deps.mjs",
+    "deps:llama-vulkan": "node scripts/sync-llama-vulkan.mjs",
+    "deps:llama-vulkan:verify": "node scripts/sync-llama-vulkan.mjs --verify",
     "rebuild:native": "node scripts/rebuild-native.mjs",
     "postinstall": "node scripts/rebuild-native.mjs"
   },

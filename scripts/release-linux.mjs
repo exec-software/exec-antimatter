@@ -32,8 +32,12 @@ if (process.platform !== 'linux' || process.arch !== 'x64') {
   throw new Error(`Linux x86_64 release required; found ${process.platform}/${process.arch}`);
 }
 const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
-if (nodeMajor < 22 || (nodeMajor === 22 && nodeMinor < 12)) {
-  throw new Error(`Node.js 22.12 or newer is required; found ${process.versions.node}`);
+const supportedNode =
+  (nodeMajor === 22 && nodeMinor >= 20) ||
+  (nodeMajor === 24 && nodeMinor >= 12) ||
+  nodeMajor >= 25;
+if (!supportedNode) {
+  throw new Error(`Node.js 22.20+, 24.12+, or 25+ is required; found ${process.versions.node}`);
 }
 
 const dirty = capture('git', ['status', '--porcelain', '--untracked-files=all']);
@@ -51,6 +55,7 @@ if (dirty) {
 const commit = capture('git', ['rev-parse', 'HEAD']);
 console.log(`=== Preparing isolated release worktree for ${commit}`);
 run(process.execPath, ['scripts/sync-deps.mjs', '--verify', 'beholdd', 'displacer']);
+run(process.execPath, ['scripts/sync-llama-vulkan.mjs', '--verify']);
 
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'antimatter-release-worktree-'));
 const checkout = path.join(temporaryRoot, 'checkout');
@@ -63,7 +68,7 @@ try {
 
   // Only configured, manifested payloads are copied. The inner verifier rejects any extra or
   // changed file before packaging.
-  for (const name of ['beholdd', 'displacer']) {
+  for (const name of ['beholdd', 'displacer', 'llama-vulkan']) {
     const destination = path.join(checkout, 'vendor', name);
     fs.rmSync(destination, { recursive: true, force: true });
     fs.cpSync(path.join(ROOT, 'vendor', name), destination, { recursive: true });
@@ -71,6 +76,9 @@ try {
 
   const isolatedEnvironment = {
     ...process.env,
+    // npm itself may live outside the selected Node installation. Its env-based shebang must
+    // resolve to the same runtime that passed this script's release-version gate.
+    PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
     ANTIMATTER_ISOLATED_RELEASE: '1',
     npm_config_devdir: nodeGypDevDir,
   };

@@ -48,7 +48,7 @@ function StatusLine({ state }: { state: UpdateState }) {
     case 'offline':
       return (
         <span className="flex items-center gap-1.5 text-ink-3">
-          <WifiOff size={13} /> {state.error ?? 'The builds share is not reachable.'}
+          <WifiOff size={13} /> {state.error ?? 'The releases share is not reachable.'}
         </span>
       );
     case 'available':
@@ -65,7 +65,7 @@ function StatusLine({ state }: { state: UpdateState }) {
       return (
         <span className="flex w-full flex-col gap-1.5 text-ink-2">
           <span>
-            Copying {state.available?.version} from the builds share · {bytes(done)} / {bytes(total)}
+            Copying {state.available?.version} from the releases share · {bytes(done)} / {bytes(total)}
           </span>
           <span className="h-1.5 overflow-hidden rounded-full bg-surface-3" role="progressbar" aria-valuenow={total ? Math.round((done / total) * 100) : 0}>
             <span className="block h-full rounded-full bg-primary transition-[width]" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
@@ -204,7 +204,7 @@ export function UpdatesPanel() {
           </div>
         </div>
         <p className="mt-1.5 text-[11px] text-ink-3">
-          exec-lich's builds share, where buildd publishes verified releases. Without a choice here, Antimatter looks for it at{' '}
+          exec-lich's read-only releases share, where buildd publishes verified releases. Without a choice here, Antimatter looks for it at{' '}
           {state.feed.defaultPath} and among shares opened in the file manager.
         </p>
       </div>

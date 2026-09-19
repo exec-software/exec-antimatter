@@ -3,8 +3,10 @@ import test from 'node:test';
 import {
   carbonActions,
   conversationOutputs,
+  conversationPreviews,
   conversationSources,
   conversationSubagents,
+  previewIdentity,
   sittingLabel,
   splitPath,
   splitWork,
@@ -67,6 +69,47 @@ test('outputs are the files the conversation wrote, newest first, each once', ()
   // Touching an older file again makes it the newest, wherever it was first written.
   const again = [...messages, asked('u3', 5), reply('a3', 6, [call('edit_file', { path: 'src/editor.py' })])];
   assert.deepEqual(conversationOutputs(again).map((output) => output.path), ['src/editor.py', 'docs/usage.md']);
+});
+
+test('same-named previews stay distinct across workspaces and share the exact open identity', () => {
+  const preview = (activityId: string, workspace: string, title: string): ToolActivity =>
+    call('preview_image', { path: 'shot.png' }, {
+      activityId,
+      preview: { kind: 'image', target: 'shot.png', title, workspace },
+    });
+  const messages = [
+    reply('a1', 1, [preview('a-first', '/workspace/a', 'A old')]),
+    reply('a2', 2, [preview('b', '/workspace/b', 'B')]),
+    reply('a3', 3, [preview('a-new', '/workspace/a', 'A new')]),
+  ];
+
+  const previews = conversationPreviews(messages);
+  assert.deepEqual(
+    previews.map(({ id, workspace, title }) => ({ id, workspace, title })),
+    [
+      { id: 'a3:a-new', workspace: '/workspace/a', title: 'A new' },
+      { id: 'a2:b', workspace: '/workspace/b', title: 'B' },
+    ]
+  );
+  assert.notEqual(previewIdentity(previews[0]), previewIdentity(previews[1]));
+});
+
+test('preview component ids stay distinct when a provider reuses a call id in later turns', () => {
+  const preview = (target: string): ToolActivity =>
+    call('preview_image', { path: target }, {
+      activityId: '0:0:provider-call-0',
+      preview: { kind: 'image', target, title: target, workspace: '/workspace' },
+    });
+  const previews = conversationPreviews([
+    reply('turn-one', 1, [preview('first.png')]),
+    reply('turn-two', 2, [preview('second.png')]),
+  ]);
+
+  assert.equal(new Set(previews.map((entry) => entry.id)).size, 2);
+  assert.deepEqual(previews.map((entry) => entry.id), [
+    'turn-two:0:0:provider-call-0',
+    'turn-one:0:0:provider-call-0',
+  ]);
 });
 
 const explorer = { taskId: 't1', agentId: 'explorer', agentName: 'Explorer', title: 'Map it' };

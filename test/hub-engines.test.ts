@@ -247,6 +247,33 @@ test('a qwen3moe download goes on the GPU source by path at once and onto the bu
   assert.equal(sources.find((source) => source.id === 'bundled')!.models.some((model) => model.id !== 'qwen3-coder-30b'), false);
 });
 
+test('a dense qwen3 download is registered with the bundled engine', async (t) => {
+  const root = scratch(t);
+  const path = join(root, 'qwen3-0.6b-q8_0.gguf');
+  writeFileSync(path, 'GGUF');
+  const record = downloadRecord({
+    id: 'dense-qwen3',
+    path,
+    architecture: 'qwen3',
+    contextLength: 40960,
+    modelId: 'qwen3-0.6b-q8_0',
+  });
+  const { registrar, sources, calls } = harness(root, { records: [record] });
+
+  await registrar.register(record);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(calls.restarts, 1);
+  assert.ok(sources.find((source) => source.id === 'bundled')!.models.some((model) => model.id === 'qwen3-0.6b-q8_0'));
+  assert.deepEqual(
+    record.registrations.map((entry) => [entry.target, entry.status, entry.modelId]),
+    [
+      ['bundled', 'registered', 'qwen3-0.6b-q8_0'],
+      ['external', 'registered', path],
+    ]
+  );
+});
+
 test('other architectures are never offered to the bundled engine, and servers that cannot take paths say so', async (t) => {
   const root = scratch(t);
   const record = downloadRecord({ id: 'r2', path: join(root, 'llama.gguf'), architecture: 'llama', modelId: 'llama-q4' });
@@ -257,7 +284,7 @@ test('other architectures are never offered to the bundled engine, and servers t
 
   assert.equal(calls.restarts, 0);
   assert.equal(record.registrations[0].status, 'unsupported');
-  assert.match(record.registrations[0].detail!, /runs qwen3moe models; this one is llama/);
+  assert.match(record.registrations[0].detail!, /runs qwen3 and qwen3moe models; this one is llama/);
   assert.equal(record.registrations[1].status, 'unsupported');
   assert.match(record.registrations[1].detail!, /only serves models from its own configuration/);
   assert.equal(sources.find((source) => source.id === 'gpu')!.models.length, 1);

@@ -4,10 +4,10 @@
   "description": "Inference engine and OpenAI-compatible server (Rust)",
   "source": "https://github.com/exec-software/exec-beholdd",
   "version": "0.0.1",
-  "commit": "782bcfb8ace22019abf1f6c569b643042054bb8e",
-  "committedAt": "2026-09-09T17:46:55-04:00",
+  "commit": "7dbcc3962029359d65cab3f08af1d2c8292a48e5",
+  "committedAt": "2026-09-19T14:59:38-04:00",
   "dirty": false,
-  "builtAt": "2026-09-13T21:05:36.227Z",
+  "builtAt": "2026-09-19T19:00:41.145Z",
   "builtBy": "cargo build --release -p beholdd-cli",
   "releasePolicies": [
     "cargo-rust-path-remapping-v1",
@@ -17,8 +17,8 @@
     {
       "path": "bin/beholdd",
       "type": "file",
-      "bytes": 3966744,
-      "sha256": "b9491e3a741fc3b1e0143cedc5a18cd9de4a10732bb2532441de5b59dedac61c"
+      "bytes": 3986184,
+      "sha256": "32ea1c6514497f129d18c6bd5ddf2db991ded280f544f890b4d36af6416af34c"
     },
     {
       "path": "share/config.example.yaml",
@@ -29,8 +29,8 @@
     {
       "path": "share/serving.md",
       "type": "file",
-      "bytes": 12736,
-      "sha256": "af827fbf1b3e2187feb701f8d9aeb3453513f6913137a72558b2297300246682"
+      "bytes": 14357,
+      "sha256": "70951c194a72eacde166bb2f6e4dab59c15dc4c54058973e874df451db6a5d05"
     }
   ]
 }

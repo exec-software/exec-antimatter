@@ -155,7 +155,8 @@ export function BeholddPanel({ onUseAsSource }: Props) {
       {info && (
         <p className="mt-2 text-[11px] text-ink-3">
           beholdd v2 uses its own strict config; the build ships an example at{' '}
-          <code className="font-mono">{info.exampleConfigPath}</code>. It serves `qwen3moe` GGUF checkpoints only.
+          <code className="font-mono">{info.exampleConfigPath}</code>. It serves dense `qwen3` and mixture-of-experts
+          `qwen3moe` GGUF checkpoints.
         </p>
       )}
 

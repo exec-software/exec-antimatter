@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-readonly VERSION='0.1.0-alpha.1'
+readonly VERSION='0.1.0-alpha.2'
 readonly RELEASE_TAG="v$VERSION"
 readonly PLATFORM='linux-x86_64'
 readonly APP_ID='co.antimatter.app'
@@ -465,6 +465,10 @@ critical = {
     f"{expected_root}/antimatter",
     f"{expected_root}/resources/vendor/beholdd/bin/beholdd",
     f"{expected_root}/resources/vendor/beholdd/manifest.json",
+    f"{expected_root}/resources/vendor/llama-vulkan/manifest.json",
+    f"{expected_root}/resources/vendor/llama-vulkan/runtime/llama-server",
+    f"{expected_root}/resources/vendor/llama-vulkan/runtime/libggml-vulkan.so",
+    f"{expected_root}/resources/vendor/llama-vulkan/runtime/LICENSE",
 }
 seen = set()
 regular = set()
@@ -648,6 +652,56 @@ with open(beholdd_path, "rb", buffering=1024 * 1024) as handle:
         digest.update(block)
 if digest.hexdigest() != expected_hash:
     raise SystemExit("embedded Beholdd binary SHA-256 does not match its manifest")
+
+llama_manifest_path, _ = regular("resources/vendor/llama-vulkan/manifest.json")
+try:
+    with open(llama_manifest_path, encoding="utf-8") as handle:
+        llama_manifest = json.load(handle)
+except (OSError, json.JSONDecodeError) as error:
+    raise SystemExit(f"invalid embedded llama.cpp manifest: {error}")
+if llama_manifest.get("schemaVersion") != 1 or llama_manifest.get("name") != "llama-vulkan":
+    raise SystemExit("embedded llama.cpp manifest has the wrong schema or identity")
+source = llama_manifest.get("source")
+archive = llama_manifest.get("archive")
+runtime = llama_manifest.get("runtime")
+if not isinstance(source, dict) or source.get("tag") != "b10361" or source.get("commit") != "14e78ddef7a2061e7d5a31dce4eb7ee0bcdbc840":
+    raise SystemExit("embedded llama.cpp manifest has the wrong source pin")
+if not isinstance(archive, dict) or archive.get("sha256") != "f98377a3a3ae7a541894aa512ab0610fdf6d1735a1ad13d9474e67b80d130e9a":
+    raise SystemExit("embedded llama.cpp manifest has the wrong archive pin")
+if not isinstance(runtime, dict) or runtime.get("sha256") != "98407143639d1e6052e824a2ba40a4e1d20d75aabb17d7955820785d2dcbe345":
+    raise SystemExit("embedded llama.cpp manifest has the wrong runtime tree pin")
+llama_artifacts = llama_manifest.get("artifacts")
+if not isinstance(llama_artifacts, list):
+    raise SystemExit("embedded llama.cpp manifest has no artifact list")
+critical_llama = {
+    "runtime/llama-server": True,
+    "runtime/libggml-vulkan.so": True,
+    "runtime/LICENSE": False,
+}
+for artifact_relative, must_execute in critical_llama.items():
+    matches = [
+        item for item in llama_artifacts
+        if isinstance(item, dict) and item.get("path") == artifact_relative
+    ]
+    if len(matches) != 1:
+        raise SystemExit(f"embedded llama.cpp manifest must identify {artifact_relative} exactly once")
+    artifact = matches[0]
+    relative = f"resources/vendor/llama-vulkan/{artifact_relative}"
+    artifact_path, artifact_info = (
+        executable_elf_x86_64(relative) if must_execute else regular(relative)
+    )
+    artifact_hash = artifact.get("sha256")
+    artifact_bytes = artifact.get("bytes")
+    if not isinstance(artifact_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", artifact_hash):
+        raise SystemExit(f"embedded llama.cpp manifest has an invalid SHA-256 for {artifact_relative}")
+    if artifact_bytes != artifact_info.st_size:
+        raise SystemExit(f"embedded llama.cpp artifact size does not match its manifest: {artifact_relative}")
+    digest = hashlib.sha256()
+    with open(artifact_path, "rb", buffering=1024 * 1024) as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != artifact_hash:
+        raise SystemExit(f"embedded llama.cpp artifact SHA-256 does not match its manifest: {artifact_relative}")
 PY
 }
 
@@ -969,12 +1023,14 @@ mv -f -- "$uninstaller_tmp" "$installed_uninstaller"
 
 printf -v quoted_app '%q' "$app_data_root/current/antimatter"
 printf -v quoted_beholdd_home '%q' "$beholdd_home"
+printf -v quoted_llama_vulkan_model '%q' "$model_file"
 wrapper_tmp=$(mktemp "$bin_home/.antimatter.XXXXXX")
 {
   printf '%s\n' '#!/usr/bin/env bash'
   printf '%s\n' "# $MANAGED_MARKER"
   printf '%s\n' 'set -Eeuo pipefail'
   printf 'export BEHOLDD_HOME=%s\n' "$quoted_beholdd_home"
+  printf 'export ANTIMATTER_LLAMA_VULKAN_MODEL=%s\n' "$quoted_llama_vulkan_model"
   printf 'readonly antimatter_executable=%s\n' "$quoted_app"
   printf '%s\n' '[[ -x $antimatter_executable ]] || {'
   printf '%s\n' '  printf "Antimatter is not installed at %s\\n" "$antimatter_executable" >&2'

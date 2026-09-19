@@ -16,7 +16,7 @@ installer, and runs it as their normal desktop user:
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
-gh release download v0.1.0-alpha.1 \
+gh release download v0.1.0-alpha.2 \
   --repo bytetroll/exec-antimatter \
   --dir "$antimatter_release_dir"
 chmod 755 "$antimatter_release_dir/install.sh"
@@ -30,7 +30,16 @@ verified. Add `--skip-model` to the final installer command when the machine wil
 external inference source. See [the release guide](releases/README.md) for installation paths,
 local-package testing, integrity boundaries, and removal behavior.
 
-Once installed, Antimatter keeps itself current from exec-lich's builds share: when buildd publishes a
+The Linux package also offers that checkpoint through **llama.cpp compatibility (Vulkan)**, a
+temporary GPU bridge while native Beholdd v2 acceleration is completed. It starts and loads the
+model only when selected; native Beholdd v2 remains the CPU fallback. The host must provide
+`libvulkan.so.1`, a usable vendor or Mesa Vulkan ICD/driver, and OpenSSL 3 (`libssl.so.3` and
+`libcrypto.so.3`). Router fit adapts Vulkan offload to available memory, with CPU spill when the
+32.48 GB Q8 checkpoint does not fit; throughput therefore depends heavily on the device and memory
+layout. Antimatter does not bundle GPU drivers, kernel modules, firmware, or ICD setup. Release
+verification covers the binary and unloaded router path, not a full 30B generation on every GPU.
+
+Once installed, Antimatter keeps itself current from exec-lich's read-only releases share: when buildd publishes a
 newer alpha, it copies and verifies the build, installs it with that release's own installer, and
 offers **Restart now** — it never restarts on its own. See [Updates](releases/README.md#updates),
 and [Publish an update to exec-lich](releases/README.md#publish-an-update-to-exec-lich) for the
@@ -41,25 +50,29 @@ maintainer side.
 - Multi-provider LLM support (OpenAI, Anthropic, Google, custom OpenAI-compatible endpoints)
 - ChatGPT-style coding interface, with an MCP tool loop and per-tool permissions. A command that
   changes the machine rather than the project (sudo, a system package manager, pip's
-  --break-system-packages) is put to you even with full access
+  --break-system-packages) is put to you even with full access. The built-in screenshot action
+  always asks too, including a capture narrowed to a named window; Full access is not an OS sandbox
 - Subagents: the chat's model starts specialist agents on self-contained work and carries on with
   its own part while they run. Each report reaches it as that agent finishes, and it answers once
   they are all back. Every run is watchable from the panel beside the transcript, and never
   allowed more than the conversation's own permissions
 - Preview: the model shows what it made or found instead of only telling you about it — a picture
   in the conversation, a live web page in a pane beside it, and a screenshot it can take of a
-  window it launched and ask a vision model what is in it
+  window it launched and ask a vision model what is in it. The bundled Qwen3-Coder model is
+  text-only; `look_at_image` uses a configured source whose server explicitly advertises vision.
+  Loopback analysis is automatic and preferred. Sending a PNG or JPEG to any non-loopback source
+  requires fresh approval naming the image, provider, model, and redacted endpoint; redirects are refused.
 - The Symphony orchestrator in-process: unattended agent runs, one workspace per issue
 - Plugins that extend the shell with JetBrains-style tool windows
 - Snitch: multi-project issue and request tracking, with one-click fixes
 - Vitals: a live health readout of the machine underneath
 - Terminal: a Quake-style drop-down console with a real shell
 - Model Hub: search Hugging Face, download GGUF models with resume, and use them the moment they land
-- Updates: installed copies install new alphas from exec-lich's builds share in the background
+- Updates: installed copies install new alphas from exec-lich's read-only releases share in the background
 
 ## Getting Started
 
-Building from source requires Node.js 22.12 or newer.
+Building from source requires Node.js 22.20+, 24.12+, or 25+ (matching the locked packaging toolchain).
 
 ```bash
 npm install
@@ -145,7 +158,12 @@ dispatched item an ordinary candidate issue, so claims, concurrency limits, retr
 reconciliation all come from the orchestrator unchanged. Pipeline state lives in the item's own
 frontmatter, so it survives a restart and is legible to anything that can read Markdown.
 
-The agent edits the repository in place. Keep it a checkout you can read a diff from.
+The agent edits the repository in place. Keep it a checkout you can read a diff from. Antimatter's
+built-in file tools publish writes atomically and hold a dev-reload lease until the result reaches
+the model. A cut-off replacement cannot overwrite an existing file, and a large source rewrite
+that newly substitutes an “implementation omitted” placeholder is refused. These are guardrails,
+not version control: commands and third-party tools can still change files, so the checkout and its
+diff remain the recovery boundary for a broader mistake.
 
 ## Vitals
 
@@ -208,8 +226,9 @@ A finished download is registered with every engine that can run it:
 
 - **An external beholdd v1** (the GPU server) loads any GGUF by its absolute path, so the model is added
   to that source's model list and can be picked in chat at once — no configuration, no restart.
-- **The bundled beholdd** reads its models at startup and serves `qwen3moe` only. A download of that
-  architecture is added to a generated configuration — your own beholdd config plus the download,
+- **The bundled beholdd** reads its models at startup and serves dense `qwen3` and mixture-of-experts
+  `qwen3moe` GGUF checkpoints. A download of either architecture is added to a generated configuration
+  — your own beholdd config plus the download,
   written to Antimatter's settings directory rather than into your file — and the server restarts as
   soon as nothing is mid-request on it. Anything else is marked as not runnable there, with the reason.
 
@@ -220,8 +239,11 @@ Gated ones need it, and their terms accepted on the model card by the same accou
 ## A note on inference engines
 
 Antimatter bundles and automatically starts a beholdd build under `vendor/`; Settings can inspect,
-restart, or stop it. **That build executes on the CPU only** — its own `share/serving.md` says so,
-and there is no GPU path in it.
+restart, or stop it. **That native Beholdd v2 build executes on the CPU only** — its own
+`share/serving.md` says so, and there is no production GPU path in it. Packaged Linux installs also
+expose the default model through a deliberately separate source labeled
+**llama.cpp compatibility (Vulkan)**. That bridge is lazy: it neither starts nor loads the
+checkpoint until selected, and native Beholdd v2 remains the CPU fallback.
 Measured on an AMD Ryzen AI MAX+ 395 against the same 30B checkpoint:
 
 | engine | first token | throughput | GPU |
@@ -232,10 +254,15 @@ Measured on an AMD Ryzen AI MAX+ 395 against the same 30B checkpoint:
 A full tool-using turn — the model reading the request, calling `write_file`, and answering —
 takes 20 seconds on the second and had not finished after six minutes on the first.
 
-So add a GPU-backed server as its own source in Settings and select its models. Antimatter does
-not care which engine answers, as long as it speaks the OpenAI-compatible API; the model profile
-picks up the context window that server reports, and the orchestrator's `provider` pin in
-`WORKFLOW.md` should name that source too.
+The compatibility bridge relies on the host's Vulkan loader (`libvulkan.so.1`), a working GPU-vendor
+or Mesa ICD/driver, and OpenSSL 3 (`libssl.so.3` and `libcrypto.so.3`). Drivers, kernel modules,
+firmware, and ICD configuration are not bundled. Router fit leaves layer placement adaptive, so a
+16/24 GB card can partially offload with CPU spill rather than failing outright; speed varies with
+the hardware and memory layout. The release gate does not claim a full 30B generation test on every
+Vulkan device. You can still add another GPU-backed server as its
+own source in Settings. Antimatter does not care which engine answers, as long as it speaks the
+OpenAI-compatible API; the model profile picks up the context window that server reports, and the
+orchestrator's `provider` pin in `WORKFLOW.md` should name that source too.
 
 ## Development
 

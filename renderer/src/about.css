@@ -1,0 +1,106 @@
+:root {
+  color-scheme: dark;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: #141414;
+  color: #ecebe9;
+  font-synthesis: none;
+}
+
+* { box-sizing: border-box; }
+
+html, body { min-height: 100%; }
+
+body {
+  margin: 0;
+  padding: 28px;
+  background: #141414;
+}
+
+.about {
+  width: min(100%, 544px);
+  margin: 0 auto;
+}
+
+.hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 24px;
+}
+
+.mark {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  flex: 0 0 auto;
+  border: 1px solid #3a312b;
+  border-radius: 12px;
+  background: #201b18;
+  color: #f2661a;
+  font: 700 23px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+h1 {
+  margin: 0 0 5px;
+  font-size: 22px;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+.hero p, .notice p, footer p {
+  margin: 0;
+  color: #9c9893;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.facts {
+  overflow: hidden;
+  border-block: 1px solid #2a2a2a;
+}
+
+.facts div {
+  display: grid;
+  grid-template-columns: 110px 1fr;
+  gap: 18px;
+  padding: 9px 2px;
+  border-bottom: 1px solid #222;
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.facts div:last-child { border-bottom: 0; }
+.facts span { color: #77736f; }
+.facts strong { overflow-wrap: anywhere; color: #d5d2ce; font-weight: 500; }
+
+.notice { padding: 22px 2px; }
+
+.notice h2 {
+  margin: 0 0 8px;
+  color: #d5d2ce;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding-top: 18px;
+  border-top: 1px solid #2a2a2a;
+}
+
+button {
+  min-width: 78px;
+  padding: 8px 14px;
+  border: 1px solid #3a3a3a;
+  border-radius: 7px;
+  background: #242424;
+  color: #ecebe9;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:hover { background: #2c2c2c; }
+button:focus-visible { outline: 2px solid #f2661a; outline-offset: 2px; }

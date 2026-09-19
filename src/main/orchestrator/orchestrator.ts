@@ -408,6 +408,19 @@ export class Orchestrator {
       );
   }
 
+  /** Cleanup stays best-effort, but an advisory hook failure must remain visible in the audit log. */
+  private cleanupWorkspace(issue: Issue, config: ServiceConfig): Promise<boolean> {
+    return removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks, (message) => {
+      this.deps.log({
+        level: 'warn',
+        message,
+        issueId: issue.id,
+        issueIdentifier: issue.identifier,
+        hook: 'before_remove',
+      });
+    });
+  }
+
   private async execute(
     issue: Issue,
     snapshot: WorkflowSnapshot,
@@ -428,7 +441,7 @@ export class Orchestrator {
       } catch (error) {
         // A failed initializer leaves a partial directory. Removing only the directory this call
         // just created lets the next retry run after_create again instead of inheriting debris.
-        await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
+        await this.cleanupWorkspace(issue, config).catch(() => false);
         throw error;
       }
     }
@@ -465,7 +478,7 @@ export class Orchestrator {
         });
       }
       if (cleanupAfterRun) {
-        await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
+        await this.cleanupWorkspace(issue, config).catch(() => false);
       }
     }
   }
@@ -487,7 +500,7 @@ export class Orchestrator {
       const cancellation = this.cancellations.get(issue.id);
       if (cancellation === 'terminal') {
         run.phase = 'CanceledByReconciliation';
-        await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
+        await this.cleanupWorkspace(issue, config).catch(() => false);
         this.release(issue.id);
         return;
       }
@@ -496,11 +509,10 @@ export class Orchestrator {
         this.release(issue.id);
         return;
       }
-      if (
-        cancellation === 'stalled' &&
-        (!error || (error instanceof OrchestratorError && error.code === 'turn_cancelled'))
-      ) {
-        error = new OrchestratorError('turn_timeout', `${issue.identifier}: worker stopped after the stall timeout.`);
+      if (cancellation === 'stalled') {
+        if (!error || (error instanceof OrchestratorError && error.code === 'turn_cancelled')) {
+          error = new OrchestratorError('turn_timeout', `${issue.identifier}: worker stopped after the stall timeout.`);
+        }
         run.phase = 'Stalled';
       }
 
@@ -671,7 +683,7 @@ export class Orchestrator {
 
         this.deps.log({ level: 'warn', message: 'stalled; terminating', issueId, issueIdentifier: entry.issue.identifier });
         this.cancellations.set(issueId, 'stalled');
-        this.workers.get(issueId)?.controller.abort();
+        this.workers.get(issueId)?.controller.abort('stalled');
       }
     }
 
@@ -725,7 +737,7 @@ export class Orchestrator {
       const finished = await this.deps.createTracker(config).fetchIssuesByStates(config.tracker.terminalStates);
       for (const issue of finished) {
         if (!this.currentLifecycle(epoch)) return;
-        await removeWorkspace(config.workspaceRoot, issue.identifier, config.hooks).catch(() => false);
+        await this.cleanupWorkspace(issue, config).catch(() => false);
       }
     } catch (error) {
       // A cleanup failure is a warning, never a reason to refuse to start.
