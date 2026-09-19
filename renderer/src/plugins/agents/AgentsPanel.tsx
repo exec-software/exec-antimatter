@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Bot, FolderOpen, Plus, Save, Send, Trash2, Wrench } from 'lucide-react';
+import { ArrowLeft, Bot, ChevronRight, Cpu, FolderOpen, Plus, Save, Send, Trash2, Wrench, X } from 'lucide-react';
 import type { AccessMode, AgentDefinition } from '../../types';
 import { useShell } from '../shell';
 import { actions, useAgents } from './store';
@@ -46,7 +46,7 @@ const slug = (name: string): string =>
 
 function Editor({ agent, onBack }: { agent: AgentDefinition; onBack(): void }) {
   const state = useAgents();
-  const { sources } = useShell();
+  const { sources, openModelLibrary } = useShell();
   const [draft, setDraft] = useState(agent);
   const creating = !agent.id;
   const set = (patch: Partial<AgentDefinition>) => setDraft((current) => ({ ...current, ...patch }));
@@ -109,25 +109,48 @@ function Editor({ agent, onBack }: { agent: AgentDefinition; onBack(): void }) {
         </div>
         <div>
           <label className={label}>Model</label>
-          <select
-            value={draft.model ? `${draft.provider ?? ''}|${draft.model}` : ''}
-            onChange={(event) => {
-              const [provider, model] = event.target.value.split('|');
-              set({ provider: provider || null, model: model || null });
-            }}
-            className={field}
-          >
-            <option value="">Whatever chat is using</option>
-            {sources.providers.flatMap((source) =>
-              source.models.map((model) => (
-                <option key={`${source.id}|${model.id}`} value={`${source.id}|${model.id}`}>
-                  {source.name} · {model.id}
-                </option>
-              ))
+          <div className="flex min-w-0 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                openModelLibrary({
+                  providerId: draft.provider,
+                  modelId: draft.model,
+                  title: `Choose a model for ${draft.name.trim() || 'this agent'}`,
+                  description:
+                    'Pick an exact source and model for this agent. Model prompts, limits, architecture, and routing stay editable on the same card.',
+                  actionLabel: 'Use for this agent',
+                  selectedLabel: 'Assigned to this agent',
+                  onSelect: (providerId, modelId) => set({ provider: providerId, model: modelId }),
+                });
+              }}
+              className={`${field} flex min-w-0 flex-1 items-center gap-2 text-left`}
+              aria-label="Choose this agent's model from the Model Library"
+            >
+              <Cpu size={12} className="shrink-0 text-ink-3" />
+              <span className="min-w-0 flex-1 truncate">
+                {draft.model
+                  ? `${sources.providers.find((source) => source.id === draft.provider)?.name ?? draft.provider ?? 'Missing source'} · ${draft.model}`
+                  : 'Whatever chat is using'}
+              </span>
+              <ChevronRight size={12} className="shrink-0 text-ink-3" />
+            </button>
+            {draft.model && (
+              <button
+                type="button"
+                onClick={() => set({ provider: null, model: null })}
+                className={`${button} shrink-0 px-1.5`}
+                title="Use the current chat model"
+                aria-label="Use the current chat model"
+              >
+                <X size={12} />
+              </button>
             )}
-          </select>
+          </div>
           <p className="mt-1 text-[10px] text-ink-3">
-            A small model is often the right one for a narrow job, and leaves the big one free.
+            {draft.model
+              ? 'Pinned to this exact source and model. Clear it to follow the current chat instead.'
+              : 'A narrow agent can inherit the chat model, or pin a smaller model and leave the big one free.'}
           </p>
         </div>
         <div>

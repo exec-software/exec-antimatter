@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ProviderManager } from '../src/api/providers';
+import { AnthropicMessagesProvider } from '../src/api/providers/anthropicMessages';
 import { OpenAICompatibleProvider } from '../src/api/providers/openai';
+import { OpenAIResponsesProvider } from '../src/api/providers/openaiResponses';
 import type { ChatRequest, ProviderConfig, ToolCall } from '../src/api/types';
 
 const config: ProviderConfig = {
@@ -20,6 +22,21 @@ const request: ChatRequest = {
   providerId: config.id,
   requestId: 'request-1',
 };
+
+test('compatible requests refuse credential-bearing redirects', async () => {
+  const original = globalThis.fetch;
+  let redirect: RequestRedirect | undefined;
+  globalThis.fetch = (async (_input, init) => {
+    redirect = init?.redirect;
+    return Response.json({ choices: [{ message: { content: 'ok' } }] });
+  }) as typeof fetch;
+  try {
+    assert.equal(await new OpenAICompatibleProvider(config).chat(request), 'ok');
+    assert.equal(redirect, 'error');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
 
 const encoder = new TextEncoder();
 
@@ -163,6 +180,20 @@ test('propagates an error envelope delivered by the non-streaming endpoint', asy
   );
 });
 
+test('provider error text cannot echo its stored credential into renderer-visible failures', async () => {
+  await assert.rejects(
+    withFetch(
+      Response.json({ error: { message: `credential ${config.apiKey} was rejected` } }),
+      () => new OpenAICompatibleProvider(config).chat(request)
+    ),
+    (error: Error) => {
+      assert.match(error.message, /credential \[redacted\] was rejected/);
+      assert.doesNotMatch(error.message, new RegExp(config.apiKey));
+      return true;
+    }
+  );
+});
+
 test('forwards cancellation to the non-streaming inference request', async () => {
   const originalFetch = globalThis.fetch;
   const controller = new AbortController();
@@ -249,10 +280,34 @@ test('explicit source preparation reserves the destination for the lifecycle tra
   await Promise.resolve();
   assert.equal(observedBusy, true);
   assert.equal(manager.busy(config.id), true);
+  assert.equal(manager.anyBusy(), true);
 
   release();
   await preparing;
   assert.equal(manager.busy(config.id), false);
+  assert.equal(manager.anyBusy(), false);
+});
+
+test('provider manager dispatches explicit native protocols and preserves legacy chat sources', () => {
+  const manager = ProviderManager.fromConfigs([
+    config,
+    { ...config, id: 'responses', protocol: 'openai-responses' },
+    { ...config, id: 'anthropic', protocol: 'anthropic-messages' },
+  ]);
+
+  assert.ok(manager.getProvider(config.id) instanceof OpenAICompatibleProvider);
+  assert.ok(manager.getProvider('responses') instanceof OpenAIResponsesProvider);
+  assert.ok(manager.getProvider('anthropic') instanceof AnthropicMessagesProvider);
+});
+
+test('provider manager rejects an unknown explicit protocol instead of downgrading to chat', () => {
+  assert.throws(
+    () =>
+      ProviderManager.fromConfigs([
+        { ...config, protocol: 'future-provider-wire' as ProviderConfig['protocol'] },
+      ]),
+    /Unsupported inference wire protocol: future-provider-wire/
+  );
 });
 
 test('accepts a complete JSON message when a server ignores streaming', async () => {

@@ -12,6 +12,7 @@ const ShellContext = createContext<ShellContextValue>({
   sources: { providers: [], activeProviderId: '', activeModelId: '' },
   selectProvider: () => {},
   openPage: () => {},
+  openModelLibrary: () => {},
 });
 
 export const ShellProvider = ShellContext.Provider;

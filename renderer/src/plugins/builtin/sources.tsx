@@ -1,4 +1,4 @@
-import { GitMerge, Server, Settings, ShieldCheck, Waypoints, Wrench } from 'lucide-react';
+import { Library, Server, Waypoints } from 'lucide-react';
 import { registerPlugin } from '../registry';
 import { useShell } from '../shell';
 
@@ -8,7 +8,7 @@ import { useShell } from '../shell';
  * the contract is enough to build something real with.
  */
 function SourcesPanel() {
-  const { sources, selectProvider, openPage } = useShell();
+  const { sources, openPage } = useShell();
 
   return (
     <div className="p-3">
@@ -20,13 +20,12 @@ function SourcesPanel() {
           {sources.providers.map((provider) => {
             const isActive = sources.activeProviderId === provider.id;
             return (
-              <button
+              <div
                 key={provider.id}
-                onClick={() => selectProvider(provider.id)}
                 className={`flex w-full items-start gap-2 rounded-md border-l-2 px-2.5 py-2 text-left text-xs transition ${
                   isActive
                     ? 'border-primary bg-primary/10 text-ink'
-                    : 'border-transparent bg-surface-3/40 text-ink-2 hover:bg-surface-3'
+                    : 'border-transparent bg-surface-3/40 text-ink-2'
                 }`}
               >
                 <Server size={13} className={`mt-0.5 shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
@@ -39,33 +38,19 @@ function SourcesPanel() {
                     </span>
                   )}
                 </span>
-              </button>
+              </div>
             );
           })}
         </div>
       )}
 
       <button
-        onClick={() => openPage('settings')}
+        onClick={() => openPage('hub')}
         className="mt-3 flex w-full items-center justify-center gap-1.5 rounded border border-line px-2 py-1.5 text-xs text-ink-2 transition hover:border-primary/60 hover:text-ink"
       >
-        <Settings size={12} />
-        Manage sources
+        <Library size={12} />
+        Open Model Library
       </button>
-
-      <p className="mb-2 mt-4 text-xs text-ink-3">Controls (placeholder)</p>
-      <div className="space-y-2 text-xs text-ink-2">
-        {[
-          { icon: GitMerge, label: 'Routing graph: single source' },
-          { icon: Wrench, label: 'Toolchain: not yet wired' },
-          { icon: ShieldCheck, label: 'Safety policy: default' },
-        ].map(({ icon: Icon, label }) => (
-          <div key={label} className="flex items-center gap-2 rounded-md border border-line-soft bg-surface-3/60 p-2">
-            <Icon size={13} className="text-ink-3" />
-            {label}
-          </div>
-        ))}
-      </div>
     </div>
   );
 }

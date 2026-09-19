@@ -106,11 +106,22 @@ test('path-capable engines, server context, and refreshed model lists', () => {
     createdAt: 1,
     models: [{ id: 'qwen3-coder-30b', name: 'qwen3-coder-30b', contextWindow: 131072 }],
   };
-  const record = downloadRecord({ path: '/hub/tiny.gguf', modelId: 'tiny-q8_0', contextLength: 40960 });
+  const record = downloadRecord({
+    path: '/hub/tiny.gguf',
+    modelId: 'tiny-q8_0',
+    quantization: 'Q8_0',
+    contextLength: 40960,
+  });
   record.registrations = [registration({ target: 'external', sourceId: 'gpu', modelId: '/hub/tiny.gguf' })];
 
   const merged = withRegisteredModels(source, [record]);
-  assert.deepEqual(merged.models.at(-1), { id: '/hub/tiny.gguf', name: 'tiny-q8_0', contextWindow: 40960 });
+  assert.deepEqual(merged.models.at(-1), {
+    id: '/hub/tiny.gguf',
+    name: 'tiny-q8_0',
+    architecture: 'qwen3moe',
+    quantization: 'Q8_0',
+    contextWindow: 40960,
+  });
   assert.equal(withRegisteredModels(merged, [record]).models.length, 2, 'merging twice adds nothing');
   assert.equal(withRegisteredModels({ ...source, id: 'other' }, [record]).models.length, 1);
 });
@@ -206,7 +217,14 @@ test('a qwen3moe download goes on the GPU source by path at once and onto the bu
   const path = join(root, 'hub', 'q4.gguf');
   mkdirSync(join(path, '..'), { recursive: true });
   writeFileSync(path, 'GGUF');
-  const record = downloadRecord({ id: 'r1', path, modelId: 'qwen3-coder-30b-a3b-instruct-q4_k_m', contextLength: 262144, state: 'downloading' });
+  const record = downloadRecord({
+    id: 'r1',
+    path,
+    modelId: 'qwen3-coder-30b-a3b-instruct-q4_k_m',
+    quantization: 'Q4_K_M',
+    contextLength: 262144,
+    state: 'downloading',
+  });
   const { registrar, sources, calls, deps } = harness(root, { records: [record], busyPolls: 2 });
 
   assert.equal(registrar.prepareStart(), null, 'nothing is ready yet, so the base starts untouched');
@@ -215,7 +233,13 @@ test('a qwen3moe download goes on the GPU source by path at once and onto the bu
   await registrar.register(record);
 
   const gpu = sources.find((source) => source.id === 'gpu')!;
-  assert.deepEqual(gpu.models.at(-1), { id: path, name: 'qwen3-coder-30b-a3b-instruct-q4_k_m', contextWindow: 131072 });
+  assert.deepEqual(gpu.models.at(-1), {
+    id: path,
+    name: 'qwen3-coder-30b-a3b-instruct-q4_k_m',
+    architecture: 'qwen3moe',
+    quantization: 'Q4_K_M',
+    contextWindow: 131072,
+  });
   assert.equal(sources.find((source) => source.id === 'cloud')!.models.length, 0, 'remote sources cannot load a local path');
 
   // Let the restart loop run to completion.
@@ -223,7 +247,16 @@ test('a qwen3moe download goes on the GPU source by path at once and onto the bu
   assert.equal(calls.restarts, 1, 'one restart, after the in-flight request finished');
   assert.ok(calls.busyChecks >= 3);
   assert.equal(existsSync(deps.overlayPath), true);
-  assert.ok(sources.find((source) => source.id === 'bundled')!.models.some((model) => model.id === 'qwen3-coder-30b-a3b-instruct-q4_k_m'));
+  assert.deepEqual(
+    sources.find((source) => source.id === 'bundled')!.models.find((model) => model.id === 'qwen3-coder-30b-a3b-instruct-q4_k_m'),
+    {
+      id: 'qwen3-coder-30b-a3b-instruct-q4_k_m',
+      name: 'qwen3-coder-30b-a3b-instruct-q4_k_m',
+      architecture: 'qwen3moe',
+      quantization: 'Q4_K_M',
+      contextWindow: 262144,
+    }
+  );
   assert.deepEqual(
     record.registrations.map((entry) => [entry.target, entry.sourceId, entry.status, entry.modelId]),
     [

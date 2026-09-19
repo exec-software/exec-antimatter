@@ -1,7 +1,7 @@
 import type { AccessMode, Message, ToolDefinition } from '../../api/types';
 import { fitToBudget } from '../context';
 import * as mcp from '../mcp';
-import { withSituation } from '../prompt';
+import { mergeInstructions, withSituation } from '../prompt';
 import {
   runToolLoop,
   type StopReason,
@@ -37,6 +37,8 @@ export interface ProviderChoice {
   provider: StreamingProvider;
   providerId: string;
   model: string;
+  /** Model-specific standing brief from the central Model Library. */
+  instructions?: string;
   /** From the model's profile, so an unattended run is bounded by the model, not by a constant. */
   maxOutputTokens: number;
   /** Prompt-side budget after reserving output and tool headroom. */
@@ -146,7 +148,7 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
     const runtime = deps.toolRuntime ?? ownedRuntime!;
 
     try {
-      const system = withSituation(null, {
+      const system = withSituation(mergeInstructions(choice.instructions), {
         workspace: workspace.path,
         workspaceConfirmed: true,
         mode,

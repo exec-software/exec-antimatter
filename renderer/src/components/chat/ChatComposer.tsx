@@ -9,15 +9,18 @@ import {
   type KeyboardEvent,
 } from 'react';
 import { ArrowUp, Mic, Plus, Square } from 'lucide-react';
-import { useOrchestrationProfiles } from '../../lib/useOrchestrationProfiles';
 import type { AccessSettings, Attachment, Draft, ProviderConfig } from '../../types';
+import { submitComposerDraft } from '../../lib/composerSubmission';
 import { AccessMenu } from './AccessMenu';
 import { AttachmentChip } from './AttachmentChip';
 import { ModelPicker } from './ModelPicker';
 
 interface Props {
-  onSubmit: (text: string, attachments: Attachment[]) => void;
+  /** Returns true only after the turn has been accepted into the conversation. */
+  onSubmit: (text: string, attachments: Attachment[]) => boolean;
   disabled?: boolean;
+  /** Explains a disabled source/model without making the user infer it from an inert button. */
+  disabledReason?: string;
   /** A turn is in flight; the send control becomes a stop control. */
   streaming?: boolean;
   onStop?: () => void;
@@ -25,7 +28,8 @@ interface Props {
   providers: ProviderConfig[];
   providerId: string;
   modelId: string;
-  onSelectModel: (providerId: string, modelId: string) => void;
+  /** Opens the central Model Library, where selection and configuration live together. */
+  onOpenModels: () => void;
   access: AccessSettings;
   onChangeAccess: (settings: AccessSettings) => void;
   /** The directory the tool servers are actually pointed at, chosen here or inherited. */
@@ -56,6 +60,10 @@ export interface ChatComposerHandle {
   setText(text: string): void;
   /** Opens the file picker, as the + beside the box does. */
   openFiles(): void;
+  /** The actual controlled input, which can be newer than App's debounced draft map. */
+  currentDraft(): Draft;
+  /** Waits for an attachment read, reports the live draft immediately, and returns that value. */
+  flushDraft(): Promise<Draft>;
 }
 
 const iconButtonClass =
@@ -65,13 +73,14 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   {
     onSubmit,
     disabled = false,
+    disabledReason,
     streaming = false,
     onStop,
     placeholder = 'Send a message...',
     providers,
     providerId,
     modelId,
-    onSelectModel,
+    onOpenModels,
     access,
     onChangeAccess,
     workspace,
@@ -87,11 +96,12 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   // Seeded from the draft this conversation was left with. The composer is keyed by thread, so
   // this runs again on every switch and there is no window where the two can be confused.
   const [message, setMessage] = useState(() => draft?.text ?? '');
-  const { profiles, profileId, selectProfile } = useOrchestrationProfiles();
   const [attachments, setAttachments] = useState<Attachment[]>(() => draft?.attachments ?? []);
   const [skippedNote, setSkippedNote] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingFileReads = useRef(0);
+  const draftSettledWaiters = useRef(new Set<() => void>());
 
   /**
    * Hands the unsent text back up so it survives a switch away, a reload, and a restart.
@@ -125,12 +135,22 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     () => ({
       focus: () => textareaRef.current?.focus(),
       setText: (text: string) => {
+        latest.current = { ...latest.current, text };
         setMessage(text);
         textareaRef.current?.focus();
       },
       openFiles: () => fileInputRef.current?.click(),
+      currentDraft: () => ({ ...latest.current }),
+      flushDraft: async () => {
+        if (pendingFileReads.current) {
+          await new Promise<void>((resolve) => draftSettledWaiters.current.add(resolve));
+        }
+        const current = { ...latest.current };
+        report.current?.(threadId, current);
+        return current;
+      },
     }),
-    []
+    [threadId]
   );
 
   useEffect(() => {
@@ -150,13 +170,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
 
     if (steering) {
       onSteer(message.trim());
+      latest.current = { ...latest.current, text: '' };
       setMessage('');
       return;
     }
 
-    onSubmit(message.trim(), attachments);
-    setMessage('');
-    setAttachments([]);
+    const result = submitComposerDraft({ text: message, attachments }, onSubmit);
+    if (!result.accepted) return;
+
+    latest.current = result.nextDraft;
+    setMessage(result.nextDraft.text);
+    setAttachments(result.nextDraft.attachments);
     setSkippedNote('');
     // Sent is not unsent: the conversation should not still be offering it back.
     onDraftChange?.(threadId, { text: '', attachments: [] });
@@ -172,25 +196,36 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
+    if (!files.length) return;
+    pendingFileReads.current += 1;
 
     const added: Attachment[] = [];
     const skipped: string[] = [];
-    for (const file of files) {
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        skipped.push(`${file.name} (over 256 KB)`);
-        continue;
+    try {
+      for (const file of files) {
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          skipped.push(`${file.name} (over 256 KB)`);
+          continue;
+        }
+        const content = await file.text();
+        // Text files never contain NUL characters; binary files almost always do.
+        if (content.includes(String.fromCharCode(0))) {
+          skipped.push(`${file.name} (not a text file)`);
+          continue;
+        }
+        added.push({ id: crypto.randomUUID(), name: file.name, size: file.size, content });
       }
-      const content = await file.text();
-      // Text files never contain NUL characters; binary files almost always do.
-      if (content.includes(String.fromCharCode(0))) {
-        skipped.push(`${file.name} (not a text file)`);
-        continue;
+      const nextAttachments = [...latest.current.attachments, ...added];
+      latest.current = { ...latest.current, attachments: nextAttachments };
+      setAttachments(nextAttachments);
+      setSkippedNote(skipped.length ? `Skipped ${skipped.join(', ')}` : '');
+    } finally {
+      pendingFileReads.current -= 1;
+      if (!pendingFileReads.current) {
+        for (const settle of draftSettledWaiters.current) settle();
+        draftSettledWaiters.current.clear();
       }
-      added.push({ id: crypto.randomUUID(), name: file.name, size: file.size, content });
     }
-
-    setAttachments((prev) => [...prev, ...added]);
-    setSkippedNote(skipped.length ? `Skipped ${skipped.join(', ')}` : '');
   };
 
   return (
@@ -203,7 +238,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 <AttachmentChip
                   key={attachment.id}
                   attachment={attachment}
-                  onRemove={() => setAttachments((prev) => prev.filter((item) => item.id !== attachment.id))}
+                  onRemove={() => {
+                    const next = latest.current.attachments.filter((item) => item.id !== attachment.id);
+                    latest.current = { ...latest.current, attachments: next };
+                    setAttachments(next);
+                  }}
                 />
               ))}
             </div>
@@ -212,7 +251,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
           <textarea
             ref={textareaRef}
             value={message}
-            onChange={(event) => setMessage(event.target.value)}
+            onChange={(event) => {
+              const text = event.target.value;
+              latest.current = { ...latest.current, text };
+              setMessage(text);
+            }}
             onKeyDown={handleKeyDown}
             placeholder={steering ? 'Steer the model — sent when it next comes up for air' : placeholder}
             rows={1}
@@ -245,16 +288,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 providers={providers}
                 providerId={providerId}
                 modelId={modelId}
-                profiles={profiles}
-                profileId={profileId}
                 disabled={streaming}
-                onSelect={(nextProvider, nextModel) => {
-                  // Choosing a single model ends an orchestrated run: the two are alternatives,
-                  // and leaving a profile selected underneath would make the label lie.
-                  if (profileId) void selectProfile(null);
-                  onSelectModel(nextProvider, nextModel);
-                }}
-                onSelectProfile={(id) => void selectProfile(id)}
+                onOpen={onOpenModels}
               />
               <button
                 type="button"
@@ -297,6 +332,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
 
         {skippedNote ? (
           <p className="mt-2 px-1 text-[11px] text-danger">{skippedNote}</p>
+        ) : disabledReason ? (
+          <p className="mt-2 px-1 text-[11px] text-danger">{disabledReason}</p>
         ) : (
           <p className="mt-2 px-1 text-[11px] text-ink-3">Enter to send · Shift+Enter for a new line</p>
         )}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, CircleStop, Play, RefreshCw, RotateCw, Server, Trash2, TriangleAlert } from 'lucide-react';
+import { Check, CircleStop, KeyRound, Play, RefreshCw, RotateCw, Server, Trash2, TriangleAlert, X } from 'lucide-react';
 import type { BeholddInfo, BeholddStatus, ProbeResult, ProviderConfig } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 
@@ -12,8 +12,17 @@ const KIND_LABEL: Record<string, string> = {
   beholdd: 'beholdd',
   'llama-cpp': 'llama.cpp',
   ollama: 'Ollama',
-  openai: 'OpenAI-compatible',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  'opencode-zen': 'OpenCode Zen',
+  'openai-compatible': 'Compatible endpoint',
 };
+
+const PROTOCOL_LABEL = {
+  'openai-chat': 'Chat Completions',
+  'openai-responses': 'Responses',
+  'anthropic-messages': 'Messages',
+} as const;
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
@@ -57,6 +66,9 @@ export function SourceList({ sources, onChanged }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, ProbeResult>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [notices, setNotices] = useState<Record<string, string>>({});
+  const [credentialSourceId, setCredentialSourceId] = useState<string | null>(null);
+  const [credential, setCredential] = useState('');
   const [server, setServer] = useState<BeholddStatus | null>(null);
   const [info, setInfo] = useState<BeholddInfo | null>(null);
 
@@ -103,31 +115,12 @@ export function SourceList({ sources, onChanged }: Props) {
   const probe = async (source: ProviderConfig, save: boolean) => {
     setBusyId(source.id);
     try {
-      const result = await window.electronAPI.providers.probe({
-        baseUrl: source.baseUrl,
-        apiKey: source.apiKey || undefined,
-      });
+      const result = save
+        ? await window.electronAPI.providers.refresh(source.id)
+        : await window.electronAPI.providers.test(source.id);
       setResults((prev) => ({ ...prev, [source.id]: result }));
 
       if (save && result.ok) {
-        const previous = new Map(source.models.map((model) => [model.id, model]));
-        await window.electronAPI.providers.add({
-          ...source,
-          // contextWindow comes from the probe when the server reports one; dropping it here
-          // would send every model back to a guessed context window. Vision is also server
-          // evidence: `false` must survive as surely as `true`, because undefined means unknown.
-          models: result.models.map((model) => {
-            const before = previous.get(model.id);
-            const contextWindow = model.contextWindow ?? before?.contextWindow;
-            const vision = model.vision ?? before?.vision;
-            return {
-              id: model.id,
-              name: model.name,
-              ...(contextWindow !== undefined ? { contextWindow } : {}),
-              ...(vision !== undefined ? { vision } : {}),
-            };
-          }),
-        });
         onChanged();
       }
       return result;
@@ -180,10 +173,33 @@ export function SourceList({ sources, onChanged }: Props) {
     onChanged();
   };
 
+  const replaceCredential = async (source: ProviderConfig) => {
+    const nextCredential = credential.trim();
+    if (!nextCredential) return;
+    setBusyId(source.id);
+    setErrors((prev) => ({ ...prev, [source.id]: '' }));
+    setNotices((prev) => ({ ...prev, [source.id]: '' }));
+    try {
+      await window.electronAPI.providers.replaceCredential(source.id, nextCredential);
+      setCredential('');
+      setCredentialSourceId(null);
+      setNotices((prev) => ({
+        ...prev,
+        [source.id]: 'Credential replaced; source and model bindings were preserved.',
+      }));
+      onChanged();
+    } catch (err) {
+      const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+      setErrors((prev) => ({ ...prev, [source.id]: detail }));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   if (!sources.length) {
     return (
       <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-xs text-ink-3">
-        No sources yet. Add one below — beholdd for the local engine, or any OpenAI-compatible endpoint.
+        No sources yet. Add OpenAI, Anthropic, OpenCode Zen, beholdd, or another compatible endpoint below.
       </p>
     );
   }
@@ -193,6 +209,7 @@ export function SourceList({ sources, onChanged }: Props) {
       {sources.map((source) => {
         const result = results[source.id];
         const error = errors[source.id];
+        const notice = notices[source.id];
         const busy = busyId === source.id;
         const local = localTarget(source);
         const target = managedByUs(source, ownAddress);
@@ -210,6 +227,9 @@ export function SourceList({ sources, onChanged }: Props) {
               <span className="text-sm font-semibold text-ink">{source.name}</span>
               <span className="rounded-full border border-line bg-surface-3 px-2 py-0.5 text-[10px] uppercase tracking-wide text-ink-3">
                 {KIND_LABEL[source.kind ?? ''] ?? 'OpenAI-compatible'}
+              </span>
+              <span className="rounded-full border border-line bg-surface-3 px-2 py-0.5 text-[10px] text-ink-3">
+                {PROTOCOL_LABEL[source.protocol ?? 'openai-chat']}
               </span>
               <span className="font-mono text-[11px] text-ink-3">{source.baseUrl}</span>
               {target && (
@@ -280,6 +300,20 @@ export function SourceList({ sources, onChanged }: Props) {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setCredential('');
+                    setCredentialSourceId((current) => (current === source.id ? null : source.id));
+                    setErrors((prev) => ({ ...prev, [source.id]: '' }));
+                  }}
+                  disabled={busy}
+                  title={source.credentialConfigured ? 'Replace the stored API key' : 'Add an API key'}
+                  className={buttonClass}
+                >
+                  <KeyRound size={12} />
+                  {source.credentialConfigured ? 'Rotate key' : 'Add key'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => remove(source)}
                   title={`Remove ${source.name}`}
                   aria-label={`Remove ${source.name}`}
@@ -289,6 +323,45 @@ export function SourceList({ sources, onChanged }: Props) {
                 </button>
               </div>
             </div>
+
+            {credentialSourceId === source.id && (
+              <form
+                className="mt-2 flex flex-wrap items-end gap-2 rounded-lg border border-line bg-surface-3 p-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void replaceCredential(source);
+                }}
+              >
+                <label className="min-w-48 flex-1 text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                  New API key
+                  <input
+                    type="password"
+                    value={credential}
+                    onChange={(event) => setCredential(event.target.value)}
+                    autoComplete="new-password"
+                    autoFocus
+                    className="mt-1 w-full rounded-md border border-line bg-surface-2 px-2 py-1.5 font-mono text-xs normal-case tracking-normal text-ink focus:border-primary/60 focus:outline-none"
+                  />
+                </label>
+                <button type="submit" disabled={busy || !credential.trim()} className={buttonClass}>
+                  <KeyRound size={12} /> Save key
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCredential('');
+                    setCredentialSourceId(null);
+                  }}
+                  className={`${buttonClass} px-1.5`}
+                  aria-label="Cancel credential change"
+                >
+                  <X size={12} />
+                </button>
+                <p className="basis-full text-[10px] text-ink-3">
+                  The new key is sent once to the main process and is never returned to this view.
+                </p>
+              </form>
+            )}
 
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {source.models.length === 0 ? (
@@ -313,6 +386,8 @@ export function SourceList({ sources, onChanged }: Props) {
                 {error}
               </p>
             )}
+
+            {notice && <p className="mt-2 text-[11px] text-accent">{notice}</p>}
 
             {result && (
               <p className={`mt-2 flex items-center gap-1.5 text-[11px] ${result.ok ? 'text-accent' : 'text-danger'}`}>

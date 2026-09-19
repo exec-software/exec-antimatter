@@ -1,7 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import packageMetadata from '../../package.json';
 import { createAboutInfo } from '../api/about';
-import type { ChatRequest, ProviderConfig } from '../api/types';
+import type {
+  ChatRequest,
+  ModelDeclaration,
+  ModelMetadataPatch,
+  ProviderConfig,
+  PublicProviderConfig,
+  WireProtocol,
+} from '../api/types';
+import type { ProbeResult } from '../main/probe';
 
 /** Subscribes to a main-process channel and hands back an unsubscribe function. */
 const subscribe = <T>(channel: string, callback: (payload: T) => void) => {
@@ -19,10 +27,22 @@ const aboutInfo = createAboutInfo(packageMetadata, {
 contextBridge.exposeInMainWorld('electronAPI', {
   // Inference sources
   providers: {
-    list: (): Promise<ProviderConfig[]> => ipcRenderer.invoke('providers:list'),
-    add: (config: ProviderConfig): Promise<ProviderConfig> => ipcRenderer.invoke('providers:add', config),
+    list: (): Promise<PublicProviderConfig[]> => ipcRenderer.invoke('providers:list'),
+    add: (config: ProviderConfig): Promise<PublicProviderConfig> => ipcRenderer.invoke('providers:add', config),
     remove: (id: string): Promise<boolean> => ipcRenderer.invoke('providers:delete', id),
-    probe: (options: { baseUrl: string; apiKey?: string }) => ipcRenderer.invoke('providers:probe', options),
+    replaceCredential: (id: string, apiKey: string): Promise<PublicProviderConfig> =>
+      ipcRenderer.invoke('providers:credential-replace', { id, apiKey }),
+    declareModel: (sourceId: string, model: ModelDeclaration): Promise<PublicProviderConfig> =>
+      ipcRenderer.invoke('providers:model-declare', sourceId, model),
+    updateModel: (sourceId: string, modelId: string, patch: ModelMetadataPatch): Promise<PublicProviderConfig> =>
+      ipcRenderer.invoke('providers:model-update', sourceId, modelId, patch),
+    removeModel: (sourceId: string, modelId: string): Promise<PublicProviderConfig> =>
+      ipcRenderer.invoke('providers:model-remove', sourceId, modelId),
+    test: (id: string): Promise<ProbeResult> => ipcRenderer.invoke('providers:test', id),
+    refresh: (id: string): Promise<ProbeResult> => ipcRenderer.invoke('providers:refresh', id),
+    // Newly typed credentials travel to main once and are never returned through any provider DTO.
+    probe: (options: { baseUrl: string; apiKey?: string; protocol?: WireProtocol }) =>
+      ipcRenderer.invoke('providers:probe', options),
     storeInfo: () => ipcRenderer.invoke('providers:storeInfo'),
   },
 
@@ -259,6 +279,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     check: () => ipcRenderer.invoke('updates:check'),
     apply: () => ipcRenderer.invoke('updates:apply'),
     restart: () => ipcRenderer.invoke('updates:restart'),
+    /** Completes main's restart handshake after the renderer has saved durable state. */
+    restartPrepared: (requestId: string, blockers: string[]) =>
+      ipcRenderer.invoke('updates:restartPrepared', requestId, blockers),
     setAutomatic: (automatic: boolean) => ipcRenderer.invoke('updates:setAutomatic', automatic),
     setFeed: (path: string | null) => ipcRenderer.invoke('updates:setFeed', path),
   },
@@ -364,6 +387,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // The updater's state, whenever it changes.
   onUpdateState: (callback: (state: unknown) => void) => subscribe('updates:state', callback),
+  /** Main asks immediately before an automatic restart; App replies through restartPrepared. */
+  onUpdateRestartRequested: (callback: (request: { requestId: string; version: string }) => void) =>
+    subscribe('updates:prepare-restart', callback),
+  /** Main abandoned that exact restart attempt, so the renderer may accept input again. */
+  onUpdateRestartReleased: (callback: (release: { requestId: string }) => void) =>
+    subscribe('updates:restart-released', callback),
 
   // Download progress and state changes from the Model Hub's queue.
   onHubDownloads: (callback: (records: unknown[]) => void) => subscribe('hub:downloads', callback),

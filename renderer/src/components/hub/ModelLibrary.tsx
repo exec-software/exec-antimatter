@@ -1,0 +1,698 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  Cpu,
+  Eye,
+  Layers3,
+  Plus,
+  RotateCcw,
+  Save,
+  Search,
+  Server,
+  Settings2,
+  SlidersHorizontal,
+  Trash2,
+} from 'lucide-react';
+import { useOrchestrationProfiles } from '../../lib/useOrchestrationProfiles';
+import type { Model, ModelMetadataPatch, ModelProfile, ProviderConfig } from '../../types';
+import { ConfirmDialog } from '../ConfirmDialog';
+
+interface Props {
+  providers: ProviderConfig[];
+  providerId: string;
+  modelId: string;
+  onUseModel(providerId: string, modelId: string): void;
+  onOpenSettings(): void;
+  title?: string;
+  description?: string;
+  actionLabel?: string;
+  selectedLabel?: string;
+}
+
+const button =
+  'inline-flex items-center justify-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:cursor-default disabled:opacity-50';
+const field =
+  'rounded-md border border-line bg-surface-2 px-2 py-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none';
+const MODELS_PER_PAGE = 40;
+
+const tokens = (value?: number) => {
+  if (!value) return null;
+  if (value >= 1_000_000) return `${Math.round(value / 100_000) / 10}m`;
+  return value >= 1_000 ? `${Math.round(value / 1_000)}k` : String(value);
+};
+
+const localSource = (source: ProviderConfig): boolean => {
+  try {
+    const host = new URL(source.baseUrl).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  } catch {
+    return source.kind === 'beholdd' || source.kind === 'llama-cpp' || source.kind === 'ollama';
+  }
+};
+
+const connector = (source: ProviderConfig): string => {
+  switch (source.kind) {
+    case 'beholdd':
+      return 'Beholdd';
+    case 'llama-cpp':
+      return 'llama.cpp';
+    case 'ollama':
+      return 'Ollama';
+    case 'openai':
+      return source.protocol === 'openai-responses' ? 'OpenAI Responses' : 'OpenAI compatible';
+    case 'anthropic':
+      return 'Anthropic Messages';
+    case 'opencode-zen':
+      return 'OpenCode Zen';
+    case 'openai-compatible':
+      return 'OpenAI compatible';
+    default:
+      return 'OpenAI compatible';
+  }
+};
+
+type VisionChoice = 'unknown' | 'yes' | 'no';
+
+const visionChoice = (value?: boolean): VisionChoice =>
+  value === true ? 'yes' : value === false ? 'no' : 'unknown';
+
+const visionValue = (value: VisionChoice): boolean | undefined =>
+  value === 'yes' ? true : value === 'no' ? false : undefined;
+
+function DeclareModel({ providers, preferredSourceId }: { providers: ProviderConfig[]; preferredSourceId: string }) {
+  const [open, setOpen] = useState(false);
+  const [sourceId, setSourceId] = useState(preferredSourceId || providers[0]?.id || '');
+  const [id, setId] = useState('');
+  const [name, setName] = useState('');
+  const [architecture, setArchitecture] = useState('');
+  const [quantization, setQuantization] = useState('');
+  const [contextWindow, setContextWindow] = useState('');
+  const [vision, setVision] = useState<VisionChoice>('unknown');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (providers.some((source) => source.id === sourceId)) return;
+    setSourceId(preferredSourceId || providers[0]?.id || '');
+  }, [preferredSourceId, providers, sourceId]);
+
+  const reset = () => {
+    setId('');
+    setName('');
+    setArchitecture('');
+    setQuantization('');
+    setContextWindow('');
+    setVision('unknown');
+    setError('');
+  };
+
+  const declare = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      await window.electronAPI.providers.declareModel(sourceId, {
+        id,
+        name: name || undefined,
+        architecture: architecture || undefined,
+        quantization: quantization || undefined,
+        contextWindow: contextWindow.trim() ? Number(contextWindow) : undefined,
+        vision: visionValue(vision),
+      });
+      reset();
+      setOpen(false);
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} disabled={!providers.length} className={button}>
+        <Plus size={12} /> Declare model
+      </button>
+    );
+  }
+
+  return (
+    <section className="rounded-xl border border-primary/35 bg-surface-2 p-3.5">
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-medium text-ink">Declare a model</h3>
+          <p className="mt-0.5 text-[11px] text-ink-3">
+            Add an exact model id to one configured source. Connection credentials remain in the main process.
+          </p>
+        </div>
+        <button type="button" onClick={() => { reset(); setOpen(false); }} className={button}>Cancel</button>
+      </div>
+      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Source
+          <select value={sourceId} onChange={(event) => setSourceId(event.target.value)} className={`${field} mt-1 w-full normal-case tracking-normal`}>
+            {providers.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+          </select>
+        </label>
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Model id
+          <input value={id} onChange={(event) => setId(event.target.value)} placeholder="provider/model-id" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
+        </label>
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Display name
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Defaults to model id" className={`${field} mt-1 w-full normal-case tracking-normal`} />
+        </label>
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Architecture
+          <input value={architecture} onChange={(event) => setArchitecture(event.target.value)} placeholder="nemotron_h_moe" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
+        </label>
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Quantization
+          <input value={quantization} onChange={(event) => setQuantization(event.target.value)} placeholder="Q4_K_M" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
+        </label>
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Context window
+          <input value={contextWindow} onChange={(event) => setContextWindow(event.target.value)} inputMode="numeric" placeholder="131072" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
+        </label>
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Vision
+          <select value={vision} onChange={(event) => setVision(event.target.value as VisionChoice)} className={`${field} mt-1 w-full normal-case tracking-normal`}>
+            <option value="unknown">Unknown</option>
+            <option value="yes">Supported</option>
+            <option value="no">Not supported</option>
+          </select>
+        </label>
+      </div>
+      {error && <p className="mt-2 text-[10px] text-danger">{error}</p>}
+      <button type="button" onClick={() => void declare()} disabled={saving || !sourceId || !id.trim()} className={`${button} mt-3 border-primary/50 text-primary`}>
+        <Plus size={11} /> {saving ? 'Declaring…' : 'Declare model'}
+      </button>
+    </section>
+  );
+}
+
+function ModelCard({
+  source,
+  model,
+  selected,
+  onUse,
+  actionLabel,
+  selectedLabel,
+}: {
+  source: ProviderConfig;
+  model: Model;
+  selected: boolean;
+  onUse(): void;
+  actionLabel: string;
+  selectedLabel: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [profile, setProfile] = useState<ModelProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [loadingProfile, setLoadingProfile] = useState(false);
+  const [profileLoadFailed, setProfileLoadFailed] = useState(false);
+  const [instructions, setInstructions] = useState('');
+  const [context, setContext] = useState('');
+  const [output, setOutput] = useState('');
+  const [compaction, setCompaction] = useState<'summarize' | 'drop'>('summarize');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [displayName, setDisplayName] = useState(model.name || model.id);
+  const [architecture, setArchitecture] = useState(model.architecture ?? '');
+  const [quantization, setQuantization] = useState(model.quantization ?? '');
+  const [catalogContext, setCatalogContext] = useState(model.contextWindow ? String(model.contextWindow) : '');
+  const [catalogVision, setCatalogVision] = useState<VisionChoice>(visionChoice(model.vision));
+  const [savingMetadata, setSavingMetadata] = useState(false);
+  const [metadataError, setMetadataError] = useState('');
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  useEffect(() => {
+    setDisplayName(model.name || model.id);
+    setArchitecture(model.architecture ?? '');
+    setQuantization(model.quantization ?? '');
+    setCatalogContext(model.contextWindow ? String(model.contextWindow) : '');
+    setCatalogVision(visionChoice(model.vision));
+  }, [model.name, model.id, model.architecture, model.quantization, model.contextWindow, model.vision]);
+
+  const applyProfile = (next: ModelProfile) => {
+    setProfile(next);
+    setInstructions(next.instructions ?? '');
+    setContext(String(next.contextTokens));
+    setOutput(String(next.maxOutputTokens));
+    setCompaction(next.compaction);
+  };
+
+  useEffect(() => {
+    if (!open || profileLoaded) return;
+    setProfileLoaded(true);
+    setLoadingProfile(true);
+    setProfileLoadFailed(false);
+    setError('');
+    window.electronAPI.profiles
+      .get(source.id, model.id)
+      .then((next) => {
+        applyProfile(next);
+        setProfileLoadFailed(false);
+      })
+      .catch((cause) => {
+        setError((cause as Error).message);
+        setProfileLoadFailed(true);
+      })
+      .finally(() => setLoadingProfile(false));
+  }, [open, profileLoaded, source.id, model.id]);
+
+  const save = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      applyProfile(
+        await window.electronAPI.profiles.set(source.id, model.id, {
+          instructions,
+          contextTokens: Number(context) || undefined,
+          maxOutputTokens: Number(output) || undefined,
+          compaction,
+        })
+      );
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reset = async () => {
+    setSaving(true);
+    setError('');
+    try {
+      applyProfile(await window.electronAPI.profiles.set(source.id, model.id, null));
+    } catch (cause) {
+      setError((cause as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveMetadata = async () => {
+    setSavingMetadata(true);
+    setMetadataError('');
+    const patch: ModelMetadataPatch = {
+      name: displayName,
+      architecture: architecture || null,
+      quantization: quantization || null,
+      contextWindow: catalogContext.trim() ? Number(catalogContext) : null,
+      vision: visionValue(catalogVision) ?? null,
+    };
+    try {
+      await window.electronAPI.providers.updateModel(source.id, model.id, patch);
+    } catch (cause) {
+      setMetadataError((cause as Error).message);
+    } finally {
+      setSavingMetadata(false);
+    }
+  };
+
+  const removeModel = async () => {
+    setConfirmRemove(false);
+    setSavingMetadata(true);
+    setMetadataError('');
+    try {
+      await window.electronAPI.providers.removeModel(source.id, model.id);
+    } catch (cause) {
+      setMetadataError((cause as Error).message);
+      setSavingMetadata(false);
+    }
+  };
+
+  const dirty =
+    !!profile &&
+    (instructions !== (profile.instructions ?? '') ||
+      Number(context) !== profile.contextTokens ||
+      Number(output) !== profile.maxOutputTokens ||
+      compaction !== profile.compaction);
+  const metadataDirty =
+    displayName.trim() !== model.name ||
+    architecture.trim() !== (model.architecture ?? '') ||
+    quantization.trim() !== (model.quantization ?? '') ||
+    catalogContext.trim() !== (model.contextWindow ? String(model.contextWindow) : '') ||
+    catalogVision !== visionChoice(model.vision);
+  const contextValue = model.contextWindow;
+  const isLocal = localSource(source);
+
+  return (
+    <article
+      data-model={`${source.id}:${model.id}`}
+      className={`rounded-xl border bg-surface-2 transition ${selected ? 'border-primary/60 ring-1 ring-primary/20' : 'border-line'}`}
+    >
+      <div className="p-3.5">
+        <div className="flex min-w-0 items-start gap-3">
+          <div className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${selected ? 'bg-primary/15 text-primary' : 'bg-surface-3 text-ink-3'}`}>
+            <Cpu size={17} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <h3 className="truncate text-sm font-medium text-ink" title={model.id}>
+                {model.name || model.id}
+              </h3>
+              {selected && (
+                <span className="flex shrink-0 items-center gap-1 rounded-full bg-primary/15 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-primary">
+                  <Check size={9} /> Selected
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 truncate text-[11px] text-ink-3" title={`${source.name} · ${model.id}`}>
+              {source.name} · {model.id}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] text-ink-3">
+          <span className="inline-flex items-center gap-1 rounded border border-line bg-surface-3 px-1.5 py-0.5">
+            {isLocal ? <Server size={10} /> : <Cloud size={10} />}
+            {isLocal ? 'Local' : 'Remote'}
+          </span>
+          <span className="rounded border border-line bg-surface-3 px-1.5 py-0.5">{connector(source)}</span>
+          {model.architecture && (
+            <span className="rounded border border-line bg-surface-3 px-1.5 py-0.5 font-mono">{model.architecture}</span>
+          )}
+          {model.quantization && (
+            <span className="rounded border border-line bg-surface-3 px-1.5 py-0.5 font-mono">{model.quantization}</span>
+          )}
+          {contextValue && (
+            <span className="rounded border border-line bg-surface-3 px-1.5 py-0.5">{tokens(contextValue)} context</span>
+          )}
+          {model.vision === true && (
+            <span className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-accent">
+              <Eye size={10} /> Vision
+            </span>
+          )}
+          {model.vision === false && (
+            <span className="rounded border border-line bg-surface-3 px-1.5 py-0.5">Text only</span>
+          )}
+          {model.manuallyDeclared && (
+            <span className="rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 text-primary">Declared</span>
+          )}
+        </div>
+
+        <div className="mt-3 flex items-center gap-2">
+          <button type="button" onClick={onUse} disabled={selected} className={`${button} ${selected ? '' : 'border-primary/50 text-primary'}`}>
+            {selected ? selectedLabel : actionLabel}
+          </button>
+          <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} className={button}>
+            <SlidersHorizontal size={11} />
+            {open ? 'Close configuration' : 'Configure'}
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className="border-t border-line bg-surface-3/35 p-3.5">
+          <div>
+            <h4 className="text-[10px] font-medium uppercase tracking-wide text-ink-3">Catalog metadata</h4>
+            <p className="mt-1 text-[10px] leading-relaxed text-ink-3">
+              Durable facts for this exact source and model. Refreshing the source preserves these labels.
+            </p>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                Display name
+                <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} className={`${field} mt-1 w-full normal-case tracking-normal`} />
+              </label>
+              <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                Architecture
+                <input value={architecture} onChange={(event) => setArchitecture(event.target.value)} placeholder="qwen3moe" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
+              </label>
+              <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                Quantization
+                <input value={quantization} onChange={(event) => setQuantization(event.target.value)} placeholder="Q8_0" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
+              </label>
+              <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                Catalog context window
+                <input value={catalogContext} onChange={(event) => setCatalogContext(event.target.value)} inputMode="numeric" placeholder="Unknown" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
+              </label>
+              <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                Vision
+                <select value={catalogVision} onChange={(event) => setCatalogVision(event.target.value as VisionChoice)} className={`${field} mt-1 w-full normal-case tracking-normal`}>
+                  <option value="unknown">Unknown</option>
+                  <option value="yes">Supported</option>
+                  <option value="no">Not supported</option>
+                </select>
+              </label>
+            </div>
+            {metadataError && <p className="mt-2 text-[10px] text-danger">{metadataError}</p>}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" onClick={() => void saveMetadata()} disabled={!metadataDirty || savingMetadata} className={button}>
+                <Save size={11} /> Save metadata
+              </button>
+              {model.manuallyDeclared && (
+                <button type="button" onClick={() => setConfirmRemove(true)} disabled={savingMetadata} className={`${button} hover:border-danger/60 hover:text-danger`}>
+                  <Trash2 size={11} /> Remove declaration
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="my-4 border-t border-line" />
+          <h4 className="text-[10px] font-medium uppercase tracking-wide text-ink-3">Runtime prompt and limits</h4>
+          {loadingProfile && <p className="mt-1 text-[10px] text-ink-3">Loading runtime configuration…</p>}
+          <label className="block text-[10px] font-medium uppercase tracking-wide text-ink-3">
+            Model instructions
+            <textarea
+              value={instructions}
+              onChange={(event) => setInstructions(event.target.value)}
+              disabled={loadingProfile}
+              rows={4}
+              placeholder="A standing brief applied before Antimatter's workspace and safety instructions."
+              className={`${field} mt-1 block w-full resize-y font-sans normal-case tracking-normal`}
+            />
+          </label>
+          <p className="mt-1 text-[10px] leading-relaxed text-ink-3">
+            Shared by chat, routed agents, recovery, and orchestrated runs that use this exact source and model.
+          </p>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+              Runtime context override
+              <input value={context} onChange={(event) => setContext(event.target.value)} disabled={loadingProfile} inputMode="numeric" className={`${field} mt-1 w-full font-mono`} />
+            </label>
+            <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+              Max reply
+              <input value={output} onChange={(event) => setOutput(event.target.value)} disabled={loadingProfile} inputMode="numeric" className={`${field} mt-1 w-full font-mono`} />
+            </label>
+            <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+              Compaction
+              <select value={compaction} onChange={(event) => setCompaction(event.target.value as 'summarize' | 'drop')} disabled={loadingProfile} className={`${field} mt-1 w-full`}>
+                <option value="summarize">Summarize</option>
+                <option value="drop">Drop with marker</option>
+              </select>
+            </label>
+          </div>
+
+          {profile && (
+            <p className="mt-2 text-[10px] text-ink-3">
+              Context source: {profile.contextSource} · output source: {profile.outputSource}
+            </p>
+          )}
+          {error && <p className="mt-2 text-[10px] text-danger">{error}</p>}
+          <div className="mt-3 flex gap-2">
+            {profileLoadFailed && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setProfileLoaded(false);
+                }}
+                disabled={loadingProfile}
+                className={button}
+              >
+                <RotateCcw size={11} /> Retry loading
+              </button>
+            )}
+            <button type="button" onClick={() => void save()} disabled={!dirty || saving || loadingProfile} className={button}>
+              <Save size={11} /> Save
+            </button>
+            <button type="button" onClick={() => void reset()} disabled={saving || loadingProfile || !profile} className={button}>
+              <RotateCcw size={11} /> Reset overrides
+            </button>
+          </div>
+        </div>
+      )}
+      {confirmRemove && (
+        <ConfirmDialog
+          title="Remove this declared model?"
+          message={`${model.name || model.id} will be removed from ${source.name}. The source connection and all other models stay intact.`}
+          confirmLabel="Remove model"
+          tone="danger"
+          onConfirm={() => void removeModel()}
+          onCancel={() => setConfirmRemove(false)}
+        />
+      )}
+    </article>
+  );
+}
+
+export function ModelLibrary({
+  providers,
+  providerId,
+  modelId,
+  onUseModel,
+  onOpenSettings,
+  title = 'Model Library',
+  description = 'One catalog for local and remote inference. Choose the model used by this conversation, then keep its prompt and runtime limits beside it.',
+  actionLabel = 'Use in this chat',
+  selectedLabel = 'In this chat',
+}: Props) {
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(0);
+  const { profiles, profileId, selectProfile } = useOrchestrationProfiles();
+
+  const entries = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const matches = providers.flatMap((source) =>
+      source.models
+        .filter(
+          (model) =>
+            !needle ||
+            `${source.name} ${source.kind ?? ''} ${model.name} ${model.id} ${model.architecture ?? ''} ${model.quantization ?? ''}`
+              .toLowerCase()
+              .includes(needle)
+        )
+        .map((model) => ({ source, model }))
+    );
+    // Keep the current assignment visible when a gateway contributes more than one page.
+    return matches.sort((left, right) => {
+      const leftSelected = left.source.id === providerId && left.model.id === modelId;
+      const rightSelected = right.source.id === providerId && right.model.id === modelId;
+      return Number(rightSelected) - Number(leftSelected);
+    });
+  }, [providers, query, providerId, modelId]);
+
+  useEffect(() => setPage(0), [query, providers, providerId, modelId]);
+
+  const pageCount = Math.max(1, Math.ceil(entries.length / MODELS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const visibleEntries = entries.slice(currentPage * MODELS_PER_PAGE, (currentPage + 1) * MODELS_PER_PAGE);
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto w-full max-w-6xl px-4 py-5">
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="min-w-[240px] flex-1">
+            <h2 className="text-base font-semibold text-ink">{title}</h2>
+            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-ink-3">
+              {description}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={onOpenSettings} className={button}>
+              <Settings2 size={12} /> Manage connections
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3">
+          <DeclareModel providers={providers} preferredSourceId={providerId} />
+        </div>
+
+        <div className="relative mt-4 max-w-xl">
+          <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search models and sources"
+            aria-label="Search model library"
+            className={`${field} w-full pl-8`}
+          />
+        </div>
+
+        {entries.length ? (
+          <>
+            <div className="mt-4 grid grid-cols-1 gap-3 xl:grid-cols-2">
+              {visibleEntries.map(({ source, model }) => (
+                <ModelCard
+                  key={`${source.id}:${model.id}`}
+                  source={source}
+                  model={model}
+                  selected={source.id === providerId && model.id === modelId}
+                  onUse={() => onUseModel(source.id, model.id)}
+                  actionLabel={actionLabel}
+                  selectedLabel={selectedLabel}
+                />
+              ))}
+            </div>
+            {pageCount > 1 && (
+              <nav className="mt-4 flex items-center justify-center gap-2" aria-label="Model Library pages">
+                <button type="button" onClick={() => setPage((value) => Math.max(0, value - 1))} disabled={currentPage === 0} className={button}>
+                  Previous
+                </button>
+                <span className="min-w-24 text-center text-[10px] text-ink-3">
+                  Page {currentPage + 1} of {pageCount} · {entries.length} models
+                </span>
+                <button type="button" onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))} disabled={currentPage === pageCount - 1} className={button}>
+                  Next
+                </button>
+              </nav>
+            )}
+          </>
+        ) : (
+          <div className="mt-4 rounded-xl border border-dashed border-line px-5 py-10 text-center">
+            <Cpu size={22} className="mx-auto text-ink-3" />
+            <p className="mt-2 text-xs text-ink-2">{providers.length ? 'No configured model matches that search.' : 'No models are connected yet.'}</p>
+            {!providers.length && (
+              <button type="button" onClick={onOpenSettings} className={`${button} mt-3`}>
+                Add a connection
+              </button>
+            )}
+          </div>
+        )}
+
+        <section className="mt-7 border-t border-line pt-5">
+          <div className="flex items-start gap-2">
+            <Layers3 size={15} className="mt-0.5 shrink-0 text-accent" />
+            <div>
+              <h2 className="text-sm font-medium text-ink">Agent routing</h2>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-ink-3">
+                Routing profiles assign models to background-agent roles. They are global and do not replace the chat model selected above.
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-2 lg:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => void selectProfile(null)}
+              aria-pressed={profileId === null}
+              className={`rounded-lg border p-3 text-left transition ${profileId === null ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2 hover:border-accent/40'}`}
+            >
+              <span className="flex items-center gap-2 text-xs font-medium text-ink">
+                Straight routing
+                {profileId === null && <Check size={12} className="ml-auto text-accent" />}
+              </span>
+              <span className="mt-1 block text-[10px] text-ink-3">Agents inherit the current chat source unless they pin their own.</span>
+            </button>
+            {profiles.map((profile) => (
+              <button
+                key={profile.id}
+                type="button"
+                onClick={() => void selectProfile(profile.id)}
+                aria-pressed={profileId === profile.id}
+                className={`rounded-lg border p-3 text-left transition ${profileId === profile.id ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2 hover:border-accent/40'}`}
+              >
+                <span className="flex items-center gap-2 text-xs font-medium text-ink">
+                  {profile.name}
+                  {profileId === profile.id && <Check size={12} className="ml-auto text-accent" />}
+                </span>
+                <span className="mt-1 block text-[10px] text-ink-3">{profile.description}</span>
+                <span className="mt-2 flex flex-wrap gap-1">
+                  {Object.entries(profile.roles).map(([role, binding]) => (
+                    <span key={role} className="rounded bg-surface-3 px-1.5 py-0.5 text-[9px] text-ink-3" title={`${role}: ${binding.provider ?? 'any source'} / ${binding.model}`}>
+                      {role} · {binding.model}
+                    </span>
+                  ))}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

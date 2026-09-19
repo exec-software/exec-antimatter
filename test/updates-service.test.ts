@@ -136,6 +136,7 @@ function sandbox(t: { after(fn: () => unknown): void }, options: { exitCode?: nu
 
 function service(box: Sandbox, patch: { running?: string; packaged?: boolean; reachable?: boolean; automatic?: boolean } = {}) {
   const states: UpdateState[] = [];
+  const automaticReady: string[] = [];
   const running = patch.running ?? '0.1.0-alpha.1';
   if (patch.automatic === false) {
     mkdirSync(box.userData, { recursive: true });
@@ -156,21 +157,23 @@ function service(box: Sandbox, patch: { running?: string; packaged?: boolean; re
     env: box.env,
     uid,
     send: (state) => states.push(state),
+    onAutomaticReady: (state) => automaticReady.push(state.readyVersion!),
     candidates: () => [box.feed],
     reachable: async () => patch.reachable ?? true,
   });
-  return { updates, states };
+  return { updates, states, automaticReady };
 }
 
-test('an installed copy finds the newer build, installs it with its own installer, and waits for a restart', async (t) => {
+test('an installed copy finds the newer build, installs it, and offers one safe automatic restart', async (t) => {
   const box = sandbox(t);
-  const { updates, states } = service(box);
+  const { updates, states, automaticReady } = service(box);
 
   const state = await updates.check();
   assert.equal(state.status, 'ready', state.error ?? undefined);
   assert.equal(state.readyVersion, '0.1.0-alpha.2');
   assert.equal(state.feed.path, box.feed);
   assert.equal(state.available, null);
+  assert.deepEqual(automaticReady, ['0.1.0-alpha.2']);
 
   const seen = [...new Set(states.map((entry) => entry.status))];
   assert.deepEqual(seen, ['checking', 'available', 'downloading', 'installing', 'ready']);
@@ -188,21 +191,41 @@ test('an installed copy finds the newer build, installs it with its own installe
   assert.deepEqual(readdirSync(box.cache), ['last-install.log'], 'the staged copy is removed once installed');
   assert.match(readFileSync(join(box.cache, 'last-install.log'), 'utf8'), /0\.1\.0-alpha\.2 is installed/);
 
-  // The app is still the old process; relaunching the updater without restarting still knows.
-  const again = service(box).updates;
+  // Repeated starts do not duplicate the offer. Claiming it records the old/new pair before the
+  // desktop launches a helper, so coming back up in the old binary cannot form a restart loop.
+  updates.start();
+  updates.start();
+  updates.stop();
+  assert.deepEqual(automaticReady, ['0.1.0-alpha.2']);
+  assert.equal(updates.claimAutomaticRestart('0.1.0-alpha.2'), true);
+  assert.equal(updates.claimAutomaticRestart('0.1.0-alpha.2'), false);
+  const attempted = JSON.parse(readFileSync(join(box.userData, 'updates.json'), 'utf8'));
+  assert.deepEqual(attempted.automaticRestartAttempt, {
+    fromVersion: '0.1.0-alpha.1',
+    toVersion: '0.1.0-alpha.2',
+  });
+
+  const againService = service(box);
+  const again = againService.updates;
   assert.equal(again.state().status, 'ready');
+  again.start();
+  again.stop();
+  assert.deepEqual(againService.automaticReady, [], 'the attempted pair is not offered by the old binary again');
+  assert.match(again.state().restart.error ?? '', /already attempted/);
   assert.equal(again.state().readyVersion, '0.1.0-alpha.2');
   assert.equal((await again.check()).status, 'ready', 'nothing newer than what is waiting to restart');
 
-  // After the restart, the running version is the new one and there is nothing to do.
+  // After the restart, the running version is the new one, the latch is cleared, and there is
+  // nothing to do.
   const restarted = service(box, { running: '0.1.0-alpha.2' }).updates;
+  assert.equal(JSON.parse(readFileSync(join(box.userData, 'updates.json'), 'utf8')).automaticRestartAttempt, null);
   assert.equal((await restarted.check()).status, 'current');
   assert.equal(restarted.restartTarget(), null);
 });
 
-test('with automatic installs off it only offers; installing is a click, and a failed installer can be retried', async (t) => {
+test('with automatic updates off it neither installs nor requests a restart until explicitly enabled', async (t) => {
   const box = sandbox(t, { exitCode: 3 });
-  const { updates } = service(box, { automatic: false });
+  const { updates, automaticReady } = service(box, { automatic: false });
 
   const offered = await updates.check();
   assert.equal(offered.status, 'available');
@@ -229,6 +252,9 @@ test('with automatic installs off it only offers; installing is a click, and a f
   await updates.check();
   const retried = await updates.apply();
   assert.equal(retried.status, 'ready', retried.error ?? undefined);
+  assert.deepEqual(automaticReady, []);
+  updates.setAutomatic(true);
+  assert.deepEqual(automaticReady, ['0.1.0-alpha.2']);
 });
 
 test('from source it reports what is published but installs nothing; unreachable shares are offline, not failures', async (t) => {
@@ -289,7 +315,7 @@ test('a restart opens the new version only after this process has exited, with i
   await once(running, 'spawn');
 
   const env = { PATH: process.env.PATH, KEPT: 'yes', APPIMAGE: '/apps/Old.AppImage', APPDIR: '/tmp/.mount_Old', ELECTRON_RUN_AS_NODE: '1' };
-  relaunchAfterExit({ execPath: target, args: ['--remote-debugging-port=9225', 'two words'] }, env, running.pid);
+  await relaunchAfterExit({ execPath: target, args: ['--remote-debugging-port=9225', 'two words'] }, env, running.pid);
   await delay(700);
   assert.equal(existsSync(started), false, 'nothing opens beside the copy that is still running');
 
@@ -300,6 +326,15 @@ test('a restart opens the new version only after this process has exited, with i
   const seen = readFileSync(`${started}.env`, 'utf8');
   assert.match(seen, /^KEPT=yes$/m);
   assert.doesNotMatch(seen, /^(APPIMAGE|APPDIR|ELECTRON_RUN_AS_NODE)=/m, 'the old mount and launch mode are not handed on');
+});
+
+test('a restart helper spawn failure is acknowledged before the caller exits', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-restart-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await assert.rejects(
+    relaunchAfterExit({ execPath: join(root, 'antimatter'), args: [] }, process.env, process.pid, join(root, 'missing-shell')),
+    /ENOENT/
+  );
 });
 
 test('the relaunching shell holds on to nothing the old copy had open', async (t) => {

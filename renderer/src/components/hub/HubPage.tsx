@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, Heart, KeyRound, Lock, PackageSearch, Search, TriangleAlert, X } from 'lucide-react';
+import { ArrowDownToLine, Cable, Heart, KeyRound, Lock, PackageSearch, Search, Server, TriangleAlert, X } from 'lucide-react';
 import type {
   HubAccount,
   HubDownload,
@@ -15,6 +15,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { AtomIndicator } from '../status/AtomIndicator';
 import { DownloadCard } from './DownloadCard';
 import { ModelDetailPanel } from './ModelDetailPanel';
+import { ModelLibrary } from './ModelLibrary';
 import {
   BUNDLED_ARCHITECTURES,
   bytes,
@@ -29,10 +30,18 @@ import {
 
 interface Props {
   providers: ProviderConfig[];
+  providerId: string;
+  modelId: string;
   onClose(): void;
   onOpenSettings(): void;
   /** Selects a model in the chat picker and goes back to the conversation. */
   onUseModel(providerId: string, modelId: string): void;
+  selection?: {
+    title: string;
+    description?: string;
+    actionLabel?: string;
+    selectedLabel?: string;
+  };
 }
 
 const SORTS: { value: HubSort; label: string }[] = [
@@ -54,7 +63,7 @@ const control =
 const button =
   'flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40';
 
-type Tab = 'browse' | 'downloads';
+type Tab = 'library' | 'browse' | 'downloads' | 'connections';
 type Confirming = { kind: 'cancel' | 'remove'; record: HubDownload } | null;
 
 function ResultRow({ model, selected, onSelect }: { model: HubModelSummary; selected: boolean; onSelect(): void }) {
@@ -100,9 +109,9 @@ function ResultRow({ model, selected, onSelect }: { model: HubModelSummary; sele
   );
 }
 
-export function HubPage({ providers, onClose, onOpenSettings, onUseModel }: Props) {
+export function HubPage({ providers, providerId, modelId, onClose, onOpenSettings, onUseModel, selection }: Props) {
   const downloads = useHubDownloads();
-  const [tab, setTab] = useState<Tab>('browse');
+  const [tab, setTab] = useState<Tab>('library');
   const [state, setState] = useState<HubState | null>(null);
   const [account, setAccount] = useState<HubAccount | null>(null);
   const [accountError, setAccountError] = useState('');
@@ -241,18 +250,18 @@ export function HubPage({ providers, onClose, onOpenSettings, onUseModel }: Prop
     <div className="absolute inset-0 flex flex-col bg-surface">
       <header className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-2.5">
         <PackageSearch size={16} className="text-primary" />
-        <h1 className="text-sm font-semibold text-ink">Model Hub</h1>
-        {state && !state.token.configured ? (
+        <h1 className="text-sm font-semibold text-ink">Models</h1>
+        {tab === 'browse' && state && !state.token.configured ? (
           <button type="button" onClick={onOpenSettings} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
             <KeyRound size={11} />
             No Hugging Face token — gated models need one
           </button>
-        ) : account ? (
+        ) : tab === 'browse' && account ? (
           <span className="text-[11px] text-ink-3" title={account.tokenName ? `token "${account.tokenName}"` : undefined}>
             Hugging Face · {account.name}
             {account.tokenRole ? ` · ${account.tokenRole} token` : ''}
           </span>
-        ) : accountError ? (
+        ) : tab === 'browse' && accountError ? (
           <button type="button" onClick={onOpenSettings} className="flex items-center gap-1 text-[11px] text-danger">
             <TriangleAlert size={11} />
             {accountError}
@@ -260,7 +269,7 @@ export function HubPage({ providers, onClose, onOpenSettings, onUseModel }: Prop
         ) : null}
 
         <div className="ml-auto flex items-center gap-1 rounded-lg border border-line bg-surface-3 p-0.5 text-[11px]">
-          {(['browse', 'downloads'] as const).map((value) => (
+          {(['library', 'browse', 'downloads', 'connections'] as const).map((value) => (
             <button
               key={value}
               type="button"
@@ -268,7 +277,13 @@ export function HubPage({ providers, onClose, onOpenSettings, onUseModel }: Prop
               aria-pressed={tab === value}
               className={`rounded-md px-2.5 py-1 transition ${tab === value ? 'bg-surface-2 text-ink' : 'text-ink-3 hover:text-ink'}`}
             >
-              {value === 'browse' ? 'Browse' : `Downloads${inProgress.length ? ` · ${inProgress.length}` : downloads.length ? ` · ${downloads.length}` : ''}`}
+              {value === 'library'
+                ? 'Library'
+                : value === 'browse'
+                  ? 'Discover'
+                  : value === 'connections'
+                    ? 'Connections'
+                    : `Downloads${inProgress.length ? ` · ${inProgress.length}` : downloads.length ? ` · ${downloads.length}` : ''}`}
             </button>
           ))}
         </div>
@@ -278,7 +293,19 @@ export function HubPage({ providers, onClose, onOpenSettings, onUseModel }: Prop
         </button>
       </header>
 
-      {tab === 'browse' ? (
+      {tab === 'library' ? (
+        <ModelLibrary
+          providers={providers}
+          providerId={providerId}
+          modelId={modelId}
+          onUseModel={onUseModel}
+          onOpenSettings={onOpenSettings}
+          title={selection?.title}
+          description={selection?.description}
+          actionLabel={selection?.actionLabel}
+          selectedLabel={selection?.selectedLabel}
+        />
+      ) : tab === 'browse' ? (
         <>
           <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
             <div className="relative min-w-[220px] flex-1">
@@ -398,6 +425,54 @@ export function HubPage({ providers, onClose, onOpenSettings, onUseModel }: Prop
             </button>
           )}
         </>
+      ) : tab === 'connections' ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-4xl px-4 py-5">
+            <div className="flex flex-wrap items-start gap-3">
+              <div className="min-w-[240px] flex-1">
+                <h2 className="flex items-center gap-2 text-sm font-medium text-ink">
+                  <Cable size={14} className="text-primary" /> Connections
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-ink-3">
+                  Backends that contribute models to the library. Credentials stay in the main process and are encrypted when the operating-system keyring is available.
+                </p>
+              </div>
+              <button type="button" onClick={onOpenSettings} className={button}>
+                Manage connections
+              </button>
+            </div>
+            <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
+              {providers.map((source) => (
+                <article key={source.id} className="rounded-xl border border-line bg-surface-2 p-3.5">
+                  <div className="flex items-start gap-3">
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-surface-3 text-ink-3">
+                      <Server size={15} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-medium text-ink">{source.name}</span>
+                      <span className="mt-0.5 block truncate font-mono text-[10px] text-ink-3" title={source.baseUrl}>
+                        {source.baseUrl}
+                      </span>
+                    </span>
+                    <span className="shrink-0 rounded border border-line px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-ink-3">
+                      {source.kind ?? 'compatible'}
+                    </span>
+                  </div>
+                  <p className="mt-3 text-[10px] text-ink-3">
+                    {source.models.length} {source.models.length === 1 ? 'model' : 'models'} in the library
+                    {` · ${source.protocol ?? 'openai-chat'}`}
+                    {source.credentialConfigured ? ' · credential stored' : ''}
+                  </p>
+                </article>
+              ))}
+              {providers.length === 0 && (
+                <div className="rounded-xl border border-dashed border-line px-4 py-8 text-center text-xs text-ink-3 md:col-span-2">
+                  No inference connections are configured.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-3xl px-4 py-5">
@@ -418,7 +493,7 @@ export function HubPage({ providers, onClose, onOpenSettings, onUseModel }: Prop
 
             {downloads.length === 0 && (
               <p className="mt-4 rounded-xl border border-dashed border-line px-4 py-6 text-center text-xs text-ink-3">
-                Nothing downloaded yet. Find a model under Browse and pick a quantization.
+                  Nothing downloaded yet. Find a model under Discover and pick a quantization.
               </p>
             )}
 

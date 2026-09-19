@@ -6,7 +6,6 @@ import { BeholddPanel } from './BeholddPanel';
 import { HuggingFacePanel } from './HuggingFacePanel';
 import { UpdatesPanel } from './UpdatesPanel';
 import { WhatsNewPage } from '../whatsnew/WhatsNewPage';
-import { ModelProfiles } from './ModelProfiles';
 import { SourceList } from './SourceList';
 
 interface Props {
@@ -47,22 +46,11 @@ export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
         <section>
           <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Inference</h2>
           <p className="mt-1 text-xs text-ink-2">
-            Sources Antimatter can send a conversation to. beholdd is the primary engine; llama.cpp, Ollama and hosted
-            OpenAI-compatible endpoints work the same way.
+            Sources Antimatter can send a conversation to: native OpenAI Responses, Anthropic Messages, OpenCode Zen,
+            local engines, and compatible Chat Completions endpoints.
           </p>
           <div className="mt-3">
             <SourceList sources={sources} onChanged={onSourcesChanged} />
-          </div>
-        </section>
-
-        <section className="mt-5">
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Model profiles</h2>
-          <p className="mt-1 text-xs text-ink-2">
-            How much each model can hold, and how long a reply may be. Antimatter uses the model's own window rather
-            than one number for everything — change it here when a server will not take what the model advertises.
-          </p>
-          <div className="mt-3">
-            <ModelProfiles sources={sources} />
           </div>
         </section>
 
@@ -96,7 +84,7 @@ export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
         <section className="mt-5">
           <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Hugging Face</h2>
           <p className="mt-1 text-xs text-ink-2">
-            What the Model Hub downloads with. Public models need no token; gated and private ones do.
+            What the Model Library's Discover tab downloads with. Public models need no token; gated and private ones do.
           </p>
           <div className="mt-3">
             <HuggingFacePanel />

@@ -150,25 +150,61 @@ export function loopbackPort(baseUrl: string): number | null {
 
 /** Puts path models registered on this source back after a refresh replaced its model list. */
 export function withRegisteredModels(source: InferenceSource, records: DownloadRecord[]): InferenceSource {
-  const listed = new Set(source.models.map((model) => model.id));
-  const extra: Model[] = [];
+  let models = source.models;
+  let changed = false;
   for (const record of records) {
     if (record.state !== 'ready' || !record.path) continue;
     const registered = record.registrations.find(
-      (entry) => entry.target === 'external' && entry.sourceId === source.id && entry.status === 'registered'
+      (entry) =>
+        entry.sourceId === source.id &&
+        (entry.status === 'registered' || (entry.target === 'bundled' && entry.status === 'pending'))
     );
-    if (!registered?.modelId || listed.has(registered.modelId)) continue;
-    extra.push(pathModel(record, source.models));
-    listed.add(registered.modelId);
+    if (!registered?.modelId) continue;
+    const index = models.findIndex((model) => model.id === registered.modelId);
+    if (index !== -1) {
+      const current = models[index];
+      const decorated = downloadModel(record, models, registered.modelId, current);
+      if (
+        decorated.name !== current.name ||
+        decorated.architecture !== current.architecture ||
+        decorated.quantization !== current.quantization ||
+        decorated.contextWindow !== current.contextWindow
+      ) {
+        models = [...models.slice(0, index), decorated, ...models.slice(index + 1)];
+        changed = true;
+      }
+      continue;
+    }
+    // A pending bundled model is not selectable until the restarted server actually lists it.
+    if (registered.target !== 'external' || registered.status !== 'registered') continue;
+    models = [...models, downloadModel(record, models, registered.modelId)];
+    changed = true;
   }
-  return extra.length ? { ...source, models: [...source.models, ...extra] } : source;
+  return changed ? { ...source, models } : source;
 }
 
-function pathModel(record: DownloadRecord, siblings: Model[]): Model {
+function downloadModel(record: DownloadRecord, siblings: Model[], id: string, current?: Model): Model {
   const server = typicalContext(siblings.filter((model) => !isAbsolute(model.id)));
   const own = record.contextLength;
   const contextWindow = server && own ? Math.min(server, own) : (server ?? own ?? undefined);
-  return { id: record.path!, name: record.modelId, ...(contextWindow ? { contextWindow } : {}) };
+  const architecture = current?.architecture ?? record.architecture ?? undefined;
+  const quantization = current?.quantization ?? record.quantization ?? undefined;
+  const effectiveContext = current?.contextWindow ?? contextWindow;
+  return {
+    id,
+    name: current?.name ?? record.modelId,
+    ...(architecture ? { architecture } : {}),
+    ...(quantization ? { quantization } : {}),
+    ...(effectiveContext ? { contextWindow: effectiveContext } : {}),
+    ...(current?.vision !== undefined ? { vision: current.vision } : {}),
+    ...(current?.manuallyDeclared !== undefined ? { manuallyDeclared: current.manuallyDeclared } : {}),
+    ...(current?.contextWindowCurated ? { contextWindowCurated: true } : {}),
+    ...(current?.visionCurated ? { visionCurated: true } : {}),
+  };
+}
+
+function pathModel(record: DownloadRecord, siblings: Model[]): Model {
+  return downloadModel(record, siblings, record.path!);
 }
 
 export interface BundledStatus {
@@ -499,20 +535,23 @@ export class Registrar {
 
     const previous = new Map(existing?.models.map((model) => [model.id, model]) ?? []);
     const models = probe.models.map((model) => persistedModel(model, previous.get(model.id)));
-    this.deps.saveSource(
+    const refreshed: InferenceSource =
       existing
         ? { ...existing, models }
         : {
             id: 'bundled-beholdd',
             name: 'beholdd (bundled CPU)',
             kind: 'beholdd',
+            protocol: 'openai-chat',
             apiKey: '',
             baseUrl,
             models,
             supportsStreaming: true,
             createdAt: this.now(),
-          }
-    );
+          };
+    // The server can report its id/window, while the verified Hub record knows architecture and
+    // quantization. Keep both sets of facts on the one source-scoped catalog entry.
+    this.deps.saveSource(withRegisteredModels(refreshed, this.deps.records()));
     this.settleBundled(
       'failed',
       'The bundled engine restarted without it; check its log in Settings.',

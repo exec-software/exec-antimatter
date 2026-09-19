@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { systemPrompt } from '../src/main/prompt';
+import { mergeInstructions, systemPrompt, withSituation } from '../src/main/prompt';
 
 const at = (mode: 'full' | 'ask' | 'read', tools: string[]) =>
   systemPrompt({ workspace: '/work', workspaceConfirmed: true, mode, tools });
+
+test('model instructions and a caller brief compose in a stable order', () => {
+  assert.equal(mergeInstructions('  Model brief.  ', null, 'Caller brief.'), 'Model brief.\n\nCaller brief.');
+  assert.equal(mergeInstructions('', undefined, '   '), null);
+});
+
+test('durable model instructions precede current workspace and safety grounding', () => {
+  const prompt = withSituation('Model brief: prefer terse replies.', {
+    workspace: '/work',
+    workspaceConfirmed: true,
+    mode: 'read',
+    tools: ['read_file'],
+  });
+  const brief = prompt.indexOf('Model brief: prefer terse replies.');
+  const situation = prompt.indexOf('You are the assistant inside Antimatter');
+  const permission = prompt.indexOf('Permissions are set to read-only.');
+  const accuracy = prompt.indexOf('Be accurate about what you did.');
+  assert.ok(brief >= 0 && brief < situation, 'model brief is composed before live situation grounding');
+  assert.ok(situation < permission && permission < accuracy, 'permission and accuracy policy remain later');
+});
 
 test('an agent whose every tool is named is not told it has "0 more"', () => {
   // The Shell runner's prompt read "run_command, read_file, list_directory and 0 more".

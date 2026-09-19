@@ -67,13 +67,52 @@ export interface StreamResult {
 export interface Model {
   id: string;
   name: string;
+  /** User-curated architecture label, e.g. `qwen3moe` or `nemotron_h_moe`. */
+  architecture?: string;
+  /** User-curated storage/weight format, e.g. `Q4_K_M`, `Q8_0`, or `BF16`. */
+  quantization?: string;
   contextWindow?: number;
   /**
    * Whether this model can be shown a picture, as its own server reported it. Undefined means
    * the server did not say, which is not the same as no — see probe.ts.
    */
   vision?: boolean;
+  /** True only for entries the user explicitly added to this source's catalog. */
+  manuallyDeclared?: boolean;
+  /**
+   * Main-process catalog provenance. A discovered value may follow later server observations, but
+   * an explicit Library edit is durable until the user changes it again. These flags are persisted
+   * with the source and deliberately omitted from the renderer's public source projection.
+   */
+  contextWindowCurated?: boolean;
+  visionCurated?: boolean;
 }
+
+/** Main-process validated input for adding a source-scoped catalog entry. */
+export interface ModelDeclaration {
+  id: string;
+  name?: string;
+  architecture?: string;
+  quantization?: string;
+  contextWindow?: number;
+  vision?: boolean;
+}
+
+/** Editable durable metadata. Null clears an optional value; the model id is immutable. */
+export interface ModelMetadataPatch {
+  name: string;
+  architecture?: string | null;
+  quantization?: string | null;
+  contextWindow?: number | null;
+  vision?: boolean | null;
+}
+
+/**
+ * The request/stream schema spoken by a source. Provider branding is deliberately separate:
+ * OpenCode Zen, for example, exposes a Responses endpoint while older hosted gateways may keep
+ * using Chat Completions. Missing means the legacy OpenAI-compatible chat protocol.
+ */
+export type WireProtocol = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
 
 export interface ProviderConfig {
   id: string;
@@ -82,6 +121,25 @@ export interface ProviderConfig {
   baseUrl: string;
   models: Model[];
   supportsStreaming: boolean;
+  /** Omitted by sources saved before native connectors existed; those remain openai-chat. */
+  protocol?: WireProtocol;
+}
+
+/**
+ * The renderer's view of an inference source. Credentials stay in the main process: the UI only
+ * needs to know whether one has been configured, never what it is.
+ */
+export interface PublicProviderConfig extends Omit<ProviderConfig, 'apiKey'> {
+  credentialConfigured: boolean;
+  kind?:
+    | 'beholdd'
+    | 'llama-cpp'
+    | 'ollama'
+    | 'openai'
+    | 'anthropic'
+    | 'opencode-zen'
+    | 'openai-compatible';
+  createdAt?: number;
 }
 
 export type StreamCallback = (data: { id: string; content: string }) => void;

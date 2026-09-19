@@ -165,6 +165,7 @@ export function sourceConfig(env: NodeJS.ProcessEnv = process.env): InferenceSou
     id: SOURCE_ID,
     name: SOURCE_NAME,
     kind: 'llama-cpp',
+    protocol: 'openai-chat',
     // Per-process credentials are injected by the request preflight and never persisted.
     apiKey: '',
     baseUrl: `http://${DEFAULT_HOST}:${DEFAULT_PORT}/v1`,

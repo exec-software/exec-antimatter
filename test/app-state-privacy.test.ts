@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,8 @@ const permissions = (path: string): number => statSync(path).mode & 0o777;
 // safeStorage). The Node test runner does not boot Electron, so install the narrow API surface
 // these stores need before loading them.
 const userData = { path: '' };
+let encryptionAvailable = false;
+let decryptionFails = false;
 const electron = {
   app: {
     getPath: (name: string) => {
@@ -22,9 +24,12 @@ const electron = {
     isPackaged: false,
   },
   safeStorage: {
-    isEncryptionAvailable: () => false,
+    isEncryptionAvailable: () => encryptionAvailable,
     encryptString: (value: string) => Buffer.from(value),
-    decryptString: (value: Buffer) => value.toString('utf8'),
+    decryptString: (value: Buffer) => {
+      if (decryptionFails) throw new Error('temporary keyring failure');
+      return value.toString('utf8');
+    },
   },
 };
 type ModuleLoader = (request: string, parent: unknown, isMain: boolean) => unknown;
@@ -58,7 +63,14 @@ test('profile and agent stores migrate legacy state and keep new writes private'
   assert.equal(permissions(profileRoot), 0o700);
   assert.equal(permissions(profileFile), 0o600);
 
-  modelProfiles.setOverride('local', 'coder', { contextTokens: 32_768 });
+  modelProfiles.setOverride('local', 'coder', {
+    contextTokens: 32_768,
+    instructions: 'Prefer small, reviewable patches.',
+  });
+  assert.equal(
+    modelProfiles.resolve({ providerId: 'local', modelId: 'coder' }).instructions,
+    'Prefer small, reviewable patches.'
+  );
   assert.equal(permissions(profileFile), 0o600);
 
   const agentRoot = join(base, 'agents');
@@ -97,7 +109,13 @@ test('profile and agent stores migrate legacy state and keep new writes private'
 
 test('source and MCP stores migrate userData and replace files atomically at 0600', (t) => {
   const base = mkdtempSync(join(tmpdir(), 'antimatter-private-electron-stores-'));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  encryptionAvailable = false;
+  decryptionFails = false;
+  t.after(() => {
+    encryptionAvailable = false;
+    decryptionFails = false;
+    rmSync(base, { recursive: true, force: true });
+  });
   userData.path = join(base, 'user-data');
   mkdirSync(userData.path, { mode: 0o755 });
 
@@ -117,16 +135,77 @@ test('source and MCP stores migrate userData and replace files atomically at 060
 
   chmodSync(userData.path, 0o755);
   chmodSync(sourceFile, 0o644);
-  sourceStore.save({
+  const privateSource = sourceStore.save({
     id: 'private-source',
     name: 'Private source',
     apiKey: 'plain-fallback-secret',
     baseUrl: 'http://127.0.0.1:6768/v1',
-    models: [],
+    models: [
+      {
+        id: 'declared',
+        name: 'Declared',
+        architecture: 'qwen3moe',
+        quantization: 'Q8_0',
+        contextWindow: 131_072,
+        vision: false,
+        manuallyDeclared: true,
+      },
+    ],
     supportsStreaming: true,
     kind: 'beholdd',
+    protocol: 'openai-chat',
     createdAt: 1,
   });
+  assert.equal(sourceStore.find('private-source')?.apiKey, 'plain-fallback-secret');
+  const publicSource = sourceStore.publicSource(privateSource);
+  assert.equal(publicSource.credentialConfigured, true);
+  assert.equal(publicSource.protocol, 'openai-chat');
+  assert.equal('apiKey' in publicSource, false);
+  assert.deepEqual(publicSource.models[0], {
+    id: 'declared',
+    name: 'Declared',
+    architecture: 'qwen3moe',
+    quantization: 'Q8_0',
+    contextWindow: 131_072,
+    vision: false,
+    manuallyDeclared: true,
+  });
+  const publicList = sourceStore.listPublic();
+  assert.equal(publicList[0]?.credentialConfigured, true);
+  assert.equal('apiKey' in publicList[0]!, false);
+  assert.doesNotMatch(JSON.stringify(publicList), /plain-fallback-secret/);
+
+  encryptionAvailable = true;
+  decryptionFails = true;
+  const rotated = sourceStore.replaceCredential('private-source', 'rotated-encrypted-secret');
+  assert.equal(rotated?.apiKey, 'rotated-encrypted-secret');
+  assert.equal(rotated?.id, privateSource.id);
+  assert.deepEqual(rotated?.models, privateSource.models);
+  decryptionFails = false;
+  assert.equal(sourceStore.find('private-source')?.apiKey, 'rotated-encrypted-secret');
+  const storedAfterRotation = readFileSync(sourceFile, 'utf8');
+  assert.doesNotMatch(storedAfterRotation, /plain-fallback-secret|rotated-encrypted-secret/);
+  const rotatedPublic = sourceStore.listPublic();
+  assert.equal(rotatedPublic[0]?.credentialConfigured, true);
+  assert.doesNotMatch(JSON.stringify(rotatedPublic), /plain-fallback-secret|rotated-encrypted-secret/);
+
+  const legacyBaseUrl =
+    'https://legacy-user:legacy-password@example.test/v1?api_key=query-secret#fragment-secret';
+  sourceStore.save({
+    ...privateSource,
+    id: 'legacy-credential-url',
+    apiKey: '',
+    baseUrl: legacyBaseUrl,
+  });
+  assert.equal(sourceStore.find('legacy-credential-url')?.baseUrl, legacyBaseUrl);
+  const legacyPublic = sourceStore
+    .listPublic()
+    .find((source) => source.id === 'legacy-credential-url');
+  assert.equal(legacyPublic?.baseUrl, 'https://example.test/v1');
+  assert.doesNotMatch(
+    JSON.stringify(legacyPublic),
+    /legacy-user|legacy-password|query-secret|fragment-secret/
+  );
   assert.equal(permissions(userData.path), 0o700);
   assert.equal(permissions(sourceFile), 0o600);
 

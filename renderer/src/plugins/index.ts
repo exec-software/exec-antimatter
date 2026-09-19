@@ -12,4 +12,10 @@ export { listPlugins, toolWindows, toolWindowsAt, findToolWindow, registerPlugin
 export { useToolWindowLayout, type ToolWindowLayout } from './layout';
 export { Dock, DropConsole, FloatingLayer, ToolStripe } from './ToolWindowHost';
 export { ShellProvider, useShell } from './shell';
-export type { AntimatterPlugin, ShellContextValue, ToolWindowAnchor, ToolWindowDef } from './types';
+export type {
+  AntimatterPlugin,
+  ModelSelectionRequest,
+  ShellContextValue,
+  ToolWindowAnchor,
+  ToolWindowDef,
+} from './types';

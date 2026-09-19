@@ -5,8 +5,16 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'path';
 import { insideWorkspace } from '../../mcp/workspace';
 import { ProviderManager } from '../api/providers';
-import type { AccessMode, ChatRequest, Message, ToolDefinition } from '../api/types';
+import type {
+  AccessMode,
+  ChatRequest,
+  Message,
+  ModelDeclaration,
+  ModelMetadataPatch,
+  ToolDefinition,
+} from '../api/types';
 import * as delegation from './agents/delegation';
+import { resolveAgentModel } from './agents/modelResolution';
 import * as agentRunner from './agents/runner';
 import * as profiles from './agents/profiles';
 import * as routing from './agents/routing';
@@ -31,13 +39,20 @@ import * as mcp from './mcp';
 import { withMcpControl, withMcpWorkspace } from './mcpLease';
 import * as mcpStore from './mcpStore';
 import { fitToBudget, fitWithCompactionNotice, isCompactionNotice, promptBudget } from './context';
-import { withSituation, type Situation } from './prompt';
+import { mergeInstructions, withSituation, type Situation } from './prompt';
 import { HubService } from './hub/service';
 import { detectInstallation } from './updates/installation';
+import {
+  AutomaticRestartCoordinator,
+  automaticRestartBlockers,
+  type RendererRestartPreparation,
+} from './updates/coordinator';
 import { relaunchAfterExit } from './updates/restart';
 import { UpdateService } from './updates/service';
 import type { HubSearchQuery } from './hub/types';
+import * as modelCatalog from './modelCatalog';
 import * as modelChoice from './modelChoice';
+import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
 import * as capture from './preview/capture';
 import * as eyes from './preview/eyes';
@@ -61,10 +76,12 @@ import { createTracker, registerTracker } from './orchestrator/tracker';
 import { loadWorkflow } from './orchestrator/workflow';
 import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
 import { mergeProbedModels, persistedModel, probeSource } from './probe';
+import { refreshSource } from './sourceRefresh';
 import { isActiveStage, type ItemDraft, type ItemKind, type ItemStatus, type SnitchItem, type SnitchRelease } from './snitch/model';
 import { decodeIssueId, ownsSnitchTarget, Pipeline } from './snitch/pipeline';
 import * as snitch from './snitch/store';
 import * as sourceStore from './sourceStore';
+import { validateCredentialUpdate, validateNewSource, validateProbeInput } from './sourceInput';
 import * as terminal from './terminal';
 import * as transcriptCache from './transcripts';
 import type { InferenceSource } from './sourceStore';
@@ -141,8 +158,9 @@ const { shell: recoveryShell } = wireRecovery(
     relaunchApplication: () => {
       const target = updates.restartTarget(process.argv.slice(1));
       if (target) {
-        relaunchAfterExit(target, process.env);
-        quitApplication();
+        void relaunchAfterExit(target, process.env)
+          .then(quitApplication)
+          .catch((error) => console.error('[updates] recovery relaunch helper failed:', error));
       }
     },
   },
@@ -180,8 +198,10 @@ beholdd.usePreparedConfig(() => hub.registrar.prepareStart());
 
 /**
  * Updates from exec-lich's builds share: buildd's latest.json, installed through the release's own
- * install.sh (or by replacing the AppImage), and never applied by restarting on its own.
+ * install.sh (or by replacing the AppImage), then relaunched once all inference and self-edits are
+ * idle. The update service owns verification; this process owns the safe-to-exit decision.
  */
+let automaticRestartCoordinator: AutomaticRestartCoordinator | null = null;
 const updates = new UpdateService({
   userData: app.getPath('userData'),
   cacheRoot: join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'antimatter', 'updates'),
@@ -197,6 +217,116 @@ const updates = new UpdateService({
   env: process.env,
   uid: process.getuid?.() ?? -1,
   send: (state) => send('updates:state', state),
+  onAutomaticReady: () => automaticRestartCoordinator?.offer(),
+});
+
+let automaticRestartCommitting = false;
+
+/** Refuse new work during the tiny spawn-acknowledgement window before a committed restart. */
+function assertNotCommittingAutomaticRestart(): void {
+  if (automaticRestartCommitting) {
+    throw new Error('Antimatter is restarting into an installed update; wait for the new window.');
+  }
+}
+
+/** Work whose process-local result would be lost if an automatic update exited right now. */
+function updateRestartBlockers(): string[] {
+  const orchestration = orchestrator.snapshot();
+  return automaticRestartBlockers({
+    chatTurns: runningTurns.size,
+    providerBusy: providerManager.anyBusy(),
+    agentRunnerBusy: agentRunner.busy(),
+    runningAgentTasks: taskQueue.counts().running,
+    orchestratorActive: orchestration.active,
+    orchestratorRuns: orchestration.running.length,
+    orchestratorRetries: orchestration.retrying.length,
+    recoveryBusy: recoveryShell.state().busy,
+    liveTerminals: terminal.list().filter((session) => session.exit === null).length,
+    environmentRun: envExec.current()?.exit === null,
+    debuggerActive: envDebug.state().phase !== 'stopped',
+    editBusy: editLock.busy(),
+  });
+}
+
+interface PendingRestartPreparation {
+  requestId: string;
+  sender: Electron.WebContents;
+  finish(blockers: string[]): void;
+}
+
+let pendingRestartPreparation: PendingRestartPreparation | null = null;
+const RENDERER_RESTART_PREPARE_TIMEOUT_MS = 5_000;
+
+/** Ask the exact renderer we intend to close to save conversations and disclose dirty buffers. */
+function prepareRendererForUpdate(version: string): Promise<RendererRestartPreparation> {
+  const unavailable = (blocker: string): RendererRestartPreparation => ({ blockers: [blocker], release: () => {} });
+  const window = mainWindow;
+  if (!window || window.isDestroyed() || isRecoveryPage(window)) {
+    return Promise.resolve(unavailable('The main window is not ready to preserve its state.'));
+  }
+  const sender = window.webContents;
+  if (sender.isDestroyed()) return Promise.resolve(unavailable('The main window renderer is not available.'));
+
+  // The coordinator serializes requests. Resolve defensively if a renderer navigation somehow
+  // replaced an older request before its timeout fired.
+  pendingRestartPreparation?.finish(['The main window changed while preparing to restart.']);
+  return new Promise((resolvePreparation) => {
+    const requestId = randomUUID();
+    let settled = false;
+    let released = false;
+    const timer = setTimeout(() => finish(['The main window did not confirm saved state in time.']), RENDERER_RESTART_PREPARE_TIMEOUT_MS);
+    timer.unref?.();
+    const release = () => {
+      if (released) return;
+      released = true;
+      try {
+        if (!sender.isDestroyed()) sender.send('updates:restart-released', { requestId });
+      } catch (error) {
+        console.error('[updates] could not release the renderer restart hold:', error);
+      }
+    };
+    const finish = (blockers: string[]) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (pendingRestartPreparation?.requestId === requestId) pendingRestartPreparation = null;
+      resolvePreparation({ blockers, release });
+    };
+    pendingRestartPreparation = { requestId, sender, finish };
+    try {
+      sender.send('updates:prepare-restart', { requestId, version });
+    } catch (error) {
+      finish([`The main window could not prepare for restart: ${(error as Error).message}`]);
+    }
+  });
+}
+
+/** Resolve a preparation immediately; the coordinator will release its renderer hold in finally. */
+function cancelPendingRendererPreparation(reason: string): void {
+  pendingRestartPreparation?.finish([reason]);
+}
+
+automaticRestartCoordinator = new AutomaticRestartCoordinator({
+  state: () => updates.state(),
+  blockers: updateRestartBlockers,
+  prepareRenderer: prepareRendererForUpdate,
+  target: () => updates.restartTarget(process.argv.slice(1)),
+  claim: (version) => updates.claimAutomaticRestart(version),
+  beginCommit: () => {
+    automaticRestartCommitting = true;
+  },
+  endCommit: () => {
+    automaticRestartCommitting = false;
+  },
+  relaunch: (target) => relaunchAfterExit(target, process.env),
+  quit: () => {
+    console.log(`[updates] ${updates.state().readyVersion} is installed; restarting the idle application`);
+    quitApplication();
+  },
+  report: (state) => {
+    updates.setAutomaticRestartState(state);
+  },
+  log: (message, error) => console.error(message, error),
 });
 
 const recoveryPageName = 'recovery.html';
@@ -471,17 +601,18 @@ function createTray(): void {
 }
 
 // Inference source IPC handlers
-ipcMain.handle('providers:list', () => providerManager.listProviders());
+ipcMain.handle('providers:list', () => sourceStore.listPublic());
 
-ipcMain.handle('providers:add', (_event, source: InferenceSource) => {
+ipcMain.handle('providers:add', (_event, input: unknown) => {
+  const source = validateNewSource(input, new Set(sourceStore.listPublic().map((entry) => entry.id)));
   // A refresh replaces the model list with what the server reports, which never includes the
   // downloaded models registered on it by path; those are carried over rather than silently lost.
-  const saved = sourceStore.save(hub.withRegisteredModels({ ...source, createdAt: source.createdAt || Date.now() }));
+  const saved = sourceStore.save(hub.withRegisteredModels(source));
   providerManager.addConfig(saved);
   // A source that was just added may be the one that can see, and a source that was just
   // re-probed may have had a projector loaded since. Either way what was learned is now stale.
   eyes.forget();
-  return saved;
+  return sourceStore.publicSource(saved);
 });
 
 ipcMain.handle('providers:delete', (_event, id: string) => {
@@ -491,22 +622,111 @@ ipcMain.handle('providers:delete', (_event, id: string) => {
   return true;
 });
 
-ipcMain.handle('providers:probe', (_event, options: { baseUrl: string; apiKey?: string }) =>
-  probeSource(options.baseUrl, options.apiKey)
+ipcMain.handle('providers:credential-replace', (_event, input: unknown) => {
+  assertNotCommittingAutomaticRestart();
+  const { id, apiKey } = validateCredentialUpdate(input);
+  const saved = sourceStore.replaceCredential(id, apiKey);
+  if (!saved) throw new Error(`Inference source "${id}" is not configured.`);
+  providerManager.addConfig(saved);
+  send('providers:changed', { at: Date.now() });
+  return sourceStore.publicSource(saved);
+});
+
+/**
+ * Source-scoped catalog edits resolve the source here, where its credential lives. The renderer
+ * supplies only an id and model metadata; returning the public allowlisted DTO keeps keys from
+ * crossing IPC in either direction.
+ */
+const mutateModelCatalog = (
+  sourceId: string,
+  mutate: (source: InferenceSource) => InferenceSource
+) => {
+  assertNotCommittingAutomaticRestart();
+  const source = sourceStore.find(sourceId);
+  if (!source) throw new Error(`Inference source "${sourceId}" is not configured.`);
+  const saved = sourceStore.save(mutate(source));
+  providerManager.addConfig(saved);
+  eyes.forget();
+  return sourceStore.publicSource(saved);
+};
+
+ipcMain.handle('providers:model-declare', (_event, sourceId: string, model: ModelDeclaration) => {
+  const updated = mutateModelCatalog(sourceId, (source) => modelCatalog.declareModel(source, model));
+  send('providers:changed', { at: Date.now() });
+  return updated;
+});
+
+ipcMain.handle(
+  'providers:model-update',
+  (_event, sourceId: string, modelId: string, patch: ModelMetadataPatch) => {
+    const updated = mutateModelCatalog(sourceId, (source) =>
+      modelCatalog.updateModelMetadata(source, modelId, patch)
+    );
+    send('providers:changed', { at: Date.now() });
+    return updated;
+  }
 );
+
+ipcMain.handle('providers:model-remove', (_event, sourceId: string, modelId: string) => {
+  const updated = mutateModelCatalog(sourceId, (source) => modelCatalog.removeDeclaredModel(source, modelId));
+  modelProfiles.setOverride(sourceId, modelId, null);
+  const choice = modelChoice.read();
+  if (choice?.providerId === sourceId && choice.modelId === modelId) {
+    const replacement = updated.models[0]?.id;
+    if (replacement) modelChoice.save({ providerId: sourceId, modelId: replacement });
+    else modelChoice.clear();
+  }
+  send('providers:changed', { at: Date.now() });
+  return updated;
+});
+
+ipcMain.handle(
+  'providers:probe',
+  (_event, input: unknown) => {
+    const options = validateProbeInput(input);
+    return probeSource(options.baseUrl, options.apiKey, options.protocol);
+  }
+);
+
+/** Uses the stored endpoint and credential, neither of which the renderer can substitute. */
+const inspectStoredSource = async (id: string, persist: boolean) => {
+  const source = sourceStore.find(id);
+  if (!source) throw new Error(`Inference source "${id}" is not configured.`);
+  const result = await refreshSource(source, persist, {
+    probe: probeSource,
+    save: (next) => sourceStore.save(hub.withRegisteredModels(next)),
+  });
+  if (result.saved) {
+    providerManager.addConfig(result.saved);
+    eyes.forget();
+  }
+  return result.probe;
+};
+
+ipcMain.handle('providers:test', (_event, id: string) => inspectStoredSource(id, false));
+ipcMain.handle('providers:refresh', (_event, id: string) => inspectStoredSource(id, true));
 
 ipcMain.handle('providers:storeInfo', () => ({
   path: sourceStore.storeLocation(),
   encrypted: sourceStore.keysAreEncrypted(),
 }));
 
+/**
+ * The source/model inherited by an unpinned agent. Seed it from the durable picker choice so a
+ * scheduled run before the first chat turn still uses what the window opened on.
+ */
+const lastUsed = createLastUsedModel(modelChoice.read());
+
 // The model chat opens on, remembered once per install rather than once per renderer origin.
 ipcMain.handle('model:get', () => modelChoice.read());
 ipcMain.handle('model:set', async (_event, providerId: string, modelId: string) => {
+  assertNotCommittingAutomaticRestart();
   // Selecting the compatibility source starts only its lightweight router. Its preset keeps the
   // checkpoint unloaded until the first completion, while selecting anything else retires it.
   await providerManager.prepare(providerId);
-  return modelChoice.save({ providerId, modelId });
+  const saved = modelChoice.save({ providerId, modelId });
+  lastUsed.select(saved.providerId, saved.modelId);
+  return saved;
 });
 
 /**
@@ -529,6 +749,7 @@ ipcMain.handle('profiles:storeInfo', () => ({ path: modelProfiles.storeLocation(
 
 // Chat IPC handlers
 ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
+  assertNotCommittingAutomaticRestart();
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
   return provider.chat(request);
@@ -704,22 +925,6 @@ ipcMain.handle('chat:steer-cancel', (_event, runId: string) => {
   return true;
 });
 
-/**
- * The source and model the chat window last actually used.
- *
- * An agent with no pinned model should answer on whatever the person is talking to, not on
- * whichever source happens to be first in the list — the first one is frequently a configured
- * server that is not running, and a task that fails with ECONNREFUSED is indistinguishable from
- * a broken feature.
- *
- * Until a message has been sent, that is the model the window opens on, so a scheduled agent that
- * runs before anyone has typed still lands on it.
- */
-let lastUsed: { providerId: string; model: string } | null = (() => {
-  const remembered = modelChoice.read();
-  return remembered?.modelId ? { providerId: remembered.providerId, model: remembered.modelId } : null;
-})();
-
 /** The facts a turn needs about its own surroundings, read fresh rather than trusted from the renderer. */
 const situation = (
   mode: AccessMode,
@@ -736,9 +941,10 @@ const situation = (
 });
 
 ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
+  assertNotCommittingAutomaticRestart();
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
-  lastUsed = { providerId: request.providerId, model: request.model };
+  lastUsed.select(request.providerId, request.model);
 
   const runId = request.requestId ?? randomUUID();
   const mode: AccessMode = request.accessMode ?? 'ask';
@@ -874,7 +1080,10 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   // Only the caller owns this brief. A resumed transcript already contains Antimatter's previous
   // grounding; feeding that back through withSituation would nest another full system prompt on
   // every turn.
-  const own = request.messages.find((message) => message.role === 'system')?.content ?? null;
+  const own = mergeInstructions(
+    profile.instructions,
+    request.messages.find((message) => message.role === 'system')?.content
+  );
   const grounded: Message[] = [
     {
       id: 'system',
@@ -1170,7 +1379,7 @@ const wakeOrchestrator = () => {
   if (!orchestratorAutoWakeEnabled || wakeTimer) return;
   wakeTimer = setTimeout(() => {
     wakeTimer = null;
-    if (!orchestratorAutoWakeEnabled) return;
+    if (!orchestratorAutoWakeEnabled || automaticRestartCommitting) return;
     // start() is idempotent and ticks on the way in; the extra tick covers the running case.
     void orchestrator
       .start()
@@ -1299,6 +1508,7 @@ const orchestratorRunner = createRunner({
       provider,
       providerId: chosen.id,
       model,
+      instructions: profile.instructions,
       maxOutputTokens: profile.maxOutputTokens,
       budgetTokens: promptBudget(profile, []),
       budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
@@ -1397,6 +1607,7 @@ function watchWorkflow(): void {
 }
 
 ipcMain.handle('orchestrator:start', async () => {
+  assertNotCommittingAutomaticRestart();
   orchestratorAutoWakeEnabled = true;
   await orchestrator.start();
   return orchestrator.snapshot();
@@ -1409,6 +1620,7 @@ ipcMain.handle('orchestrator:stop', async () => {
   return orchestrator.snapshot();
 });
 ipcMain.handle('orchestrator:tick', async () => {
+  assertNotCommittingAutomaticRestart();
   await orchestrator.tick();
   return orchestrator.snapshot();
 });
@@ -1439,30 +1651,27 @@ ipcMain.handle('orchestrator:workflow', () => {
  */
 const agentProvider = (providerName: string | null, model: string | null) => {
   const configs = providerManager.listProviders();
-  const fallback = configs.find((entry) => entry.id === lastUsed?.providerId) ?? configs[0];
-  const chosen = providerName
-    ? configs.find((entry) => entry.id === providerName || entry.name === providerName)
-    : fallback;
-  // A pin is a constraint, not a preference. Running on a different source can mean a different
-  // model, trust boundary, cost, or machine; fail visibly instead of silently crossing it.
-  if (providerName && !chosen) {
-    console.error(`[agents] pinned inference source "${providerName}" is not configured`);
-    return null;
+  let resolved;
+  try {
+    resolved = resolveAgentModel(configs, providerName, model, lastUsed.read());
+  } catch (error) {
+    console.error(`[agents] ${(error as Error).message}`);
+    // A router with no preference can still make its deterministic offline guess. An agent or
+    // profile that named a source/model supplied a hard constraint, so surface its exact failure.
+    if (providerName === null && model === null) return null;
+    throw error;
   }
-  if (!chosen) return null;
 
-  const provider = providerManager.getProvider(chosen.id);
-  // Same reasoning for the model: the one in use beats the first one the source lists.
-  const inherited = chosen.id === lastUsed?.providerId ? lastUsed.model : null;
-  const chosenModel = model ?? inherited ?? chosen.models[0]?.id;
-  if (!provider || !chosenModel) return null;
+  const provider = providerManager.getProvider(resolved.source.id);
+  if (!provider) throw new Error(`Inference source "${resolved.source.name}" is configured but unavailable.`);
 
-  const profile = profileFor(chosen.id, chosenModel);
+  const profile = profileFor(resolved.source.id, resolved.model);
   return {
     provider,
-    providerId: chosen.id,
-    model: chosenModel,
-    sourceName: chosen.name,
+    providerId: resolved.source.id,
+    model: resolved.model,
+    instructions: profile.instructions,
+    sourceName: resolved.source.name,
     maxOutputTokens: profile.maxOutputTokens,
     budgetTokens: promptBudget(profile, []),
     budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
@@ -1502,7 +1711,9 @@ agentRunner.configure({
 
 /** Scheduled work needs someone to notice it is due; a minute is fine for a minute-granular spec. */
 const DUE_CHECK_MS = 20_000;
-setInterval(() => agentRunner.tick(), DUE_CHECK_MS).unref();
+setInterval(() => {
+  if (!automaticRestartCommitting) agentRunner.tick();
+}, DUE_CHECK_MS).unref();
 
 /**
  * The renderer says what chat is pointed at as it dispatches. Without this, an agent dispatched
@@ -1510,7 +1721,7 @@ setInterval(() => agentRunner.tick(), DUE_CHECK_MS).unref();
  * that is not running.
  */
 ipcMain.handle('agents:useSource', (_event, providerId: string, model: string) => {
-  if (providerId && model) lastUsed = { providerId, model };
+  if (providerId && model) lastUsed.select(providerId, model);
 });
 
 ipcMain.handle('agents:list', () => agents.ensureSeeded());
@@ -1538,6 +1749,7 @@ ipcMain.handle('agents:activity', () => {
 });
 
 ipcMain.handle('agents:dispatch', (_event, input: NewTask) => {
+  assertNotCommittingAutomaticRestart();
   const task = taskQueue.add(input);
   agentRunner.tick();
   return task;
@@ -1545,6 +1757,7 @@ ipcMain.handle('agents:dispatch', (_event, input: NewTask) => {
 
 /** Asks the main model who a request belongs to, then queues it for them. */
 ipcMain.handle('agents:route', async (_event, text: string, workspace?: string | null) => {
+  assertNotCommittingAutomaticRestart();
   agents.ensureSeeded();
   const choice = agentProvider(null, null);
   const routed = choice
@@ -1734,6 +1947,7 @@ ipcMain.handle('env:unchanged', (_event, path: string, modified: number) => envF
 ipcMain.handle('env:suggestCommand', (_event, path: string) => envExec.suggestCommand(path, envFiles.location()));
 
 ipcMain.handle('env:run', async (_event, commandLine: string, label: string) => {
+  assertNotCommittingAutomaticRestart();
   const { command, args } = envExec.splitCommand(commandLine);
   if (!command) throw new Error('There is no command to run.');
   return envExec.start({ command, args, cwd: envFiles.location(), label });
@@ -1744,9 +1958,10 @@ ipcMain.handle('env:resize', (_event, cols: number, rows: number) => envExec.res
 ipcMain.handle('env:stop', () => envExec.stop());
 
 ipcMain.handle('env:debuggable', (_event, path: string) => envDebug.debuggable(path));
-ipcMain.handle('env:debugStart', (_event, path: string, breakpoints: envDebug.Breakpoint[]) =>
-  envDebug.start({ file: envFiles.within(path), root: envFiles.location(), breakpoints })
-);
+ipcMain.handle('env:debugStart', (_event, path: string, breakpoints: envDebug.Breakpoint[]) => {
+  assertNotCommittingAutomaticRestart();
+  return envDebug.start({ file: envFiles.within(path), root: envFiles.location(), breakpoints });
+});
 ipcMain.handle('env:debugState', () => envDebug.state());
 ipcMain.handle('env:debugBreakpoints', (_event, breakpoints: envDebug.Breakpoint[]) =>
   envDebug.applyBreakpoints(breakpoints)
@@ -1841,7 +2056,10 @@ ipcMain.handle('snitch:deleteRelease', (_event, name: string, releaseId: string)
 );
 
 // One click: queue the item and wake the orchestrator, which does the rest unattended.
-ipcMain.handle('snitch:fix', (_event, name: string, itemId: string) => pipeline.dispatch(name, itemId));
+ipcMain.handle('snitch:fix', (_event, name: string, itemId: string) => {
+  assertNotCommittingAutomaticRestart();
+  return pipeline.dispatch(name, itemId);
+});
 ipcMain.handle('snitch:cancel', (_event, name: string, itemId: string) => pipeline.cancel(name, itemId));
 ipcMain.handle('snitch:acknowledge', (_event, name: string, itemId: string) => pipeline.acknowledge(name, itemId));
 ipcMain.handle('snitch:pipeline', () => pipeline.snapshot());
@@ -1897,9 +2115,10 @@ ipcMain.handle('mcp:setToolEnabled', (_event, id: string, toolName: string, enab
   return mcp.statuses().find((status) => status.id === id) ?? null;
 });
 
-ipcMain.handle('mcp:call', (_event, id: string, toolName: string, args: Record<string, unknown>) =>
-  withMcpWorkspace(mcpStore.workspace(), () => mcp.callTool(id, toolName, args ?? {}))
-);
+ipcMain.handle('mcp:call', (_event, id: string, toolName: string, args: Record<string, unknown>) => {
+  assertNotCommittingAutomaticRestart();
+  return withMcpWorkspace(mcpStore.workspace(), () => mcp.callTool(id, toolName, args ?? {}));
+});
 
 ipcMain.handle('mcp:workspace', () => mcpStore.workspace());
 ipcMain.handle('mcp:workspaceState', () => ({
@@ -1928,7 +2147,10 @@ ipcMain.handle('mcp:storeInfo', () => ({ path: mcpStore.storeLocation() }));
 // Recovery shell IPC. State also arrives on 'recovery:state' whenever it changes, so a page that
 // loaded late is corrected by the next change; these are the actions from the recovery page.
 ipcMain.handle('recovery:state', () => recoveryShell.state());
-ipcMain.handle('recovery:send', (_event, line: string) => recoveryShell.sendLine(String(line ?? '')));
+ipcMain.handle('recovery:send', (_event, line: string) => {
+  assertNotCommittingAutomaticRestart();
+  return recoveryShell.sendLine(String(line ?? ''));
+});
 ipcMain.handle('recovery:approve', (_event, approvalId: string, allowed: boolean) =>
   recoveryShell.approve(String(approvalId ?? ''), !!allowed)
 );
@@ -2025,13 +2247,32 @@ ipcMain.handle('hub:setRoot', (_event, path: string | null) => hub.settings.setR
 ipcMain.handle('updates:state', () => updates.state());
 ipcMain.handle('updates:check', () => updates.check());
 ipcMain.handle('updates:apply', () => updates.apply());
-ipcMain.handle('updates:setAutomatic', (_event, automatic: boolean) => updates.setAutomatic(!!automatic));
+ipcMain.handle('updates:setAutomatic', (_event, automatic: boolean) => {
+  const state = updates.setAutomatic(!!automatic);
+  if (!state.automatic) {
+    automaticRestartCoordinator?.cancel();
+    cancelPendingRendererPreparation('Automatic updates were turned off.');
+  }
+  return state;
+});
 ipcMain.handle('updates:setFeed', (_event, path: string | null) => updates.setFeed(path || null));
+ipcMain.handle('updates:restartPrepared', (event, requestId: string, reported: unknown) => {
+  const pending = pendingRestartPreparation;
+  if (!pending || event.sender !== pending.sender || requestId !== pending.requestId) return false;
+  const blockers = Array.isArray(reported)
+    ? reported
+        .filter((entry): entry is string => typeof entry === 'string')
+        .slice(0, 32)
+        .map((entry) => entry.slice(0, 500))
+    : ['The main window returned an invalid restart response.'];
+  pending.finish(blockers);
+  return true;
+});
 /** Relaunches through the installer's launcher (or the AppImage), so the new `current` release opens. */
-ipcMain.handle('updates:restart', () => {
+ipcMain.handle('updates:restart', async () => {
   const target = updates.restartTarget(process.argv.slice(1));
   if (!target) return false;
-  relaunchAfterExit(target, process.env);
+  await relaunchAfterExit(target, process.env);
   quitApplication();
   return true;
 });
@@ -2054,9 +2295,10 @@ terminal.connect({
   onExit: (id, exit) => send('terminal:exit', { id, ...exit }),
 });
 
-ipcMain.handle('terminal:create', (_event, options: { cwd?: string | null; cols?: number; rows?: number }) =>
-  terminal.create(options ?? {})
-);
+ipcMain.handle('terminal:create', (_event, options: { cwd?: string | null; cols?: number; rows?: number }) => {
+  assertNotCommittingAutomaticRestart();
+  return terminal.create(options ?? {});
+});
 ipcMain.handle('terminal:list', () => terminal.list());
 ipcMain.handle('terminal:history', (_event, id: string) => terminal.history(id));
 ipcMain.handle('terminal:write', (_event, id: string, data: string) => terminal.write(id, data));
@@ -2101,7 +2343,7 @@ async function adoptNewModels(sources: InferenceSource[]): Promise<void> {
     if ((source.kind ?? 'beholdd') !== 'beholdd') continue;
     let discovered;
     try {
-      discovered = await probeSource(source.baseUrl, source.apiKey || undefined);
+      discovered = await probeSource(source.baseUrl, source.apiKey || undefined, source.protocol);
     } catch {
       continue;
     }
@@ -2171,6 +2413,7 @@ if (primaryInstance) {
           id: owned ? 'bundled-beholdd' : 'local-beholdd-external',
           name: owned ? 'beholdd (bundled CPU)' : 'beholdd (external local server)',
           kind: 'beholdd',
+          protocol: 'openai-chat',
           apiKey: '',
           baseUrl,
           models: discovered.models.map((model) => persistedModel(model)),
@@ -2199,10 +2442,10 @@ if (primaryInstance) {
       const fallback = providerManager.listProviders().find((source) => source.models[0]);
       if (fallback) {
         const next = modelChoice.save({ providerId: fallback.id, modelId: fallback.models[0].id });
-        lastUsed = { providerId: next.providerId, model: next.modelId };
+        lastUsed.select(next.providerId, next.modelId);
       } else {
         modelChoice.clear();
-        lastUsed = null;
+        lastUsed.clear();
       }
     }
     // After the bundled server is up, so re-registering finished downloads reads what it now serves.
@@ -2294,6 +2537,7 @@ app.on('will-quit', (event) => {
   if (watchedWorkflow) unwatchFile(watchedWorkflow);
   agentRunner.shutdown();
   hub.shutdown();
+  automaticRestartCoordinator?.stop();
   updates.stop();
   void orchestrator.stop();
   beholdd.stopOnQuit();

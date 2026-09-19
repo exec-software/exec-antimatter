@@ -12,9 +12,10 @@ import { isNewer } from './version';
  * Keeping an installed Antimatter current from exec-lich's releases share.
  *
  * It checks a little after startup and every few hours, and when the share has something newer it
- * copies it down and installs it in the background — never restarting on its own, because a
- * restart ends whatever turn, terminal or agent run is in flight. Once installed, the new version is
- * what the launcher opens next time, and "Restart" in Settings or the sidebar opens it now.
+ * copies it down and installs it in the background. The desktop owner is told when an automatic
+ * update is ready so it can relaunch only after interactive and background inference is idle.
+ * Keeping that policy outside this service also keeps update installation usable in tests and in
+ * future non-desktop hosts.
  */
 
 export type UpdateStatus =
@@ -48,6 +49,8 @@ export interface UpdateState {
   } | null;
   progress: { bytesDone: number; bytesTotal: number } | null;
   readyVersion: string | null;
+  /** Automatic relaunch state. A manual Restart now remains available while it is waiting. */
+  restart: { pending: boolean; blockers: string[]; error: string | null };
   error: string | null;
   logPath: string | null;
 }
@@ -57,6 +60,8 @@ interface SettingsFile {
   feedPath: string | null;
   automatic: boolean;
   lastCheckedAt: number | null;
+  /** The old/new pair for which a detached relaunch helper was already attempted. */
+  automaticRestartAttempt: { fromVersion: string; toVersion: string } | null;
 }
 
 export interface UpdateServiceDeps {
@@ -68,6 +73,8 @@ export interface UpdateServiceDeps {
   env: NodeJS.ProcessEnv;
   uid: number;
   send(state: UpdateState): void;
+  /** A verified automatic update is installed and may be relaunched when the host is safely idle. */
+  onAutomaticReady?(state: UpdateState): void;
   candidates?(): Promise<string[]> | string[];
   /** Whether the feed's server answers; defaults to probing the network mount behind the path. */
   reachable?(path: string): Promise<boolean>;
@@ -77,7 +84,7 @@ export interface UpdateServiceDeps {
   installerTimeoutMs?: number;
 }
 
-const INITIAL_DELAY_MS = 45_000;
+const INITIAL_DELAY_MS = 2_000;
 /** A soft CIFS mount fails a read eventually; a check should not wait that long to say so. */
 const READ_TIMEOUT_MS = 30_000;
 const INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -106,12 +113,14 @@ export class UpdateService {
   private available: UpdateState['available'] = null;
   private progress: UpdateState['progress'] = null;
   private readyVersion: string | null = null;
+  private restart: UpdateState['restart'] = { pending: false, blockers: [], error: null };
   private error: string | null = null;
   private logPath: string | null = null;
   private busy: Promise<void> | null = null;
   private timers: ReturnType<typeof setTimeout>[] = [];
   private abort: AbortController | null = null;
   private lastProgressEmit = 0;
+  private announcedReadyVersion: string | null = null;
   /** Where the last check found (or looked for) the feed. Reported as is: state() never touches the share. */
   private feed: { path: string | null; configured: boolean };
 
@@ -119,6 +128,7 @@ export class UpdateService {
     this.settings = this.readSettings();
     this.feed = { path: this.settings.feedPath, configured: !!this.settings.feedPath };
     this.installation = deps.detect();
+    this.clearCompletedRestartAttempt();
     this.noticeInstalled();
   }
 
@@ -131,7 +141,13 @@ export class UpdateService {
   }
 
   private readSettings(): SettingsFile {
-    const fallback: SettingsFile = { version: 1, feedPath: null, automatic: true, lastCheckedAt: null };
+    const fallback: SettingsFile = {
+      version: 1,
+      feedPath: null,
+      automatic: true,
+      lastCheckedAt: null,
+      automaticRestartAttempt: null,
+    };
     try {
       const parsed = JSON.parse(readFileSync(this.settingsPath, 'utf8')) as Partial<SettingsFile>;
       if (parsed.version !== 1) return fallback;
@@ -140,18 +156,46 @@ export class UpdateService {
         feedPath: typeof parsed.feedPath === 'string' && parsed.feedPath ? parsed.feedPath : null,
         automatic: parsed.automatic !== false,
         lastCheckedAt: typeof parsed.lastCheckedAt === 'number' ? parsed.lastCheckedAt : null,
+        automaticRestartAttempt:
+          typeof parsed.automaticRestartAttempt?.fromVersion === 'string' &&
+          typeof parsed.automaticRestartAttempt?.toVersion === 'string'
+            ? {
+                fromVersion: parsed.automaticRestartAttempt.fromVersion,
+                toVersion: parsed.automaticRestartAttempt.toVersion,
+              }
+            : null,
       };
     } catch {
       return fallback;
     }
   }
 
-  private saveSettings(): void {
+  private saveSettings(): boolean {
     try {
       writePrivateFileAtomic(this.settingsPath, `${JSON.stringify(this.settings, null, 2)}\n`);
+      return true;
     } catch (error) {
       console.error('[updates] could not save settings:', error);
+      return false;
     }
+  }
+
+  /** Once the attempted target is the process that is running, the old-process loop latch is stale. */
+  private clearCompletedRestartAttempt(): void {
+    const attempt = this.settings.automaticRestartAttempt;
+    if (!attempt) return;
+    try {
+      if (isNewer(attempt.toVersion, this.installation.version)) return;
+    } catch {
+      // An invalid legacy value must never permanently disable automatic relaunches.
+    }
+    this.settings.automaticRestartAttempt = null;
+    this.saveSettings();
+  }
+
+  private automaticRestartAlreadyAttempted(version: string): boolean {
+    const attempt = this.settings.automaticRestartAttempt;
+    return attempt?.fromVersion === this.installation.version && attempt.toVersion === version;
   }
 
   /** A newer version already installed — by an earlier run of this updater, or by hand — only needs a restart. */
@@ -160,6 +204,11 @@ export class UpdateService {
     if (this.installation.kind === 'installer' && installed && isNewer(installed, this.installation.version)) {
       this.readyVersion = installed;
       if (this.status === 'idle' || this.status === 'current') this.status = 'ready';
+      if (this.automaticRestartAlreadyAttempted(installed)) {
+        this.restart.error =
+          `Automatic restart from ${this.installation.version} to ${installed} was already attempted. ` +
+          'Use Restart now when you are ready.';
+      }
     }
   }
 
@@ -178,16 +227,29 @@ export class UpdateService {
       available: this.available,
       progress: this.progress,
       readyVersion: this.readyVersion,
+      restart: { ...this.restart, blockers: [...this.restart.blockers] },
       error: this.error,
       logPath: this.logPath,
     };
   }
 
   private emit(): void {
-    this.deps.send(this.state());
+    const state = this.state();
+    this.deps.send(state);
+    if (
+      state.automatic &&
+      state.status === 'ready' &&
+      state.readyVersion &&
+      !this.automaticRestartAlreadyAttempted(state.readyVersion) &&
+      this.announcedReadyVersion !== state.readyVersion
+    ) {
+      this.announcedReadyVersion = state.readyVersion;
+      this.deps.onAutomaticReady?.(state);
+    }
   }
 
   start(): void {
+    if (this.timers.length) return;
     const initial = setTimeout(() => void this.check(), this.deps.initialDelayMs ?? INITIAL_DELAY_MS);
     const interval = setInterval(() => void this.check(), this.deps.intervalMs ?? INTERVAL_MS);
     initial.unref?.();
@@ -200,6 +262,42 @@ export class UpdateService {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers = [];
     this.abort?.abort();
+  }
+
+  /**
+   * Persist the exact running/installed pair before a host spawns its relaunch helper. Returning
+   * false is a hard stop: either this pair was already tried or loop protection could not be
+   * written durably.
+   */
+  claimAutomaticRestart(version: string): boolean {
+    if (!this.settings.automatic || this.status !== 'ready' || this.readyVersion !== version) return false;
+    if (this.automaticRestartAlreadyAttempted(version)) return false;
+    const previous = this.settings.automaticRestartAttempt;
+    this.settings.automaticRestartAttempt = { fromVersion: this.installation.version, toVersion: version };
+    if (this.saveSettings()) return true;
+    this.settings.automaticRestartAttempt = previous;
+    return false;
+  }
+
+  /** Report why an installed automatic update is waiting without conflating that with install failure. */
+  setAutomaticRestartState(next: Partial<UpdateState['restart']>): UpdateState {
+    const restart = {
+      pending: next.pending ?? this.restart.pending,
+      blockers: next.blockers ? [...next.blockers] : this.restart.blockers,
+      error: next.error === undefined ? this.restart.error : next.error,
+    };
+    if (
+      restart.pending === this.restart.pending &&
+      restart.error === this.restart.error &&
+      restart.blockers.length === this.restart.blockers.length &&
+      restart.blockers.every((blocker, index) => blocker === this.restart.blockers[index])
+    ) {
+      return this.state();
+    }
+    this.restart = restart;
+    // This is a host status update, not a new ready transition; emit without re-offering it.
+    this.deps.send(this.state());
+    return this.state();
   }
 
   /** One check at a time; a check asked for while another runs waits for it and reports its result. */
@@ -399,6 +497,12 @@ export class UpdateService {
 
   setAutomatic(automatic: boolean): UpdateState {
     this.settings.automatic = automatic;
+    // Turning automatic updates back on should re-offer an already installed release to the
+    // desktop restart coordinator. Turning them off cancels that coordinator through state().
+    if (!automatic) {
+      this.announcedReadyVersion = null;
+      this.restart = { pending: false, blockers: [], error: null };
+    }
     this.saveSettings();
     this.emit();
     if (automatic && this.status === 'available' && this.installation.canApply) void this.apply();

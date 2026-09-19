@@ -29,6 +29,12 @@ export interface Situation {
   maxOutputTokens?: number;
 }
 
+/** Joins optional standing instructions without manufacturing an empty system preamble. */
+export function mergeInstructions(...parts: Array<string | null | undefined>): string | null {
+  const present = parts.map((part) => part?.trim()).filter((part): part is string => !!part);
+  return present.length ? present.join('\n\n') : null;
+}
+
 /**
  * Where a turn's dependencies go. A model that cannot import a library reaches for the machine:
  * one ran `pip3 install --break-system-packages` unattended and then tried apt-get, when a
@@ -183,7 +189,9 @@ export function systemPrompt(situation: Situation): string {
  *
  * The floating assistant brings its own brief, and agents bring theirs. Those are about who the
  * model is being; this is about where it is standing. Both matter, and most servers would rather
- * have one system message than two, so they are joined.
+ * have one system message than two, so they are joined. The caller/model brief comes first and the
+ * app's live workspace, permission and safety grounding comes last, where it remains authoritative
+ * if a durable model brief becomes stale or contradicts the current access mode.
  */
 export const withSituation = (own: string | null, situation: Situation): string =>
-  own?.trim() ? `${systemPrompt(situation)}\n\n---\n\n${own.trim()}` : systemPrompt(situation);
+  own?.trim() ? `${own.trim()}\n\n---\n\n${systemPrompt(situation)}` : systemPrompt(situation);

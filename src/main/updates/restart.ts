@@ -40,7 +40,24 @@ export const relaunchArguments = (target: { execPath: string; args: string[] }, 
   ...target.args,
 ];
 
-export function relaunchAfterExit(target: { execPath: string; args: string[] }, env: NodeJS.ProcessEnv, pid = process.pid): void {
-  const child = spawn(RELAUNCH_SHELL, relaunchArguments(target, pid), { detached: true, stdio: 'ignore', env: cleanEnvironment(env) });
-  child.unref();
+export function relaunchAfterExit(
+  target: { execPath: string; args: string[] },
+  env: NodeJS.ProcessEnv,
+  pid = process.pid,
+  shell = RELAUNCH_SHELL
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(shell, relaunchArguments(target, pid), {
+      detached: true,
+      stdio: 'ignore',
+      env: cleanEnvironment(env),
+    });
+    // Do not exit the application until the host shell has actually accepted the helper. A spawn
+    // error otherwise leaves the installed update with neither the old app nor a replacement.
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
 }

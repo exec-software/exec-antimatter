@@ -94,6 +94,9 @@ export const active = (): OpenFile | null =>
 
 export const isDirty = (file: OpenFile): boolean => file.text !== file.saved;
 
+/** Paths whose editor buffers have not been written. Automatic restart treats these as blockers. */
+export const dirtyFilePaths = (): string[] => state.files.filter(isDirty).map((file) => file.path);
+
 /** Breakpoints for one file, which is what the editor gutter draws. */
 export const breakpointsIn = (path: string): number[] =>
   state.breakpoints.filter((breakpoint) => breakpoint.file === path).map((breakpoint) => breakpoint.line);
