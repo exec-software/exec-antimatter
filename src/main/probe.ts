@@ -1,4 +1,5 @@
-import type { Model } from '../api/types';
+import type { Model, WireProtocol } from '../api/types';
+import { redactProviderSecrets } from '../api/providers/httpBody';
 
 export interface ProbedModel extends Model {
   /** beholdd reports whether a model is currently resident; other servers omit it. */
@@ -22,20 +23,65 @@ export interface ProbeResult {
 }
 
 /**
+ * Obvious non-conversation products returned by OpenAI's account-wide `/models` catalog.
+ *
+ * This is intentionally only a discovery filter, never a validation rule. A gateway may expose a
+ * custom Responses-capable model under any id, and the Library's explicit declaration flow must
+ * remain the escape hatch. We reject only strong modality/API-family signals so future general
+ * reasoning model names continue to appear without an Antimatter release.
+ */
+const OPENAI_RESPONSES_NON_CONVERSATION_IDS = [
+  /(?:^|[-_.])embedding(?:s)?(?:[-_.]|$)/i,
+  /^(?:text|code)-(?:search|similarity)-/i,
+  /^(?:omni|text)-moderation(?:-|$)/i,
+  /^(?:dall-e|gpt-image|chatgpt-image|sora)(?:-|$)/i,
+  /^whisper(?:-|$)/i,
+  /(?:^|[-_.])audio(?:[-_.]|$)/i,
+  /(?:^|[-_.])transcri(?:be|ption)(?:[-_.]|$)/i,
+  /(?:^|[-_.])tts(?:[-_.]|$)/i,
+  /(?:^|[-_.])realtime(?:[-_.]|$)/i,
+  /^(?:babbage|davinci)-002$/i,
+];
+
+export function discoverableConversationModel(modelId: string, protocol: WireProtocol): boolean {
+  if (protocol !== 'openai-responses') return true;
+  return !OPENAI_RESPONSES_NON_CONVERSATION_IDS.some((pattern) => pattern.test(modelId));
+}
+
+/** Applies connector eligibility without mutating the truthful catalog returned by the caller. */
+export function discoverableConversationModels<T extends Model>(protocol: WireProtocol, models: T[]): T[] {
+  return models.filter((model) => discoverableConversationModel(model.id, protocol));
+}
+
+/**
  * The durable part of a model observation.
  *
- * `loaded` is a point-in-time server status and must not become source configuration. Context and
- * capability metadata are different: later routing decisions need exactly what the server said,
- * including an explicit `vision: false` (which is stronger than not saying).
+ * `loaded` is a point-in-time server status and must not become source configuration. Discovered
+ * context and capability metadata follow later server observations, including an explicit
+ * `vision: false` (which is stronger than not saying). A value explicitly curated in the Model
+ * Library is the exception: refreshes must not silently replace the user's declared contract.
  */
 export function persistedModel(model: ProbedModel, previous?: Model): Model {
-  const contextWindow = model.contextWindow ?? previous?.contextWindow;
-  const vision = model.vision ?? previous?.vision;
+  // `manuallyDeclared` predates the explicit provenance flags in development stores. Treat only
+  // values actually present on those legacy declarations as curated; an omitted field may still
+  // be learned from discovery.
+  const contextCurated =
+    previous?.contextWindowCurated === true ||
+    (previous?.manuallyDeclared === true && previous.contextWindow !== undefined);
+  const visionCurated =
+    previous?.visionCurated === true || (previous?.manuallyDeclared === true && previous.vision !== undefined);
+  const contextWindow = contextCurated ? previous?.contextWindow : (model.contextWindow ?? previous?.contextWindow);
+  const vision = visionCurated ? previous?.vision : (model.vision ?? previous?.vision);
   return {
     id: model.id,
     name: previous?.name ?? model.name,
+    ...(previous?.architecture !== undefined ? { architecture: previous.architecture } : {}),
+    ...(previous?.quantization !== undefined ? { quantization: previous.quantization } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(vision !== undefined ? { vision } : {}),
+    ...(previous?.manuallyDeclared !== undefined ? { manuallyDeclared: previous.manuallyDeclared } : {}),
+    ...(contextCurated ? { contextWindowCurated: true } : {}),
+    ...(visionCurated ? { visionCurated: true } : {}),
   };
 }
 
@@ -54,8 +100,13 @@ export function mergeProbedModels(configured: Model[], observed: ProbedModel[]):
     const merged = persistedModel(probe, model);
     if (
       merged.name === model.name &&
+      merged.architecture === model.architecture &&
+      merged.quantization === model.quantization &&
       merged.contextWindow === model.contextWindow &&
-      merged.vision === model.vision
+      merged.vision === model.vision &&
+      merged.manuallyDeclared === model.manuallyDeclared &&
+      merged.contextWindowCurated === model.contextWindowCurated &&
+      merged.visionCurated === model.visionCurated
     ) {
       return model;
     }
@@ -73,14 +124,62 @@ export function mergeProbedModels(configured: Model[], observed: ProbedModel[]):
 }
 
 const withoutTrailingSlashes = (value: string) => value.replace(/\/+$/, '');
+const MAX_DISCOVERY_PAGE_BYTES = 8 * 1024 * 1024;
+const MAX_DISCOVERY_PAGES = 20;
+const MAX_DISCOVERED_MODELS = 20_000;
+const WIRE_PROTOCOLS = new Set<WireProtocol>(['openai-chat', 'openai-responses', 'anthropic-messages']);
+
+async function boundedResponseText(response: Response, limit: number): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`model catalog response exceeded ${Math.round(limit / 1024 / 1024)} MiB`);
+  }
+  if (!response.body) return '';
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`model catalog response exceeded ${Math.round(limit / 1024 / 1024)} MiB`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(joined);
+}
 
 /**
  * Fields servers use to report a model's context window. There is no standard one: beholdd v1
  * says `ctx_size`, llama.cpp `n_ctx`, vLLM `max_model_len`, and several others `context_length`.
- * Whatever comes back is the only authority on what that server will actually accept, so it
- * beats every guess Antimatter could make from the model's name.
+ * Whatever comes back is the authority for discovered metadata, so it beats every guess
+ * Antimatter could make from the model's name. An explicit Model Library override is preserved
+ * separately by `persistedModel`.
  */
-const CONTEXT_FIELDS = ['ctx_size', 'context_length', 'max_context_length', 'max_model_len', 'n_ctx', 'context_window'];
+const CONTEXT_FIELDS = [
+  'ctx_size',
+  'context_length',
+  'max_context_length',
+  'max_model_len',
+  'max_input_tokens',
+  'n_ctx',
+  'context_window',
+];
 
 /** `capabilities: ["completion", "vision"]` on a llama.cpp model entry, when it says at all. */
 function reportedVision(entry: Record<string, unknown>): boolean | undefined {
@@ -100,29 +199,95 @@ function reportedContext(entry: Record<string, unknown>): number | undefined {
 }
 
 /**
- * Asks a source what it is serving. beholdd, llama.cpp, Ollama and OpenAI all answer
- * `GET {baseUrl}/models`, so one probe covers every supported kind.
+ * Asks a source what it is serving. All supported connectors expose `GET {baseUrl}/models`, but
+ * Anthropic authenticates that request with its own header and API-version contract.
  */
-export async function probeSource(baseUrl: string, apiKey?: string, timeoutMs = 6000): Promise<ProbeResult> {
+export async function probeSource(
+  baseUrl: string,
+  apiKey?: string,
+  protocol: WireProtocol = 'openai-chat',
+  timeoutMs = 6000
+): Promise<ProbeResult> {
   const started = Date.now();
+  if (!WIRE_PROTOCOLS.has(protocol)) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      models: [],
+      error: `unsupported inference wire protocol: ${String(protocol)}`,
+    };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(`${withoutTrailingSlashes(baseUrl)}/models`, {
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
-      signal: controller.signal,
-    });
-    const latencyMs = Date.now() - started;
+    const endpoint = `${withoutTrailingSlashes(baseUrl)}/models`;
+    const entries: Record<string, unknown>[] = [];
+    let next: string | null = endpoint;
+    let pages = 0;
+    while (next) {
+      const response = await fetch(next, {
+        redirect: 'error',
+        headers:
+          protocol === 'anthropic-messages'
+            ? {
+                ...(apiKey ? { 'X-Api-Key': apiKey } : {}),
+                'anthropic-version': '2023-06-01',
+              }
+            : apiKey
+              ? { Authorization: `Bearer ${apiKey}` }
+              : undefined,
+        signal: controller.signal,
+      });
+      const latencyMs = Date.now() - started;
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        const statusText = redactProviderSecrets(response.statusText, apiKey);
+        return { ok: false, latencyMs, models: [], error: `${response.status} ${statusText}` };
+      }
 
-    if (!response.ok) {
-      return { ok: false, latencyMs, models: [], error: `${response.status} ${response.statusText}` };
+      let body: unknown;
+      try {
+        body = JSON.parse(await boundedResponseText(response, MAX_DISCOVERY_PAGE_BYTES));
+      } catch (error) {
+        return {
+          ok: false,
+          latencyMs,
+          models: [],
+          error: `invalid model catalog response: ${(error as Error).message}`,
+        };
+      }
+      if (!body || typeof body !== 'object' || !Array.isArray((body as { data?: unknown }).data)) {
+        return { ok: false, latencyMs, models: [], error: 'invalid model catalog response' };
+      }
+
+      const page = body as { data: unknown[]; has_more?: unknown; last_id?: unknown };
+      const records = page.data.filter(
+        (entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object' && !Array.isArray(entry)
+      );
+      entries.push(...records.slice(0, Math.max(0, MAX_DISCOVERED_MODELS - entries.length)));
+      pages += 1;
+
+      if (
+        protocol !== 'anthropic-messages' ||
+        page.has_more !== true ||
+        typeof page.last_id !== 'string' ||
+        !page.last_id ||
+        pages >= MAX_DISCOVERY_PAGES ||
+        entries.length >= MAX_DISCOVERED_MODELS
+      ) {
+        next = null;
+      } else {
+        const pageUrl = new URL(endpoint);
+        pageUrl.searchParams.set('after_id', page.last_id);
+        next = pageUrl.toString();
+      }
     }
 
-    const body = (await response.json()) as { data?: Record<string, unknown>[] };
-    const models = (body.data ?? [])
+    const catalog = entries
       .map((entry) => ({
         id: String(entry.id ?? ''),
+        name: typeof entry.display_name === 'string' ? entry.display_name : undefined,
         loaded: typeof entry.loaded === 'boolean' ? entry.loaded : undefined,
         contextWindow: reportedContext(entry),
         vision: reportedVision(entry),
@@ -130,13 +295,14 @@ export async function probeSource(baseUrl: string, apiKey?: string, timeoutMs = 
       .filter((entry) => entry.id)
       .map((entry) => ({
         id: entry.id,
-        name: entry.id,
+        name: entry.name || entry.id,
         loaded: entry.loaded,
         contextWindow: entry.contextWindow,
         vision: entry.vision,
       }));
+    const models = discoverableConversationModels(protocol, catalog);
 
-    return { ok: true, latencyMs, models };
+    return { ok: true, latencyMs: Date.now() - started, models };
   } catch (error) {
     const message = (error as Error).name === 'AbortError' ? `no answer within ${timeoutMs} ms` : (error as Error).message;
     return { ok: false, latencyMs: Date.now() - started, models: [], error: message };
@@ -160,6 +326,7 @@ export async function probeVision(baseUrl: string, apiKey?: string, timeoutMs = 
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${root}/props`, {
+      redirect: 'error',
       headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
       signal: controller.signal,
     });

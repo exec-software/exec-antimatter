@@ -14,6 +14,7 @@ import { SettingsPage } from './components/settings/SettingsPage';
 import { ToolsPage } from './components/tools/ToolsPage';
 import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
 import { EnvironmentPage } from './environment/EnvironmentPage';
+import { dirtyFilePaths } from './environment/store';
 import { WhatsNewPage } from './components/whatsnew/WhatsNewPage';
 import { HubPage } from './components/hub/HubPage';
 import { Avatar } from './environment/avatar/Avatar';
@@ -21,10 +22,12 @@ import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
-import type { ShellContextValue } from './plugins';
+import type { ModelSelectionRequest, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
 import { conversationSubagents, previewIdentity, type ConversationPreview } from './lib/conversation';
 import { pinThread, restorable, unpinThread } from './lib/pins';
+import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
+import { resolveConversationModel } from './lib/modelSelection';
 import {
   mergeToolActivity as mergeTranscriptToolActivity,
   settleRestoredToolActivities,
@@ -36,7 +39,6 @@ import type {
   ContextReport,
   Draft,
   Message,
-  Model,
   ModelChoice,
   PinnedConversation,
   Project,
@@ -186,6 +188,8 @@ export default function App() {
   const [access, setAccess] = useState<AccessSettings>({ directory: null, mode: 'ask' });
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+  /** When a tool window opens Models, the card choice returns to that tool instead of the chat. */
+  const [modelSelection, setModelSelection] = useState<ModelSelectionRequest | null>(null);
   /** The conversation the delete dialog is asking about; null when it is closed. */
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
   /** What the model's window looked like on the last turn, reported by the main process. */
@@ -208,11 +212,14 @@ export default function App() {
   /** The image or page open full size over the transcript, if any. */
   const [openPreview, setOpenPreview] = useState<ConversationPreview | null>(null);
   const [conversationWidth, setConversationWidth] = useState(0);
+  const [restartPreparing, setRestartPreparing] = useState<{ requestId: string; version: string } | null>(null);
   const conversationAreaRef = useRef<HTMLDivElement>(null);
+  const appRootRef = useRef<HTMLDivElement>(null);
 
   const toolWindows = useToolWindowLayout();
 
   const composerRef = useRef<ChatComposerHandle>(null);
+  const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
   const streamingMessageIdRef = useRef<string | null>(null);
   const conversationSnapshotRef = useRef({ threads, activeThreadId, pinned, drafts });
   const hydratedRef = useRef(hydrated);
@@ -237,19 +244,13 @@ export default function App() {
   }
 
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
-  const activeProvider = useMemo(
-    () => providers.find((provider) => provider.id === activeProviderId),
-    [providers, activeProviderId]
+  const conversationModel = useMemo(
+    () => resolveConversationModel(providers, activeProviderId, activeModelId, activeThread),
+    [providers, activeProviderId, activeModelId, activeThread?.providerId, activeThread?.modelId]
   );
-  const activeThreadProviderId = activeThread?.providerId ?? activeProviderId;
-  const resolvedProvider = useMemo(
-    () => providers.find((provider) => provider.id === activeThreadProviderId) ?? activeProvider,
-    [providers, activeThreadProviderId, activeProvider]
-  );
-  const activeThreadModelId = activeThread?.modelId ?? activeModelId;
-  const availableModels = resolvedProvider?.models ?? [];
-  const selectedModel: Model | undefined =
-    availableModels.find((model) => model.id === activeThreadModelId) ?? availableModels[0];
+  const resolvedProvider = conversationModel.provider;
+  const selectedModel = conversationModel.model;
+  const modelUnavailableReason = conversationModel.unavailableReason;
   const pinnedMessageIds = useMemo(
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
@@ -308,7 +309,14 @@ export default function App() {
         : null,
       sources: { providers, activeProviderId, activeModelId: selectedModel?.id ?? '' },
       selectProvider: (id: string) => handleSelectProvider(id),
-      openPage: (target: AppPage) => setPage(target),
+      openPage: (target: AppPage) => {
+        setModelSelection(null);
+        setPage(target);
+      },
+      openModelLibrary: (request?: ModelSelectionRequest) => {
+        setModelSelection(request ?? null);
+        setPage('hub');
+      },
     }),
     // selectProvider closes over a handler declared below; it is only ever called from a click,
     // long after this render, so the binding is resolved by then.
@@ -331,6 +339,93 @@ export default function App() {
         });
       })
       .catch(console.error);
+  }, []);
+
+  /**
+   * Automatic updates may only close this renderer after its state is durable. Editor buffers are
+   * never guessed at or silently saved; they keep the update waiting. Conversation state, which
+   * has no conflicting external writer, is explicitly awaited instead of relying on beforeunload.
+  */
+  useEffect(() => {
+    const releaseRestartHold = (requestId: string) => {
+      if (restartPreparingRef.current?.requestId !== requestId) return;
+      restartPreparingRef.current = null;
+      appRootRef.current?.removeAttribute('inert');
+      setRestartPreparing(null);
+    };
+    const stopPreparing = window.electronAPI.onUpdateRestartReleased(({ requestId }) => {
+      releaseRestartHold(requestId);
+    });
+    const stopRequested = window.electronAPI.onUpdateRestartRequested(({ requestId, version }) => {
+      void (async () => {
+        const acknowledge = async (blockers: string[]) => {
+          const accepted = await window.electronAPI.updates.restartPrepared(requestId, blockers);
+          // Main can time out or cancel while a local save is still finishing. Its request-scoped
+          // release normally arrives first; this covers a rejected/stale acknowledgement too.
+          if (!accepted) releaseRestartHold(requestId);
+        };
+        const dirty = dirtyFilePaths();
+        if (dirty.length) {
+          await acknowledge(dirty.map((path) => `Unsaved editor buffer: ${path}`));
+          return;
+        }
+        if (!hydratedRef.current) {
+          await acknowledge(['Conversation state is still loading.']);
+          return;
+        }
+        if (restartPreparingRef.current && restartPreparingRef.current.requestId !== requestId) {
+          await acknowledge(['The window is already preparing another restart request.']);
+          return;
+        }
+
+        // Freeze synchronously before the first await. This closes the renderer-side half of the
+        // final-check race: pointer and keyboard input cannot change drafts, threads, or settings
+        // after the snapshot that main is about to trust.
+        const preparing = { requestId, version };
+        restartPreparingRef.current = preparing;
+        appRootRef.current?.setAttribute('inert', '');
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        setRestartPreparing(preparing);
+
+        try {
+          const capture = () => {
+            const base = conversationSnapshotRef.current;
+            const live = composerRef.current?.currentDraft();
+            return withLiveDraft(base, base.activeThreadId, live ?? null);
+          };
+
+          // One extra pass absorbs a pending React draft update. With the window inert, a second
+          // mismatch means non-input renderer state is still moving and main must wait/retry.
+          const base = conversationSnapshotRef.current;
+          const flushedDraft = (await composerRef.current?.flushDraft()) ?? null;
+          let snapshot = withLiveDraft(base, base.activeThreadId, flushedDraft);
+          let stable = false;
+          for (let pass = 0; pass < 2; pass += 1) {
+            await window.electronAPI.conversations.save(snapshot);
+            const latest = capture();
+            if (restartSnapshotFingerprint(latest) === restartSnapshotFingerprint(snapshot)) {
+              stable = true;
+              break;
+            }
+            snapshot = latest;
+          }
+          await acknowledge(stable ? [] : ['Conversation state continued changing while the window prepared to restart.']);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          await acknowledge([`Could not save conversations before restart: ${message}`]);
+        }
+      })().catch((error) => {
+        // If even the blocker acknowledgement cannot reach main, there will be no guaranteed
+        // release event. Never leave the app inert on a broken IPC path.
+        releaseRestartHold(requestId);
+        console.error('Could not answer the update restart request:', error);
+      });
+    });
+    return () => {
+      stopRequested();
+      stopPreparing();
+      appRootRef.current?.removeAttribute('inert');
+    };
   }, []);
 
   useEffect(() => {
@@ -599,9 +694,13 @@ export default function App() {
     }
 
     const threadProviderId = activeThread?.providerId;
-    const hasThreadProvider = !!threadProviderId && providers.some((provider) => provider.id === threadProviderId);
+    const threadModelId = activeThread?.modelId;
+    const threadProvider = threadProviderId
+      ? providers.find((provider) => provider.id === threadProviderId)
+      : undefined;
+
     const hasActiveProvider = providers.some((provider) => provider.id === activeProviderId);
-    const selectedProviderId = hasThreadProvider ? threadProviderId : hasActiveProvider ? activeProviderId : providers[0].id;
+    const selectedProviderId = threadProvider?.id ?? (hasActiveProvider ? activeProviderId : providers[0].id);
 
     if (activeProviderId !== selectedProviderId) {
       setActiveProviderId(selectedProviderId);
@@ -609,20 +708,30 @@ export default function App() {
     }
 
     const selectedProvider = providers.find((provider) => provider.id === selectedProviderId);
+    // Likewise, do not turn a missing saved model into the provider's first model. The library is
+    // the explicit place to repair that choice, and it updates the conversation pin atomically.
+    if (threadProvider && threadModelId) {
+      if (selectedProvider?.models.some((model) => model.id === threadModelId) && activeModelId !== threadModelId) {
+        setActiveModelId(threadModelId);
+      }
+      return;
+    }
+
     const selectedModelId = selectedProvider?.models.some((model) => model.id === activeModelId)
       ? activeModelId
       : selectedProvider?.models[0]?.id ?? '';
     if (activeModelId !== selectedModelId) {
       setActiveModelId(selectedModelId);
     }
-  }, [activeThread?.providerId, providers, activeModelId, activeProviderId]);
+  }, [activeThread?.providerId, activeThread?.modelId, providers, activeModelId, activeProviderId]);
 
-  const handleSubmit = async (text: string, attachments: Attachment[]) => {
-    if (!activeThreadId || isStreaming || streamingMessageIdRef.current) return;
+  const handleSubmit = (text: string, attachments: Attachment[]): boolean => {
+    if (!activeThreadId || isStreaming || streamingMessageIdRef.current) return false;
 
     const selectedProvider = resolvedProvider;
     if (!selectedProvider || !selectedModel) {
-      return;
+      setStreamError(modelUnavailableReason ?? 'Choose an available source and model to continue.');
+      return false;
     }
 
     const sentAt = Date.now();
@@ -689,63 +798,67 @@ export default function App() {
     // Zero until the source itself answers. Treating the local click time as a heartbeat made a
     // connection that had not opened yet look healthy for twenty seconds.
     setStreamStats({ ...IDLE_STATS, phase: 'thinking', startedAt: sentAt });
-    let failed = false;
-    try {
-      await window.electronAPI.chat.startStream(request);
-    } catch (err) {
-      failed = true;
-      console.error('Stream failed:', err);
-      const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
-      setStreamError(detail || 'Error: Failed to get response');
-      setThreads((prev) =>
-        prev.map((thread) => {
-          if (thread.id !== activeThreadId) return thread;
+    void (async () => {
+      let failed = false;
+      try {
+        await window.electronAPI.chat.startStream(request);
+      } catch (err) {
+        failed = true;
+        console.error('Stream failed:', err);
+        const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+        setStreamError(detail || 'Error: Failed to get response');
+        setThreads((prev) =>
+          prev.map((thread) => {
+            if (thread.id !== activeThreadId) return thread;
 
-          const messages = thread.messages;
-          // Keep partial text and its tool anchors. Replacing a streamed prefix with the error
-          // used to discard useful work and made every chronological tool offset point at the
-          // wrong text. The failure is the final event in the visible turn, so append it.
-          const existing = messages.find((message) => message.id === assistantMessageId);
-          const failure = (detail || 'Failed to get response').replace(/^Error:\s*/, '');
-          const renderedFailure = `Error: ${failure}`;
-          const errorMessage: Message = {
-            ...assistantPlaceholder,
-            ...existing,
-            content: existing?.content ? `${existing.content}\n\n${renderedFailure}` : renderedFailure,
-            meta: existing?.meta ?? assistantPlaceholder.meta,
-          };
-          if (messages.length && messages[messages.length - 1].id === assistantMessageId) {
-            return { ...thread, messages: [...messages.slice(0, -1), errorMessage] };
-          }
-          return { ...thread, messages: [...messages, errorMessage] };
-        })
-      );
-    } finally {
-      const finishedAt = Date.now();
-      // A response owns these controls until it settles. Guarding the id prevents an older
-      // completion from clearing a newer run if submission plumbing ever becomes concurrent.
-      if (streamingMessageIdRef.current === assistantMessageId) {
-        streamingMessageIdRef.current = null;
-        setIsStreaming(false);
-        setTurnSource(null);
-        setSteer(null);
-        setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt, waitingSince: 0 }));
+            const messages = thread.messages;
+            // Keep partial text and its tool anchors. Replacing a streamed prefix with the error
+            // used to discard useful work and made every chronological tool offset point at the
+            // wrong text. The failure is the final event in the visible turn, so append it.
+            const existing = messages.find((message) => message.id === assistantMessageId);
+            const failure = (detail || 'Failed to get response').replace(/^Error:\s*/, '');
+            const renderedFailure = `Error: ${failure}`;
+            const errorMessage: Message = {
+              ...assistantPlaceholder,
+              ...existing,
+              content: existing?.content ? `${existing.content}\n\n${renderedFailure}` : renderedFailure,
+              meta: existing?.meta ?? assistantPlaceholder.meta,
+            };
+            if (messages.length && messages[messages.length - 1].id === assistantMessageId) {
+              return { ...thread, messages: [...messages.slice(0, -1), errorMessage] };
+            }
+            return { ...thread, messages: [...messages, errorMessage] };
+          })
+        );
+      } finally {
+        const finishedAt = Date.now();
+        // A response owns these controls until it settles. Guarding the id prevents an older
+        // completion from clearing a newer run if submission plumbing ever becomes concurrent.
+        if (streamingMessageIdRef.current === assistantMessageId) {
+          streamingMessageIdRef.current = null;
+          setIsStreaming(false);
+          setTurnSource(null);
+          setSteer(null);
+          setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt, waitingSince: 0 }));
+        }
+        setThreads((prev) =>
+          prev.map((thread) =>
+            thread.messages.some((message) => message.id === assistantMessageId)
+              ? {
+                  ...thread,
+                  messages: thread.messages.map((message) =>
+                    message.id === assistantMessageId && message.meta
+                      ? { ...message, meta: { ...message.meta, finishedAt, failed } }
+                      : message
+                  ),
+                }
+              : thread
+          )
+        );
       }
-      setThreads((prev) =>
-        prev.map((thread) =>
-          thread.messages.some((message) => message.id === assistantMessageId)
-            ? {
-                ...thread,
-                messages: thread.messages.map((message) =>
-                  message.id === assistantMessageId && message.meta
-                    ? { ...message, meta: { ...message.meta, finishedAt, failed } }
-                    : message
-                ),
-              }
-            : thread
-        )
-      );
-    }
+    })();
+
+    return true;
   };
 
   /**
@@ -761,7 +874,7 @@ export default function App() {
     const runId = streamingMessageIdRef.current;
     // No run means the turn ended between the keystroke and the submit; send it as a message.
     if (!runId) {
-      void handleSubmit(text, []);
+      handleSubmit(text, []);
       return;
     }
     setSteer({ runId, note: text, delivered: false });
@@ -1041,7 +1154,11 @@ export default function App() {
 
   return (
     <ShellProvider value={shell}>
-      <div className="flex h-screen w-screen overflow-hidden bg-surface text-ink">
+      <div
+        ref={appRootRef}
+        className="relative flex h-screen w-screen overflow-hidden bg-surface text-ink"
+        aria-busy={restartPreparing ? true : undefined}
+      >
         <LeftRail
           threads={threads}
           projects={PROJECTS}
@@ -1059,7 +1176,10 @@ export default function App() {
           onRenameThread={handleRenameThread}
           onPinThread={handlePinThread}
           onNewThread={handleNewThread}
-          onChangePage={setPage}
+          onChangePage={(target) => {
+            setModelSelection(null);
+            setPage(target);
+          }}
           onOpenToolWindow={toolWindows.toggle}
           isToolWindowOpen={toolWindows.isOpen}
           drafts={drafts}
@@ -1075,7 +1195,11 @@ export default function App() {
               <DropConsole layout={toolWindows} />
 
               {page === 'settings' ? (
-                <SettingsPage sources={providers} onSourcesChanged={refreshProviders} onClose={() => setPage('chat')} />
+                <SettingsPage
+                  sources={providers}
+                  onSourcesChanged={refreshProviders}
+                  onClose={() => setPage(modelSelection ? 'hub' : 'chat')}
+                />
               ) : page === 'tools' ? (
                 <ToolsPage onClose={() => setPage('chat')} />
               ) : page === 'orchestrator' ? (
@@ -1087,10 +1211,18 @@ export default function App() {
               ) : page === 'hub' ? (
                 <HubPage
                   providers={providers}
-                  onClose={() => setPage('chat')}
+                  providerId={modelSelection ? modelSelection.providerId ?? '' : resolvedProvider?.id ?? ''}
+                  modelId={modelSelection ? modelSelection.modelId ?? '' : selectedModel?.id ?? ''}
+                  selection={modelSelection ?? undefined}
+                  onClose={() => {
+                    setModelSelection(null);
+                    setPage('chat');
+                  }}
                   onOpenSettings={() => setPage('settings')}
                   onUseModel={(providerId, modelId) => {
-                    handleSelectModel(providerId, modelId);
+                    if (modelSelection) modelSelection.onSelect(providerId, modelId);
+                    else handleSelectModel(providerId, modelId);
+                    setModelSelection(null);
                     setPage('chat');
                   }}
                 />
@@ -1203,14 +1335,18 @@ export default function App() {
                     draft={drafts[activeThreadId]}
                     onDraftChange={handleDraftChange}
                     onSubmit={handleSubmit}
-                    disabled={isStreaming || providers.length === 0}
+                    disabled={!!restartPreparing || isStreaming || !!modelUnavailableReason}
+                    disabledReason={!restartPreparing && !isStreaming ? modelUnavailableReason : undefined}
                     streaming={activeThreadIsStreaming}
                     onStop={handleStopTurn}
                     placeholder="Write a message for Antimatter"
                     providers={providers}
                     providerId={resolvedProvider?.id ?? ''}
                     modelId={selectedModel?.id ?? ''}
-                    onSelectModel={handleSelectModel}
+                    onOpenModels={() => {
+                      setModelSelection(null);
+                      setPage('hub');
+                    }}
                     access={access}
                     onChangeAccess={updateAccess}
                     workspace={workspace}
@@ -1254,6 +1390,12 @@ export default function App() {
             tone="danger"
             onConfirm={handleConfirmDelete}
             onCancel={() => setPendingDelete(null)}
+          />
+        )}
+        {restartPreparing && (
+          <div
+            className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"
+            aria-label={`Preparing Antimatter ${restartPreparing.version} restart`}
           />
         )}
       </div>

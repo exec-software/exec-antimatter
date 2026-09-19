@@ -112,23 +112,61 @@ export type AppPage = 'chat' | 'settings' | 'tools' | 'orchestrator' | 'environm
 export interface Model {
   id: string;
   name: string;
+  architecture?: string;
+  quantization?: string;
   contextWindow?: number;
   /** Whether the source said this model can be shown a picture. Undefined means it did not say. */
   vision?: boolean;
+  /** True only for entries explicitly added in the Model Library. */
+  manuallyDeclared?: boolean;
 }
 
-/** How Antimatter reaches a source. Every kind speaks the OpenAI-compatible HTTP API. */
-export type SourceKind = 'beholdd' | 'llama-cpp' | 'ollama' | 'openai';
+export interface ModelDeclaration {
+  id: string;
+  name?: string;
+  architecture?: string;
+  quantization?: string;
+  contextWindow?: number;
+  vision?: boolean;
+}
+
+export interface ModelMetadataPatch {
+  name: string;
+  architecture?: string | null;
+  quantization?: string | null;
+  contextWindow?: number | null;
+  vision?: boolean | null;
+}
+
+/** Product/connector identity. Request shape lives in `WireProtocol`. */
+export type SourceKind =
+  | 'beholdd'
+  | 'llama-cpp'
+  | 'ollama'
+  | 'openai'
+  | 'anthropic'
+  | 'opencode-zen'
+  | 'openai-compatible';
+
+export type WireProtocol = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
 
 export interface ProviderConfig {
   id: string;
   name: string;
-  apiKey: string;
   baseUrl: string;
   models: Model[];
   supportsStreaming: boolean;
+  /** Whether main has a stored credential. The credential itself never crosses IPC. */
+  credentialConfigured: boolean;
   kind?: SourceKind;
+  /** Absent on legacy saved sources, which remain OpenAI-compatible Chat Completions. */
+  protocol?: WireProtocol;
   createdAt?: number;
+}
+
+/** One-way input used only while adding a source; responses use the redacted ProviderConfig. */
+export interface ProviderInput extends Omit<ProviderConfig, 'credentialConfigured'> {
+  apiKey: string;
 }
 
 export interface ProbedModel extends Model {
@@ -433,6 +471,8 @@ export type ProfileSource = 'override' | 'server' | 'known' | 'default';
 
 export interface ModelProfile {
   modelId: string;
+  /** Model-specific standing instructions, shared by chat and background runs. */
+  instructions?: string;
   contextTokens: number;
   maxOutputTokens: number;
   contextSource: ProfileSource;
@@ -441,6 +481,7 @@ export interface ModelProfile {
 }
 
 export interface ProfileOverride {
+  instructions?: string;
   contextTokens?: number;
   maxOutputTokens?: number;
   compaction?: 'summarize' | 'drop';
@@ -775,6 +816,7 @@ export interface HubDownload {
   finishedAt: number | null;
   path: string | null;
   architecture: string | null;
+  quantization?: string | null;
   contextLength: number | null;
   modelId: string;
   registrations: HubRegistration[];
@@ -836,8 +878,18 @@ export interface UpdateState {
   } | null;
   progress: { bytesDone: number; bytesTotal: number } | null;
   readyVersion: string | null;
+  restart: { pending: boolean; blockers: string[]; error: string | null };
   error: string | null;
   logPath: string | null;
+}
+
+export interface UpdateRestartRequest {
+  requestId: string;
+  version: string;
+}
+
+export interface UpdateRestartRelease {
+  requestId: string;
 }
 
 export interface Thread {
@@ -969,9 +1021,17 @@ declare global {
     electronAPI: {
       providers: {
         list(): Promise<ProviderConfig[]>;
-        add(config: ProviderConfig): Promise<ProviderConfig>;
+        add(config: ProviderInput): Promise<ProviderConfig>;
         remove(id: string): Promise<boolean>;
-        probe(options: { baseUrl: string; apiKey?: string }): Promise<ProbeResult>;
+        /** One-way credential rotation that preserves the source id and all model bindings. */
+        replaceCredential(id: string, apiKey: string): Promise<ProviderConfig>;
+        declareModel(sourceId: string, model: ModelDeclaration): Promise<ProviderConfig>;
+        updateModel(sourceId: string, modelId: string, patch: ModelMetadataPatch): Promise<ProviderConfig>;
+        removeModel(sourceId: string, modelId: string): Promise<ProviderConfig>;
+        test(id: string): Promise<ProbeResult>;
+        refresh(id: string): Promise<ProbeResult>;
+        /** One-way connection test for a credential that has not been stored yet. */
+        probe(options: { baseUrl: string; apiKey?: string; protocol?: WireProtocol }): Promise<ProbeResult>;
         storeInfo(): Promise<SourceStoreInfo>;
       };
       model: {
@@ -1137,6 +1197,7 @@ declare global {
         check(): Promise<UpdateState>;
         apply(): Promise<UpdateState>;
         restart(): Promise<boolean>;
+        restartPrepared(requestId: string, blockers: string[]): Promise<boolean>;
         setAutomatic(automatic: boolean): Promise<UpdateState>;
         setFeed(path: string | null): Promise<UpdateState>;
       };
@@ -1201,6 +1262,8 @@ declare global {
       onChatContext(callback: (report: ContextReport) => void): () => void;
       onHubDownloads(callback: (records: HubDownload[]) => void): () => void;
       onUpdateState(callback: (state: UpdateState) => void): () => void;
+      onUpdateRestartRequested(callback: (request: UpdateRestartRequest) => void): () => void;
+      onUpdateRestartReleased(callback: (release: UpdateRestartRelease) => void): () => void;
       onProvidersChanged(callback: (change: { at: number }) => void): () => void;
       onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
       onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;

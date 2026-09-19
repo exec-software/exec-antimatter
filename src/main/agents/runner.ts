@@ -3,7 +3,7 @@ import type { AccessMode, ToolDefinition } from '../../api/types';
 import * as carbon from '../carbon';
 import * as mcp from '../mcp';
 import { fitToBudget } from '../context';
-import { withSituation } from '../prompt';
+import { mergeInstructions, withSituation } from '../prompt';
 import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../toolLoop';
 import { allowedUnattended, isTrustedTool } from '../toolPolicy';
 import * as profiles from './profiles';
@@ -28,6 +28,8 @@ export interface ProviderChoice {
   provider: StreamingProvider;
   providerId: string;
   model: string;
+  /** Model-specific standing brief from the central Model Library. */
+  instructions?: string;
   maxOutputTokens: number;
   /** What is left of the window for the prompt, so a long run can be trimmed back into it. */
   budgetTokens: number;
@@ -171,7 +173,23 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   // the more specific one should win.
   const profile = agent.model ? null : profiles.selected();
   const binding = profile ? profiles.bindingFor(agent, profile) : null;
-  const choice = deps.resolveProvider(binding?.provider ?? agent.provider, binding?.model ?? agent.model);
+  let choice: ProviderChoice | null;
+  try {
+    choice = deps.resolveProvider(binding?.provider ?? agent.provider, binding?.model ?? agent.model);
+  } catch (error) {
+    const unavailable = (error as Error).message || String(error);
+    tasks.settle(task.id, { ok: false, error: unavailable });
+    const result = {
+      agentName: agent.name,
+      content: '',
+      answer: '',
+      ending: unavailable,
+      summary: null,
+      carbonId: null,
+    };
+    deps.onResult(task, result);
+    return result;
+  }
   if (!choice) {
     const disconnected = 'no inference source is connected';
     tasks.settle(task.id, { ok: false, error: disconnected });
@@ -232,7 +250,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     const prompt = compose(agent, task, workspace);
     // The same grounding interactive chat gets: an unattended agent that decides it cannot run
     // commands fails the task and leaves a transcript that reads like a refusal.
-    const system = withSituation(null, {
+    const system = withSituation(mergeInstructions(choice.instructions), {
       workspace,
       workspaceConfirmed: chosen,
       mode,

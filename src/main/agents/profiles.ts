@@ -41,6 +41,8 @@ export interface OrchestrationProfile {
   builtin: boolean;
 }
 
+type StoredProfile = Omit<OrchestrationProfile, 'path' | 'builtin'>;
+
 export const DEFAULT_ROLE = 'default';
 
 let root = join(homedir(), '.antimatter', 'profiles');
@@ -111,18 +113,22 @@ export function list(): OrchestrationProfile[] {
 
 export const find = (id: string): OrchestrationProfile | null => list().find((profile) => profile.id === id) ?? null;
 
-export function save(profile: Omit<OrchestrationProfile, 'path' | 'builtin'>): OrchestrationProfile {
-  const id = assertId(profile.id);
-  ensurePrivateDirectory(root);
-  const path = join(root, `${id}.yaml`);
+function serialized(profile: StoredProfile): string {
   const roles: Record<string, unknown> = {};
   for (const [role, binding] of Object.entries(profile.roles)) {
     roles[role] = binding.provider ? { provider: binding.provider, model: binding.model } : binding.model;
   }
-  writePrivateFileAtomic(
-    path,
-    dump({ id, name: profile.name || id, description: profile.description, roles }, { lineWidth: 100, noRefs: true })
+  return dump(
+    { id: profile.id, name: profile.name || profile.id, description: profile.description, roles },
+    { lineWidth: 100, noRefs: true }
   );
+}
+
+export function save(profile: StoredProfile): OrchestrationProfile {
+  const id = assertId(profile.id);
+  ensurePrivateDirectory(root);
+  const path = join(root, `${id}.yaml`);
+  writePrivateFileAtomic(path, serialized({ ...profile, id }));
   return parse(path, false)!;
 }
 
@@ -153,17 +159,34 @@ export function bindingFor(agent: Pick<AgentDefinition, 'tags'>, profile: Orches
  * ones beholdd serves on this box, and a profile naming a model that is not connected resolves to
  * nothing — which the runner reports rather than silently substituting.
  */
-const STARTERS: Omit<OrchestrationProfile, 'path' | 'builtin'>[] = [
+const LEGACY_FABLE_TWO_BOX: StoredProfile = {
+  id: 'two-box',
+  name: 'Two boxes',
+  description: 'Generalist on Beholder, coder and media on mimic — both GPUs working at once.',
+  roles: {
+    default: { provider: null, model: 'gpt-oss-120b-fable5' },
+    security: { provider: null, model: 'gpt-oss-120b-fable5' },
+    code: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+    audio: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+    image: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+  },
+};
+
+const NEMOTRON_SUPER_Q4 = 'lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M';
+
+const STARTERS: StoredProfile[] = [
   {
     id: 'two-box',
     name: 'Two boxes',
-    description: 'Generalist on Beholder, coder and media on mimic — both GPUs working at once.',
+    description: 'Nemotron Super on Beholder, coder and media on mimic — both GPUs working at once.',
     roles: {
       // The generalist answers anything without a better home, and reasons about security, where
       // finding the path from an input to an exploit is the whole job.
-      default: { provider: null, model: 'gpt-oss-120b-fable5' },
-      security: { provider: null, model: 'gpt-oss-120b-fable5' },
-      // Purpose-built and much faster on a patch than a 120B generalist is.
+      // Q4_K_M is the existing router id for the 80.1 GiB checkpoint that fits the 96 GiB host.
+      // The historical Q8_0 download is 119.6 GiB before runtime state and cannot fit there.
+      default: { provider: null, model: NEMOTRON_SUPER_Q4 },
+      security: { provider: null, model: NEMOTRON_SUPER_Q4 },
+      // Purpose-built and much faster on a patch than the 120B generalist is.
       code: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
       // Media roles get the FAST model, not a big one: nothing here synthesises audio or pixels.
       // Kokoro and the image server do that. The model writes the line, picks the voice, calls the
@@ -173,6 +196,23 @@ const STARTERS: Omit<OrchestrationProfile, 'path' | 'builtin'>[] = [
     },
   },
 ];
+
+/**
+ * Replace a generated starter only while its bytes are exactly the ones this app wrote.
+ *
+ * Profiles are deliberately editable YAML. Comparing parsed fields would erase a user's comments
+ * or formatting even when the effective bindings still happened to match the old starter. An
+ * exact comparison gives the built-in a one-time upgrade without turning it into managed state.
+ */
+function migrateUnmodifiedStarters(seeded: ReadonlySet<string>): void {
+  // The marker is the ownership evidence: an identical hand-written profile on an installation
+  // that was never offered this starter is still the user's file.
+  if (!seeded.has(LEGACY_FABLE_TWO_BOX.id)) return;
+  const path = join(root, `${LEGACY_FABLE_TWO_BOX.id}.yaml`);
+  if (!existsSync(path)) return;
+  if (readFileSync(path, 'utf8') !== serialized(LEGACY_FABLE_TWO_BOX)) return;
+  save(STARTERS.find((starter) => starter.id === LEGACY_FABLE_TWO_BOX.id)!);
+}
 
 /**
  * The profile an orchestrated run uses, or null for a straight run.
@@ -207,7 +247,6 @@ export function select(id: string | null): OrchestrationProfile | null {
 /** Writes starter profiles that have not been offered before. Mirrors the agent registry. */
 export function ensureSeeded(): OrchestrationProfile[] {
   ensurePrivateDirectory(root);
-  const present = new Set(list().map((profile) => profile.id));
   const marker = join(root, '.seeded');
   const seeded = new Set(
     existsSync(marker)
@@ -217,6 +256,8 @@ export function ensureSeeded(): OrchestrationProfile[] {
           .filter((line) => /^[a-z0-9][a-z0-9-]*$/.test(line))
       : []
   );
+  migrateUnmodifiedStarters(seeded);
+  const present = new Set(list().map((profile) => profile.id));
 
   const offered = STARTERS.filter((starter) => !seeded.has(starter.id));
   for (const starter of offered) {

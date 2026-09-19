@@ -1,6 +1,13 @@
 import { BaseProvider } from './base';
 import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
 import { toolCallForHistory } from '../toolArguments';
+import {
+  boundedResponseJson,
+  boundedResponseText,
+  MAX_PROVIDER_ERROR_BYTES,
+  publicProviderEndpoint,
+  redactProviderSecrets,
+} from './httpBody';
 
 /** A request-time destination override supplied by an app-managed local service. */
 export interface PreparedProviderConnection {
@@ -96,14 +103,16 @@ export class OpenAICompatibleProvider extends BaseProvider {
     connection?: PreparedProviderConnection | void
   ): Promise<Response> {
     const url = this.endpoint(connection);
+    const apiKey = connection?.apiKey ?? this.config.apiKey;
     let response: Response;
 
     try {
       response = await fetch(url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${connection?.apiKey ?? this.config.apiKey}`,
+          Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
         // Carried into fetch so stopping a turn closes the connection, rather than leaving the
@@ -113,11 +122,17 @@ export class OpenAICompatibleProvider extends BaseProvider {
     } catch (error) {
       if ((error as Error).name === 'AbortError') throw new Error('the turn was stopped');
       const cause = (error as Error & { cause?: Error }).cause?.message ?? (error as Error).message;
-      throw new Error(`${this.config.name} did not answer at ${url} (${cause}). Is the server running?`);
+      throw new Error(
+        `${this.config.name} did not answer at ${publicProviderEndpoint(url)} ` +
+          `(${redactProviderSecrets(cause, apiKey)}). Is the server running?`
+      );
     }
 
     if (!response.ok) {
-      const detail = (await response.text().catch(() => '')).trim();
+      const detail = redactProviderSecrets(
+        (await boundedResponseText(response, MAX_PROVIDER_ERROR_BYTES).catch(() => '')).trim(),
+        apiKey
+      );
       throw new Error(
         `${this.config.name} refused the request: ${response.status} ${response.statusText}${detail ? ` — ${detail.slice(0, 400)}` : ''}`
       );
@@ -134,9 +149,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
       // as requests already on the wire.
       const connection = await this.prepare?.();
       const response = await this.post(this.body(chatRequest, false), signal, connection);
-      const data = await response.json();
+      const data = (await boundedResponseJson(response)) as any;
       const error = responseError(data);
-      if (error) throw new Error(`${this.config.name} request failed: ${error}`);
+      if (error) throw new Error(`${this.config.name} request failed: ${redactProviderSecrets(error, connection?.apiKey, this.config.apiKey)}`);
       return data.choices?.[0]?.message?.content ?? '';
     } finally {
       end?.();
@@ -175,7 +190,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
     /** Applies either a streamed delta or a complete message from a compatible server. */
     const applyPayload = (payload: any): void => {
       const error = responseError(payload);
-      if (error) throw new Error(`${this.config.name} stream failed: ${error}`);
+      if (error) {
+        throw new Error(
+          `${this.config.name} stream failed: ${redactProviderSecrets(error, connection?.apiKey, this.config.apiKey)}`
+        );
+      }
 
       const choice = payload?.choices?.[0];
       const packet = choice?.delta ?? choice?.message;
@@ -213,7 +232,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     // A few OpenAI-compatible servers accept `stream: true` but still return one ordinary JSON
     // completion. Treat that as a one-frame stream instead of silently producing an empty reply.
     if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
-      const payload = await response.json();
+      const payload = await boundedResponseJson(response);
       applyPayload(payload);
       return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason };
     }

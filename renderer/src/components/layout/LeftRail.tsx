@@ -152,11 +152,11 @@ export function LeftRail({
             </button>
             <button
               onClick={() => onChangePage('hub')}
-              title="Find models on Hugging Face and download them for the local engines"
+              title="Choose and configure models, manage connections, and discover downloads"
               className={pageRow('hub')}
             >
               <PackageSearch size={14} className={pageIcon('hub')} />
-              Model Hub
+              Models
               {hubBadge && (
                 <span className={`ml-auto font-mono text-[10px] ${transferring ? 'text-primary' : 'text-ink-3'}`}>{hubBadge}</span>
               )}

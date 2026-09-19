@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { encodeRepoPath, HubError, type HubTransport } from './api';
+import { encodeRepoPath, HubError, quantOf, type HubTransport } from './api';
 import * as cache from './cache';
 import { readGgufMetadata } from './gguf';
 import { transferFile } from './transfer';
@@ -130,6 +130,8 @@ export class DownloadManager {
       }
     }
     for (const record of this.records) {
+      // Older records kept the human label but not the parsed quantization separately.
+      if (record.quantization === undefined) record.quantization = quantOf(record.label);
       // Nobody paused these; the app stopped underneath them. Carry on.
       if (record.state === 'downloading') record.state = 'queued';
       // Registration is redone for every finished download at startup, so no phase survives a restart.
@@ -260,6 +262,7 @@ export class DownloadManager {
       finishedAt: null,
       path: null,
       architecture: null,
+      quantization: variant.quant,
       contextLength: null,
       fileType: null,
       modelId,

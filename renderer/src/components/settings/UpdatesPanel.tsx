@@ -82,7 +82,14 @@ function StatusLine({ state }: { state: UpdateState }) {
     case 'ready':
       return (
         <span className="flex items-center gap-1.5 text-accent">
-          <CircleCheck size={13} /> {state.readyVersion} is installed. Restart to use it; it also opens next time Antimatter starts.
+          <CircleCheck size={13} /> {state.readyVersion} is installed.{' '}
+          {state.restart.error
+            ? 'Automatic restart needs attention.'
+            : state.restart.pending
+              ? 'Automatic restart is waiting until your work is safe.'
+              : state.automatic
+                ? 'Antimatter will restart automatically as soon as it is safe.'
+                : 'Restart to use it, or it will open next time Antimatter starts.'}
         </span>
       );
     case 'failed':
@@ -148,6 +155,16 @@ export function UpdatesPanel() {
       <div className="mt-2 text-xs">
         <StatusLine state={state} />
       </div>
+      {state.status === 'ready' && state.restart.blockers.length > 0 && (
+        <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[11px] text-ink-3">
+          {state.restart.blockers.map((blocker) => (
+            <li key={blocker}>{blocker}</li>
+          ))}
+        </ul>
+      )}
+      {state.status === 'ready' && state.restart.error && (
+        <p className="mt-1.5 text-[11px] text-danger">{state.restart.error}</p>
+      )}
       {state.install.reason && state.status !== 'current' && (
         <p className="mt-1.5 text-[11px] text-ink-3">{state.install.reason}</p>
       )}
@@ -177,8 +194,8 @@ export function UpdatesPanel() {
         <span>
           Install updates automatically
           <span className="block text-[11px] text-ink-3">
-            Copied and installed in the background. Antimatter never restarts on its own; a new version opens when you restart
-            or next start it.
+            Copied and installed in the background. Once chats, agents, terminals, runs, debugging, orchestration, edits, and
+            unsaved buffers are clear, Antimatter saves the conversation and live draft, then restarts into the new version.
           </span>
         </span>
       </label>

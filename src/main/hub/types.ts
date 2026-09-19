@@ -145,6 +145,8 @@ export interface DownloadRecord {
   /** Absolute path of the first file once it is in place: what an engine is pointed at. */
   path: string | null;
   architecture: string | null;
+  /** Quantization parsed from the selected Hub variant name, when it names one. */
+  quantization?: string | null;
   contextLength: number | null;
   /**
    * `general.file_type` from the header. Absent on records written before it was kept — which is

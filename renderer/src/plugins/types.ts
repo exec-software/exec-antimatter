@@ -21,6 +21,21 @@ import type { AppPage, ProviderConfig } from '../types';
 export type ToolWindowAnchor = 'left' | 'right' | 'bottom' | 'top';
 
 /**
+ * A tool window can ask the shell's shared Model Library to choose a model for something other
+ * than the foreground chat. The callback stays inside the renderer; provider credentials never
+ * cross this boundary.
+ */
+export interface ModelSelectionRequest {
+  providerId?: string | null;
+  modelId?: string | null;
+  title: string;
+  description?: string;
+  actionLabel?: string;
+  selectedLabel?: string;
+  onSelect(providerId: string, modelId: string): void;
+}
+
+/**
  * What the shell hands a tool window about the app around it — the host API, and the only way a
  * plugin is supposed to reach the rest of Antimatter. It is deliberately small: what the user is
  * looking at, what model is answering, and the two things a panel needs to do to the shell.
@@ -34,6 +49,8 @@ export interface ShellContextValue {
   sources: { providers: ProviderConfig[]; activeProviderId: string; activeModelId: string };
   selectProvider(id: string): void;
   openPage(page: AppPage): void;
+  /** Open the card-based Model Library, optionally returning the choice to this tool window. */
+  openModelLibrary(request?: ModelSelectionRequest): void;
 }
 
 export interface ToolWindowProps {

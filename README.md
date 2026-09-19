@@ -1,8 +1,8 @@
 # Antimatter
 
 A multi-model AI coding assistant that brings a ChatGPT-style interface to an extensible
-workspace. Serve frontier models from multiple providers (OpenAI, Anthropic, Google, local)
-through a unified interface.
+workspace. Use native OpenAI Responses, Anthropic Messages, OpenCode Zen, local engines, and
+OpenAI-compatible gateways through one source-scoped model library.
 
 Built with Electron, Vite and React.
 
@@ -41,13 +41,16 @@ verification covers the binary and unloaded router path, not a full 30B generati
 
 Once installed, Antimatter keeps itself current from exec-lich's read-only releases share: when buildd publishes a
 newer alpha, it copies and verifies the build, installs it with that release's own installer, and
-offers **Restart now** — it never restarts on its own. See [Updates](releases/README.md#updates),
+restarts into it once chats, agents, terminals, runs, debugging, orchestration, edits, and unsaved
+buffers are clear. It captures any text still in the composer before closing. **Restart now** remains
+available for an explicit restart. See [Updates](releases/README.md#updates),
 and [Publish an update to exec-lich](releases/README.md#publish-an-update-to-exec-lich) for the
 maintainer side.
 
 ## Features
 
-- Multi-provider LLM support (OpenAI, Anthropic, Google, custom OpenAI-compatible endpoints)
+- Multi-provider LLM support (OpenAI Responses, Anthropic Messages, OpenCode Zen Responses,
+  local engines, and custom OpenAI-compatible Chat Completions endpoints)
 - ChatGPT-style coding interface, with an MCP tool loop and per-tool permissions. A command that
   changes the machine rather than the project (sudo, a system package manager, pip's
   --break-system-packages) is put to you even with full access. The built-in screenshot action
@@ -59,7 +62,7 @@ maintainer side.
 - Preview: the model shows what it made or found instead of only telling you about it — a picture
   in the conversation, a live web page in a pane beside it, and a screenshot it can take of a
   window it launched and ask a vision model what is in it. The bundled Qwen3-Coder model is
-  text-only; `look_at_image` uses a configured source whose server explicitly advertises vision.
+  text-only; `look_at_image` uses a configured Chat Completions source whose server explicitly advertises vision.
   Loopback analysis is automatic and preferred. Sending a PNG or JPEG to any non-loopback source
   requires fresh approval naming the image, provider, model, and redacted endpoint; redirects are refused.
 - The Symphony orchestrator in-process: unattended agent runs, one workspace per issue
@@ -67,7 +70,8 @@ maintainer side.
 - Snitch: multi-project issue and request tracking, with one-click fixes
 - Vitals: a live health readout of the machine underneath
 - Terminal: a Quake-style drop-down console with a real shell
-- Model Hub: search Hugging Face, download GGUF models with resume, and use them the moment they land
+- Models: source-scoped model cards, prompts and runtime limits, agent routing, connections, plus
+  resumable verified Hugging Face discovery and downloads
 - Updates: installed copies install new alphas from exec-lich's read-only releases share in the background
 
 ## Getting Started
@@ -209,12 +213,22 @@ then says what to run. Rebuild by hand with:
 npm run rebuild:native
 ```
 
-## Model Hub
+## Models and the Model Library
 
-**Model Hub** in the sidebar searches Hugging Face — by name, task and popularity, GGUF by default —
-and shows each repository's architecture, size and context window before anything is downloaded,
-because the architecture is what decides whether an engine here can run it. Pick a quantization and
-it downloads in the background; the sidebar shows its progress while you do something else.
+**Models** in the sidebar is the source of truth for inference. Its Library cards select an exact
+source/model pair for the current conversation and keep that model's standing instructions,
+context override, reply limit, compaction policy, architecture, quantization, and capability
+metadata together. The composer opens this page instead of trying to compress a multi-backend
+catalog into a menu. An agent's model field opens the same cards in assignment mode, while
+agent-routing profiles remain a separate global policy on the same page. Saved conversations fail
+closed if their exact source/model disappears; Antimatter will not silently send their transcript
+through another provider. Existing BYOK keys can be rotated without changing the source identity
+or orphaning model and agent bindings.
+
+The **Discover** tab searches Hugging Face — by name, task and popularity, GGUF by default — and
+shows each repository's architecture, size and context window before anything is downloaded,
+because the architecture is what decides whether an engine here can run it. Pick a quantization
+and it downloads in the background; the Downloads tab shows its progress while you do something else.
 
 Downloads land in the Hugging Face cache (`~/.cache/huggingface/hub`, or wherever `HF_HOME` and
 `HF_HUB_CACHE` point), laid out exactly as `hf` lays it out, so a model either tool fetched is one the
@@ -260,9 +274,16 @@ firmware, and ICD configuration are not bundled. Router fit leaves layer placeme
 16/24 GB card can partially offload with CPU spill rather than failing outright; speed varies with
 the hardware and memory layout. The release gate does not claim a full 30B generation test on every
 Vulkan device. You can still add another GPU-backed server as its
-own source in Settings. Antimatter does not care which engine answers, as long as it speaks the
-OpenAI-compatible API; the model profile picks up the context window that server reports, and the
-orchestrator's `provider` pin in `WORKFLOW.md` should name that source too.
+own source in Settings. Antimatter dispatches each source through its declared wire protocol:
+OpenAI-compatible Chat Completions, OpenAI Responses, or Anthropic Messages. The model profile
+picks up the context window that server reports, and the orchestrator's `provider` pin in
+`WORKFLOW.md` should name that source too.
+
+The built-in **Two boxes** orchestration profile targets the existing Q4_K_M Nemotron 3 Super
+router id because its 80.14 GiB weights fit the current 96 GiB host with materially more headroom
+than the historical 119.65 GiB Q8_0 download. Native Beholdd does not yet implement
+`nemotron_h_moe`; the exact revisions, hashes, licensing boundary, and safe profile migration are
+recorded in [the Nemotron provenance note](docs/model-provenance/nemotron-super.md).
 
 ## Development
 

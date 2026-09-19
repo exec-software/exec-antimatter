@@ -10,7 +10,7 @@ import { withMcpControl } from '../mcpLease';
 import * as mcpStore from '../mcpStore';
 import * as modelChoice from '../modelChoice';
 import * as modelProfiles from '../modelProfiles';
-import { withSituation } from '../prompt';
+import { mergeInstructions, withSituation } from '../prompt';
 import { runToolLoop } from '../toolLoop';
 import { approvalOf, createRecoveryShell, type RecoveryDeps, type RecoveryRunOptions, type RecoveryRunResult, type RecoveryShell } from './shell';
 import { install as installLogCapture, read as readLogs } from './logs';
@@ -196,7 +196,7 @@ async function runRecoveryTurn(
       .enabledTools()
       .map((entry) => entry.tool.name)
       .filter((name) => !RECOVERY_TOOLS.has(name));
-    const system = withSituation(null, {
+    const system = withSituation(mergeInstructions(profile.instructions), {
       workspace,
       workspaceConfirmed,
       mode: 'ask',

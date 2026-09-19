@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -66,4 +66,65 @@ test('the selection survives a restart, and a deleted profile reads as a straigh
 
   profiles.select(null);
   assert.equal(profiles.selected(), null);
+});
+
+const legacyTwoBox = `id: two-box
+name: Two boxes
+description: Generalist on Beholder, coder and media on mimic — both GPUs working at once.
+roles:
+  default: gpt-oss-120b-fable5
+  security: gpt-oss-120b-fable5
+  code:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+  audio:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+  image:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+`;
+
+const nemotronSuperQ4 = 'lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M';
+
+test('a fresh Two boxes profile uses the 96 GiB operational Nemotron checkpoint', (t) => {
+  scratch(t);
+  profiles.ensureSeeded();
+
+  const twoBox = profiles.find('two-box')!;
+  assert.equal(twoBox.roles.default.model, nemotronSuperQ4);
+  assert.equal(twoBox.roles.security.model, nemotronSuperQ4);
+  assert.equal(twoBox.roles.code.model, 'qwen3-coder-30b');
+});
+
+test('the previous byte-for-byte builtin Two boxes profile migrates from Fable once', (t) => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'two-box.yaml'), legacyTwoBox);
+  writeFileSync(join(root, '.seeded'), 'two-box\n');
+
+  profiles.ensureSeeded();
+
+  assert.equal(profiles.find('two-box')!.roles.default.model, nemotronSuperQ4);
+  assert.equal(profiles.find('two-box')!.roles.security.model, nemotronSuperQ4);
+});
+
+test('a user-edited Two boxes profile is never rewritten by the builtin migration', (t) => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'two-box.yaml'), `# keep my profile\n${legacyTwoBox}`);
+  writeFileSync(join(root, '.seeded'), 'two-box\n');
+
+  profiles.ensureSeeded();
+
+  assert.equal(profiles.find('two-box')!.roles.default.model, 'gpt-oss-120b-fable5');
+  assert.equal(readFileSync(join(root, 'two-box.yaml'), 'utf8'), `# keep my profile\n${legacyTwoBox}`);
+});
+
+test('an identical hand-written profile without the seed marker is not claimed as builtin', (t) => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'two-box.yaml'), legacyTwoBox);
+
+  profiles.ensureSeeded();
+
+  assert.equal(profiles.find('two-box')!.roles.default.model, 'gpt-oss-120b-fable5');
+  assert.equal(readFileSync(join(root, 'two-box.yaml'), 'utf8'), legacyTwoBox);
 });

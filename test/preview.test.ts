@@ -165,7 +165,8 @@ test('per-model capabilities win and llama props remains an unknown-only compati
   const source = (
     models: ProviderConfig['models'],
     baseUrl = 'http://127.0.0.1:18081/v1',
-    apiKey = ''
+    apiKey = '',
+    protocol?: ProviderConfig['protocol']
   ): ProviderConfig => ({
     id: 'source',
     name: 'source',
@@ -173,6 +174,7 @@ test('per-model capabilities win and llama props remains an unknown-only compati
     baseUrl,
     models,
     supportsStreaming: true,
+    ...(protocol ? { protocol } : {}),
   });
   const requested: string[] = [];
 
@@ -195,6 +197,27 @@ test('per-model capabilities win and llama props remains an unknown-only compati
         { provider: 'source', baseUrl: 'http://127.0.0.1:18081/v1', apiKey: '', model: 'eyes' }
       );
       assert.deepEqual(requested, [], 'a positive model capability needs no llama-specific probe');
+
+      forgetEyes();
+      assert.equal(
+        await resolveEyes([
+          source(
+            [{ id: 'native-eyes', name: 'native-eyes', vision: true }],
+            'https://api.openai.com/v1',
+            'openai-key',
+            'openai-responses'
+          ),
+          source(
+            [{ id: 'claude-eyes', name: 'claude-eyes' }],
+            'https://api.anthropic.com/v1',
+            'anthropic-key',
+            'anthropic-messages'
+          ),
+        ]),
+        null,
+        'native protocols are excluded until preview has their image and authentication schemas'
+      );
+      assert.deepEqual(requested, [], 'native sources must not fall through to the Chat /props probe');
 
       forgetEyes();
       assert.equal(await resolveEyes([source([{ id: 'text', name: 'text', vision: false }])]), null);

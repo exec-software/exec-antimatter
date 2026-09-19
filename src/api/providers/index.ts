@@ -1,5 +1,8 @@
 import type { ProviderConfig } from '../types';
+import { AnthropicMessagesProvider } from './anthropicMessages';
+import { BaseProvider } from './base';
 import { OpenAICompatibleProvider, type PreparedProviderConnection } from './openai';
+import { OpenAIResponsesProvider } from './openaiResponses';
 
 export type PrepareProvider = (providerId: string) => Promise<PreparedProviderConnection | void>;
 
@@ -8,7 +11,7 @@ export type PrepareProvider = (providerId: string) => Promise<PreparedProviderCo
  * (src/main/sourceStore.ts); this class only turns configs into callable providers.
  */
 export class ProviderManager {
-  private providers = new Map<string, OpenAICompatibleProvider>();
+  private providers = new Map<string, BaseProvider>();
   private configs = new Map<string, ProviderConfig>();
   /**
    * Requests in flight per source. Kept here rather than on a provider, because re-saving a source
@@ -24,12 +27,26 @@ export class ProviderManager {
   }
 
   addConfig(config: ProviderConfig) {
-    this.providers.set(
-      config.id,
-      new OpenAICompatibleProvider(config, () => this.begin(config.id), () =>
-        this.prepareProvider ? this.prepareProvider(config.id) : Promise.resolve()
-      )
-    );
+    const track = () => this.begin(config.id);
+    const prepare = () => (this.prepareProvider ? this.prepareProvider(config.id) : Promise.resolve());
+    const protocol = config.protocol ?? 'openai-chat';
+    let provider: BaseProvider;
+    switch (protocol) {
+      case 'openai-chat':
+        provider = new OpenAICompatibleProvider(config, track, prepare);
+        break;
+      case 'openai-responses':
+        provider = new OpenAIResponsesProvider(config, track, prepare);
+        break;
+      case 'anthropic-messages':
+        provider = new AnthropicMessagesProvider(config, track, prepare);
+        break;
+      default:
+        // Stored JSON and IPC are runtime input. Only *absence* means the legacy chat adapter;
+        // an unknown explicit value must not silently send a credential/body to the wrong API.
+        throw new Error(`Unsupported inference wire protocol: ${String(protocol)}`);
+    }
+    this.providers.set(config.id, provider);
     this.configs.set(config.id, config);
   }
 
@@ -71,11 +88,16 @@ export class ProviderManager {
     return (this.active.get(id) ?? 0) > 0;
   }
 
+  /** True while any source is preparing, completing, or streaming. */
+  anyBusy(): boolean {
+    return this.active.size > 0;
+  }
+
   getConfig(id: string): ProviderConfig | undefined {
     return this.configs.get(id);
   }
 
-  getProvider(id: string): OpenAICompatibleProvider | undefined {
+  getProvider(id: string): BaseProvider | undefined {
     return this.providers.get(id);
   }
 

@@ -168,7 +168,7 @@ device continues on native Beholdd v2's CPU path.
 ## Updates
 
 An installed Antimatter keeps itself current from exec-lich's read-only `releases` share, where
-buildd publishes verified releases. Forty-five seconds after it starts, and every four hours after
+buildd publishes verified releases. Two seconds after it starts, and every four hours after
 that, it reads buildd's `latest.json` from `/mnt/releases/antimatter` — or from the `releases` share
 opened in the file manager, or a folder chosen under Settings → Updates. Existing machines using
 the older `/mnt/builds/managed/antimatter` path or the `builds` share remain supported. When a newer
@@ -182,12 +182,18 @@ version is published it:
 3. confirms that the receipt and `current` both name the new version, then deletes the staged copy
    and keeps only `last-install.log`.
 
-Antimatter never restarts on its own, because a restart ends whatever turn, terminal, or agent run
-is in flight. **Restart now** (Settings → Updates, or the notice in the sidebar) reopens it through
-the launcher with the same arguments; otherwise the new version opens the next time Antimatter
-starts. Turn off **Install updates automatically** to be asked before anything is copied. A failed
-installer changes nothing: its output is shown with the log path, and the verified copy is kept for
-**Retry**.
+With automatic updates on, Antimatter restarts through the launcher only after chats, provider
+requests, agents, terminals, environment runs, debugging, orchestration, recovery work, and file
+edits are idle. The renderer must also report no unsaved editor buffers, capture the composer's live
+draft, freeze interaction, and complete an awaited stable conversation checkpoint. Main releases
+the renderer freeze whenever its final checks do not proceed to exit. Settings shows what is keeping a
+restart waiting. The old/new version pair
+is recorded before the detached relaunch helper starts, preventing an old launcher from repeatedly
+restarting the same binary; a helper failure leaves the current app open. **Restart now** (Settings
+→ Updates, or the notice in the sidebar) remains available for an explicit restart. Turn off
+**Install updates automatically** to be asked before anything is copied and to disable automatic
+restart. A failed installer changes nothing: its output is shown with the log path, and the verified
+copy is kept for **Retry**.
 
 An AppImage replaces itself in a single rename once the new image verifies. A copy running from
 source, or unpacked without the installer, only reports what is published.

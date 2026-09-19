@@ -1,15 +1,27 @@
 import { app, safeStorage } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { ProviderConfig } from '../api/types';
+import type { Model, ProviderConfig } from '../api/types';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
-/** How Antimatter reaches a source. Every kind speaks the OpenAI-compatible HTTP API. */
-export type SourceKind = 'beholdd' | 'llama-cpp' | 'ollama' | 'openai';
+/** Product/connector identity. The actual request schema is `protocol`, not this label. */
+export type SourceKind =
+  | 'beholdd'
+  | 'llama-cpp'
+  | 'ollama'
+  | 'openai'
+  | 'anthropic'
+  | 'opencode-zen'
+  | 'openai-compatible';
 
 export interface InferenceSource extends ProviderConfig {
   kind: SourceKind;
   createdAt: number;
+}
+
+/** Safe to cross IPC. The stored/decrypted credential itself never leaves the main process. */
+export interface PublicInferenceSource extends Omit<InferenceSource, 'apiKey'> {
+  credentialConfigured: boolean;
 }
 
 interface StoredSource extends Omit<InferenceSource, 'apiKey'> {
@@ -79,12 +91,72 @@ const toSource = (stored: StoredSource): InferenceSource => {
   return { ...rest, apiKey: decryptKey(stored) };
 };
 
+const publicModel = (model: Model): Model => ({
+  id: model.id,
+  name: model.name,
+  ...(model.architecture !== undefined ? { architecture: model.architecture } : {}),
+  ...(model.quantization !== undefined ? { quantization: model.quantization } : {}),
+  ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+  ...(model.vision !== undefined ? { vision: model.vision } : {}),
+  ...(model.manuallyDeclared !== undefined ? { manuallyDeclared: model.manuallyDeclared } : {}),
+});
+
+/**
+ * Legacy stores accepted arbitrary endpoint strings. Keep the main-process endpoint intact for
+ * compatibility, but never let credentials smuggled through URL userinfo, query, or fragment
+ * fields cross IPC into the renderer.
+ */
+const publicEndpoint = (baseUrl: string): string => {
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+};
+
+/** Allowlist fields rather than deleting known secrets: malformed/legacy extras cannot cross IPC. */
+const publicFields = (
+  source: Omit<InferenceSource, 'apiKey'>,
+  credentialConfigured: boolean
+): PublicInferenceSource => ({
+  id: source.id,
+  name: source.name,
+  baseUrl: publicEndpoint(source.baseUrl),
+  models: source.models.map(publicModel),
+  supportsStreaming: source.supportsStreaming,
+  ...(source.protocol !== undefined ? { protocol: source.protocol } : {}),
+  kind: source.kind,
+  createdAt: source.createdAt,
+  credentialConfigured,
+});
+
+const storedPublicSource = (stored: StoredSource): PublicInferenceSource =>
+  publicFields(stored, !!(stored.apiKeyCipher || stored.apiKeyPlain));
+
+export const publicSource = (source: InferenceSource): PublicInferenceSource =>
+  publicFields(source, !!source.apiKey);
+
 const toStored = (source: InferenceSource): StoredSource => {
   const { apiKey, ...rest } = source;
   return { ...rest, ...encryptKey(apiKey ?? '') };
 };
 
 export const list = (): InferenceSource[] => read().sources.map(toSource);
+
+/** Lists sources without decrypting or serializing their credentials. */
+export const listPublic = (): PublicInferenceSource[] => read().sources.map(storedPublicSource);
+
+/** Main-process-only lookup for operations that need the stored credential. */
+export const find = (id: string): InferenceSource | null => {
+  const stored = read().sources.find((source) => source.id === id);
+  return stored ? toSource(stored) : null;
+};
 
 /**
  * Adds a source, or replaces the one with the same id in place.
@@ -104,6 +176,27 @@ export const save = (source: InferenceSource): InferenceSource => {
 
   write({ ...current, sources });
   return source;
+};
+
+/** Replaces only a source's credential, preserving its identity, catalog, and profile bindings. */
+export const replaceCredential = (id: string, apiKey: string): InferenceSource | null => {
+  const current = read();
+  const index = current.sources.findIndex((entry) => entry.id === id);
+  if (index === -1) return null;
+
+  const existing = current.sources[index];
+  const { apiKeyCipher: _cipher, apiKeyPlain: _plain, ...rest } = existing;
+  const replacement: StoredSource = { ...rest, ...encryptKey(apiKey) };
+  const sources = [
+    ...current.sources.slice(0, index),
+    replacement,
+    ...current.sources.slice(index + 1),
+  ];
+  write({ ...current, sources });
+  // The validated plaintext is still available in main. Decrypting the blob we just wrote adds
+  // a needless keyring failure point that can leave disk updated while the live provider receives
+  // an empty credential; the normal read path will verify decryption on the next process start.
+  return { ...rest, apiKey };
 };
 
 export const remove = (id: string) => {

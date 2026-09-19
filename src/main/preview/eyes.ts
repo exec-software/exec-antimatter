@@ -75,7 +75,13 @@ async function eyesOn(config: ProviderConfig): Promise<ConfiguredVisionSource | 
 }
 
 export async function resolve(configs: ProviderConfig[]): Promise<ConfiguredVisionSource | null> {
-  const eligible = configs.filter((config) => isVisionEndpoint(config.baseUrl));
+  // The pixel-bearing transport below currently emits a Chat Completions multimodal payload.
+  // A native Responses or Anthropic source may advertise vision, but selecting it here would send
+  // the wrong schema (and, for Anthropic, the wrong auth header). Keep those sources unavailable
+  // until each native adapter owns an explicit image payload path.
+  const eligible = configs.filter(
+    (config) => (config.protocol ?? 'openai-chat') === 'openai-chat' && isVisionEndpoint(config.baseUrl)
+  );
   // Preserve order within each group, but never choose a remote source while a configured local
   // one can do the job without image egress.
   const ordered = [
@@ -88,6 +94,7 @@ export async function resolve(configs: ProviderConfig[]): Promise<ConfiguredVisi
       config.name,
       config.baseUrl,
       config.apiKey,
+      config.protocol ?? 'openai-chat',
       config.models.map((model) => [model.id, model.vision]),
     ])
   );

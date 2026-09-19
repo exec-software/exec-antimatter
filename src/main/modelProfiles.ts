@@ -26,6 +26,8 @@ export type ProfileSource = 'override' | 'server' | 'known' | 'default';
 
 export interface ModelProfile {
   modelId: string;
+  /** Optional model-specific standing brief, composed before Antimatter's safety grounding. */
+  instructions?: string;
   /** Total tokens the model can attend to, prompt plus completion. */
   contextTokens: number;
   /** Ceiling on one reply. Never more than a sensible slice of the window. */
@@ -37,6 +39,7 @@ export interface ModelProfile {
 }
 
 export interface ProfileOverride {
+  instructions?: string;
   contextTokens?: number;
   maxOutputTokens?: number;
   compaction?: 'summarize' | 'drop';
@@ -145,6 +148,7 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
   const overrideOutput = positive(override.maxOutputTokens);
   return {
     modelId,
+    instructions: typeof override.instructions === 'string' ? override.instructions.trim() : '',
     contextTokens,
     // An override is still bounded by the window: asking for more output than the model can
     // hold is not a preference, it is a request the server will reject.
