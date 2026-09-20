@@ -14,8 +14,8 @@ The current alpha provides the mobile application shell and its first real remot
 - the shared card-based Model Library interaction;
 - remote-workspace and settings surfaces;
 - a dedicated preview surface for opaque host assets and sandboxed public HTTPS pages;
-- explicit paste-only pairing with no camera/deep-link handoff, pinned HTTPS, Android Keystore
-  credential storage, reconnect, and
+- in-app QR pairing with a manual paste fallback, no browser/deep-link handoff, pinned HTTPS,
+  Android Keystore credential storage, reconnect, and
   cursor-based event replay;
 - remote host/project/model/conversation bootstrap plus host-issued create, select, model-change,
   and pin operations (the typed wire contract also carries revision-safe rename and delete);
@@ -72,8 +72,9 @@ message, and tool occurrence. Events carry an opaque host epoch plus a monotonic
 sequence, allowing a sleeping phone to reconnect with a cursor and resume without reconstructing
 state or confusing a restarted host with the prior session.
 
-Credentials remain host-owned. Pairing material is a validated, log-redacted one-way input and
-the complete device credential is encrypted with an Android Keystore-held key before persistence.
+Credentials remain host-owned. QR frames and pairing material remain transient, validated,
+log-redacted inputs, and the complete device credential is encrypted with an Android Keystore-held
+key before persistence.
 Authenticated previews use opaque asset IDs instead of host paths; public pages are a distinct
 HTTPS-only type and never receive workspace authorization. Workspace URLs require HTTPS without
 embedded credentials.

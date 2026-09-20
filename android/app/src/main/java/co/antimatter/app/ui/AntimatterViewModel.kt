@@ -61,6 +61,7 @@ class AntimatterViewModel(
     private val previewTurns = mutableMapOf<ThreadKey, Job>()
     private val eventJobs = mutableMapOf<String, Job>()
     private val eventCursors = mutableMapOf<String, EventCursor>()
+    private val pairingAttempts = PairingAttemptGate()
 
     init {
         if (gateway != null && credentialStore != null) restorePairedHosts()
@@ -338,14 +339,20 @@ class AntimatterViewModel(
         _state.update { it.copy(workspaceEditorOpen = show) }
     }
 
-    /** Accepts a transient paste-only code; it is never copied into UI state. */
+    /** Accepts a transient scanned-or-pasted code; it is never copied into UI state. */
     fun pairWorkspace(rawPairingCode: String): Boolean {
         val remote = gateway
         if (remote == null) {
             notify("Remote transport is unavailable in this process.")
             return false
         }
+        val attemptId = pairingAttempts.tryStart()
+        if (attemptId == null) {
+            notify("A computer is already being paired. Wait for it to finish before trying another code.")
+            return false
+        }
         val offer = PairingOffer.parse(rawPairingCode).getOrElse { error ->
+            pairingAttempts.finish(attemptId)
             notify(error.message ?: "That pairing code is invalid.")
             return false
         }
@@ -364,25 +371,29 @@ class AntimatterViewModel(
             )
         }
         viewModelScope.launch {
-            val paired = remote.pair(
-                offer,
-                PairingRequest(
-                    deviceName = deviceName.take(80),
-                    clientVersion = clientVersion.take(80),
-                    requestedCapabilities = WorkspaceCapability.entries.toSet(),
-                ),
-            ).getOrElse { error ->
-                markHostError(offer.hostId, error.message ?: "Pairing failed.")
-                return@launch
+            try {
+                val paired = remote.pair(
+                    offer,
+                    PairingRequest(
+                        deviceName = deviceName.take(80),
+                        clientVersion = clientVersion.take(80),
+                        requestedCapabilities = WorkspaceCapability.entries.toSet(),
+                    ),
+                ).getOrElse { error ->
+                    markHostError(offer.hostId, error.message ?: "Pairing failed.")
+                    return@launch
+                }
+                val requestedAt = eventCursors[paired.host.id]
+                val snapshot = remote.snapshot(paired.host.id).getOrElse { error ->
+                    markHostError(paired.host.id, error.message ?: "The paired host could not be loaded.")
+                    return@launch
+                }
+                applySnapshot(snapshot, makeActive = true, requestedAt = requestedAt)
+                startEventPolling(snapshot.host.id)
+                notify("Paired with ${snapshot.host.name}.")
+            } finally {
+                pairingAttempts.finish(attemptId)
             }
-            val requestedAt = eventCursors[paired.host.id]
-            val snapshot = remote.snapshot(paired.host.id).getOrElse { error ->
-                markHostError(paired.host.id, error.message ?: "The paired host could not be loaded.")
-                return@launch
-            }
-            applySnapshot(snapshot, makeActive = true, requestedAt = requestedAt)
-            startEventPolling(snapshot.host.id)
-            notify("Paired with ${snapshot.host.name}.")
         }
         return true
     }

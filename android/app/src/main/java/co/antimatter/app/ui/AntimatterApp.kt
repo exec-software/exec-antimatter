@@ -1,6 +1,14 @@
 package co.antimatter.app.ui
 
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,11 +21,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
@@ -45,19 +54,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.ContextCompat
 import co.antimatter.app.BuildConfig
 import co.antimatter.app.domain.AccessMode
 import co.antimatter.app.domain.AppDestination
 import co.antimatter.app.ui.components.AppDrawer
+import co.antimatter.app.ui.components.PairingQrScanner
 import co.antimatter.app.ui.screens.ChatScreen
 import co.antimatter.app.ui.screens.ModelsScreen
 import co.antimatter.app.ui.screens.PreviewScreen
@@ -80,7 +92,8 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
 
     fun closeDrawer() {
         scope.launch { drawerState.close() }
@@ -184,20 +197,39 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
 
     if (state.workspaceEditorOpen) {
         WorkspacePairingSheet(
+            onPairingCode = viewModel::pairWorkspace,
             onPaste = {
-                val pairingCode = clipboard.getText()?.text
+                val pairingCode = clipboard.primaryClip
+                    ?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)
+                    ?.text
+                    ?.toString()
                 if (pairingCode.isNullOrBlank()) {
                     viewModel.notify("Copy the private pairing code from Antimatter on your computer first.")
                 } else if (viewModel.pairWorkspace(pairingCode)) {
-                    // The code contains a live one-time bearer. Remove the phone-side clipboard
-                    // copy as soon as the app has accepted it for exchange.
-                    clipboard.setText(AnnotatedString(""))
+                    // Do not overwrite clipboard content that changed while the code was being
+                    // accepted. The camera path never reads or writes the clipboard.
+                    val current = clipboard.primaryClip
+                        ?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)
+                        ?.text
+                        ?.toString()
+                    if (shouldClearConsumedPairingCode(pairingCode, current)) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            clipboard.clearPrimaryClip()
+                        } else {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                        }
+                    }
                 }
             },
             onDismiss = { viewModel.showWorkspaceEditor(false) },
         )
     }
 }
+
+internal fun shouldClearConsumedPairingCode(consumed: String, current: String?): Boolean =
+    consumed.isNotEmpty() && current == consumed
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -245,9 +277,35 @@ private fun AccessSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WorkspacePairingSheet(
+    onPairingCode: (String) -> Boolean,
     onPaste: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    var guidance by rememberSaveable { mutableStateOf<String?>(null) }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            guidance = null
+            scanning = true
+        } else {
+            guidance = "Camera access was not granted. You can still paste the pairing code."
+        }
+    }
+
+    fun startScanner() {
+        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+            guidance = "This device has no available camera. Paste the pairing code instead."
+            return
+        }
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            guidance = null
+            scanning = true
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = ClayRaised,
@@ -257,22 +315,56 @@ private fun WorkspacePairingSheet(
             modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Pair a computer", style = MaterialTheme.typography.titleLarge)
-            Text(
-                "On the computer, open Remote connections and explicitly copy its private, short-lived pairing code. Paste it here—do not open it with a camera, browser, or another app. The one-time secret is consumed immediately and the device credential is encrypted with Android Keystore.",
-                color = ClayTextMuted,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text("Cancel", color = ClayTextMuted) }
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = onPaste,
-                    colors = ButtonDefaults.buttonColors(containerColor = ClayPrimary, contentColor = Color.Black),
-                ) {
-                    Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+            if (scanning) {
+                Text("Scan pairing code", style = MaterialTheme.typography.titleLarge)
+                PairingQrScanner(
+                    onPairingCode = { rawValue ->
+                        scanning = false
+                        onPairingCode(rawValue)
+                    },
+                    onGuidance = { guidance = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .clip(RoundedCornerShape(22.dp)),
+                )
+                Text(
+                    guidance ?: "Point the camera at the pairing QR shown by Antimatter on your computer.",
+                    color = ClayTextMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { scanning = false }) { Text("Use paste instead", color = ClayTextMuted) }
                     Spacer(Modifier.width(8.dp))
-                    Text("Paste and pair")
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = ClayTextMuted) }
+                }
+            } else {
+                Text("Pair a computer", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "On the computer, open Remote connections and show its private, short-lived pairing QR. It is decoded only inside Antimatter and exchanged directly with that computer. The saved device credential is encrypted with Android Keystore.",
+                    color = ClayTextMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                guidance?.let {
+                    Text(it, color = ClayTextMuted, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = ClayTextMuted) }
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = onPaste) {
+                        Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Paste code")
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Button(
+                        onClick = ::startScanner,
+                        colors = ButtonDefaults.buttonColors(containerColor = ClayPrimary, contentColor = Color.Black),
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Scan QR")
+                    }
                 }
             }
             Spacer(Modifier.height(18.dp))

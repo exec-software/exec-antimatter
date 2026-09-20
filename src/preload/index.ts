@@ -138,14 +138,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     info: () => ipcRenderer.invoke('conversations:info'),
   },
 
-  // Remote host controls. Pairing secrets stay in main and reach the clipboard only after an
-  // explicit Copy action; the renderer receives only non-secret offer metadata.
+  // Remote host controls. Pairing text stays in main. The renderer receives opaque QR pixels, or
+  // sends it straight to the clipboard after an explicit Copy action.
   remote: {
     state: () => ipcRenderer.invoke(REMOTE_IPC.state),
     configure: (patch: { enabled?: boolean; address?: string | null; port?: number; keepAwake?: boolean }) =>
       ipcRenderer.invoke(REMOTE_IPC.configure, patch),
     createPairingOffer: () => ipcRenderer.invoke(REMOTE_IPC.createPairingOffer),
     copyPairingCode: (offerId: string) => ipcRenderer.invoke(REMOTE_IPC.copyPairingCode, offerId),
+    cancelPairingOffer: (offerId: string) => ipcRenderer.invoke(REMOTE_IPC.cancelPairingOffer, offerId),
     revokeDevice: (deviceId: string) => ipcRenderer.invoke(REMOTE_IPC.revokeDevice, deviceId),
   },
 
@@ -397,6 +398,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onWorkspaceChanged: (callback: (change: { workspace: string; confirmed: boolean }) => void) =>
     subscribe('mcp:workspace-changed', callback),
   onRemoteChanged: (callback: (state: unknown) => void) => subscribe('remote:changed', callback),
+  onRemotePairingInvalidated: (callback: (event: { offerId: string }) => void) =>
+    subscribe('remote:pairing-invalidated', callback),
   onConversationsChanged: (callback: (event: unknown) => void) => subscribe('conversations:changed', callback),
 
   // The updater's state, whenever it changes.

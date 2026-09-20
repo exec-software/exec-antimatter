@@ -97,11 +97,11 @@ SDK variables and artifact/signing boundary.
 
 To use the current remote-workspace alpha, confirm the desktop project, open **Settings →
 Connections**, choose the exact LAN or VPN address the phone can reach, and enable Remote. Use the
-desktop's explicit **Copy private pairing code** action, then choose **Workspaces → Add → Paste and
-pair** inside Antimatter on Android. Pairing intentionally does not use a QR code, system camera,
-browser, app link, or exported custom scheme: the short-lived bearer must move directly between
-the two Antimatter apps. Closing the desktop window leaves the host in the tray; quitting Antimatter
-ends the listener.
+desktop's **Add device** action, then choose **Workspaces → Add → Scan QR** inside Antimatter on
+Android. The short-lived, single-use offer is decoded by Antimatter's in-app scanner and exchanged
+directly with the pinned HTTPS host. Manual copy/paste remains available as a fallback. Pairing does
+not open a browser, app link, exported custom scheme, or external camera workflow. Closing the
+desktop window leaves the host in the tray; quitting Antimatter ends the listener.
 
 Antimatter starts its bundled Beholdd listener before opening the composer. Closing the main
 window keeps the application, active turns, terminals, and server running behind the system-tray

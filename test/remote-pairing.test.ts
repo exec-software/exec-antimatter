@@ -64,6 +64,14 @@ test('pairing offers are short-lived, single-use, and concurrency-safe', async (
     () => store.exchangeOffer(exchange(invalidated.id, invalidated.secret, 'Disconnected phone')),
     /invalid or expired/i
   );
+
+  const canceled = store.createOffer({ capabilities: ['chat'], maxAccess: 'ask' });
+  assert.equal(store.cancelOffer(canceled.id), true);
+  assert.equal(store.cancelOffer(canceled.id), false);
+  assert.throws(
+    () => store.exchangeOffer(exchange(canceled.id, canceled.secret, 'Canceled phone')),
+    /invalid or expired/i
+  );
 });
 
 test('trusted devices authenticate, redact secrets, persist identity, and revoke immediately', (t) => {
@@ -136,11 +144,18 @@ test('pairing state publishes durable mutations only after the atomic writer suc
   const offer = store.createOffer({ capabilities: ['chat'], maxAccess: 'ask' });
   const paired = store.exchangeOffer(exchange(offer.id, offer.secret, 'Durable phone'));
 
+  const consumedOffers: string[] = [];
+  store.onOfferConsumed((offerId) => consumedOffers.push(offerId));
   const failedOffer = store.createOffer({ capabilities: ['chat'], maxAccess: 'read' });
   failWrites = true;
   assert.throws(
     () => store.exchangeOffer(exchange(failedOffer.id, failedOffer.secret, 'Memory-only phone')),
     /injected pairing write failure/
+  );
+  assert.deepEqual(consumedOffers, [failedOffer.id]);
+  assert.throws(
+    () => store.exchangeOffer(exchange(failedOffer.id, failedOffer.secret, 'Replay phone')),
+    /invalid or expired/i
   );
   assert.deepEqual(store.listDevices().map((device) => device.id), [paired.device.id]);
 

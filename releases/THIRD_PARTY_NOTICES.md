@@ -19,6 +19,9 @@ license texts control.
 | react-markdown and remark-gfm | MIT | <https://github.com/remarkjs/react-markdown> |
 | js-yaml | MIT | <https://github.com/nodeca/js-yaml> |
 | ws | MIT | <https://github.com/websockets/ws> |
+| node-qrcode | MIT | <https://github.com/soldair/node-qrcode> |
+| AndroidX CameraX | Apache-2.0 | <https://developer.android.com/media/camera/camerax> |
+| ZXing Core | Apache-2.0 | <https://github.com/zxing/zxing> |
 | llama.cpp b10361 Vulkan runtime | MIT | <https://github.com/ggml-org/llama.cpp/releases/tag/b10361> |
 
 The packaged JavaScript dependency tree contains additional transitive components. Their package

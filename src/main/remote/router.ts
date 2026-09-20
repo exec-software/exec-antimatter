@@ -28,7 +28,7 @@ export interface SecureListenerConfiguration {
   bindAddress: string;
   port: number;
   tls: true;
-  /** SHA-256 of the exact leaf certificate DER, carried in the paste-only pairing code. */
+  /** SHA-256 of the exact leaf certificate DER, carried in the scan-or-paste pairing code. */
   certificatePin: string;
 }
 

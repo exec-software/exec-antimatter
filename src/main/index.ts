@@ -156,7 +156,9 @@ transcriptCache.migratePermissions();
 const appEvents = new AppEventBus();
 
 const send = (channel: string, payload: unknown) => {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
   appEvents.publish(channel, payload);
 };
 
@@ -436,6 +438,7 @@ async function createWindow() {
       // recovery navigation or renderer replacement can leave a remote page covering the new UI.
       pane.close();
       abortInteractiveTurns();
+      remoteHost?.cancelPairingOffers();
     }
     if (isMainFrame && !isInPlace) rendererLoaded = false;
   });
@@ -445,6 +448,7 @@ async function createWindow() {
   window.webContents.on('render-process-gone', (_event, details) => {
     pane.close();
     abortInteractiveTurns();
+    remoteHost?.cancelPairingOffers();
     void engageRecovery({
       kind: 'render-process-gone',
       detail: `${details.reason} (exit ${details.exitCode})`,
@@ -466,6 +470,7 @@ async function createWindow() {
   window.webContents.on('destroyed', () => {
     pane.close();
     abortInteractiveTurns();
+    remoteHost?.cancelPairingOffers();
   });
 
   // Developer tools keyboard shortcuts
@@ -501,6 +506,14 @@ async function createWindow() {
       clearRenderer: () => send('preview:dismissed', null),
       hideWindow: () => window.hide(),
     });
+  });
+
+  window.on('hide', () => {
+    remoteHost?.cancelPairingOffers();
+  });
+
+  window.on('minimize', () => {
+    remoteHost?.cancelPairingOffers();
   });
 
   window.on('closed', () => {
@@ -2927,7 +2940,14 @@ function createRemoteWorkspaceHost(): RemoteWorkspaceHost {
       validateCommand: validateRemoteCommand,
       dispatch: dispatchRemoteCommand,
       onDeviceDisconnected: (deviceId) => disconnectRemoteDevice(deviceId),
-      onPairingConsumed: (pairingCode) => {
+      onPairingInvalidated: (pairingCode, offerId) => {
+        // The renderer gets only the public identifier so it can discard stale QR pixels. The
+        // bearer remains confined to main and an exact-match clipboard cleanup.
+        try {
+          send('remote:pairing-invalidated', { offerId });
+        } catch (error) {
+          console.warn('[remote] could not dismiss invalidated pairing UI:', error);
+        }
         // Do not erase something the user copied after the pairing attempt began.
         void clipboard.readText()
           .then((current) => {

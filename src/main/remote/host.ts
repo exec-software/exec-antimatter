@@ -9,6 +9,8 @@ import { RemoteProjectCatalog, type RemoteProjectSummary } from './projects';
 import {
   REMOTE_LIMITS,
   type JsonValue,
+  type RemoteAccessMode,
+  type RemoteCapability,
   type RemoteCommand,
   type RemoteCommandReceipt,
 } from './protocol';
@@ -47,6 +49,8 @@ export interface RemotePairingOfferView {
   id: string;
   endpoint: string;
   expiresAt: number;
+  capabilities: RemoteCapability[];
+  maxAccess: RemoteAccessMode;
 }
 
 export interface RemoteBootstrapContext {
@@ -69,8 +73,8 @@ export interface RemoteHostCallbacks {
     context: RemoteDispatchContext
   ): RemoteDispatchResult | void | Promise<RemoteDispatchResult | void>;
   onDispatchError?(device: PublicDeviceRecord, command: RemoteCommand, error: unknown): void;
-  /** Clear an explicitly copied one-time code after the host consumes it. */
-  onPairingConsumed?(pairingCode: string): void;
+  /** Clear presentation state after a one-time code is consumed or invalidated. */
+  onPairingInvalidated?(pairingCode: string, offerId: string): void;
   /** End device-owned turns and reject their pending approvals when authority disappears. */
   onDeviceDisconnected?(deviceId: string, reason: 'revoked' | 'disabled' | 'stopped'): void;
   onState?(state: RemoteHostState): void;
@@ -82,14 +86,18 @@ export interface RemoteWorkspaceHostOptions {
   protector: SecretProtector & { available(): boolean };
   callbacks: RemoteHostCallbacks;
   hostName?: string;
+  /** Test seam; production offers use the short desktop QR lifetime below. */
+  pairingOfferTtlMs?: number;
 }
 
 interface PairingCode {
   value: string;
   expiresAt: number;
+  expiryTimer: ReturnType<typeof setTimeout>;
 }
 
 const PAIRING_CODE_PREFIX = 'ANTIMATTER-PAIRING-V1?';
+const PAIRING_OFFER_TTL_MS = 2 * 60_000;
 
 const JSON_HEADERS = {
   'cache-control': 'no-store',
@@ -178,6 +186,7 @@ export class RemoteWorkspaceHost {
   private readonly tls: RemoteTlsIdentityStore;
   private readonly callbacks: RemoteHostCallbacks;
   private readonly appVersion: string;
+  private readonly pairingOfferTtlMs: number;
   private readonly journals = new Map<string, EventJournal>();
   private readonly pairingCodes = new Map<string, PairingCode>();
   /** Survives enabled-listener reconfiguration so an applied control is never dispatched twice. */
@@ -193,6 +202,7 @@ export class RemoteWorkspaceHost {
     const hostName = options.hostName?.trim() || hostname() || 'Antimatter host';
     this.callbacks = options.callbacks;
     this.appVersion = options.appVersion;
+    this.pairingOfferTtlMs = options.pairingOfferTtlMs ?? PAIRING_OFFER_TTL_MS;
     this.settings = new RemoteSettingsStore(join(root, 'settings.json'));
     this.projects = new RemoteProjectCatalog(join(root, 'projects.json'));
     this.ledger = new CommandLedger({ path: join(root, 'commands.json') });
@@ -201,6 +211,7 @@ export class RemoteWorkspaceHost {
       hostName,
       protector: options.protector,
     });
+    this.pairing.onOfferConsumed((offerId) => this.invalidatePairingPresentation(offerId));
     this.tls = new RemoteTlsIdentityStore(join(root, 'tls.json'), options.protector);
   }
 
@@ -299,11 +310,15 @@ export class RemoteWorkspaceHost {
     const settings = this.settings.read();
     if (!settings.address) throw new Error('Choose a network interface before pairing a device.');
     const endpoint = httpsEndpoint(settings.address, settings.port);
+    // The desktop presents exactly one pairing surface. Replacing it must also invalidate the
+    // previous bearer, rather than merely hiding an offer that could still be photographed.
+    this.cancelPairingOffers();
     const offer = this.pairing.createOffer({
       // Advertise only routes that are complete on both sides. Opaque uploads/assets and direct
       // terminal/orchestrator controls remain protocol-reserved until their host stores exist.
       capabilities: ['chat', 'approvals'],
       maxAccess: 'full',
+      ttlMs: this.pairingOfferTtlMs,
     });
     const parameters = new URLSearchParams({
       endpoint,
@@ -314,22 +329,57 @@ export class RemoteWorkspaceHost {
       expires: String(offer.expiresAt),
     });
     // Deliberately not a URL or registered custom scheme. The code contains a one-time bearer and
-    // may leave main only through the user's explicit Copy action; Android accepts it only through
-    // the in-app Paste action. This keeps system cameras, browsers, and competing intent handlers
-    // out of the pairing trust boundary.
+    // may leave main only as locally rendered QR pixels or through the user's explicit Copy action;
+    // Android accepts it only through Antimatter's in-app scanner or Paste action. This keeps
+    // system cameras, browsers, and competing intent handlers out of the pairing trust boundary.
     const code = `${PAIRING_CODE_PREFIX}${parameters.toString()}`;
-    this.pairingCodes.set(offer.id, { value: code, expiresAt: offer.expiresAt });
+    const expiryTimer = setTimeout(
+      () => this.cancelPairingOffer(offer.id),
+      Math.max(0, offer.expiresAt - Date.now())
+    );
+    expiryTimer.unref?.();
+    this.pairingCodes.set(offer.id, { value: code, expiresAt: offer.expiresAt, expiryTimer });
     this.dropExpiredCodes();
     return {
       id: offer.id,
       endpoint,
       expiresAt: offer.expiresAt,
+      capabilities: [...offer.capabilities],
+      maxAccess: offer.maxAccess,
     };
   }
 
   pairingCode(offerId: string): string | null {
     this.dropExpiredCodes();
     return this.pairingCodes.get(offerId)?.value ?? null;
+  }
+
+  cancelPairingOffer(offerId: string): boolean {
+    const canceled = this.pairing.cancelOffer(offerId);
+    return this.invalidatePairingPresentation(offerId) || canceled;
+  }
+
+  private invalidatePairingPresentation(offerId: string): boolean {
+    const code = this.pairingCodes.get(offerId);
+    if (!code) return false;
+    clearTimeout(code.expiryTimer);
+    this.pairingCodes.delete(offerId);
+    try {
+      this.callbacks.onPairingInvalidated?.(code.value, offerId);
+    } catch {
+      // Clipboard cleanup is presentation hygiene; offer invalidation is already authoritative.
+    }
+    return true;
+  }
+
+  /** Cancels any pairing surface whose owning renderer is no longer visible or alive. */
+  cancelPairingOffers(): number {
+    const ids = [...this.pairingCodes.keys()];
+    let count = 0;
+    for (const id of ids) {
+      if (this.cancelPairingOffer(id)) count += 1;
+    }
+    return count + this.pairing.clearOffers();
   }
 
   revokeDevice(deviceId: string): RemoteHostState {
@@ -383,13 +433,7 @@ export class RemoteWorkspaceHost {
           this.revokeDevice(device.id);
         },
         onPaired: (_device, offerId) => {
-          const consumed = this.pairingCodes.get(offerId)?.value;
-          this.pairingCodes.delete(offerId);
-          try {
-            if (consumed) this.callbacks.onPairingConsumed?.(consumed);
-          } catch {
-            // Clipboard cleanup is best-effort; the paired device remains authoritative on disk.
-          }
+          this.cancelPairingOffer(offerId);
           this.callbacks.onState?.(this.state());
         },
       });
@@ -467,8 +511,7 @@ export class RemoteWorkspaceHost {
     this.server = null;
     // A pairing code grants a one-time credential to the exact listener instance the user saw. Never let
     // that secret remain exchangeable after an address change, restart, disable, or failed bind.
-    this.pairing.clearOffers();
-    this.pairingCodes.clear();
+    this.cancelPairingOffers();
     // Gate protocol handling and stop accepting sockets before taking the dispatcher-tail
     // snapshot. Work already accepted is drained; requests racing shutdown cannot add new work.
     router?.close();
@@ -520,8 +563,8 @@ export class RemoteWorkspaceHost {
 
   private dropExpiredCodes(): void {
     const now = Date.now();
-    for (const [id, code] of this.pairingCodes) {
-      if (code.expiresAt <= now) this.pairingCodes.delete(id);
+    for (const [id, code] of [...this.pairingCodes]) {
+      if (code.expiresAt <= now) this.cancelPairingOffer(id);
     }
   }
 
