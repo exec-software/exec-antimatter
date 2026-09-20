@@ -232,6 +232,9 @@ run(process.execPath, ['scripts/sync-llama-vulkan.mjs', '--verify']);
 console.log('\n=== Running tests');
 run('npm', ['test']);
 
+console.log('\n=== Verifying Android package');
+run('npm', ['run', 'android:verify']);
+
 console.log('\n=== Building Linux package');
 run('npm', ['run', 'package:linux']);
 

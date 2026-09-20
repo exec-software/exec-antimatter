@@ -892,12 +892,51 @@ export interface UpdateRestartRelease {
   requestId: string;
 }
 
+export interface RemoteInterfaceInfo {
+  name: string;
+  address: string;
+  family: 'IPv4' | 'IPv6';
+  internal: boolean;
+}
+
+export interface RemoteDeviceInfo {
+  id: string;
+  name: string;
+  capabilities: string[];
+  maxAccess: AccessMode;
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+}
+
+export interface RemoteHostState {
+  enabled: boolean;
+  running: boolean;
+  address: string | null;
+  port: number;
+  keepAwake: boolean;
+  endpoint: string | null;
+  certificatePin: string | null;
+  interfaces: RemoteInterfaceInfo[];
+  devices: RemoteDeviceInfo[];
+  error: string | null;
+}
+
+/** The one-time pairing secret never enters renderer JavaScript. */
+export interface RemotePairingOfferView {
+  id: string;
+  endpoint: string;
+  expiresAt: number;
+}
+
 export interface Thread {
   id: string;
   title: string;
   messages: Message[];
   projectId: string;
   createdAt: number;
+  /** Main-process optimistic concurrency boundary; preserved through renderer edits. */
+  revision?: number;
   providerId?: string;
   modelId?: string;
   /** When the whole conversation was pinned; absent when it is not. See lib/pins.ts. */
@@ -917,6 +956,8 @@ export interface Draft {
 /** Everything about the chat side of the app that outlives the window. */
 export interface StoredConversations {
   version: 1;
+  /** Main-process store revision this renderer snapshot was based on. */
+  revision?: number;
   threads: Thread[];
   activeThreadId: string | null;
   pinned: PinnedConversation[];
@@ -1153,6 +1194,13 @@ declare global {
         save(next: Partial<StoredConversations>): Promise<StoredConversations>;
         info(): Promise<{ path: string; bytes: number; threads: number }>;
       };
+      remote: {
+        state(): Promise<RemoteHostState>;
+        configure(patch: Partial<Pick<RemoteHostState, 'enabled' | 'address' | 'port' | 'keepAwake'>>): Promise<RemoteHostState>;
+        createPairingOffer(): Promise<RemotePairingOfferView>;
+        copyPairingCode(offerId: string): Promise<boolean>;
+        revokeDevice(deviceId: string): Promise<RemoteHostState>;
+      };
       carbon: {
         list(limit?: number): Promise<CarbonSummary[]>;
         read(path: string): Promise<string>;
@@ -1257,6 +1305,11 @@ declare global {
       onEnvironmentExit(callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;
       onDebugState(callback: (state: DebugState) => void): () => void;
       onWorkspaceChanged(callback: (change: { workspace: string; confirmed: boolean }) => void): () => void;
+      onRemoteChanged(callback: (state: RemoteHostState) => void): () => void;
+      onConversationsChanged(callback: (event: {
+        change: { kind: string; revision: number; threadId?: string; threadRevision?: number };
+        stored: StoredConversations;
+      }) => void): () => void;
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
       onAgentContent(callback: (chunk: { taskId: string; content: string }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;

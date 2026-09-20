@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Model, ProviderConfig } from '../api/types';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
+import { secureRemoteStorageAvailable } from './remote/safeStorageProtector';
 
 /** Product/connector identity. The actual request schema is `protocol`, not this label. */
 export type SourceKind =
@@ -25,7 +26,7 @@ export interface PublicInferenceSource extends Omit<InferenceSource, 'apiKey'> {
 }
 
 interface StoredSource extends Omit<InferenceSource, 'apiKey'> {
-  /** base64 safeStorage blob, used whenever the OS offers an encryption backend. */
+  /** base64 safeStorage blob, used only when the OS provides a real keyring backend. */
   apiKeyCipher?: string;
   /** Plain fallback for machines with no keyring; recorded so the UI can warn. */
   apiKeyPlain?: string;
@@ -43,7 +44,7 @@ const storePath = () => join(app.getPath('userData'), 'sources.json');
 
 const encryptKey = (apiKey: string): Pick<StoredSource, 'apiKeyCipher' | 'apiKeyPlain'> => {
   if (!apiKey) return {};
-  if (safeStorage.isEncryptionAvailable()) {
+  if (secureRemoteStorageAvailable(safeStorage)) {
     return { apiKeyCipher: safeStorage.encryptString(apiKey).toString('base64') };
   }
   return { apiKeyPlain: apiKey };
@@ -206,4 +207,11 @@ export const remove = (id: string) => {
 
 export const storeLocation = () => storePath();
 
-export const keysAreEncrypted = () => safeStorage.isEncryptionAvailable();
+/**
+ * Whether every configured key is currently stored with keyring-grade encryption.
+ * Linux basic_text deliberately reports false, and a plaintext fallback remains visible as such
+ * even if a secure keyring becomes available later.
+ */
+export const keysAreEncrypted = () =>
+  secureRemoteStorageAvailable(safeStorage) &&
+  read().sources.every((source) => source.apiKeyPlain === undefined);

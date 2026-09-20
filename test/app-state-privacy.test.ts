@@ -14,6 +14,7 @@ const permissions = (path: string): number => statSync(path).mode & 0o777;
 const userData = { path: '' };
 let encryptionAvailable = false;
 let decryptionFails = false;
+let selectedStorageBackend = 'unknown';
 const electron = {
   app: {
     getPath: (name: string) => {
@@ -25,6 +26,7 @@ const electron = {
   },
   safeStorage: {
     isEncryptionAvailable: () => encryptionAvailable,
+    getSelectedStorageBackend: () => selectedStorageBackend,
     encryptString: (value: string) => Buffer.from(value),
     decryptString: (value: Buffer) => {
       if (decryptionFails) throw new Error('temporary keyring failure');
@@ -111,9 +113,11 @@ test('source and MCP stores migrate userData and replace files atomically at 060
   const base = mkdtempSync(join(tmpdir(), 'antimatter-private-electron-stores-'));
   encryptionAvailable = false;
   decryptionFails = false;
+  selectedStorageBackend = 'unknown';
   t.after(() => {
     encryptionAvailable = false;
     decryptionFails = false;
+    selectedStorageBackend = 'unknown';
     rmSync(base, { recursive: true, force: true });
   });
   userData.path = join(base, 'user-data');
@@ -176,6 +180,7 @@ test('source and MCP stores migrate userData and replace files atomically at 060
   assert.doesNotMatch(JSON.stringify(publicList), /plain-fallback-secret/);
 
   encryptionAvailable = true;
+  selectedStorageBackend = 'gnome_libsecret';
   decryptionFails = true;
   const rotated = sourceStore.replaceCredential('private-source', 'rotated-encrypted-secret');
   assert.equal(rotated?.apiKey, 'rotated-encrypted-secret');
@@ -183,11 +188,39 @@ test('source and MCP stores migrate userData and replace files atomically at 060
   assert.deepEqual(rotated?.models, privateSource.models);
   decryptionFails = false;
   assert.equal(sourceStore.find('private-source')?.apiKey, 'rotated-encrypted-secret');
+  assert.equal(sourceStore.keysAreEncrypted(), true);
   const storedAfterRotation = readFileSync(sourceFile, 'utf8');
   assert.doesNotMatch(storedAfterRotation, /plain-fallback-secret|rotated-encrypted-secret/);
   const rotatedPublic = sourceStore.listPublic();
   assert.equal(rotatedPublic[0]?.credentialConfigured, true);
   assert.doesNotMatch(JSON.stringify(rotatedPublic), /plain-fallback-secret|rotated-encrypted-secret/);
+
+  if (process.platform === 'linux') {
+    selectedStorageBackend = 'basic_text';
+    assert.equal(sourceStore.keysAreEncrypted(), false, 'basic_text is not reported as OS-keyring encryption');
+    assert.equal(
+      sourceStore.find('private-source')?.apiKey,
+      'rotated-encrypted-secret',
+      'legacy cipher blobs remain readable after the stricter gate',
+    );
+    sourceStore.replaceCredential('private-source', 'basic-text-fallback-secret');
+    const basicTextStored = JSON.parse(readFileSync(sourceFile, 'utf8')) as {
+      sources: Array<{ id: string; apiKeyCipher?: string; apiKeyPlain?: string }>;
+    };
+    const basicTextSource = basicTextStored.sources.find((source) => source.id === 'private-source');
+    assert.equal(basicTextSource?.apiKeyCipher, undefined);
+    assert.equal(basicTextSource?.apiKeyPlain, 'basic-text-fallback-secret');
+    assert.equal(sourceStore.find('private-source')?.apiKey, 'basic-text-fallback-secret');
+
+    selectedStorageBackend = 'gnome_libsecret';
+    assert.equal(
+      sourceStore.keysAreEncrypted(),
+      false,
+      'a key written through the plaintext fallback is not relabeled when a keyring later appears',
+    );
+    sourceStore.replaceCredential('private-source', 'reencrypted-secret');
+    assert.equal(sourceStore.keysAreEncrypted(), true);
+  }
 
   const legacyBaseUrl =
     'https://legacy-user:legacy-password@example.test/v1?api_key=query-secret#fragment-secret';

@@ -40,6 +40,11 @@ test('release:version moves every pin to the next alpha and nothing else', (t) =
   write(join(project, 'README.md'), 'gh release download v0.1.0-alpha.9\n');
   write(join(project, 'releases', 'README.md'), 'Antimatter `0.1.0-alpha.9`: Antimatter-0.1.0-alpha.9-linux-x86_64.tar.gz, not 0.1.0-alpha.95\n');
   write(join(project, 'releases', 'RELEASE_NOTES.md'), '# Antimatter 0.1.0-alpha.9\n\nFixes what 0.1.0-alpha.9 broke.\n');
+  write(
+    join(project, 'android', 'app', 'build.gradle.kts'),
+    'android {\n    defaultConfig {\n        versionCode = 10009\n        versionName = "0.1.0-alpha.9"\n    }\n}\n'
+  );
+  write(join(project, 'android', 'README.md'), 'Android `0.1.0-alpha.9`, not 0.1.0-alpha.95\n');
 
   const bumped = run(project, 'set-release-version.mjs', ['--no-verify']);
   assert.equal(bumped.status, 0, bumped.stderr);
@@ -56,11 +61,24 @@ test('release:version moves every pin to the next alpha and nothing else', (t) =
   assert.equal(read('README.md'), 'gh release download v0.1.0-alpha.10\n');
   assert.equal(read('releases/README.md'), 'Antimatter `0.1.0-alpha.10`: Antimatter-0.1.0-alpha.10-linux-x86_64.tar.gz, not 0.1.0-alpha.95\n');
   assert.equal(read('releases/RELEASE_NOTES.md'), '# Antimatter 0.1.0-alpha.10\n\nFixes what 0.1.0-alpha.9 broke.\n', 'only the heading; the notes are prose');
+  assert.equal(
+    read('android/app/build.gradle.kts'),
+    'android {\n    defaultConfig {\n        versionCode = 10010\n        versionName = "0.1.0-alpha.10"\n    }\n}\n'
+  );
+  assert.equal(read('android/README.md'), 'Android `0.1.0-alpha.10`, not 0.1.0-alpha.95\n');
 
   const older = run(project, 'set-release-version.mjs', ['0.1.0-alpha.3', '--no-verify']);
   assert.equal(older.status, 1);
   assert.match(older.stderr, /^release:version: 0\.1\.0-alpha\.3 is not newer than the current 0\.1\.0-alpha\.10\n$/);
   assert.equal(run(project, 'set-release-version.mjs', ['1.0.0', '--no-verify']).status, 1);
+
+  // Android is part of the same fail-closed version contract.
+  write(join(project, 'android', 'README.md'), 'Android `0.1.0-alpha.4`\n');
+  const androidDrifted = run(project, 'set-release-version.mjs', ['0.2.0-alpha.1', '--no-verify']);
+  assert.equal(androidDrifted.status, 1);
+  assert.match(androidDrifted.stderr, /android\/README\.md: expected some occurrence\(s\) of 0\.1\.0-alpha\.10 to update, found 0; nothing was changed/);
+  assert.match(read('package.json'), /"version": "0\.1\.0-alpha\.10"/);
+  write(join(project, 'android', 'README.md'), 'Android `0.1.0-alpha.10`, not 0.1.0-alpha.95\n');
 
   // A pin that has drifted refuses the whole bump before anything is written.
   write(join(project, 'releases', 'linux-x86_64', 'install.sh'), "#!/usr/bin/env bash\nreadonly VERSION='0.1.0-alpha.4'\n", 0o755);
@@ -68,7 +86,7 @@ test('release:version moves every pin to the next alpha and nothing else', (t) =
   assert.equal(drifted.status, 1);
   assert.match(drifted.stderr, /install\.sh: expected 1 occurrence\(s\) of 0\.1\.0-alpha\.10 to update, found 0; nothing was changed/);
   assert.match(read('package.json'), /"version": "0\.1\.0-alpha\.10"/);
-  assert.deepEqual(readdirSync(project).sort(), ['README.md', 'package-lock.json', 'package.json', 'releases', 'scripts']);
+  assert.deepEqual(readdirSync(project).sort(), ['README.md', 'android', 'package-lock.json', 'package.json', 'releases', 'scripts']);
 });
 
 interface Release {

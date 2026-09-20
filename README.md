@@ -4,7 +4,9 @@ A multi-model AI coding assistant that brings a ChatGPT-style interface to an ex
 workspace. Use native OpenAI Responses, Anthropic Messages, OpenCode Zen, local engines, and
 OpenAI-compatible gateways through one source-scoped model library.
 
-Built with Electron, Vite and React.
+The desktop app is built with Electron, Vite, and React. A native Jetpack Compose Android client
+now lives in [`android/`](android/README.md); it is the mobile foundation for authenticated remote
+workspaces while inference, tools, files, and credentials remain on the paired Antimatter host.
 
 ## Linux alpha
 
@@ -72,6 +74,11 @@ maintainer side.
 - Terminal: a Quake-style drop-down console with a real shell
 - Models: source-scoped model cards, prompts and runtime limits, agent routing, connections, plus
   resumable verified Hugging Face discovery and downloads
+- Remote workspaces: pair the native Android client to one explicit LAN or VPN interface with
+  pinned HTTPS, keep the host's models/tools/credentials on the desktop, and create or continue
+  chats with live tool activity, approvals, steering, and cancellation. The public relay and
+  background mobile notifications are not part of this alpha; see
+  [the remote boundary](docs/remote-workspaces.md)
 - Updates: installed copies install new alphas from exec-lich's read-only releases share in the background
 
 ## Getting Started
@@ -83,6 +90,18 @@ npm install
 npm run deps:sync  # requires sibling exec-beholdd and exec-displacer checkouts
 npm run dev
 ```
+
+The native Android shell has its own checked wrapper and build gate. With a JDK 17+ and Android SDK
+36.1 configured, run `npm run android:verify`; see [the Android guide](android/README.md) for the
+SDK variables and artifact/signing boundary.
+
+To use the current remote-workspace alpha, confirm the desktop project, open **Settings →
+Connections**, choose the exact LAN or VPN address the phone can reach, and enable Remote. Use the
+desktop's explicit **Copy private pairing code** action, then choose **Workspaces → Add → Paste and
+pair** inside Antimatter on Android. Pairing intentionally does not use a QR code, system camera,
+browser, app link, or exported custom scheme: the short-lived bearer must move directly between
+the two Antimatter apps. Closing the desktop window leaves the host in the tray; quitting Antimatter
+ends the listener.
 
 Antimatter starts its bundled Beholdd listener before opening the composer. Closing the main
 window keeps the application, active turns, terminals, and server running behind the system-tray
@@ -279,11 +298,13 @@ OpenAI-compatible Chat Completions, OpenAI Responses, or Anthropic Messages. The
 picks up the context window that server reports, and the orchestrator's `provider` pin in
 `WORKFLOW.md` should name that source too.
 
-The built-in **Two boxes** orchestration profile targets the existing Q4_K_M Nemotron 3 Super
-router id because its 80.14 GiB weights fit the current 96 GiB host with materially more headroom
-than the historical 119.65 GiB Q8_0 download. Native Beholdd does not yet implement
-`nemotron_h_moe`; the exact revisions, hashes, licensing boundary, and safe profile migration are
-recorded in [the Nemotron provenance note](docs/model-provenance/nemotron-super.md).
+The built-in **Two boxes** orchestration profile now targets the pinned Q8_0 Nemotron 3 Super
+checkpoint that Antimatter previously downloaded and registered. Its 119.65 GiB weights require a
+streaming or multi-host source on the current hardware; the existing 80.14 GiB Q4_K_M copy remains
+a manually selected single-pool alternative. Native Beholdd does not yet implement
+`nemotron_h_moe`; the exact
+revisions, hashes, licensing boundary, and safe profile migration are recorded in
+[the Nemotron provenance note](docs/model-provenance/nemotron-super.md).
 
 ## Development
 

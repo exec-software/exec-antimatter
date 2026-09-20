@@ -173,6 +173,21 @@ const LEGACY_FABLE_TWO_BOX: StoredProfile = {
 };
 
 const NEMOTRON_SUPER_Q4 = 'lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M';
+const NEMOTRON_SUPER_Q8 = 'nvidia-nemotron-3-super-120b-a12b-q8_0';
+
+/** The first Nemotron replacement shipped with the smaller single-pool Q4 checkpoint. */
+const LEGACY_Q4_TWO_BOX: StoredProfile = {
+  id: 'two-box',
+  name: 'Two boxes',
+  description: 'Nemotron Super on Beholder, coder and media on mimic — both GPUs working at once.',
+  roles: {
+    default: { provider: null, model: NEMOTRON_SUPER_Q4 },
+    security: { provider: null, model: NEMOTRON_SUPER_Q4 },
+    code: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+    audio: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+    image: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+  },
+};
 
 const STARTERS: StoredProfile[] = [
   {
@@ -182,10 +197,11 @@ const STARTERS: StoredProfile[] = [
     roles: {
       // The generalist answers anything without a better home, and reasons about security, where
       // finding the path from an input to an exploit is the whole job.
-      // Q4_K_M is the existing router id for the 80.1 GiB checkpoint that fits the 96 GiB host.
-      // The historical Q8_0 download is 119.6 GiB before runtime state and cannot fit there.
-      default: { provider: null, model: NEMOTRON_SUPER_Q4 },
-      security: { provider: null, model: NEMOTRON_SUPER_Q4 },
+      // Q8_0 is the exact four-shard checkpoint previously downloaded through Antimatter. The
+      // Beholder router may stripe it onto its configured RPC peer; native beholdd must continue
+      // to reject nemotron_h_moe until that architecture's parity gates pass.
+      default: { provider: null, model: NEMOTRON_SUPER_Q8 },
+      security: { provider: null, model: NEMOTRON_SUPER_Q8 },
       // Purpose-built and much faster on a patch than the 120B generalist is.
       code: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
       // Media roles get the FAST model, not a big one: nothing here synthesises audio or pixels.
@@ -210,7 +226,8 @@ function migrateUnmodifiedStarters(seeded: ReadonlySet<string>): void {
   if (!seeded.has(LEGACY_FABLE_TWO_BOX.id)) return;
   const path = join(root, `${LEGACY_FABLE_TWO_BOX.id}.yaml`);
   if (!existsSync(path)) return;
-  if (readFileSync(path, 'utf8') !== serialized(LEGACY_FABLE_TWO_BOX)) return;
+  const generated = readFileSync(path, 'utf8');
+  if (![LEGACY_FABLE_TWO_BOX, LEGACY_Q4_TWO_BOX].some((profile) => generated === serialized(profile))) return;
   save(STARTERS.find((starter) => starter.id === LEGACY_FABLE_TWO_BOX.id)!);
 }
 

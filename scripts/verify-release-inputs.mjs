@@ -21,6 +21,8 @@ const UNINSTALLER_PATH = path.join(LINUX, 'uninstall.sh');
 const MODEL_MANIFEST_PATH = path.join(RELEASES, 'model-manifest.json');
 const APACHE_LICENSE_PATH = path.join(RELEASES, 'licenses', 'Apache-2.0.txt');
 const LLAMA_CPP_LICENSE_PATH = path.join(RELEASES, 'licenses', 'llama.cpp', 'LICENSE');
+const GRADLE_WRAPPER_JAR_PATH = path.join(ROOT, 'android', 'gradle', 'wrapper', 'gradle-wrapper.jar');
+const GRADLE_WRAPPER_PROPERTIES_PATH = path.join(ROOT, 'android', 'gradle', 'wrapper', 'gradle-wrapper.properties');
 
 const read = (file) => fs.readFileSync(file, 'utf8');
 const sha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
@@ -37,6 +39,10 @@ const packageJson = JSON.parse(read(path.join(ROOT, 'package.json')));
 const model = JSON.parse(read(MODEL_MANIFEST_PATH));
 const installer = read(INSTALLER_PATH);
 const uninstaller = read(UNINSTALLER_PATH);
+const androidBuild = read(path.join(ROOT, 'android', 'app', 'build.gradle.kts'));
+const androidReadme = read(path.join(ROOT, 'android', 'README.md'));
+const androidManifest = read(path.join(ROOT, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'));
+const gradleWrapperProperties = read(GRADLE_WRAPPER_PROPERTIES_PATH);
 
 assertEqual(
   sha256(APACHE_LICENSE_PATH),
@@ -47,6 +53,23 @@ assertEqual(
   sha256(LLAMA_CPP_LICENSE_PATH),
   '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d',
   'pinned llama.cpp MIT license text'
+);
+assertEqual(
+  sha256(GRADLE_WRAPPER_JAR_PATH),
+  '497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7',
+  'pinned Gradle 9.6.0 wrapper JAR'
+);
+assert(
+  gradleWrapperProperties.includes(
+    'distributionUrl=https\\://services.gradle.org/distributions/gradle-9.6.0-bin.zip\n'
+  ),
+  'Gradle wrapper must use the pinned 9.6.0 binary distribution'
+);
+assert(
+  gradleWrapperProperties.includes(
+    'distributionSha256Sum=bbaeb2fef8710818cf0e261201dab964c572f92b942812df0c3620d62a529a01\n'
+  ),
+  'Gradle wrapper must verify the pinned 9.6.0 distribution checksum'
 );
 
 const bashLiteral = (source, name) => {
@@ -62,6 +85,21 @@ const bashInteger = (source, name) => {
 };
 
 assert(/^0\.\d+\.\d+-alpha\.\d+$/.test(packageJson.version), 'package version must be an alpha semver');
+const androidVersionName = androidBuild.match(/^\s*versionName = "([^"]+)"$/m)?.[1];
+const androidVersionCode = Number(androidBuild.match(/^\s*versionCode = (\d+)$/m)?.[1]);
+const androidApplicationId = androidBuild.match(/^\s*applicationId = "([^"]+)"$/m)?.[1];
+assertEqual(androidVersionName, packageJson.version, 'Android versionName');
+assert(Number.isSafeInteger(androidVersionCode) && androidVersionCode > 0, 'Android versionCode must be a positive integer');
+assertEqual(androidApplicationId, packageJson.build?.appId, 'Android applicationId');
+assert(
+  androidReadme.includes(`\`${packageJson.version}\``),
+  `android/README.md does not name package version ${packageJson.version}`
+);
+assert(
+  !androidManifest.includes('android:scheme="antimatter"') &&
+    !androidManifest.includes('android.intent.category.BROWSABLE'),
+  'Android must not export the one-time pairing secret through a custom-scheme/deep-link handler'
+);
 assertEqual(bashLiteral(installer, 'VERSION'), packageJson.version, 'installer VERSION');
 assertEqual(bashLiteral(installer, 'PLATFORM'), 'linux-x86_64', 'installer PLATFORM');
 assertEqual(bashLiteral(installer, 'APP_ID'), packageJson.build?.appId, 'installer APP_ID');
@@ -150,4 +188,4 @@ for (const name of ['README.md', 'RELEASE_NOTES.md']) {
   assert(contents.includes(packageJson.version), `${name} does not name package version ${packageJson.version}`);
 }
 
-console.log(`verified Linux release inputs for Antimatter v${packageJson.version}`);
+console.log(`verified Linux and Android release inputs for Antimatter v${packageJson.version}`);

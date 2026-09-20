@@ -16,6 +16,7 @@
     "dev": "vite",
     "test": "node scripts/test.mjs",
     "typecheck": "tsc -b --pretty false",
+    "android:verify": "node scripts/verify-android.mjs",
     "bundle": "npm run typecheck && vite build",
     "package": "npm run bundle && electron-builder --publish never",
     "package:linux": "npm run bundle && electron-builder --linux AppImage --x64 --publish never",
@@ -58,6 +59,7 @@
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
+    "selfsigned": "^5.5.0",
     "ws": "^8.21.3"
   },
   "devDependencies": {

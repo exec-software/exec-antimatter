@@ -1,8 +1,8 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'path';
+import { basename, dirname, join, resolve } from 'path';
 import { insideWorkspace } from '../../mcp/workspace';
 import { ProviderManager } from '../api/providers';
 import type {
@@ -23,7 +23,8 @@ import * as router from './agents/router';
 import * as taskQueue from './agents/tasks';
 import type { NewTask } from './agents/tasks';
 import type { Task } from './agents/types';
-import { ActiveTurns } from './activeTurns';
+import { ActiveTurns, type ActiveTurnRecord, type TurnOwner } from './activeTurns';
+import { AppEventBus } from './appEvents';
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
 import * as envDebug from './environment/debug';
@@ -61,6 +62,19 @@ import * as pane from './preview/pane';
 import { withPreview } from './preview/tools';
 import { previewableUrl } from './preview/targets';
 import { boundPreviewImage, type ImagePreviewRequest } from './preview/workspace';
+import { RemoteWorkspaceHost, type RemoteBootstrapContext } from './remote/host';
+import { RemoteProtocolError, type JsonValue, type RemoteCommand, type RemoteCommandReceipt } from './remote/protocol';
+import type { PublicDeviceRecord } from './remote/pairingStore';
+import type { RemoteDispatchContext, RemoteDispatchResult } from './remote/router';
+import { createRemoteSafeStorageProtector, secureRemoteStorageAvailable } from './remote/safeStorageProtector';
+import { describeRemoteTool } from './remote/toolDescription';
+import {
+  expectedRemoteThreadRevision,
+  inspectRemoteTurnStart,
+  reserveRemoteTurnStart,
+  type RemoteTurnStartDependencies,
+  type RemoteTurnStartReservation,
+} from './remote/turnStart';
 import { runToolLoop, type ToolActivity, type ToolRuntime } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
 import { buildToolset } from './toolPolicy';
@@ -100,6 +114,8 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let quitting = false;
 let desktopReady = false;
+let remoteHost: RemoteWorkspaceHost | null = null;
+let remotePowerBlocker: number | null = null;
 // safeStorage is unavailable while Electron is still importing the main module. Populate this
 // registry inside app.whenReady(), before the renderer can ask for its source list.
 const providerManager = new ProviderManager();
@@ -136,8 +152,11 @@ carbon.migratePermissions();
 transcriptCache.useRoot(join(homedir(), '.antimatter', 'transcripts'));
 transcriptCache.migratePermissions();
 
+const appEvents = new AppEventBus();
+
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  appEvents.publish(channel, payload);
 };
 
 /**
@@ -176,7 +195,9 @@ const hub = new HubService({
   userData: app.getPath('userData'),
   appVersion: app.getVersion(),
   secrets: {
-    available: () => safeStorage.isEncryptionAvailable(),
+    // Keep open() independent of availability so existing safeStorage blobs remain readable after
+    // an upgrade. New Linux writes use plaintext + an explicit UI warning under basic_text/unknown.
+    available: () => secureRemoteStorageAvailable(safeStorage),
     seal: (value) => safeStorage.encryptString(value).toString('base64'),
     open: (sealed) => safeStorage.decryptString(Buffer.from(sealed, 'base64')),
   },
@@ -851,11 +872,15 @@ function settleApprovalsForRun(runId: string): void {
   }
 }
 
-ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) => {
+function resolveToolApproval(approvalId: string, approved: boolean): boolean {
   const pending = pendingApprovals.get(approvalId);
   pending?.settle(approved);
   return !!pending;
-});
+}
+
+ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) =>
+  resolveToolApproval(approvalId, approved)
+);
 
 /**
  * Turns in flight, so one can be stopped.
@@ -871,7 +896,11 @@ const RENDERER_LOST_ABORT = 'antimatter:renderer-lost';
 
 /** A replacement renderer cannot safely inherit another renderer's prompts or stream sinks. */
 function abortInteractiveTurns(): void {
-  for (const controller of runningTurns.values()) controller.abort(RENDERER_LOST_ABORT);
+  for (const [runId, controller] of runningTurns) {
+    if (activeThreads.recordForRun(runId)?.owner.kind === 'renderer') {
+      controller.abort(RENDERER_LOST_ABORT);
+    }
+  }
 }
 interface RunningTurnCarbon {
   carbonKey: string;
@@ -900,14 +929,16 @@ interface Steer {
 }
 const steering = new Map<string, Steer>();
 
-ipcMain.handle('chat:cancel', (_event, runId: string) => {
+function cancelTurn(runId: string): boolean {
   const controller = runningTurns.get(runId);
   controller?.abort();
   return !!controller;
-});
+}
+
+ipcMain.handle('chat:cancel', (_event, runId: string) => cancelTurn(runId));
 
 /** Queue a note for the next boundary, or cut in immediately when `now` is set. */
-ipcMain.handle('chat:steer', (_event, runId: string, text: string, now: boolean) => {
+function steerTurn(runId: string, text: string, now: boolean): boolean {
   const steer = steering.get(runId);
   if (!steer || !text.trim()) return false;
 
@@ -915,15 +946,21 @@ ipcMain.handle('chat:steer', (_event, runId: string, text: string, now: boolean)
   steer.wantsNow = !!now;
   if (now) steer.interrupt.abort();
   return true;
-});
+}
 
-ipcMain.handle('chat:steer-cancel', (_event, runId: string) => {
+ipcMain.handle('chat:steer', (_event, runId: string, text: string, now: boolean) =>
+  steerTurn(runId, text, now)
+);
+
+function cancelSteer(runId: string): boolean {
   const steer = steering.get(runId);
   if (!steer) return false;
   steer.queued = null;
   steer.wantsNow = false;
   return true;
-});
+}
+
+ipcMain.handle('chat:steer-cancel', (_event, runId: string) => cancelSteer(runId));
 
 /** The facts a turn needs about its own surroundings, read fresh rather than trusted from the renderer. */
 const situation = (
@@ -940,7 +977,16 @@ const situation = (
   maxOutputTokens,
 });
 
-ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
+interface StreamChatOptions {
+  owner?: TurnOwner;
+  projectId?: string;
+  workspace?: string;
+  workspaceConfirmed?: boolean;
+  /** Ownership acquired by a remote command before it commits either transcript message. */
+  reservedTurn?: RemoteTurnStartReservation['active'];
+}
+
+async function streamChat(request: ChatRequest, options: StreamChatOptions = {}): Promise<void> {
   assertNotCommittingAutomaticRestart();
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -953,8 +999,8 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   // is what makes it a rolling window rather than a truncation that happened once.
   const profile = profileFor(request.providerId, request.model);
   const useTools = request.useTools !== false;
-  const workspace = mcpStore.workspace();
-  const workspaceConfirmed = mcpStore.workspaceConfirmed();
+  const workspace = options.workspace ?? mcpStore.workspace();
+  const workspaceConfirmed = options.workspaceConfirmed ?? mcpStore.workspaceConfirmed();
 
   // Pick up where the last turn left off, tool results and all, when this is the same thread
   // carrying on. Otherwise the conversation is what the renderer sent.
@@ -971,7 +1017,31 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
   ];
 
   if (runningTurns.has(runId)) throw new Error('This turn is already running.');
-  activeThreads.begin(carbonKey, runId);
+  if (options.reservedTurn) {
+    const active = activeThreads.recordForRun(runId);
+    const expected = options.reservedTurn;
+    const sameRemoteOwner =
+      active?.owner.kind === 'remote' &&
+      expected.owner.kind === 'remote' &&
+      active.owner.deviceId === expected.owner.deviceId;
+    if (
+      !active ||
+      expected.threadId !== carbonKey ||
+      expected.runId !== runId ||
+      active.threadId !== carbonKey ||
+      active.projectId !== expected.projectId ||
+      active.responseMessageId !== responseAlias ||
+      !sameRemoteOwner
+    ) {
+      throw new Error('The remote turn reservation is no longer owned by this request.');
+    }
+  } else {
+    activeThreads.begin(carbonKey, runId, {
+      owner: options.owner ?? { kind: 'renderer' },
+      projectId: options.projectId,
+      responseMessageId: responseAlias,
+    });
+  }
   const controller = new AbortController();
   runningTurns.set(runId, controller);
   const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
@@ -1320,12 +1390,19 @@ ipcMain.handle('chat:stream', async (_event, request: ChatRequest) => {
     delegated?.stop();
     settleApprovalsForRun(runId);
     runningTurns.delete(runId);
-    activeThreads.finish(carbonKey, runId);
+    // A remote adapter keeps its pre-transcript lease through the final durable assistant update.
+    // Its outer run releases the lease after finish/failure persistence; renderer turns own their
+    // lease directly and end it here.
+    if (!options.reservedTurn) activeThreads.finish(carbonKey, runId);
     runningTurnCarbons.delete(runId);
     steering.delete(runId);
     await runtime?.shutdown();
   }
-});
+}
+
+ipcMain.handle('chat:stream', (_event, request: ChatRequest) =>
+  streamChat(request, { owner: { kind: 'renderer' } })
+);
 
 /**
  * The Symphony orchestrator (exec/directives/symphony), wired to Antimatter's own pieces:
@@ -1996,6 +2073,899 @@ ipcMain.handle('conversations:save', (_event, next: Parameters<typeof conversati
 });
 ipcMain.handle('conversations:info', () => conversations.info());
 
+// Typed host-side mutations (including a phone-owned turn) are reflected into the desktop
+// renderer one conversation at a time. Renderer whole-file checkpoints remain a compatibility
+// path, so do not echo their own replace notification back into a save loop.
+conversations.subscribe((change) => {
+  if (change.kind !== 'replace') send('conversations:changed', { change, stored: conversations.load() });
+  // The compatibility renderer checkpoints whole state. A paired client treats that as an
+  // invalidation and fetches one authoritative snapshot, which also discovers desktop-started
+  // turns without exposing the renderer's broad save operation as a remote API.
+  if ((change.kind === 'replace' || change.kind === 'conflict') && remoteHost) {
+    remoteHost.emitAll(remoteEvent('catalog.changed', { revision: String(change.revision) }));
+  }
+});
+
+interface RemoteTurnSink {
+  deviceId: string;
+  projectId: string;
+  threadId: string;
+  requestId: string;
+  responseMessageId: string;
+  revision: number;
+  waiting: boolean;
+  cancellationRequested: boolean;
+  pendingDelta: string;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  persistenceError: Error | null;
+}
+
+const remoteTurnSinks = new Map<string, RemoteTurnSink>();
+
+const jsonValue = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value)) as JsonValue;
+
+function requireRemoteHost(): RemoteWorkspaceHost {
+  if (!remoteHost) throw new Error('Remote connections are still starting.');
+  return remoteHost;
+}
+
+function remoteProjectForThread(thread: conversations.ConversationThread): { id: string; name: string } | null {
+  const host = requireRemoteHost();
+  const root = thread.directory || (mcpStore.workspaceConfirmed() ? mcpStore.workspace() : null);
+  if (!root) return null;
+  try {
+    return host.projectForRoot(root);
+  } catch {
+    return null;
+  }
+}
+
+function storedRemoteThread(projectId: string, threadId: string): conversations.ConversationThread {
+  const thread = conversations.snapshot().threads.find((candidate) => candidate.id === threadId);
+  if (!thread) throw new RemoteProtocolError('NOT_FOUND', 'Conversation not found.', 404);
+  if (remoteProjectForThread(thread)?.id !== projectId) {
+    throw new RemoteProtocolError('PROJECT_MISMATCH', 'Conversation belongs to another project.', 403);
+  }
+  return thread;
+}
+
+const remoteTurnStartDependencies: RemoteTurnStartDependencies = {
+  activeTurns: activeThreads,
+  resolveProject: (projectId) => requireRemoteHost().resolveProject(projectId),
+  loadThread: storedRemoteThread,
+  resolveModel: (providerId, modelId) => {
+    const source = sourceStore.listPublic().find((candidate) => candidate.id === providerId);
+    return source?.models.some((model) => model.id === modelId) ? { name: source.name } : null;
+  },
+};
+
+function remoteModelCatalog(): JsonValue[] {
+  const preferred = modelChoice.read();
+  const catalog = sourceStore.listPublic().flatMap((source) => source.models.map((model) => ({
+    providerId: source.id,
+    modelId: model.id,
+    name: model.name,
+    providerName: source.name,
+    ...(model.architecture ? { architecture: model.architecture } : {}),
+    ...(model.quantization ? { quantization: model.quantization } : {}),
+    ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+    ...(model.vision !== undefined ? { supportsVision: model.vision } : {}),
+    localToHost: ['beholdd', 'llama-cpp', 'ollama'].includes(source.kind),
+  })));
+  // Android starts a new remote conversation on the first catalog entry. Put the host's durable
+  // picker choice first so desktop and phone agree without inventing a second "default" setting.
+  if (preferred) {
+    catalog.sort((left, right) =>
+      Number(right.providerId === preferred.providerId && right.modelId === preferred.modelId) -
+      Number(left.providerId === preferred.providerId && left.modelId === preferred.modelId)
+    );
+  }
+  return catalog.map((entry) => jsonValue(entry));
+}
+
+function remoteThreadSummary(thread: conversations.ConversationThread, projectId: string): JsonValue {
+  const active = activeThreads.list().find((turn) => turn.threadId === thread.id);
+  return jsonValue({
+    id: thread.id,
+    projectId,
+    title: thread.title,
+    pinned: thread.pinnedAt !== undefined,
+    archived: false,
+    updatedAt: thread.updatedAt,
+    revision: String(thread.revision),
+    ...(thread.providerId && thread.modelId
+      ? {
+          providerId: thread.providerId,
+          modelId: thread.modelId,
+          model: { providerId: thread.providerId, modelId: thread.modelId },
+        }
+      : {}),
+    ...(active ? { activeRequestId: active.runId } : {}),
+  });
+}
+
+function remoteToolSnapshot(tool: conversations.RemoteToolProjection): JsonValue {
+  const description = describeRemoteTool(tool.toolName);
+  return jsonValue({
+    callId: tool.callId,
+    ...(tool.activityId ? { activityId: tool.activityId } : {}),
+    ...(tool.approvalId ? { approvalId: tool.approvalId } : {}),
+    requestId: tool.requestId,
+    ...(tool.contentOffset !== undefined ? { contentOffset: tool.contentOffset } : {}),
+    serverName: tool.serverName,
+    toolName: tool.toolName,
+    tier: tool.tier,
+    summary: tool.summary ?? description.summary,
+    argumentsPreview: tool.argumentsPreview ?? description.argumentsPreview,
+    status: tool.status,
+    awaitingApproval: tool.awaitingApproval,
+    ...(tool.approvalReason ? { approvalReason: tool.approvalReason } : {}),
+    ...(tool.approvalDetails ? { approvalDetails: tool.approvalDetails } : {}),
+    ...(tool.preview ? {
+      preview: {
+        kind: 'asset',
+        previewKind: 'image',
+        id: tool.preview.assetId,
+        assetId: tool.preview.assetId,
+        title: tool.preview.title,
+      },
+    } : {}),
+  });
+}
+
+function remoteThreadSnapshot(threadId: string, projectId?: string): JsonValue | null {
+  const stored = conversations.snapshot().threads.find((thread) => thread.id === threadId);
+  if (!stored) return null;
+  const project = remoteProjectForThread(stored);
+  if (!project || (projectId && project.id !== projectId)) return null;
+  const projected = conversations.remoteProjection(threadId).threads[0];
+  return jsonValue({
+    id: projected.id,
+    title: projected.title,
+    projectId: project.id,
+    projectName: project.name,
+    pinned: projected.pinnedAt !== undefined,
+    archived: false,
+    updatedAt: projected.updatedAt,
+    revision: String(projected.revision),
+    accessMode: projected.accessMode,
+    ...(projected.providerId ? { providerId: projected.providerId } : {}),
+    ...(projected.modelId ? { modelId: projected.modelId } : {}),
+    ...(projected.providerId && projected.modelId
+      ? { model: { providerId: projected.providerId, modelId: projected.modelId } }
+      : {}),
+    messages: projected.messages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      content: message.content,
+      createdAt: message.createdAt,
+      ...(message.modelId && projected.providerId
+        ? { model: { providerId: projected.providerId, modelId: message.modelId } }
+        : {}),
+      ...(message.sourceName ? { sourceName: message.sourceName } : {}),
+      failed: message.failed,
+      attachments: message.attachments,
+      tools: message.tools.map(remoteToolSnapshot),
+    })),
+  });
+}
+
+function remoteBootstrap(context: RemoteBootstrapContext): JsonValue {
+  const host = requireRemoteHost();
+  const snapshot = conversations.snapshot();
+  const summaries = snapshot.threads.flatMap((thread) => {
+    const project = remoteProjectForThread(thread);
+    return project ? [remoteThreadSummary(thread, project.id)] : [];
+  });
+  const selectedId = context.selectedThreadId ?? snapshot.activeThreadId;
+  const selectedThread = selectedId ? remoteThreadSnapshot(selectedId) : null;
+  const active = activeThreads.list().flatMap((turn) => {
+    const thread = snapshot.threads.find((candidate) => candidate.id === turn.threadId);
+    const project = thread ? remoteProjectForThread(thread) : null;
+    if (!thread || !project) return [];
+    const sink = remoteTurnSinks.get(turn.runId);
+    return [jsonValue({
+      threadId: turn.threadId,
+      requestId: turn.runId,
+      responseMessageId: turn.responseMessageId ?? turn.runId,
+      projectId: project.id,
+      startedAt: turn.startedAt,
+      waiting: sink?.waiting ?? false,
+      cancellationRequested: sink?.cancellationRequested ?? false,
+    })];
+  });
+  const capabilities = context.device.capabilities;
+  return jsonValue({
+    protocolVersion: 1,
+    hostVersion: host.appRelease(),
+    host: { ...context.workspace },
+    workspace: { ...context.workspace },
+    capabilities,
+    revision: String(snapshot.revision),
+    projects: context.projects.map((project, index) => ({
+      ...project,
+      revision: '1',
+      capabilities,
+      isDefault: index === 0,
+    })),
+    models: remoteModelCatalog(),
+    conversations: summaries,
+    ...(selectedThread ? { selectedThread } : {}),
+    activeTurns: active,
+    cursor: context.cursor,
+  });
+}
+
+function remoteEvent(
+  kind: string,
+  payload: unknown,
+  context: { projectId?: string; threadId?: string } = {}
+): JsonValue {
+  const workspaceId = requireRemoteHost().workspace().id;
+  return jsonValue({
+    protocolVersion: 1,
+    hostId: workspaceId,
+    ...context,
+    kind,
+    payload,
+  });
+}
+
+function emitRemoteTurn(sink: RemoteTurnSink, kind: string, payload: unknown): void {
+  requireRemoteHost().emitAll(
+    remoteEvent(kind, payload, { projectId: sink.projectId, threadId: sink.threadId })
+  );
+}
+
+function flushRemoteDelta(sink: RemoteTurnSink): void {
+  if (sink.flushTimer) clearTimeout(sink.flushTimer);
+  sink.flushTimer = null;
+  if (!sink.pendingDelta || sink.persistenceError) return;
+  const delta = sink.pendingDelta;
+  sink.pendingDelta = '';
+  try {
+    const updated = conversations.appendAssistantDelta(
+      sink.threadId,
+      sink.responseMessageId,
+      delta,
+      Date.now(),
+      sink.revision
+    );
+    sink.revision = updated.revision;
+  } catch (error) {
+    sink.persistenceError = error as Error;
+    cancelTurn(sink.requestId);
+  }
+}
+
+function queueRemoteDelta(sink: RemoteTurnSink, content: string): void {
+  if (sink.persistenceError) return;
+  sink.pendingDelta += content;
+  if (sink.pendingDelta.length >= 4_096) {
+    flushRemoteDelta(sink);
+  } else if (!sink.flushTimer) {
+    sink.flushTimer = setTimeout(() => flushRemoteDelta(sink), 50);
+    sink.flushTimer.unref?.();
+  }
+}
+
+function toolActivityForStore(payload: Record<string, unknown>, sink: RemoteTurnSink): conversations.ConversationToolActivity {
+  const toolName = typeof payload.toolName === 'string' ? payload.toolName : 'unknown';
+  const args = typeof payload.args === 'string' ? payload.args : undefined;
+  const description = describeRemoteTool(toolName, args);
+  return {
+    callId: String(payload.callId),
+    ...(typeof payload.activityId === 'string' ? { activityId: payload.activityId } : {}),
+    ...(typeof payload.approvalId === 'string' ? { approvalId: payload.approvalId } : {}),
+    requestId: sink.requestId,
+    ...(typeof payload.contentOffset === 'number' ? { contentOffset: payload.contentOffset } : {}),
+    ...(typeof payload.serverId === 'string' ? { serverId: payload.serverId } : {}),
+    serverName: typeof payload.serverName === 'string' ? payload.serverName : 'Workspace',
+    toolName,
+    tier: payload.tier === 'write' || payload.tier === 'danger' ? payload.tier : 'read',
+    ...(args !== undefined ? { args } : {}),
+    ...(typeof payload.result === 'string' ? { result: payload.result } : {}),
+    remoteSummary: description.summary,
+    remoteArgumentsPreview: description.argumentsPreview,
+    remoteApprovalDetails: description.approvalDetails,
+    status: ['pending', 'running', 'done', 'failed', 'denied'].includes(String(payload.status))
+      ? payload.status as conversations.ConversationToolStatus
+      : 'pending',
+    ...(typeof payload.awaitingApproval === 'boolean' ? { awaitingApproval: payload.awaitingApproval } : {}),
+    ...(typeof payload.caution === 'string' ? { caution: payload.caution } : {}),
+    ...(payload.subagent && typeof payload.subagent === 'object'
+      ? { subagent: payload.subagent as conversations.ConversationToolActivity['subagent'] }
+      : {}),
+    ...(payload.preview && typeof payload.preview === 'object'
+      ? { preview: payload.preview as conversations.ConversationToolActivity['preview'] }
+      : {}),
+  };
+}
+
+function remoteToolEvent(activity: conversations.ConversationToolActivity): JsonValue {
+  const description = describeRemoteTool(activity.toolName, activity.args);
+  return jsonValue({
+    callId: activity.callId,
+    ...(activity.activityId ? { activityId: activity.activityId } : {}),
+    ...(activity.approvalId ? { approvalId: activity.approvalId } : {}),
+    requestId: activity.requestId,
+    ...(activity.contentOffset !== undefined ? { contentOffset: activity.contentOffset } : {}),
+    serverName: activity.serverName,
+    toolName: activity.toolName,
+    tier: activity.tier,
+    summary: activity.remoteSummary ?? description.summary,
+    argumentsPreview: activity.remoteArgumentsPreview ?? description.argumentsPreview,
+    status: activity.status,
+    awaitingApproval: activity.awaitingApproval === true,
+    ...(activity.awaitingApproval ? { approvalReason: `${activity.tier} access requires approval.` } : {}),
+    ...((activity.remoteApprovalDetails ?? description.approvalDetails)
+      ? { approvalDetails: activity.remoteApprovalDetails ?? description.approvalDetails }
+      : {}),
+    ...(activity.result !== undefined ? { resultPreview: activity.status === 'done' ? 'Completed' : activity.status } : {}),
+  });
+}
+
+appEvents.subscribe(({ channel, payload }) => {
+  if (!payload || typeof payload !== 'object') return;
+  const data = payload as Record<string, unknown>;
+  const runId = typeof data.id === 'string'
+    ? data.id
+    : typeof data.requestId === 'string'
+      ? data.requestId
+      : typeof data.runId === 'string'
+        ? data.runId
+        : null;
+  if (!runId) return;
+  const sink = remoteTurnSinks.get(runId);
+  if (!sink) {
+    const active = activeThreads.recordForRun(runId);
+    if (!active || !remoteHost) return;
+    const thread = conversations.snapshot().threads.find((candidate) => candidate.id === active.threadId);
+    const project = thread ? remoteProjectForThread(thread) : null;
+    if (!thread || !project) return;
+    const responseMessageId = active.responseMessageId ?? runId;
+    const emit = (kind: string, body: unknown) => remoteHost?.emitAll(
+      remoteEvent(kind, body, { projectId: project.id, threadId: thread.id })
+    );
+    if (channel === 'chat:stream-data' && typeof data.content === 'string') {
+      emit('text.delta', { requestId: runId, responseMessageId, content: data.content });
+    } else if (channel === 'chat:alive') {
+      emit('turn.liveness', { requestId: runId, waiting: false });
+    } else if (channel === 'chat:waiting' && typeof data.waiting === 'boolean') {
+      emit('turn.liveness', { requestId: runId, waiting: data.waiting });
+    } else if (channel === 'chat:context') {
+      emit('context.updated', {
+        requestId: runId,
+        ...(typeof data.estimatedTokens === 'number' ? { inputTokens: data.estimatedTokens } : {}),
+        ...(typeof data.contextTokens === 'number' ? { contextLimit: data.contextTokens } : {}),
+      });
+    } else if (channel === 'tools:activity' || channel === 'tools:approval-request') {
+      const activity = toolActivityForStore(data, {
+        deviceId: '',
+        projectId: project.id,
+        threadId: thread.id,
+        requestId: runId,
+        responseMessageId,
+        revision: thread.revision,
+        waiting: false,
+        cancellationRequested: false,
+        pendingDelta: '',
+        flushTimer: null,
+        persistenceError: null,
+      });
+      emit(
+        channel === 'tools:approval-request' ? 'approval.requested' : 'tool.changed',
+        { activity: remoteToolEvent(activity) }
+      );
+    }
+    return;
+  }
+
+  if (channel === 'chat:stream-data' && typeof data.content === 'string') {
+    queueRemoteDelta(sink, data.content);
+    emitRemoteTurn(sink, 'text.delta', {
+      requestId: sink.requestId,
+      responseMessageId: sink.responseMessageId,
+      content: data.content,
+    });
+    return;
+  }
+  if (channel === 'chat:alive') {
+    emitRemoteTurn(sink, 'turn.liveness', { requestId: sink.requestId, waiting: sink.waiting });
+    return;
+  }
+  if (channel === 'chat:waiting' && typeof data.waiting === 'boolean') {
+    sink.waiting = data.waiting;
+    emitRemoteTurn(sink, 'turn.liveness', { requestId: sink.requestId, waiting: sink.waiting });
+    return;
+  }
+  if (channel === 'chat:context') {
+    emitRemoteTurn(sink, 'context.updated', {
+      requestId: sink.requestId,
+      ...(typeof data.estimatedTokens === 'number' ? { inputTokens: data.estimatedTokens } : {}),
+      ...(typeof data.contextTokens === 'number' ? { contextLimit: data.contextTokens } : {}),
+    });
+    return;
+  }
+  if (channel === 'tools:activity' || channel === 'tools:approval-request') {
+    flushRemoteDelta(sink);
+    if (sink.persistenceError) return;
+    try {
+      const activity = toolActivityForStore(data, sink);
+      const updated = conversations.upsertToolActivity(
+        sink.threadId,
+        sink.responseMessageId,
+        activity,
+        Date.now(),
+        sink.revision
+      );
+      sink.revision = updated.revision;
+      emitRemoteTurn(
+        sink,
+        channel === 'tools:approval-request' ? 'approval.requested' : 'tool.changed',
+        { activity: remoteToolEvent(activity) }
+      );
+    } catch (error) {
+      sink.persistenceError = error as Error;
+      cancelTurn(sink.requestId);
+    }
+  }
+});
+
+function validateRemoteCommand(device: PublicDeviceRecord, command: RemoteCommand): void {
+  const host = requireRemoteHost();
+  if (!host.resolveProject(command.projectId)) {
+    throw new RemoteProtocolError('PROJECT_MISMATCH', 'Project is no longer available.', 403);
+  }
+  if (command.kind === 'thread.create') {
+    if (command.payload.model) {
+      const source = sourceStore.listPublic().find((candidate) => candidate.id === command.payload.model?.providerId);
+      if (!source?.models.some((model) => model.id === command.payload.model?.modelId)) {
+        throw new RemoteProtocolError('MODEL_UNAVAILABLE', 'The selected model is not available on this host.', 409, true);
+      }
+    }
+    return;
+  }
+
+  if (command.kind === 'turn.cancel' || command.kind === 'turn.steer' || command.kind === 'approval.resolve') {
+    const active = activeThreads.recordForRun(command.payload.requestId);
+    if (!active || active.projectId !== command.projectId) {
+      throw new RemoteProtocolError('TURN_NOT_FOUND', 'That turn is no longer running.', 404);
+    }
+    if (active.owner.kind === 'remote' && active.owner.deviceId !== device.id) {
+      throw new RemoteProtocolError('TURN_OWNERSHIP', 'This device does not own that turn.', 403);
+    }
+    if (command.kind === 'turn.steer' && !steering.has(command.payload.requestId)) {
+      throw new RemoteProtocolError('TURN_NOT_STEERABLE', 'That turn cannot accept a steering note.', 409, true);
+    }
+    if (
+      command.kind === 'approval.resolve' &&
+      pendingApprovals.get(command.payload.approvalId)?.runId !== command.payload.requestId
+    ) {
+      throw new RemoteProtocolError('APPROVAL_NOT_FOUND', 'That approval is no longer pending.', 404);
+    }
+    return;
+  }
+
+  if (command.kind === 'turn.start') {
+    inspectRemoteTurnStart(command, remoteTurnStartDependencies);
+    return;
+  }
+
+  const thread = storedRemoteThread(command.projectId, command.payload.threadId);
+  expectedRemoteThreadRevision(command, thread.revision);
+  if (command.kind === 'thread.delete' && activeThreads.runFor(thread.id)) {
+    throw new RemoteProtocolError('TURN_ACTIVE', 'Stop the active turn before deleting this conversation.', 409, true);
+  }
+  if (command.kind === 'thread.set_model') {
+    if (activeThreads.runFor(thread.id)) {
+      throw new RemoteProtocolError('TURN_ACTIVE', 'Stop the active turn before changing models.', 409, true);
+    }
+    const source = sourceStore.listPublic().find((candidate) => candidate.id === command.payload.model.providerId);
+    if (!source?.models.some((model) => model.id === command.payload.model.modelId)) {
+      throw new RemoteProtocolError('MODEL_UNAVAILABLE', 'The selected model is not available on this host.', 409, true);
+    }
+  }
+}
+
+function emitThreadChanged(thread: conversations.ConversationThread, projectId: string): void {
+  requireRemoteHost().emitAll(
+    remoteEvent('thread.changed', remoteThreadSummary(thread, projectId), { projectId, threadId: thread.id })
+  );
+}
+
+async function runRemoteTurn(
+  device: PublicDeviceRecord,
+  command: Extract<RemoteCommand, { kind: 'turn.start' }>,
+  reservation: RemoteTurnStartReservation,
+  effect: conversations.RemoteConversationEffect,
+  initialized: { resolve(): void; reject(error: unknown): void }
+): Promise<void> {
+  let sink: RemoteTurnSink | null = null;
+  try {
+    const at = Date.now();
+    const thread = conversations.beginTurn(reservation.thread.id, {
+      user: {
+        id: command.payload.userMessageId,
+        content: command.payload.content,
+        createdAt: at,
+      },
+      assistant: {
+        id: command.payload.responseMessageId,
+        createdAt: at,
+        modelId: command.payload.model.modelId,
+        sourceName: reservation.source.name,
+      },
+      providerId: command.payload.model.providerId,
+      modelId: command.payload.model.modelId,
+    }, reservation.thread.revision, effect);
+    const messages: Message[] = thread.messages
+      .filter((message) => message.id !== command.payload.responseMessageId)
+      .map((message) => ({
+        id: message.id,
+        role: message.role,
+        content: message.content,
+      }));
+    sink = {
+      deviceId: device.id,
+      projectId: command.projectId,
+      threadId: thread.id,
+      requestId: command.payload.requestId,
+      responseMessageId: command.payload.responseMessageId,
+      revision: thread.revision,
+      waiting: false,
+      cancellationRequested: false,
+      pendingDelta: '',
+      flushTimer: null,
+      persistenceError: null,
+    };
+    remoteTurnSinks.set(sink.requestId, sink);
+    initialized.resolve();
+    emitThreadChanged(thread, command.projectId);
+
+    await streamChat({
+      messages,
+      model: command.payload.model.modelId,
+      providerId: command.payload.model.providerId,
+      requestId: command.payload.requestId,
+      responseMessageId: command.payload.responseMessageId,
+      threadId: command.payload.threadId,
+      accessMode: command.payload.accessMode,
+    }, {
+      owner: { kind: 'remote', deviceId: device.id },
+      projectId: command.projectId,
+      workspace: reservation.project.root,
+      workspaceConfirmed: true,
+      reservedTurn: reservation.active,
+    });
+    flushRemoteDelta(sink);
+    if (sink.persistenceError) throw sink.persistenceError;
+    const finished = conversations.finishAssistantMessage(
+      sink.threadId,
+      sink.responseMessageId,
+      Date.now(),
+      sink.revision
+    );
+    sink.revision = finished.revision;
+    emitRemoteTurn(sink, 'turn.finished', {
+      requestId: sink.requestId,
+      responseMessageId: sink.responseMessageId,
+      finishReason: sink.cancellationRequested ? 'cancelled' : 'finished',
+    });
+    emitThreadChanged(finished, sink.projectId);
+  } catch (error) {
+    console.error('[remote] turn failed:', error);
+    if (!sink) {
+      initialized.reject(error);
+      throw error;
+    }
+    flushRemoteDelta(sink);
+    try {
+      const failed = conversations.failAssistantMessage(sink.threadId, sink.responseMessageId, {
+        finishedAt: Date.now(),
+        userMessage: 'The host could not finish this turn. You can retry after reconnecting.',
+      }, sink.revision);
+      sink.revision = failed.revision;
+      emitThreadChanged(failed, sink.projectId);
+    } catch (persistError) {
+      console.error('[remote] could not record turn failure:', persistError);
+    }
+    emitRemoteTurn(sink, 'turn.failed', {
+      requestId: sink.requestId,
+      responseMessageId: sink.responseMessageId,
+      code: 'internal',
+      userMessage: 'The host could not finish this turn. You can retry after reconnecting.',
+      retryable: true,
+    });
+  } finally {
+    if (sink?.flushTimer) clearTimeout(sink.flushTimer);
+    if (sink) remoteTurnSinks.delete(sink.requestId);
+    activeThreads.finish(reservation.thread.id, command.payload.requestId);
+  }
+}
+
+const REMOTE_CONVERSATION_EFFECTS = new Set<RemoteCommand['kind']>([
+  'thread.create',
+  'thread.rename',
+  'thread.set_pinned',
+  'thread.set_model',
+  'thread.delete',
+  'turn.start',
+]);
+
+function reconcileRemoteTurnEffect(command: Extract<RemoteCommand, { kind: 'turn.start' }>): void {
+  const thread = conversations.snapshot().threads.find((candidate) => candidate.id === command.payload.threadId);
+  if (!thread) return;
+  const response = thread.messages.find((message) => message.id === command.payload.responseMessageId);
+  if (!response || response.role !== 'assistant' || response.meta.finishedAt !== undefined) return;
+  const failed = conversations.failAssistantMessage(thread.id, response.id, {
+    finishedAt: Date.now(),
+    userMessage: 'The host restarted before this turn finished. Retry from the current conversation.',
+  }, thread.revision);
+  emitThreadChanged(failed, command.projectId);
+}
+
+function activeRemoteControl(
+  device: PublicDeviceRecord,
+  command: Extract<RemoteCommand, { kind: 'turn.cancel' | 'turn.steer' | 'approval.resolve' }>
+): ActiveTurnRecord | null {
+  const active = activeThreads.recordForRun(command.payload.requestId);
+  if (!active || active.projectId !== command.projectId) return null;
+  if (active.owner.kind === 'remote' && active.owner.deviceId !== device.id) {
+    throw new RemoteProtocolError('TURN_OWNERSHIP', 'This device does not own that turn.', 403);
+  }
+  return active;
+}
+
+async function dispatchRemoteCommand(
+  device: PublicDeviceRecord,
+  command: RemoteCommand,
+  receipt: RemoteCommandReceipt,
+  context: RemoteDispatchContext
+): Promise<RemoteDispatchResult> {
+  const appliedEffect = REMOTE_CONVERSATION_EFFECTS.has(command.kind)
+    ? conversations.remoteEffect(context.effect)
+    : null;
+  if (appliedEffect) {
+    if (command.kind === 'thread.create') {
+      const stableResult = appliedEffect.result ?? (
+        receipt.result && conversations.snapshot().threads.some((thread) => thread.id === receipt.result?.threadId)
+          ? receipt.result
+          : undefined
+      );
+      if (!stableResult || stableResult.clientThreadId !== command.payload.clientThreadId) {
+        throw new RemoteProtocolError(
+          'CREATE_OUTCOME_UNKNOWN',
+          'The conversation was created, but its stable host identity could not be recovered. Refresh this workspace.',
+          409,
+          true
+        );
+      }
+      return { state: 'applied', result: stableResult };
+    }
+    if (command.kind === 'turn.start' && !activeThreads.recordForRun(command.payload.requestId)) {
+      reconcileRemoteTurnEffect(command);
+    }
+    if (command.kind === 'thread.delete') transcriptCache.remove(command.payload.threadId);
+    return 'applied';
+  }
+  // Initial acceptance already validated mutable state. A recovered command must re-establish
+  // that authority after restart, except when its atomic marker proved the effect already landed.
+  if (context.recovery && REMOTE_CONVERSATION_EFFECTS.has(command.kind)) {
+    validateRemoteCommand(device, command);
+  }
+
+  switch (command.kind) {
+    case 'thread.create': {
+      const creationResult = receipt.result;
+      if (!creationResult) throw new Error('Thread creation receipt has no host thread id.');
+      const threadId = creationResult.threadId;
+      const project = requireRemoteHost().resolveProject(command.projectId);
+      if (!project) throw new Error('Remote project disappeared during thread creation.');
+      const created = conversations.createThread({
+        id: threadId,
+        title: command.payload.title,
+        projectId: 'inbox',
+        createdAt: Date.now(),
+        providerId: command.payload.model?.providerId,
+        modelId: command.payload.model?.modelId,
+        directory: project.root,
+        accessMode: 'ask',
+      }, conversations.snapshot().revision, {
+        ...context.effect,
+        result: { ...creationResult },
+      });
+      emitThreadChanged(created, command.projectId);
+      return { state: 'applied', result: { ...creationResult } };
+    }
+    case 'thread.rename': {
+      const current = storedRemoteThread(command.projectId, command.payload.threadId);
+      const updated = conversations.renameThread(
+        current.id,
+        command.payload.title,
+        expectedRemoteThreadRevision(command, current.revision),
+        context.effect
+      );
+      emitThreadChanged(updated, command.projectId);
+      return 'applied';
+    }
+    case 'thread.set_pinned': {
+      const current = storedRemoteThread(command.projectId, command.payload.threadId);
+      const updated = conversations.setThreadPinned(
+        current.id,
+        command.payload.pinned ? Date.now() : null,
+        expectedRemoteThreadRevision(command, current.revision),
+        context.effect
+      );
+      emitThreadChanged(updated, command.projectId);
+      return 'applied';
+    }
+    case 'thread.set_model': {
+      const current = storedRemoteThread(command.projectId, command.payload.threadId);
+      const updated = conversations.setThreadModel(
+        current.id,
+        command.payload.model.providerId,
+        command.payload.model.modelId,
+        expectedRemoteThreadRevision(command, current.revision),
+        context.effect
+      );
+      emitThreadChanged(updated, command.projectId);
+      return 'applied';
+    }
+    case 'thread.delete': {
+      const current = storedRemoteThread(command.projectId, command.payload.threadId);
+      conversations.deleteThread(
+        current.id,
+        expectedRemoteThreadRevision(command, current.revision),
+        context.effect
+      );
+      transcriptCache.remove(current.id);
+      requireRemoteHost().emitAll(remoteEvent('thread.deleted', {
+        threadId: current.id,
+        revision: String(conversations.snapshot().revision),
+      }, { projectId: command.projectId, threadId: current.id }));
+      return 'applied';
+    }
+    case 'turn.start': {
+      // Validation ran before the durable receipt, but another HTTP request may have passed the
+      // same check at that async boundary. Re-read mutable state and acquire both thread/request
+      // ownership before runRemoteTurn is allowed to append either message.
+      const reservation = reserveRemoteTurnStart(device, command, remoteTurnStartDependencies);
+      let resolveInitialized!: () => void;
+      let rejectInitialized!: (error: unknown) => void;
+      const initialized = new Promise<void>((resolve, reject) => {
+        resolveInitialized = resolve;
+        rejectInitialized = reject;
+      });
+      void runRemoteTurn(device, command, reservation, context.effect, {
+        resolve: resolveInitialized,
+        reject: rejectInitialized,
+      }).catch((error) => {
+        console.error('[remote] turn could not be initialized:', error);
+        remoteHost?.emitAll(remoteEvent('turn.failed', {
+          requestId: command.payload.requestId,
+          responseMessageId: command.payload.responseMessageId,
+          code: 'internal',
+          userMessage: 'The host could not start this turn. Refresh the conversation and try again.',
+          retryable: true,
+        }, { projectId: command.projectId, threadId: command.payload.threadId }));
+      });
+      await initialized;
+      return 'applied';
+    }
+    case 'turn.cancel': {
+      if (!activeRemoteControl(device, command)) return 'already_finished';
+      const sink = remoteTurnSinks.get(command.payload.requestId);
+      if (sink) sink.cancellationRequested = true;
+      cancelTurn(command.payload.requestId);
+      return 'applied';
+    }
+    case 'turn.steer':
+      if (!activeRemoteControl(device, command) || !steering.has(command.payload.requestId)) {
+        return 'already_finished';
+      }
+      if (!steerTurn(command.payload.requestId, command.payload.note, command.payload.now)) {
+        return 'already_finished';
+      }
+      requireRemoteHost().emitDevice(device.id, remoteEvent('steer.acknowledged', {
+        requestId: command.payload.requestId,
+        commandId: command.commandId,
+      }, { projectId: command.projectId }));
+      return 'applied';
+    case 'approval.resolve':
+      if (
+        !activeRemoteControl(device, command) ||
+        pendingApprovals.get(command.payload.approvalId)?.runId !== command.payload.requestId
+      ) return 'already_finished';
+      if (!resolveToolApproval(command.payload.approvalId, command.payload.approved)) {
+        return 'already_finished';
+      }
+      requireRemoteHost().emitDevice(device.id, remoteEvent('approval.resolved', {
+        requestId: command.payload.requestId,
+        approvalId: command.payload.approvalId,
+        resolution: command.payload.approved ? 'approved' : 'declined',
+      }, { projectId: command.projectId }));
+      return 'applied';
+  }
+}
+
+function disconnectRemoteDevice(deviceId: string): void {
+  for (const active of activeThreads.list()) {
+    if (active.owner.kind !== 'remote' || active.owner.deviceId !== deviceId) continue;
+    const sink = remoteTurnSinks.get(active.runId);
+    if (sink) sink.cancellationRequested = true;
+    // Resolve prompts before aborting so a tool loop cannot remain blocked on a device that no
+    // longer has authority to answer. The stream abort remains the final stop signal.
+    settleApprovalsForRun(active.runId);
+    cancelTurn(active.runId);
+  }
+}
+
+function updateRemotePowerPolicy(state: { running: boolean; keepAwake: boolean }): void {
+  if (state.running && state.keepAwake) {
+    if (remotePowerBlocker === null || !powerSaveBlocker.isStarted(remotePowerBlocker)) {
+      remotePowerBlocker = powerSaveBlocker.start('prevent-app-suspension');
+    }
+  } else if (remotePowerBlocker !== null) {
+    if (powerSaveBlocker.isStarted(remotePowerBlocker)) powerSaveBlocker.stop(remotePowerBlocker);
+    remotePowerBlocker = null;
+  }
+}
+
+function createRemoteWorkspaceHost(): RemoteWorkspaceHost {
+  return new RemoteWorkspaceHost({
+    userData: app.getPath('userData'),
+    appVersion: app.getVersion(),
+    protector: createRemoteSafeStorageProtector(safeStorage),
+    callbacks: {
+      currentProject: () => mcpStore.workspaceConfirmed()
+        ? { root: mcpStore.workspace(), name: basename(mcpStore.workspace()) }
+        : null,
+      bootstrap: remoteBootstrap,
+      thread: (_device, threadId) => remoteThreadSnapshot(threadId),
+      validateCommand: validateRemoteCommand,
+      dispatch: dispatchRemoteCommand,
+      onDeviceDisconnected: (deviceId) => disconnectRemoteDevice(deviceId),
+      onPairingConsumed: (pairingCode) => {
+        // Do not erase something the user copied after the pairing attempt began.
+        void clipboard.readText()
+          .then((current) => {
+            if (current === pairingCode) clipboard.clear();
+          })
+          .catch((error) => console.warn('[remote] could not clear the consumed pairing code:', error));
+      },
+      onDispatchError: (device, command, error) => {
+        console.error(`[remote] accepted command ${command.commandId} could not be dispatched:`, error);
+        remoteHost?.emitDevice(device.id, remoteEvent('command.failed', {
+          commandId: command.commandId,
+          requestId: 'requestId' in command.payload ? command.payload.requestId : null,
+          code: 'dispatch_failed',
+          userMessage: 'The host could not apply that command. Refresh the workspace and try again.',
+        }, { projectId: command.projectId }));
+      },
+      onState: (state) => {
+        updateRemotePowerPolicy(state);
+        send('remote:changed', state);
+      },
+    },
+  });
+}
+
+ipcMain.handle('remote:state', () => requireRemoteHost().state());
+ipcMain.handle('remote:configure', async (_event, patch: Parameters<RemoteWorkspaceHost['configure']>[0]) =>
+  requireRemoteHost().configure(patch)
+);
+ipcMain.handle('remote:pairing-offer', () => requireRemoteHost().createPairingOffer());
+ipcMain.handle('remote:pairing-copy', (_event, offerId: string) => {
+  const code = requireRemoteHost().pairingCode(offerId);
+  if (!code) return false;
+  clipboard.writeText(code);
+  return true;
+});
+ipcMain.handle('remote:device-revoke', (_event, deviceId: string) =>
+  requireRemoteHost().revokeDevice(deviceId)
+);
+
 // Snitch IPC handlers. Every mutating call answers with the whole project, because these are
 // small files and a partial update that disagrees with disk is worse than a slightly larger reply.
 ipcMain.handle('snitch:config', () => snitch.config());
@@ -2450,11 +3420,19 @@ if (primaryInstance) {
     }
     // After the bundled server is up, so re-registering finished downloads reads what it now serves.
     hub.start();
+    // The remote host exposes the same confirmed MCP workspace and survives window hides/reloads.
+    // Seed that authority before a phone can bootstrap, then restore the opt-in listener.
+    mcpStore.ensureSeeded();
+    try {
+      remoteHost = createRemoteWorkspaceHost();
+      await remoteHost.startConfigured();
+    } catch (error) {
+      console.error('[remote] host initialization failed:', error);
+    }
     desktopReady = true;
     createTray();
     await createWindow();
     // Adopt whatever MCP servers are installed on first run, then bring the enabled ones up.
-    mcpStore.ensureSeeded();
     watchWorkflow();
     await withMcpControl(() => mcp.connectEnabled()).catch((error) =>
       console.error('[mcp] initial connect failed:', error)
@@ -2488,6 +3466,7 @@ app.on('window-all-closed', () => {});
 const RELOAD_WRITE_HOLD_MS = 2_000;
 let waitForWritesHeld = false;
 let waitForLlamaVulkanHeld = false;
+let waitForRemoteHeld = false;
 
 app.on('will-quit', (event) => {
   // One wait per quit: a second will-quit (app.quit() after the wait) proceeds straight through.
@@ -2495,6 +3474,14 @@ app.on('will-quit', (event) => {
     event.preventDefault();
     waitForWritesHeld = true;
     void editLock.waitIdle(RELOAD_WRITE_HOLD_MS).finally(() => app.quit());
+    return;
+  }
+  // Remote lives with the tray rather than a particular window. Close its listener only for the
+  // application's explicit exit and let outstanding long polls receive a bounded disconnect.
+  if (remoteHost?.state().running && !waitForRemoteHeld) {
+    event.preventDefault();
+    waitForRemoteHeld = true;
+    void remoteHost.stop().finally(() => app.quit());
     return;
   }
   // A detached router owns a process group containing any model worker it launched. Hold this one
