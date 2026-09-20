@@ -1,6 +1,7 @@
 import type { Draft, PinnedConversation, Thread } from '../types';
 
 export interface RestartConversationSnapshot {
+  revision?: number;
   threads: Thread[];
   activeThreadId: string;
   pinned: PinnedConversation[];

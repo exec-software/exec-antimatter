@@ -192,6 +192,8 @@ export default function App() {
   const [modelSelection, setModelSelection] = useState<ModelSelectionRequest | null>(null);
   /** The conversation the delete dialog is asking about; null when it is closed. */
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
+  /** Optimistic boundary for the main-process conversation repository. */
+  const [conversationRevision, setConversationRevision] = useState(0);
   /** What the model's window looked like on the last turn, reported by the main process. */
   const [context, setContext] = useState<ContextReport | null>(null);
   /** Where the tool servers are pointed, which is not always a directory anyone chose here. */
@@ -221,10 +223,10 @@ export default function App() {
   const composerRef = useRef<ChatComposerHandle>(null);
   const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
   const streamingMessageIdRef = useRef<string | null>(null);
-  const conversationSnapshotRef = useRef({ threads, activeThreadId, pinned, drafts });
+  const conversationSnapshotRef = useRef({ revision: conversationRevision, threads, activeThreadId, pinned, drafts });
   const hydratedRef = useRef(hydrated);
   const conversationCheckpointRef = useRef<BoundedCheckpoint | null>(null);
-  conversationSnapshotRef.current = { threads, activeThreadId, pinned, drafts };
+  conversationSnapshotRef.current = { revision: conversationRevision, threads, activeThreadId, pinned, drafts };
   hydratedRef.current = hydrated;
 
   if (!conversationCheckpointRef.current) {
@@ -232,6 +234,12 @@ export default function App() {
       () => {
         window.electronAPI.conversations
           .save(conversationSnapshotRef.current)
+          .then((saved) => {
+            const savedRevision = saved.revision ?? 0;
+            // Several bounded checkpoints can be in flight at once. Never let an older response
+            // move the renderer's optimistic-concurrency base backwards.
+            setConversationRevision((current) => Math.max(current, savedRevision));
+          })
           .catch((error) => console.error('Could not save conversations:', error));
       },
       { quietMs: CONVERSATION_SAVE_QUIET_MS, maxWaitMs: CONVERSATION_SAVE_MAX_WAIT_MS },
@@ -341,10 +349,58 @@ export default function App() {
       .catch(console.error);
   }, []);
 
+  // The main process also owns conversations changed by a paired device. Merge only the named
+  // thread so an unrelated local draft or in-flight desktop turn cannot be replaced wholesale.
+  useEffect(
+    () =>
+      window.electronAPI.onConversationsChanged(({ change, stored }) => {
+        setConversationRevision((current) => Math.max(current, stored.revision ?? change.revision));
+        if (change.kind === 'delete' && change.threadId) {
+          setThreads((current) => current.filter((thread) => thread.id !== change.threadId));
+          setPinned((current) => current.filter((pin) => pin.threadId !== change.threadId));
+          setActiveThreadId((current) => {
+            if (current !== change.threadId) return current;
+            return stored.threads[0]?.id ?? current;
+          });
+          return;
+        }
+        if (change.kind === 'conflict' && !change.threadId) {
+          // A whole-store conflict means something was created on another client after this
+          // renderer's checkpoint base. Pull in missing/newer host copies without replacing local
+          // drafts or unrelated in-flight desktop state.
+          setThreads((current) => {
+            const authoritative = new Map(stored.threads.map((thread) => [thread.id, thread]));
+            const merged = current.map((thread) => {
+              const host = authoritative.get(thread.id);
+              return host && (host.revision ?? 0) > (thread.revision ?? 0) ? host : thread;
+            });
+            const known = new Set(current.map((thread) => thread.id));
+            for (const thread of stored.threads) {
+              if (!known.has(thread.id)) merged.push(thread);
+            }
+            return merged;
+          });
+          setPinned(stored.pinned ?? []);
+          return;
+        }
+        if (!change.threadId) return;
+        const authoritative = stored.threads.find((thread) => thread.id === change.threadId);
+        if (!authoritative) return;
+        setThreads((current) => {
+          const index = current.findIndex((thread) => thread.id === authoritative.id);
+          if (index < 0) return [authoritative, ...current];
+          return current.map((thread, candidate) => (candidate === index ? authoritative : thread));
+        });
+        setPinned(stored.pinned ?? []);
+      }),
+    []
+  );
+
   /**
    * Automatic updates may only close this renderer after its state is durable. Editor buffers are
-   * never guessed at or silently saved; they keep the update waiting. Conversation state, which
-   * has no conflicting external writer, is explicitly awaited instead of relying on beforeunload.
+   * never guessed at or silently saved; they keep the update waiting. Conversation state uses a
+   * revisioned host merge because a paired device may be writing at the same time, and is
+   * explicitly awaited instead of relying on beforeunload.
   */
   useEffect(() => {
     const releaseRestartHold = (requestId: string) => {
@@ -498,6 +554,7 @@ export default function App() {
       .then((stored) => {
         if (cancelled) return;
         const storedDrafts = stored.drafts ?? {};
+        setConversationRevision(stored.revision ?? 0);
         const restored = (stored.threads ?? []).map((thread) => ({
           ...thread,
           messages: thread.messages.map((message) => {

@@ -7,6 +7,7 @@ import { HuggingFacePanel } from './HuggingFacePanel';
 import { UpdatesPanel } from './UpdatesPanel';
 import { WhatsNewPage } from '../whatsnew/WhatsNewPage';
 import { SourceList } from './SourceList';
+import { RemoteConnectionsPanel } from './RemoteConnectionsPanel';
 
 interface Props {
   sources: ProviderConfig[];
@@ -69,6 +70,16 @@ export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
 
         <section className="mt-4">
           <BeholddPanel onUseAsSource={setPrefill} />
+        </section>
+
+        <section className="mt-5" id="connections">
+          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Connections</h2>
+          <p className="mt-1 text-xs text-ink-2">
+            Continue Antimatter chats from a paired phone while all work and authority stay on this computer.
+          </p>
+          <div className="mt-3">
+            <RemoteConnectionsPanel />
+          </div>
         </section>
 
         <section className="mt-5" id="updates">

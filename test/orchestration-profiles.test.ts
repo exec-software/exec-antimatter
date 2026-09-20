@@ -85,15 +85,32 @@ roles:
     model: qwen3-coder-30b
 `;
 
-const nemotronSuperQ4 = 'lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M';
+const nemotronSuperQ8 = 'nvidia-nemotron-3-super-120b-a12b-q8_0';
 
-test('a fresh Two boxes profile uses the 96 GiB operational Nemotron checkpoint', (t) => {
+const q4TwoBox = `id: two-box
+name: Two boxes
+description: Nemotron Super on Beholder, coder and media on mimic — both GPUs working at once.
+roles:
+  default: lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M
+  security: lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M
+  code:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+  audio:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+  image:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+`;
+
+test('a fresh Two boxes profile uses the pinned Nemotron Super Q8 checkpoint', (t) => {
   scratch(t);
   profiles.ensureSeeded();
 
   const twoBox = profiles.find('two-box')!;
-  assert.equal(twoBox.roles.default.model, nemotronSuperQ4);
-  assert.equal(twoBox.roles.security.model, nemotronSuperQ4);
+  assert.equal(twoBox.roles.default.model, nemotronSuperQ8);
+  assert.equal(twoBox.roles.security.model, nemotronSuperQ8);
   assert.equal(twoBox.roles.code.model, 'qwen3-coder-30b');
 });
 
@@ -104,8 +121,19 @@ test('the previous byte-for-byte builtin Two boxes profile migrates from Fable o
 
   profiles.ensureSeeded();
 
-  assert.equal(profiles.find('two-box')!.roles.default.model, nemotronSuperQ4);
-  assert.equal(profiles.find('two-box')!.roles.security.model, nemotronSuperQ4);
+  assert.equal(profiles.find('two-box')!.roles.default.model, nemotronSuperQ8);
+  assert.equal(profiles.find('two-box')!.roles.security.model, nemotronSuperQ8);
+});
+
+test('the previous byte-for-byte Q4 builtin migrates to the Q8 checkpoint once', (t) => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'two-box.yaml'), q4TwoBox);
+  writeFileSync(join(root, '.seeded'), 'two-box\n');
+
+  profiles.ensureSeeded();
+
+  assert.equal(profiles.find('two-box')!.roles.default.model, nemotronSuperQ8);
+  assert.equal(profiles.find('two-box')!.roles.security.model, nemotronSuperQ8);
 });
 
 test('a user-edited Two boxes profile is never rewritten by the builtin migration', (t) => {

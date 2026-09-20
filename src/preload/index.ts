@@ -137,6 +137,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     info: () => ipcRenderer.invoke('conversations:info'),
   },
 
+  // Remote host controls. Pairing secrets stay in main and reach the clipboard only after an
+  // explicit Copy action; the renderer receives only non-secret offer metadata.
+  remote: {
+    state: () => ipcRenderer.invoke('remote:state'),
+    configure: (patch: { enabled?: boolean; address?: string | null; port?: number; keepAwake?: boolean }) =>
+      ipcRenderer.invoke('remote:configure', patch),
+    createPairingOffer: () => ipcRenderer.invoke('remote:pairing-offer'),
+    copyPairingCode: (offerId: string) => ipcRenderer.invoke('remote:pairing-copy', offerId),
+    revokeDevice: (deviceId: string) => ipcRenderer.invoke('remote:device-revoke', deviceId),
+  },
+
   // Carbons: the on-disk record of what each turn sent and did
   carbon: {
     list: (limit?: number) => ipcRenderer.invoke('carbon:list', limit),
@@ -384,6 +395,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** The workspace moved because a directory was opened in the environment. */
   onWorkspaceChanged: (callback: (change: { workspace: string; confirmed: boolean }) => void) =>
     subscribe('mcp:workspace-changed', callback),
+  onRemoteChanged: (callback: (state: unknown) => void) => subscribe('remote:changed', callback),
+  onConversationsChanged: (callback: (event: unknown) => void) => subscribe('conversations:changed', callback),
 
   // The updater's state, whenever it changes.
   onUpdateState: (callback: (state: unknown) => void) => subscribe('updates:state', callback),

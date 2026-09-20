@@ -35,6 +35,17 @@ test('the token is sealed at rest, never stored in the clear, and can be removed
   const noKeyring = new HubSettings(join(root, 'plain.json'), { ...keyring, available: () => false }, {});
   noKeyring.setToken('hf_plaintextfallback');
   assert.equal(noKeyring.tokenState().encrypted, false, 'the UI is told when there is no keyring');
+  assert.match(readFileSync(join(root, 'plain.json'), 'utf8'), /"tokenPlain": "hf_plaintextfallback"/);
+
+  const legacyPath = join(root, 'legacy-cipher.json');
+  new HubSettings(legacyPath, keyring, {}).setToken('hf_legacyciphertext');
+  const legacyReader = new HubSettings(legacyPath, { ...keyring, available: () => false }, {});
+  assert.equal(legacyReader.token(), 'hf_legacyciphertext', 'legacy cipher blobs remain readable');
+  assert.equal(legacyReader.tokenState().encrypted, false, 'an unavailable secure backend is not called a keyring');
+  legacyReader.setToken('hf_newplaintextfallback');
+  const rewritten = readFileSync(legacyPath, 'utf8');
+  assert.match(rewritten, /"tokenPlain": "hf_newplaintextfallback"/);
+  assert.doesNotMatch(rewritten, /tokenCipher/);
 });
 
 test('pasted tokens with whitespace inside are refused', () => {

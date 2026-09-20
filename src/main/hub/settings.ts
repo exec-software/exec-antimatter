@@ -131,7 +131,9 @@ export class HubSettings {
     const stored = this.read();
     return {
       configured: !!(stored.tokenCipher || stored.tokenPlain),
-      encrypted: !!stored.tokenCipher || (!stored.tokenPlain && this.secrets.available()),
+      // A legacy cipher remains readable through open(), but it is not described as keyring-grade
+      // when the current platform has only Linux basic_text (or no secure backend at all).
+      encrypted: !!stored.tokenCipher && this.secrets.available(),
       importable: this.findImportable()?.source ?? null,
       importPath: cachedTokenPath(this.env),
     };

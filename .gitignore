@@ -1,6 +1,6 @@
 node_modules/
 dist/
-release/
+/release/
 releases/dist/
 releases/.dist-*/
 dist-electron/

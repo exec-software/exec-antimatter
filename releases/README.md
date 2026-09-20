@@ -270,10 +270,12 @@ bash -n releases/linux-x86_64/install.sh releases/linux-x86_64/uninstall.sh
 ```
 
 `npm run release:verify` checks shell syntax, the sealed Beholdd license graph, and every duplicated
-installer version, repository, model identity, filename, size, and support-file hash. Assembly also
-checks the full test suite, packaged PTY and MCP execution, Beholdd health/model discovery,
-local-path leakage, normalized archive ownership and modes, the glibc 2.34 ABI ceiling,
-install/repair/idempotence, configuration preservation, and receipt-scoped uninstall.
+installer version, repository, model identity, filename, size, support-file hash, and the Android
+application/version metadata. Assembly also runs `npm run android:verify`, the full desktop test
+suite, packaged PTY and MCP execution, Beholdd health/model discovery, local-path leakage,
+normalized archive ownership and modes, the glibc 2.34 ABI ceiling, install/repair/idempotence,
+configuration preservation, and receipt-scoped uninstall. Android release assembly in this gate
+is deliberately unsigned; signing and publication remain a separate protected step.
 
 After reviewing the generated manifest and checksums, tag and push the assembled commit, then run
 `npm run release:publish`. The publisher refuses dirt, mismatched tags/commits, missing or extra
@@ -292,10 +294,11 @@ npm run release:linux
 npm run release:lich
 ```
 
-`release:version` updates `package.json`, `package-lock.json`, the installer's `VERSION`, the
-version named in both READMEs, and the release-notes heading. If any copy has drifted, it refuses the
-whole change before writing anything; otherwise it runs `release:verify`. Pass a version to choose
-one (`npm run release:version -- <version>`).
+`release:version` updates `package.json`, `package-lock.json`, the installer's `VERSION`, the root
+and release-guide versions, the release-notes heading, Android's `versionName` and monotonically
+increasing `versionCode`, and the Android guide. If any copy has drifted, it refuses the whole change
+before writing anything; otherwise it runs `release:verify`. Pass a version to choose one
+(`npm run release:version -- <version>`).
 
 `release:lich` checks `releases/dist` the way `release:publish` does: the exact asset set,
 `SHA256SUMS`, a clean checkout at the manifest's commit, and the tag. It also refuses a version or

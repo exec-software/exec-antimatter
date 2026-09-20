@@ -1,9 +1,10 @@
 # Nemotron 3 Super provenance and deployment choice
 
-This note records why the built-in **Two boxes** orchestration profile names a Q4_K_M checkpoint.
-It is evidence for a deployment choice, not a claim that native Beholdd can execute the model.
+This note records why the built-in **Two boxes** orchestration profile names the pinned Q8_0
+checkpoint, while retaining Q4_K_M as a smaller manual alternative. It is evidence for a
+deployment choice, not a claim that native Beholdd can execute the model.
 
-## Operational checkpoint
+## Single-pool Q4_K_M fallback
 
 The model already used by the local llama.cpp router is:
 
@@ -35,9 +36,10 @@ headroom in the current 96 GiB GPU-visible memory pool. A fit remains subject to
 cache precision, driver allocations, and the serving runtime; 80.14 GiB on disk is not a promise
 that every 96 GiB configuration will load it.
 
-## Historical Q8_0 download
+## Default Q8_0 checkpoint
 
-Antimatter previously completed a different, four-shard Q8_0 download:
+Antimatter previously completed this four-shard Q8_0 download, and the built-in orchestration
+profile now uses its stable catalog id `nvidia-nemotron-3-super-120b-a12b-q8_0`:
 
 - Repository: `unsloth/NVIDIA-Nemotron-3-Super-120B-A12B-GGUF`
 - Pinned revision: `036038fb30334a2d56a146c6f0d4871ab5edccbb`
@@ -46,15 +48,21 @@ Antimatter previously completed a different, four-shard Q8_0 download:
 
 | Shard | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `Q8_0/...-Q8_0-00001-of-00004.gguf` | 7,872,576 | `7efc3a9c77a65929897e2fed1d1d670d514297508485f80996e77004f5e81332` |
-| `Q8_0/...-Q8_0-00002-of-00004.gguf` | 49,004,160,864 | `1dd0a70006703d67ab63a07b49c5ef97cf3081b94549daef6eb792ce225a48b9` |
-| `Q8_0/...-Q8_0-00003-of-00004.gguf` | 49,284,659,200 | `31dea2f2172a5ce5456ee5d55f4d4cc2bf18e5ddc6c3e6d512281fe65163deba` |
-| `Q8_0/...-Q8_0-00004-of-00004.gguf` | 30,176,299,040 | `4962476f3703a5f9e613b431b866d0344ac361ccae61a0e7e21ed8f8b47b5d3b` |
+| `Q8_0/NVIDIA-Nemotron-3-Super-120B-A12B-Q8_0-00001-of-00004.gguf` | 7,872,576 | `7efc3a9c77a65929897e2fed1d1d670d514297508485f80996e77004f5e81332` |
+| `Q8_0/NVIDIA-Nemotron-3-Super-120B-A12B-Q8_0-00002-of-00004.gguf` | 49,004,160,864 | `1dd0a70006703d67ab63a07b49c5ef97cf3081b94549daef6eb792ce225a48b9` |
+| `Q8_0/NVIDIA-Nemotron-3-Super-120B-A12B-Q8_0-00003-of-00004.gguf` | 49,284,659,200 | `31dea2f2172a5ce5456ee5d55f4d4cc2bf18e5ddc6c3e6d512281fe65163deba` |
+| `Q8_0/NVIDIA-Nemotron-3-Super-120B-A12B-Q8_0-00004-of-00004.gguf` | 30,176,299,040 | `4962476f3703a5f9e613b431b866d0344ac361ccae61a0e7e21ed8f8b47b5d3b` |
+
+The same pinned Unsloth revision also publishes `UD-Q8_K_XL` at 132,485,760,992 bytes. That is a
+real alternative, but it is not the artifact named by Antimatter's retained download record and
+costs another 4,012,769,312 bytes before runtime state. The default therefore selects the exact
+Q8_0 checkpoint instead of guessing between two similarly named eight-bit variants.
 
 The persisted download record reached `ready` and registered the path with the old external Vulkan
 source. Native Beholdd rejected its `nemotron_h_moe` architecture. No retained Carbon proves a
-successful Q8_0 inference, and the weights alone exceed one 96 GiB pool, so this is provenance—not
-the profile's operational target.
+successful Q8_0 inference, and the weights alone exceed one 96 GiB pool. The default therefore
+requires a compatible source that can stream the exact checkpoint or use the configured RPC peer;
+it must fail clearly instead of silently substituting Q4 or another architecture.
 
 ## High precision is BF16, not FP16
 
@@ -89,6 +97,6 @@ byte-for-byte generated profile; any user-edited YAML remains untouched.
 ## Runtime boundary
 
 The bundled native Beholdd engine does **not** currently support `nemotron_h_moe`. The profile is
-usable only when exactly one configured compatible source advertises the served id above. Until
-native support reaches parity, that source is expected to be a separately configured llama.cpp
-router and must not be labeled native Beholdd.
+usable only when exactly one configured compatible source advertises
+`nvidia-nemotron-3-super-120b-a12b-q8_0`. Until native support reaches parity, that source is
+expected to be a separately configured llama.cpp router and must not be labeled native Beholdd.

@@ -80,6 +80,23 @@ edit('releases/linux-x86_64/install.sh', replaceAll(new RegExp(`^readonly VERSIO
 edit('README.md', replaceAll(new RegExp(mention, 'g'), () => next), 'some');
 edit('releases/README.md', replaceAll(new RegExp(mention, 'g'), () => next), 'some');
 edit('releases/RELEASE_NOTES.md', replaceAll(new RegExp(`^# Antimatter ${escape(current)}$`, 'm'), () => `# Antimatter ${next}`), 1);
+edit(
+  'android/app/build.gradle.kts',
+  (source) => {
+    let count = 0;
+    let text = source.replace(/^(\s*versionCode = )(\d+)$/m, (_, key, code) => {
+      count += 1;
+      return `${key}${Number(code) + 1}`;
+    });
+    text = text.replace(new RegExp(`^(\\s*versionName = )"${escape(current)}"$`, 'm'), (_, key) => {
+      count += 1;
+      return `${key}"${next}"`;
+    });
+    return { text, count };
+  },
+  2
+);
+edit('android/README.md', replaceAll(new RegExp(mention, 'g'), () => next), 'some');
 
 for (const { relative, text } of edits) {
   if (!relative.endsWith('.json')) continue;
