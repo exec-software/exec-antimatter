@@ -922,11 +922,14 @@ export interface RemoteHostState {
   error: string | null;
 }
 
-/** The one-time pairing secret never enters renderer JavaScript. */
+/** The one-time pairing text stays in main; the renderer receives only its opaque QR pixels. */
 export interface RemotePairingOfferView {
   id: string;
   endpoint: string;
   expiresAt: number;
+  capabilities: string[];
+  maxAccess: AccessMode;
+  qrDataUrl: string;
 }
 
 export interface Thread {
@@ -1199,6 +1202,7 @@ declare global {
         configure(patch: Partial<Pick<RemoteHostState, 'enabled' | 'address' | 'port' | 'keepAwake'>>): Promise<RemoteHostState>;
         createPairingOffer(): Promise<RemotePairingOfferView>;
         copyPairingCode(offerId: string): Promise<boolean>;
+        cancelPairingOffer(offerId: string): Promise<boolean>;
         revokeDevice(deviceId: string): Promise<RemoteHostState>;
       };
       carbon: {
@@ -1306,6 +1310,7 @@ declare global {
       onDebugState(callback: (state: DebugState) => void): () => void;
       onWorkspaceChanged(callback: (change: { workspace: string; confirmed: boolean }) => void): () => void;
       onRemoteChanged(callback: (state: RemoteHostState) => void): () => void;
+      onRemotePairingInvalidated(callback: (event: { offerId: string }) => void): () => void;
       onConversationsChanged(callback: (event: {
         change: { kind: string; revision: number; threadId?: string; threadRevision?: number };
         stored: StoredConversations;

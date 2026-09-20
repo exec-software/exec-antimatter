@@ -84,6 +84,7 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
   const port = await freePort();
   const disconnected: string[] = [];
   const consumedCodes: string[] = [];
+  const invalidatedOfferIds: string[] = [];
   const host = new RemoteWorkspaceHost({
     userData: join(root, 'user-data'),
     appVersion: 'test-version',
@@ -106,7 +107,10 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
       thread: () => null,
       dispatch: () => undefined,
       onDeviceDisconnected: (deviceId, reason) => disconnected.push(`${deviceId}:${reason}`),
-      onPairingConsumed: (pairingCode) => consumedCodes.push(pairingCode),
+      onPairingInvalidated: (pairingCode, offerId) => {
+        consumedCodes.push(pairingCode);
+        invalidatedOfferIds.push(offerId);
+      },
     },
   });
   t.after(() => host.stop());
@@ -119,7 +123,9 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
   assert.equal(browser.status, 403);
 
   const offer = await host.createPairingOffer();
-  assert.deepEqual(Object.keys(offer).sort(), ['endpoint', 'expiresAt', 'id']);
+  assert.deepEqual(Object.keys(offer).sort(), ['capabilities', 'endpoint', 'expiresAt', 'id', 'maxAccess']);
+  assert.deepEqual(offer.capabilities, ['chat', 'approvals']);
+  assert.equal(offer.maxAccess, 'full');
   const code = host.pairingCode(offer.id);
   assert.ok(code);
   assert.match(code, /^ANTIMATTER-PAIRING-V1\?/);
@@ -145,6 +151,7 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
   assert.ok(credential.token);
   assert.equal(host.pairingCode(offer.id), null);
   assert.deepEqual(consumedCodes, [code]);
+  assert.deepEqual(invalidatedOfferIds, [offer.id]);
 
   const bootstrap = await httpsJson({
     port,
@@ -168,6 +175,39 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
     },
   });
   assert.equal(replay.status, 401);
+
+  const replacedOffer = await host.createPairingOffer();
+  const replacedCode = host.pairingCode(replacedOffer.id);
+  assert.ok(replacedCode);
+  const replacementOffer = await host.createPairingOffer();
+  const replacementCode = host.pairingCode(replacementOffer.id);
+  assert.equal(host.pairingCode(replacedOffer.id), null);
+  assert.ok(replacementCode);
+  assert.ok(consumedCodes.includes(replacedCode));
+  assert.ok(invalidatedOfferIds.includes(replacedOffer.id));
+  assert.ok(replacementOffer.expiresAt - Date.now() <= 2 * 60_000);
+  assert.ok(replacementOffer.expiresAt - Date.now() > 60_000);
+  assert.equal(host.cancelPairingOffer(replacementOffer.id), true);
+  assert.equal(host.cancelPairingOffer(replacementOffer.id), false);
+  assert.equal(host.pairingCode(replacementOffer.id), null);
+  assert.ok(consumedCodes.includes(replacementCode));
+  assert.ok(invalidatedOfferIds.includes(replacementOffer.id));
+
+  const replacedParameters = new URLSearchParams(replacedCode.split('?', 2)[1]);
+  const replacedAttempt = await httpsJson({
+    port,
+    path: '/v1/pair',
+    method: 'POST',
+    authorization: `Pair ${replacedParameters.get('secret')}`,
+    body: {
+      offerId: replacedParameters.get('offer'),
+      deviceName: 'Stale QR phone',
+      clientVersion: 'test-client',
+      protocol: { major: 1, minor: 0 },
+      requestedCapabilities: ['chat'],
+    },
+  });
+  assert.equal(replacedAttempt.status, 401);
 
   const revoked = await httpsJson({
     port,
@@ -201,4 +241,34 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
   await host.configure({ enabled: false });
   assert.equal(host.pairingCode(dangling.id), null);
   assert.ok(disconnected.includes(`${secondDevice.id}:disabled`));
+});
+
+test('desktop pairing expiry is owned by main and clears presentation secrets', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-remote-host-expiry-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const port = await freePort();
+  const invalidated: Array<{ code: string; offerId: string }> = [];
+  const host = new RemoteWorkspaceHost({
+    userData: join(root, 'user-data'),
+    appVersion: 'test-version',
+    hostName: 'Expiry host',
+    protector,
+    pairingOfferTtlMs: 20,
+    callbacks: {
+      currentProject: () => null,
+      bootstrap: () => ({}),
+      thread: () => null,
+      dispatch: () => undefined,
+      onPairingInvalidated: (code, offerId) => invalidated.push({ code, offerId }),
+    },
+  });
+  t.after(() => host.stop());
+  await host.configure({ enabled: true, address: '127.0.0.1', port });
+  const offer = await host.createPairingOffer();
+  const code = host.pairingCode(offer.id);
+  assert.ok(code);
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(host.pairingCode(offer.id), null);
+  assert.deepEqual(invalidated, [{ code, offerId: offer.id }]);
 });

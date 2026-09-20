@@ -46,11 +46,13 @@ not globally unique across paired computers.
 
 ## Pairing and transport
 
-1. The host creates a short-lived, single-use pairing offer and exposes its secret only through an
-   explicit **Copy private pairing code** action.
-2. The user pastes that non-URL code inside the Antimatter Android app. Android does not export a
-   pairing intent filter, and the code is never handed to a system camera, browser, app link, or
-   competing custom-scheme handler.
+1. The host creates one visible, short-lived, single-use pairing offer and renders it as a QR only
+   after the user chooses **Add device**. Replacing, dismissing, consuming, or expiring the visible
+   offer invalidates it on the host.
+2. The user scans the non-URL payload with Antimatter's in-app Android scanner. Manual copy/paste is
+   retained as an accessibility and compatibility fallback. Android does not export a pairing
+   intent filter, and the payload is never handed to a browser, app link, external camera workflow,
+   or competing custom-scheme handler.
 3. The client establishes an authenticated HTTPS connection and verifies the host identity and
    certificate pin carried in the offer.
 4. The host records a named device with explicit capabilities and returns a revocable device
@@ -179,8 +181,8 @@ capability or incompatible major version fails closed with an actionable upgrade
 
 The current host/client path includes:
 
-- explicit copy/paste pairing with no system-camera, browser, or deep-link handoff; encrypted
-  device credentials, reconnect, and desktop revocation;
+- in-app QR pairing with a manual copy/paste fallback and no browser or deep-link handoff;
+  encrypted device credentials, reconnect, and desktop revocation;
 - host, project, model, conversation, selected-thread, and active-turn bootstrap state;
 - host-issued conversation creation plus model, rename, pin, and delete operations with revisions;
 - remote turn start, live text and liveness, chronological tool activity, allow-once/decline,

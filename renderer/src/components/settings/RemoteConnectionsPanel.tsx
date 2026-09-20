@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Copy, Laptop, LoaderCircle, Plus, ShieldCheck, Smartphone, Trash2, Wifi, WifiOff } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Copy, Laptop, LoaderCircle, Plus, QrCode, ShieldCheck, Smartphone, Trash2, Wifi, WifiOff, X } from 'lucide-react';
 import type { RemoteHostState, RemotePairingOfferView } from '../../types';
+import { parseRemotePairingOffer } from './remotePairingOffer';
+
+interface PresentedPairingOffer extends RemotePairingOfferView {
+  existingDeviceIds: string[];
+}
 
 const EMPTY: RemoteHostState = {
   enabled: false,
@@ -17,9 +22,12 @@ const EMPTY: RemoteHostState = {
 
 export function RemoteConnectionsPanel() {
   const [state, setState] = useState<RemoteHostState>(EMPTY);
-  const [offer, setOffer] = useState<RemotePairingOfferView | null>(null);
+  const [offer, setOffer] = useState<PresentedPairingOffer | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const mounted = useRef(true);
+  const activeOfferId = useRef<string | null>(null);
 
   const refresh = useCallback(() => window.electronAPI.remote.state().then(setState).catch((error) => {
     setMessage((error as Error).message);
@@ -30,12 +38,41 @@ export function RemoteConnectionsPanel() {
     return window.electronAPI.onRemoteChanged(setState);
   }, [refresh]);
 
+  useEffect(() => window.electronAPI.onRemotePairingInvalidated(({ offerId }) => {
+    setOffer((current) => current?.id === offerId ? null : current);
+  }), []);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (activeOfferId.current) void window.electronAPI.remote.cancelPairingOffer(activeOfferId.current);
+    };
+  }, []);
+
   useEffect(() => {
     if (!offer) return;
+    activeOfferId.current = offer.id;
+    setNow(Date.now());
     const delay = Math.max(0, offer.expiresAt - Date.now());
-    const timer = window.setTimeout(() => setOffer(null), delay);
-    return () => window.clearTimeout(timer);
+    const timer = window.setTimeout(() => {
+      setOffer((current) => current?.id === offer.id ? null : current);
+    }, delay);
+    const ticker = window.setInterval(() => setNow(Date.now()), 1_000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearInterval(ticker);
+      if (activeOfferId.current === offer.id) activeOfferId.current = null;
+      void window.electronAPI.remote.cancelPairingOffer(offer.id);
+    };
   }, [offer]);
+
+  useEffect(() => {
+    if (!offer) return;
+    const existing = new Set(offer.existingDeviceIds);
+    const paired = state.devices.some((device) => device.revokedAt === null && !existing.has(device.id));
+    if (!state.running || paired) setOffer(null);
+  }, [offer, state.devices, state.running]);
 
   const selectable = useMemo(() => state.interfaces.filter((item) => !item.internal), [state.interfaces]);
   const change = async (patch: Parameters<typeof window.electronAPI.remote.configure>[0]) => {
@@ -54,14 +91,35 @@ export function RemoteConnectionsPanel() {
   const addDevice = async () => {
     setBusy(true);
     setMessage('');
+    setOffer(null);
     try {
-      setOffer(await window.electronAPI.remote.createPairingOffer());
+      const next = parseRemotePairingOffer(await window.electronAPI.remote.createPairingOffer() as unknown);
+      if (!mounted.current) {
+        void window.electronAPI.remote.cancelPairingOffer(next.id);
+        return;
+      }
+      activeOfferId.current = next.id;
+      setOffer({
+        ...next,
+        existingDeviceIds: state.devices.filter((device) => device.revokedAt === null).map((device) => device.id),
+      });
     } catch (error) {
-      setMessage((error as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''));
+      if (mounted.current) {
+        setMessage((error as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, ''));
+      }
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
+
+  const expiresIn = offer ? Math.max(0, Math.ceil((offer.expiresAt - now) / 1_000)) : 0;
+  const expiryLabel = `${Math.floor(expiresIn / 60)}:${String(expiresIn % 60).padStart(2, '0')}`;
+  const capabilityLabel = offer?.capabilities
+    .map((capability) => capability === 'approvals' ? 'approval' : capability)
+    .join(' and ');
+  const accessLabel = offer
+    ? `${offer.maxAccess.charAt(0).toUpperCase()}${offer.maxAccess.slice(1)}`
+    : '';
 
   return (
     <div className="rounded-lg border border-line bg-surface-2 p-3">
@@ -164,18 +222,48 @@ export function RemoteConnectionsPanel() {
 
           {offer && (
             <div className="mt-3 rounded-lg border border-primary/40 bg-surface-3 p-3">
-              <h5 className="text-sm font-medium text-ink">Copy to the Antimatter Android app</h5>
-              <p className="mt-1 text-xs text-ink-2">
-                Copy this private, single-use pairing code, then choose <strong>Workspaces → Add → Paste and pair</strong> in Antimatter on Android. For safety, pairing codes do not open through a camera, browser, or app link.
-              </p>
-              <p className="mt-2 truncate font-mono text-[10px] text-ink-3">{offer.endpoint}</p>
-              <button
-                type="button"
-                onClick={() => void window.electronAPI.remote.copyPairingCode(offer.id).then((copied) => setMessage(copied ? 'Private pairing code copied. Paste it directly into Antimatter on Android.' : 'That pairing offer has expired.'))}
-                className="mt-3 flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 hover:text-ink"
-              >
-                <Copy size={11} /> Copy private pairing code
-              </button>
+              <div className="flex items-start gap-2">
+                <QrCode size={15} className="mt-0.5 shrink-0 text-primary" />
+                <div className="min-w-0 flex-1">
+                  <h5 className="text-sm font-medium text-ink">Scan with Antimatter on Android</h5>
+                  <p className="mt-1 text-xs text-ink-2">
+                    Open <strong>Workspaces → Add workspace → Scan QR code</strong>. This single-use code allows {capabilityLabel} control, with <strong>{accessLabel}</strong> as the access ceiling; each task still follows its selected access mode.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Cancel pairing"
+                  onClick={() => setOffer(null)}
+                  className="rounded p-1 text-ink-3 hover:bg-surface hover:text-ink"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="mt-3 flex flex-col items-center gap-2 sm:flex-row sm:items-start">
+                <div className="rounded-lg bg-white p-2 shadow-sm">
+                  <img
+                    src={offer.qrDataUrl}
+                    alt="Antimatter pairing QR code"
+                    className="h-64 w-64 [image-rendering:pixelated]"
+                    draggable={false}
+                  />
+                </div>
+                <div className="min-w-0 flex-1 text-center sm:text-left">
+                  <p className="text-xs font-medium text-primary">Expires in {expiryLabel}</p>
+                  <p className="mt-1 text-[11px] text-ink-3">Only scan this from the phone you want to trust. A new code invalidates this one.</p>
+                  <p className="mt-2 truncate font-mono text-[10px] text-ink-3">{offer.endpoint}</p>
+                  <button
+                    type="button"
+                    onClick={() => void window.electronAPI.remote.copyPairingCode(offer.id).then((copied) => {
+                      if (!copied) setOffer(null);
+                      setMessage(copied ? 'Private pairing code copied for manual setup.' : 'That pairing offer has expired.');
+                    })}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 hover:text-ink"
+                  >
+                    <Copy size={11} /> Copy code instead
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 

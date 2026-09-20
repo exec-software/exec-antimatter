@@ -8,6 +8,7 @@ export const REMOTE_IPC = {
   configure: 'remote:configure',
   createPairingOffer: 'remote:pairing-offer',
   copyPairingCode: 'remote:pairing-copy',
+  cancelPairingOffer: 'remote:pairing-cancel',
   revokeDevice: 'remote:device-revoke',
 } as const;
 

@@ -245,8 +245,8 @@ class CertificatePin private constructor(
 }
 
 /**
- * Short-lived, paste-only pairing code. It is deliberately not a URL/custom scheme, so a system
- * camera, browser, or competing intent handler cannot intercept and redeem its one-time secret.
+ * Short-lived scan-or-paste pairing code. It is deliberately not a URL/custom scheme, so only
+ * Antimatter's in-app scanner or explicit paste path can redeem its one-time secret.
  * Supported form:
  * ANTIMATTER-PAIRING-V1?endpoint=...&host=...&offer=...&secret=...&pin=...&expires=...
  */
@@ -268,14 +268,16 @@ class PairingOffer private constructor(
         fun parse(raw: String, nowMillis: Long = System.currentTimeMillis()): Result<PairingOffer> = runCatching {
             require(raw.length <= 8_192) { "The pairing code is too long." }
             val code = raw.trim()
-            require(code.startsWith(PREFIX)) { "This is not an Antimatter paste-only pairing code." }
+            require(code.startsWith(PREFIX)) { "This is not an Antimatter pairing code." }
             val params = parseStrictQuery(code.removePrefix(PREFIX))
             require(params.keys == requiredKeys) { "This pairing code has missing or unknown fields." }
 
             val hostId = requireIdentifier("host", params.getValue("host"))
             val offerId = requireIdentifier("offer", params.getValue("offer"))
             val secret = params.getValue("secret")
-            require(secret.length in 24..4_096 && secret.none(Char::isWhitespace)) { "The pairing secret is invalid." }
+            require(secret.length == 43 && secret.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+                "The pairing secret is invalid."
+            }
             val expiresAt = params.getValue("expires").toLong()
             require(expiresAt > nowMillis) { "This pairing code has expired." }
             require(expiresAt <= nowMillis + 30L * 60L * 1_000L) { "This pairing code expires too far in the future." }

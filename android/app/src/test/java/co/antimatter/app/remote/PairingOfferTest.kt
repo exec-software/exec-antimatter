@@ -11,14 +11,14 @@ import org.junit.Test
 
 class PairingOfferTest {
     private val now = 1_700_000_000_000L
-    private val secret = "abcdefghijklmnopqrstuvwxyz012345"
+    private val secret = "abcdefghijklmnopqrstuvwxyz0123456789-_ABCDE"
     private val certificate = "test certificate bytes".toByteArray()
     private val pin = "sha256/" + Base64.getEncoder().encodeToString(
         MessageDigest.getInstance("SHA-256").digest(certificate),
     )
 
     @Test
-    fun `strict paste-only pairing code verifies fields and redacts one-time material`() {
+    fun `strict scan-or-paste pairing code verifies fields and redacts one-time material`() {
         val offer = PairingOffer.parse(url(expires = now + 60_000), now).getOrThrow()
 
         assertEquals("host-1", offer.hostId)
@@ -40,6 +40,12 @@ class PairingOfferTest {
                 now,
             ).isFailure,
         )
+    }
+
+    @Test
+    fun `pairing code requires the host's exact base64url secret shape`() {
+        assertTrue(PairingOffer.parse(url(now + 60_000).replace(secret, secret.dropLast(1)), now).isFailure)
+        assertTrue(PairingOffer.parse(url(now + 60_000).replace(secret, secret.dropLast(1) + "+"), now).isFailure)
     }
 
     @Test

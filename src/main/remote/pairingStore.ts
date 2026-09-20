@@ -144,6 +144,7 @@ export class PairingStore {
   private readonly touchIntervalMs: number;
   private readonly writeFile: (path: string, contents: string) => void;
   private readonly offers = new Map<string, PairingOfferRecord>();
+  private readonly offerConsumedListeners = new Set<(offerId: string) => void>();
   private readonly revokeListeners = new Set<(deviceId: string) => void>();
   private state: StoredPairingState;
   private hostSecret: Buffer;
@@ -251,6 +252,12 @@ export class PairingStore {
     return count;
   }
 
+  /** Invalidates one UI-owned offer without disturbing any future replacement offer. */
+  cancelOffer(offerId: string): boolean {
+    this.dropExpiredOffers();
+    return this.offers.delete(offerId);
+  }
+
   exchangeOffer(input: PairingExchangeInput & { secret: string }): PairingResult {
     this.dropExpiredOffers();
     const offer = this.offers.get(input.offerId);
@@ -262,6 +269,13 @@ export class PairingStore {
     // Consume before any later operation. A simultaneous exchange cannot mint a second device,
     // even if persistence or response delivery subsequently fails.
     this.offers.delete(offer.id);
+    for (const listener of this.offerConsumedListeners) {
+      try {
+        listener(offer.id);
+      } catch {
+        // Presentation cleanup is best-effort and cannot change pairing authority.
+      }
+    }
     const activeDevices = this.state.devices.filter((device) => device.revokedAt === null).length;
     if (activeDevices >= this.maxDevices) {
       throw new RemoteProtocolError('DEVICE_LIMIT', 'This host has reached its trusted-device limit.', 409);
@@ -329,6 +343,11 @@ export class PairingStore {
   onRevoked(listener: (deviceId: string) => void): () => void {
     this.revokeListeners.add(listener);
     return () => this.revokeListeners.delete(listener);
+  }
+
+  onOfferConsumed(listener: (offerId: string) => void): () => void {
+    this.offerConsumedListeners.add(listener);
+    return () => this.offerConsumedListeners.delete(listener);
   }
 
   private load(): StoredPairingState | null {

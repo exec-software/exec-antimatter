@@ -27,7 +27,7 @@ import org.json.JSONObject
 
 /**
  * Dependency-free active-app transport. HTTPS identity is the exact certificate from the trusted
- * paste-only pairing offer, so the host's intentionally self-signed certificate never enters the system trust
+ * scanned-or-pasted pairing offer, so the host's intentionally self-signed certificate never enters the system trust
  * store. Long-poll keeps the active app current; durable cursors are owned by the repository.
  */
 class HttpsRemoteWorkspaceGateway(
