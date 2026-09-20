@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import { REMOTE_IPC } from '../api/remoteIpc';
 import packageMetadata from '../../package.json';
 import { createAboutInfo } from '../api/about';
 import type {
@@ -140,12 +141,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Remote host controls. Pairing secrets stay in main and reach the clipboard only after an
   // explicit Copy action; the renderer receives only non-secret offer metadata.
   remote: {
-    state: () => ipcRenderer.invoke('remote:state'),
+    state: () => ipcRenderer.invoke(REMOTE_IPC.state),
     configure: (patch: { enabled?: boolean; address?: string | null; port?: number; keepAwake?: boolean }) =>
-      ipcRenderer.invoke('remote:configure', patch),
-    createPairingOffer: () => ipcRenderer.invoke('remote:pairing-offer'),
-    copyPairingCode: (offerId: string) => ipcRenderer.invoke('remote:pairing-copy', offerId),
-    revokeDevice: (deviceId: string) => ipcRenderer.invoke('remote:device-revoke', deviceId),
+      ipcRenderer.invoke(REMOTE_IPC.configure, patch),
+    createPairingOffer: () => ipcRenderer.invoke(REMOTE_IPC.createPairingOffer),
+    copyPairingCode: (offerId: string) => ipcRenderer.invoke(REMOTE_IPC.copyPairingCode, offerId),
+    revokeDevice: (deviceId: string) => ipcRenderer.invoke(REMOTE_IPC.revokeDevice, deviceId),
   },
 
   // Carbons: the on-disk record of what each turn sent and did

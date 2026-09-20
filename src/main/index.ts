@@ -63,6 +63,7 @@ import { withPreview } from './preview/tools';
 import { previewableUrl } from './preview/targets';
 import { boundPreviewImage, type ImagePreviewRequest } from './preview/workspace';
 import { RemoteWorkspaceHost, type RemoteBootstrapContext } from './remote/host';
+import { registerRemoteIpcHandlers } from './remote/ipc';
 import { RemoteProtocolError, type JsonValue, type RemoteCommand, type RemoteCommandReceipt } from './remote/protocol';
 import type { PublicDeviceRecord } from './remote/pairingStore';
 import type { RemoteDispatchContext, RemoteDispatchResult } from './remote/router';
@@ -2951,20 +2952,13 @@ function createRemoteWorkspaceHost(): RemoteWorkspaceHost {
   });
 }
 
-ipcMain.handle('remote:state', () => requireRemoteHost().state());
-ipcMain.handle('remote:configure', async (_event, patch: Parameters<RemoteWorkspaceHost['configure']>[0]) =>
-  requireRemoteHost().configure(patch)
-);
-ipcMain.handle('remote:pairing-offer', () => requireRemoteHost().createPairingOffer());
-ipcMain.handle('remote:pairing-copy', (_event, offerId: string) => {
-  const code = requireRemoteHost().pairingCode(offerId);
-  if (!code) return false;
-  clipboard.writeText(code);
-  return true;
+registerRemoteIpcHandlers(ipcMain, {
+  host: requireRemoteHost,
+  isAllowedSender: (event) => Boolean(
+    mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
+  ),
+  writeClipboard: (value) => clipboard.writeText(value),
 });
-ipcMain.handle('remote:device-revoke', (_event, deviceId: string) =>
-  requireRemoteHost().revokeDevice(deviceId)
-);
 
 // Snitch IPC handlers. Every mutating call answers with the whole project, because these are
 // small files and a partial update that disagrees with disk is worse than a slightly larger reply.

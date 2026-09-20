@@ -56,12 +56,11 @@ export default defineConfig({
       },
       {
         entry: '../../src/preload/index.ts',
-        onstart(args) {
-          // Any watcher can finish the initial parallel build last. Only ask the
-          // plugin to reload after our own tracked Electron child exists, or its
-          // fallback would invoke the unsafe default startup helper.
-          if (devElectron.isRunning()) args.reload();
-          else restartElectron('initial build completed in preload');
+        onstart() {
+          // Preload is part of the Electron IPC ABI. Reloading only the renderer can expose a
+          // new bridge against an old main-process handler table, so replace the whole Electron
+          // process. DevElectronProcess coalesces this with simultaneous main/MCP rebuilds.
+          restartElectron('preload process rebuilt');
         },
         vite: {
           build: {
