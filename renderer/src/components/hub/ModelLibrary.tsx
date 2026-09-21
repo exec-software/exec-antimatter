@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  CircleSlash,
   Cloud,
   Cpu,
   Eye,
   Layers3,
+  MemoryStick,
   Plus,
   RotateCcw,
   Save,
@@ -13,10 +15,14 @@ import {
   Settings2,
   SlidersHorizontal,
   Trash2,
+  TriangleAlert,
 } from 'lucide-react';
 import { useOrchestrationProfiles } from '../../lib/useOrchestrationProfiles';
-import type { Model, ModelMetadataPatch, ModelProfile, ProviderConfig } from '../../types';
+import { useResidency } from '../../lib/useResidency';
+import type { Model, ModelMetadataPatch, ModelProfile, ProviderConfig, ResidentModel } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { LoadedModels } from './LoadedModels';
+import { bytes } from './presentation';
 
 interface Props {
   providers: ProviderConfig[];
@@ -198,6 +204,8 @@ function ModelCard({
   onUse,
   actionLabel,
   selectedLabel,
+  resident,
+  onUnload,
 }: {
   source: ProviderConfig;
   model: Model;
@@ -205,6 +213,9 @@ function ModelCard({
   onUse(): void;
   actionLabel: string;
   selectedLabel: string;
+  /** Present only while this model is held in memory by an engine that can free it. */
+  resident?: ResidentModel;
+  onUnload?(sourceId: string, resident: ResidentModel): void;
 }) {
   const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState<ModelProfile | null>(null);
@@ -391,12 +402,47 @@ function ModelCard({
           {model.manuallyDeclared && (
             <span className="rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 text-primary">Declared</span>
           )}
+          {/* Residency is a fact about the engine right now, not about the catalog entry, so it
+              sits with the other facts but is drawn in the live colours rather than the quiet ones. */}
+          {resident?.state === 'live' && (
+            <span className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-accent">
+              <MemoryStick size={10} /> In memory
+              {resident.hostBytes ? <span className="tabular-nums">· {bytes(resident.hostBytes)} host</span> : null}
+            </span>
+          )}
+          {resident?.state === 'dead' && (
+            <span
+              className="inline-flex items-center gap-1 rounded border border-danger/40 bg-danger/10 px-1.5 py-0.5 text-danger"
+              title={resident.detail}
+            >
+              <TriangleAlert size={10} /> Worker stopped answering
+            </span>
+          )}
+          {resident?.turns ? (
+            <span className="rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 text-primary">
+              {resident.turns} turn{resident.turns === 1 ? '' : 's'} on it
+            </span>
+          ) : null}
         </div>
 
-        <div className="mt-3 flex items-center gap-2">
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           <button type="button" onClick={onUse} disabled={selected} className={`${button} ${selected ? '' : 'border-primary/50 text-primary'}`}>
             {selected ? selectedLabel : actionLabel}
           </button>
+          {resident && onUnload && (
+            <button
+              type="button"
+              onClick={() => onUnload(source.id, resident)}
+              title={
+                resident.state === 'dead'
+                  ? 'Drop the stopped worker so this model can be loaded again'
+                  : 'Free what this model is holding. The next turn on it loads it again.'
+              }
+              className={button}
+            >
+              <CircleSlash size={12} /> {resident.state === 'dead' ? 'Clear' : 'Unload'}
+            </button>
+          )}
           <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} className={button}>
             <SlidersHorizontal size={11} />
             {open ? 'Close configuration' : 'Configure'}
@@ -543,6 +589,46 @@ export function ModelLibrary({
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const { profiles, profileId, selectProfile } = useOrchestrationProfiles();
+  const residency = useResidency();
+  const [unloading, setUnloading] = useState<string | null>(null);
+  const [unloadError, setUnloadError] = useState('');
+  const [confirmUnload, setConfirmUnload] = useState<{ sourceId: string; model: ResidentModel } | null>(null);
+
+  /** Free one model, then ask again rather than assume: the engine is the authority, not us. */
+  const free = useCallback(
+    async (sourceId: string, model: ResidentModel) => {
+      setConfirmUnload(null);
+      setUnloading(`${sourceId}:${model.id}`);
+      setUnloadError('');
+      try {
+        await window.electronAPI.residency.unload(sourceId, model.id);
+      } catch (cause) {
+        setUnloadError(`Could not unload ${model.id}: ${(cause as Error).message}`);
+      } finally {
+        setUnloading(null);
+        residency.refresh();
+      }
+    },
+    [residency]
+  );
+
+  /**
+   * A model with a turn on it is worth a question before its worker is stopped; an idle one, or
+   * one whose worker has already stopped answering, is not — making someone confirm the very
+   * thing they came here to clear is how a safeguard turns into an obstacle.
+   */
+  const requestUnload = useCallback(
+    (sourceId: string, model: ResidentModel) => {
+      if (model.turns) setConfirmUnload({ sourceId, model });
+      else void free(sourceId, model);
+    },
+    [free]
+  );
+
+  const residentKeys = useMemo(
+    () => new Set(residency.resident.map((entry) => `${entry.sourceId}:${entry.id}`)),
+    [residency.resident]
+  );
 
   const entries = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -557,13 +643,15 @@ export function ModelLibrary({
         )
         .map((model) => ({ source, model }))
     );
-    // Keep the current assignment visible when a gateway contributes more than one page.
-    return matches.sort((left, right) => {
-      const leftSelected = left.source.id === providerId && left.model.id === modelId;
-      const rightSelected = right.source.id === providerId && right.model.id === modelId;
-      return Number(rightSelected) - Number(leftSelected);
-    });
-  }, [providers, query, providerId, modelId]);
+    // Keep the current assignment visible when a gateway contributes more than one page, and
+    // put whatever is actually in memory next: on a source with forty entries, the two that are
+    // loaded are the ones someone came to this page to do something about.
+    const rank = (entry: { source: ProviderConfig; model: Model }) => {
+      if (entry.source.id === providerId && entry.model.id === modelId) return 0;
+      return residentKeys.has(`${entry.source.id}:${entry.model.id}`) ? 1 : 2;
+    };
+    return matches.sort((left, right) => rank(left) - rank(right));
+  }, [providers, query, providerId, modelId, residentKeys]);
 
   useEffect(() => setPage(0), [query, providers, providerId, modelId]);
 
@@ -587,6 +675,14 @@ export function ModelLibrary({
             </button>
           </div>
         </div>
+
+        <LoadedModels
+          providers={providers}
+          residency={residency}
+          busy={unloading}
+          error={unloadError}
+          onUnload={requestUnload}
+        />
 
         <div className="mt-3">
           <DeclareModel providers={providers} preferredSourceId={providerId} />
@@ -616,6 +712,8 @@ export function ModelLibrary({
                   onUse={() => onUseModel(source.id, model.id)}
                   actionLabel={actionLabel}
                   selectedLabel={selectedLabel}
+                  resident={residency.find(source.id, model.id)}
+                  onUnload={requestUnload}
                 />
               ))}
             </div>
@@ -693,6 +791,21 @@ export function ModelLibrary({
           </div>
         </section>
       </div>
+
+      {confirmUnload && (
+        <ConfirmDialog
+          title={`Unload ${confirmUnload.model.id}?`}
+          message={
+            `${confirmUnload.model.turns} turn${confirmUnload.model.turns === 1 ? ' is' : 's are'} answering on this ` +
+            `model right now — a conversation, an agent, or a paired device. Unloading it stops the worker, so those ` +
+            `turns end where they are. What they have already written and done is kept.`
+          }
+          confirmLabel="Unload anyway"
+          tone="danger"
+          onConfirm={() => void free(confirmUnload.sourceId, confirmUnload.model)}
+          onCancel={() => setConfirmUnload(null)}
+        />
+      )}
     </div>
   );
 }

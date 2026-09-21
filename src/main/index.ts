@@ -53,6 +53,8 @@ import { UpdateService } from './updates/service';
 import type { HubSearchQuery } from './hub/types';
 import * as modelCatalog from './modelCatalog';
 import * as developerSettings from './developerSettings';
+import * as modelUse from './modelUse';
+import { readResidency, reportsResidency, unloadModel, type SourceResidency } from './residency';
 import * as modelChoice from './modelChoice';
 import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
@@ -764,6 +766,43 @@ ipcMain.handle('model:set', async (_event, providerId: string, modelId: string) 
   const saved = modelChoice.save({ providerId, modelId });
   lastUsed.select(saved.providerId, saved.modelId);
   return saved;
+});
+
+/**
+ * What local engines are holding, and putting it down again.
+ *
+ * A model stays resident after the turn that loaded it, which is what makes the next turn fast
+ * and what eventually fills the card. Freeing one used to mean stopping the server, and that
+ * takes every conversation and agent pointed at it too.
+ */
+const residencySource = (id: string) => {
+  const source = sourceStore.find(id);
+  if (!source) throw new Error(`Inference source "${id}" is not configured.`);
+  return { id: source.id, baseUrl: source.baseUrl, apiKey: source.apiKey, kind: source.kind };
+};
+
+ipcMain.handle('residency:list', async (): Promise<SourceResidency[]> => {
+  const sources = sourceStore.list().filter((source) => reportsResidency(source.kind));
+  const reports = await Promise.all(
+    sources.map((source) =>
+      readResidency({ id: source.id, baseUrl: source.baseUrl, apiKey: source.apiKey, kind: source.kind })
+    )
+  );
+  // A model answering a turn is the one thing someone must know before freeing it, and the
+  // renderer cannot see it: agents and remote turns run with no window involved.
+  const busy = modelUse.inUse();
+  return reports.map((report) => ({
+    ...report,
+    models: report.models.map((model) => {
+      const turns = busy.find((entry) => entry.providerId === report.sourceId && entry.modelId === model.id)?.turns ?? 0;
+      return turns ? { ...model, turns } : model;
+    }),
+  }));
+});
+
+ipcMain.handle('residency:unload', async (_event, sourceId: string, modelId: string) => {
+  assertNotCommittingAutomaticRestart();
+  await unloadModel(residencySource(sourceId), modelId);
 });
 
 // Developer settings: how a turn is run, rather than which model runs it. One per install, and
