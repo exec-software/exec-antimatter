@@ -92,6 +92,7 @@ export function MessageBody({ message, isActive = false }: Props) {
             startedAt={message.meta?.createdAt}
             finishedAt={message.meta?.finishedAt}
             failed={message.meta?.failed}
+            actions={tools.length}
             isActive={isActive}
             open={open}
             onToggle={() => setChosenOpen(!open)}

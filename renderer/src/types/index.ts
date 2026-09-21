@@ -107,7 +107,34 @@ export interface Message {
 
 export type ViewMode = 'transcript' | 'atlas' | 'research' | 'code';
 
-export type AppPage = 'chat' | 'settings' | 'tools' | 'orchestrator' | 'environment' | 'whatsnew' | 'hub';
+export type AppPage =
+  | 'chat'
+  | 'settings'
+  | 'developer'
+  | 'tools'
+  | 'orchestrator'
+  | 'environment'
+  | 'whatsnew'
+  | 'hub';
+
+/**
+ * How Antimatter runs a turn, as against which model answers it. Kept by the main process, one
+ * set per install, because an agent run and a scheduled run are turns with no window open.
+ */
+export interface AutoContinueSettings {
+  enabled: boolean;
+  /** How many times one turn may be carried on before it is allowed to end. */
+  maxContinues: number;
+  /** Also carry on a turn the tool-call ceiling cut short. */
+  onRoundLimit: boolean;
+}
+
+export interface DeveloperSettings {
+  autoContinue: AutoContinueSettings;
+}
+
+/** The main process clamps it too; the page uses it to bound its own control. */
+export const MAX_CONTINUES_CEILING = 10;
 
 export interface Model {
   id: string;
@@ -1081,6 +1108,10 @@ declare global {
       model: {
         get(): Promise<ModelChoice | null>;
         set(providerId: string, modelId: string): Promise<ModelChoice>;
+      };
+      developer: {
+        get(): Promise<DeveloperSettings>;
+        set(next: DeveloperSettings): Promise<DeveloperSettings>;
       };
       chat: {
         complete(request: any): Promise<string>;

@@ -11,6 +11,7 @@ import type {
   WireProtocol,
 } from '../api/types';
 import type { ProbeResult } from '../main/probe';
+import type { DeveloperSettings } from '../main/developerSettings';
 
 /** Subscribes to a main-process channel and hands back an unsubscribe function. */
 const subscribe = <T>(channel: string, callback: (payload: T) => void) => {
@@ -52,6 +53,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     get: (): Promise<{ providerId: string; modelId: string } | null> => ipcRenderer.invoke('model:get'),
     set: (providerId: string, modelId: string): Promise<{ providerId: string; modelId: string }> =>
       ipcRenderer.invoke('model:set', providerId, modelId),
+  },
+
+  // How a turn is run, rather than which model runs it. Main normalizes whatever is sent.
+  developer: {
+    get: (): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:get'),
+    set: (next: DeveloperSettings): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:set', next),
   },
 
   // Chat

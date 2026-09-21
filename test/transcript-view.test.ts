@@ -277,3 +277,22 @@ test('does not add synthetic fences to ordinary prose slices', () => {
   const content = 'Before.\n\n- one\n- two\n\nAfter.';
   assert.equal(prepareMarkdownFragment(content, 8, content.length), content.slice(8));
 });
+
+test('anchors past the end of the text stay a sequence instead of piling up at the end', () => {
+  // What a transcript looked like while the renderer was losing streamed text to its own
+  // checkpoint conflicts: anchors recorded against prose the stored message no longer has.
+  // Clamping them first put every one of these calls in a single block after the last word.
+  const tools = [
+    activity('occ-a', 'call-a', 'done', { contentOffset: 4 }),
+    activity('occ-b', 'call-b', 'done', { contentOffset: 40 }),
+    activity('occ-c', 'call-c', 'done', { contentOffset: 90 }),
+  ];
+
+  assert.deepEqual(simplify(buildTranscriptParts('Read.', tools)), [
+    ['text', 'Read'],
+    ['tools', 4, [['occ-a', 'done', undefined]]],
+    ['text', '.'],
+    ['tools', 5, [['occ-b', 'done', undefined]]],
+    ['tools', 5, [['occ-c', 'done', undefined]]],
+  ]);
+});

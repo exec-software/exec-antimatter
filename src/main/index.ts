@@ -52,6 +52,7 @@ import { relaunchAfterExit } from './updates/restart';
 import { UpdateService } from './updates/service';
 import type { HubSearchQuery } from './hub/types';
 import * as modelCatalog from './modelCatalog';
+import * as developerSettings from './developerSettings';
 import * as modelChoice from './modelChoice';
 import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
@@ -148,6 +149,7 @@ providerManager.usePrepareProvider(async (providerId) => {
 snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
 modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json'));
 modelChoice.useConfigPath(join(app.getPath('userData'), 'model.json'));
+developerSettings.useConfigPath(join(app.getPath('userData'), 'developer.json'));
 carbon.useRoot(join(homedir(), '.antimatter', 'carbons'));
 carbon.migratePermissions();
 transcriptCache.useRoot(join(homedir(), '.antimatter', 'transcripts'));
@@ -764,6 +766,14 @@ ipcMain.handle('model:set', async (_event, providerId: string, modelId: string) 
   return saved;
 });
 
+// Developer settings: how a turn is run, rather than which model runs it. One per install, and
+// read on every turn so a change takes effect on the next one without a restart.
+ipcMain.handle('developer:get', () => developerSettings.read());
+ipcMain.handle('developer:set', (_event, next: unknown) => {
+  assertNotCommittingAutomaticRestart();
+  return developerSettings.save(next);
+});
+
 /**
  * The window and output ceiling for one model. The server's own reported context — captured by
  * the probe when the source was added — is the authority; everything else is a fallback the UI
@@ -1238,6 +1248,17 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       background: delegated?.background,
       // A long turn accumulates its own context; keep it inside the window between rounds.
       fit: (conversation, liveTools) => fitToBudget(conversation, promptBudget(profile, liveTools)),
+      // Read per turn, so turning it off stops the next turn rather than the next launch.
+      autoContinue: developerSettings.read().autoContinue,
+      onAutoContinue: ({ attempt, of, reason }) => {
+        noteCarbon(
+          `Auto-continue ${attempt} of ${of}: the turn ${
+            reason === 'round-limit'
+              ? 'reached its tool-call ceiling and was given another allowance of rounds'
+              : 'stopped on the next step it had announced and was told to carry on'
+          }. This nudge is Antimatter's, not the user's.`
+        );
+      },
       steer: {
         take: () => {
           const note = steer.queued;

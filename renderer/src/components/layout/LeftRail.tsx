@@ -1,4 +1,4 @@
-import { Atom, Bot, Brain, CircleArrowUp, MessagesSquare, PackageSearch, Plus, Search, Settings, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
+import { Atom, Bot, Brain, CircleArrowUp, MessagesSquare, PackageSearch, Plus, Search, Settings, SlidersHorizontal, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
 import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 import { FileTree } from '../../environment/FileTree';
@@ -203,6 +203,14 @@ export function LeftRail({
         <button onClick={() => onChangePage('settings')} className={`${pageRow('settings')} w-full text-xs`}>
           <Settings size={14} className={pageIcon('settings')} />
           Settings
+        </button>
+        <button
+          onClick={() => onChangePage('developer')}
+          title="How far a turn is allowed to go on its own"
+          className={`${pageRow('developer')} w-full text-xs`}
+        >
+          <SlidersHorizontal size={14} className={pageIcon('developer')} />
+          Developer
         </button>
         <button onClick={() => onChangePage('whatsnew')} className={`${pageRow('whatsnew')} w-full text-xs`}>
           <Sparkles size={14} className={pageIcon('whatsnew')} />
