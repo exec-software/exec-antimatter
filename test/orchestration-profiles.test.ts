@@ -86,6 +86,25 @@ roles:
 `;
 
 const nemotronSuperQ8 = 'nvidia-nemotron-3-super-120b-a12b-q8_0';
+const qwen3Omni = 'qwen3-omni-30b';
+
+/** The shipped Q8 starter from before the media roles had a model with senses. */
+const q8CoderMediaTwoBox = `id: two-box
+name: Two boxes
+description: Nemotron Super on Beholder, coder and media on mimic — both GPUs working at once.
+roles:
+  default: nvidia-nemotron-3-super-120b-a12b-q8_0
+  security: nvidia-nemotron-3-super-120b-a12b-q8_0
+  code:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+  audio:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+  image:
+    provider: mimic-coder
+    model: qwen3-coder-30b
+`;
 
 const q4TwoBox = `id: two-box
 name: Two boxes
@@ -123,6 +142,38 @@ test('the previous byte-for-byte builtin Two boxes profile migrates from Fable o
 
   assert.equal(profiles.find('two-box')!.roles.default.model, nemotronSuperQ8);
   assert.equal(profiles.find('two-box')!.roles.security.model, nemotronSuperQ8);
+});
+
+test('a fresh Two boxes profile gives the media roles a model that can perceive media', (t) => {
+  scratch(t);
+  profiles.ensureSeeded();
+
+  const twoBox = profiles.find('two-box')!;
+  for (const role of ['audio', 'image'] as const) {
+    // These used to name the coder, which is text-only: an agent tagged `image` was bound to
+    // a model that cannot look at one.
+    assert.equal(twoBox.roles[role].model, qwen3Omni);
+    // Local on purpose — a screenshot of this desktop is never sent to the other box to be read.
+    assert.equal(twoBox.roles[role].provider, null);
+  }
+  // Omni is not the better coder, it is the one with senses, so the code role does not move.
+  assert.equal(twoBox.roles.code.model, 'qwen3-coder-30b');
+  assert.equal(twoBox.roles.code.provider, 'mimic-coder');
+});
+
+test('the previous byte-for-byte media-on-the-coder builtin migrates once', (t) => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'two-box.yaml'), q8CoderMediaTwoBox);
+  writeFileSync(join(root, '.seeded'), 'two-box\n');
+
+  profiles.ensureSeeded();
+
+  const twoBox = profiles.find('two-box')!;
+  assert.equal(twoBox.roles.audio.model, qwen3Omni);
+  assert.equal(twoBox.roles.image.model, qwen3Omni);
+  // A media migration leaves the generalist and the coder exactly where they were.
+  assert.equal(twoBox.roles.default.model, nemotronSuperQ8);
+  assert.equal(twoBox.roles.code.model, 'qwen3-coder-30b');
 });
 
 test('the previous byte-for-byte Q4 builtin migrates to the Q8 checkpoint once', (t) => {

@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { resolve, useConfigPath } from '../src/main/modelProfiles';
+
+const scratch = (t: { after(fn: () => unknown): void }) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-model-profiles-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  useConfigPath(join(root, 'model-profiles.json'));
+};
+
+test('the published window table answers for a model no server has been asked about', (t) => {
+  scratch(t);
+
+  // 65536 is `qwen3vlmoe.context_length` in the checkpoint itself. The table is ordered, and
+  // the general `qwen3` rule that follows this one would have claimed 131072 — double the
+  // real window, which does not fail loudly: the prompt is built to fill it and the server
+  // drops the far end, so a long turn quietly loses its oldest messages.
+  const omni = resolve({ providerId: 'beholdd', modelId: 'qwen3-omni-30b' });
+  assert.equal(omni.contextTokens, 65_536);
+  assert.equal(omni.contextSource, 'known');
+
+  // ...and the omni line must not have shadowed the coder sitting below it.
+  assert.equal(resolve({ providerId: 'beholdd', modelId: 'qwen3-coder-30b' }).contextTokens, 262_144);
+});
+
+test('a window the server reported is believed over the published one', (t) => {
+  scratch(t);
+
+  // The table is what a model documents; what a given server will accept is the fact. beholdd
+  // serves omni at its own configured context, which may be below the checkpoint's maximum.
+  const served = resolve({
+    providerId: 'beholdd',
+    modelId: 'qwen3-omni-30b',
+    serverContextTokens: 32_768,
+  });
+  assert.equal(served.contextTokens, 32_768);
+  assert.equal(served.contextSource, 'server');
+});

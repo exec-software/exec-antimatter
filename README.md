@@ -306,6 +306,15 @@ a manually selected single-pool alternative. Native Beholdd does not yet impleme
 revisions, hashes, licensing boundary, and safe profile migration are recorded in
 [the Nemotron provenance note](docs/model-provenance/nemotron-super.md).
 
+That profile's `audio` and `image` roles now name Qwen3-Omni-30B-A3B-Thinking, served locally
+beside its projector, instead of the text-only coder they used to share with the `code` role —
+an agent tagged for pictures was bound to a model that cannot look at one. Omni is not the
+better coder and did not take the `code` role. It needed no new architecture (the conversion is
+`qwen3vlmoe`, which the installed backend already carries) but it did need Beholdd to pass
+`--mmproj`: without that, the same weights load text-only and report `modalities.vision: false`.
+Revisions, hashes, the served-window caveat and what this model is *not* are recorded in
+[the Qwen3-Omni provenance note](docs/model-provenance/qwen3-omni.md).
+
 ## Development
 
 ```bash

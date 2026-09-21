@@ -57,6 +57,12 @@ interface StoreFile {
  * that reports its own number overrides all of this.
  */
 const KNOWN: [RegExp, number][] = [
+  // First match wins, so the omni line has to precede the general `qwen3` one below. Its
+  // window really is 65536 (`qwen3vlmoe.context_length` in the checkpoint) — a quarter of
+  // what its coder siblings carry, and half of what `qwen3` alone would have claimed here.
+  // Overstating a window is the expensive direction: the prompt is built to fill it and the
+  // server truncates the far end, so the turn loses its oldest messages without saying so.
+  [/qwen3-omni/i, 65_536],
   [/qwen3-coder|qwen3\.5|qwen3-next/i, 262_144],
   [/qwen3|qwen-?3/i, 131_072],
   [/qwen2\.5-coder|qwen2\.5/i, 131_072],

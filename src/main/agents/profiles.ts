@@ -174,6 +174,13 @@ const LEGACY_FABLE_TWO_BOX: StoredProfile = {
 
 const NEMOTRON_SUPER_Q4 = 'lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M';
 const NEMOTRON_SUPER_Q8 = 'nvidia-nemotron-3-super-120b-a12b-q8_0';
+/**
+ * Qwen3-Omni-30B-A3B-Thinking: text, audio, images and video in, text out.
+ *
+ * Served locally beside its `mmproj` projector, which is what makes it a model that can
+ * actually see rather than one with a promising name — see `preview/eyes.ts`.
+ */
+const QWEN3_OMNI = 'qwen3-omni-30b';
 
 /** The first Nemotron replacement shipped with the smaller single-pool Q4 checkpoint. */
 const LEGACY_Q4_TWO_BOX: StoredProfile = {
@@ -189,11 +196,31 @@ const LEGACY_Q4_TWO_BOX: StoredProfile = {
   },
 };
 
+/**
+ * The Q8 Nemotron starter, before the media roles had a model that could perceive anything.
+ *
+ * Both media roles pointed at the coder, which is text-only: an agent tagged `image` was
+ * bound to a model that cannot look at one. That was the honest arrangement while nothing
+ * on the box could see; it stops being honest the moment something can.
+ */
+const LEGACY_CODER_MEDIA_TWO_BOX: StoredProfile = {
+  id: 'two-box',
+  name: 'Two boxes',
+  description: 'Nemotron Super on Beholder, coder and media on mimic — both GPUs working at once.',
+  roles: {
+    default: { provider: null, model: NEMOTRON_SUPER_Q8 },
+    security: { provider: null, model: NEMOTRON_SUPER_Q8 },
+    code: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+    audio: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+    image: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+  },
+};
+
 const STARTERS: StoredProfile[] = [
   {
     id: 'two-box',
     name: 'Two boxes',
-    description: 'Nemotron Super on Beholder, coder and media on mimic — both GPUs working at once.',
+    description: 'Nemotron Super and the omni model on Beholder, coder on mimic — both GPUs working at once.',
     roles: {
       // The generalist answers anything without a better home, and reasons about security, where
       // finding the path from an input to an exploit is the whole job.
@@ -204,11 +231,16 @@ const STARTERS: StoredProfile[] = [
       security: { provider: null, model: NEMOTRON_SUPER_Q8 },
       // Purpose-built and much faster on a patch than the 120B generalist is.
       code: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
-      // Media roles get the FAST model, not a big one: nothing here synthesises audio or pixels.
-      // Kokoro and the image server do that. The model writes the line, picks the voice, calls the
-      // tool and reports where the file went, and latency is what that job actually feels like.
-      audio: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
-      image: { provider: 'mimic-coder', model: 'qwen3-coder-30b' },
+      // Media roles still get the FAST model rather than a big one — nothing here synthesises
+      // audio or pixels, Kokoro and the image server do that, and latency is what the job feels
+      // like — but the fast model now has senses. Omni is 3B active, and it reads a screenshot
+      // or a recording itself instead of describing one from a filename.
+      //
+      // Local (`provider: null`) on purpose, unlike the coder. `preview/eyes.ts` prefers a
+      // loopback source because it can inspect an image without sending it to another machine,
+      // and a screenshot of this desktop is the most private thing either role handles.
+      audio: { provider: null, model: QWEN3_OMNI },
+      image: { provider: null, model: QWEN3_OMNI },
     },
   },
 ];
@@ -227,7 +259,8 @@ function migrateUnmodifiedStarters(seeded: ReadonlySet<string>): void {
   const path = join(root, `${LEGACY_FABLE_TWO_BOX.id}.yaml`);
   if (!existsSync(path)) return;
   const generated = readFileSync(path, 'utf8');
-  if (![LEGACY_FABLE_TWO_BOX, LEGACY_Q4_TWO_BOX].some((profile) => generated === serialized(profile))) return;
+  const shipped = [LEGACY_FABLE_TWO_BOX, LEGACY_Q4_TWO_BOX, LEGACY_CODER_MEDIA_TWO_BOX];
+  if (!shipped.some((profile) => generated === serialized(profile))) return;
   save(STARTERS.find((starter) => starter.id === LEGACY_FABLE_TWO_BOX.id)!);
 }
 
