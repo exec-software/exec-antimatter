@@ -136,6 +136,30 @@ export interface DeveloperSettings {
 /** The main process clamps it too; the page uses it to bound its own control. */
 export const MAX_CONTINUES_CEILING = 10;
 
+/** Whether a model is answering, was started and has stopped answering, or was never started. */
+export type ResidencyState = 'live' | 'dead' | 'absent';
+
+export interface ResidentModel {
+  id: string;
+  state: ResidencyState;
+  /** Why a worker counts as dead, in the server's own words. */
+  detail?: string;
+  /** Host RSS; small for a model whose weights are on the card. */
+  hostBytes?: number;
+  /** Turns answering on it right now, including agents and paired devices. */
+  turns?: number;
+}
+
+export interface SourceResidency {
+  sourceId: string;
+  /** False when this kind of source has no resident models to report or free. */
+  supported: boolean;
+  models: ResidentModel[];
+  /** Device memory in use, reported for the whole card rather than per model. */
+  vramBytes?: number;
+  error?: string;
+}
+
 export interface Model {
   id: string;
   name: string;
@@ -1112,6 +1136,10 @@ declare global {
       developer: {
         get(): Promise<DeveloperSettings>;
         set(next: DeveloperSettings): Promise<DeveloperSettings>;
+      };
+      residency: {
+        list(): Promise<SourceResidency[]>;
+        unload(sourceId: string, modelId: string): Promise<void>;
       };
       chat: {
         complete(request: any): Promise<string>;

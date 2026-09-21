@@ -1,6 +1,7 @@
 import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, ToolDefinition, ToolTier } from '../api/types';
 import { isToolArgumentObject, toolCallForHistory } from '../api/toolArguments';
 import * as mcp from './mcp';
+import * as modelUse from './modelUse';
 import {
   AUTO_CONTINUE_NUDGE,
   DEFAULT_AUTO_CONTINUE,
@@ -1317,15 +1318,22 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 }
 
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {
-  // Tests inject a private runtime. Production turns own isolated per-workspace MCP sessions,
-  // allowing concurrent agents without any run redirecting another run's stdio tool process.
-  if (options.toolRuntime || !options.workspace || options.request.useTools === false) {
-    return runToolLoopUnlocked(options);
-  }
-  const runtime = await mcp.createWorkspaceRuntime(options.workspace, options.signal);
+  // Every turn goes through here — chat, agents and the orchestrator alike — which makes it the
+  // one place that can say honestly which models are busy. The Library asks before freeing one.
+  const release = modelUse.hold(options.request.providerId, options.request.model);
   try {
-    return await runToolLoopUnlocked({ ...options, toolRuntime: runtime });
+    // Tests inject a private runtime. Production turns own isolated per-workspace MCP sessions,
+    // allowing concurrent agents without any run redirecting another run's stdio tool process.
+    if (options.toolRuntime || !options.workspace || options.request.useTools === false) {
+      return await runToolLoopUnlocked(options);
+    }
+    const runtime = await mcp.createWorkspaceRuntime(options.workspace, options.signal);
+    try {
+      return await runToolLoopUnlocked({ ...options, toolRuntime: runtime });
+    } finally {
+      await runtime.shutdown();
+    }
   } finally {
-    await runtime.shutdown();
+    release();
   }
 }
