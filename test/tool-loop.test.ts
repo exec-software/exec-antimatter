@@ -1395,3 +1395,122 @@ test('a cut-off part of a file the turn was continuing is added to it, though it
   const told = result.transcript.find((message) => message.role === 'tool' && message.toolCallId === 'w2')?.content ?? '';
   assert.match(told, /the first 2 lines were added to the end of editor\.py/);
 });
+
+test('auto-continue carries a turn that stopped on its next step, and stops at the allowance', async () => {
+  const f = fixture([
+    { content: 'Reading the SDK.', toolCalls: [call] },
+    { content: 'Cloned it. Now let me wire the processor up:', toolCalls: [] },
+    { content: 'Wired. Next, I will build it:', toolCalls: [] },
+    { content: 'Still going. Let me run the tests:', toolCalls: [] },
+  ]);
+  const nudges: Array<{ attempt: number; reason: string }> = [];
+  let streamed = '';
+
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    autoContinue: { enabled: true, maxContinues: 2, onRoundLimit: true },
+    onAutoContinue: ({ attempt, reason }) => nudges.push({ attempt, reason }),
+    onContent: (chunk) => {
+      streamed += chunk;
+    },
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.deepEqual(nudges, [
+    { attempt: 1, reason: 'stopped-mid-work' },
+    { attempt: 2, reason: 'stopped-mid-work' },
+  ]);
+  assert.equal(result.rounds, 4, 'the turn ends on its own once the allowance is spent');
+  assert.equal(result.reason, 'finished');
+  // One turn, read as one turn: everything it wrote is in the visible text, in order.
+  assert.match(streamed, /Cloned it\..*Wired\..*Still going\./s);
+  // And it picks up rather than starting again: the tool result from round one is still there.
+  const last = f.requests[f.requests.length - 1].messages;
+  assert.ok(last.some((message) => message.role === 'tool' && message.content === 'exit 0'));
+  assert.equal(last.filter((message) => message.id.startsWith('auto_continue_')).length, 2);
+});
+
+test('auto-continue leaves a finished answer, and an untouched turn, alone', async () => {
+  const settled = fixture([
+    { content: 'Reading.', toolCalls: [call] },
+    { content: 'Done. The plugin builds and loads.', toolCalls: [] },
+  ]);
+  const finished = await runToolLoop({
+    provider: settled.provider,
+    toolRuntime: settled.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    autoContinue: { enabled: true, maxContinues: 3, onRoundLimit: true },
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  assert.equal(finished.rounds, 2);
+
+  // A turn that called no tool was never mid-work, whatever its last line looks like.
+  const talking = fixture([{ content: 'Now let me explain how that would work:', toolCalls: [] }]);
+  const chatted = await runToolLoop({
+    provider: talking.provider,
+    toolRuntime: talking.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    autoContinue: { enabled: true, maxContinues: 3, onRoundLimit: true },
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  assert.equal(chatted.rounds, 1);
+});
+
+test('the round ceiling buys another allowance rather than ending the turn', async () => {
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: '', toolCalls: [call] },
+    { content: 'Done.', toolCalls: [] },
+  ]);
+  const nudges: string[] = [];
+
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    maxRounds: 1,
+    autoContinue: { enabled: true, maxContinues: 3, onRoundLimit: true },
+    onAutoContinue: ({ reason }) => nudges.push(reason),
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.deepEqual(nudges, ['round-limit', 'round-limit']);
+  assert.equal(result.reason, 'finished');
+  assert.equal(result.toolCalls, 2);
+});
+
+test('the round ceiling still ends a turn when that switch is off', async () => {
+  const f = fixture([{ content: '', toolCalls: [call] }, { content: 'Done.', toolCalls: [] }]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    maxRounds: 1,
+    autoContinue: { enabled: true, maxContinues: 3, onRoundLimit: false },
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'limit');
+  assert.equal(result.rounds, 1);
+});

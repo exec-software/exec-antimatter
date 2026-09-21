@@ -9,6 +9,8 @@ interface Props {
   isActive: boolean;
   /** The turn ended in an error or was stopped. */
   failed?: boolean;
+  /** Actions folded away here. Shown closed, so the line says what there is rather than only how long. */
+  actions?: number;
   open: boolean;
   onToggle(): void;
   children: ReactNode;
@@ -21,7 +23,16 @@ interface Props {
  * worth a click and not worth scrolling past. While the turn is working the fold stays open,
  * because then the steps are the only news there is.
  */
-export function WorkedFor({ startedAt, finishedAt, isActive, failed = false, open, onToggle, children }: Props) {
+export function WorkedFor({
+  startedAt,
+  finishedAt,
+  isActive,
+  failed = false,
+  actions = 0,
+  open,
+  onToggle,
+  children,
+}: Props) {
   const now = useNow(isActive);
   const bodyId = useId();
   const elapsed = startedAt ? formatElapsedMilliseconds((isActive ? now : finishedAt ?? now) - startedAt) : null;
@@ -47,6 +58,13 @@ export function WorkedFor({ startedAt, finishedAt, isActive, failed = false, ope
         className="group flex w-full min-w-0 items-center gap-1.5 border-b border-line-soft pb-2 text-left text-[13px] text-ink-3 transition hover:text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
       >
         <span className={isActive ? 'shimmer-text font-medium' : ''}>{label}</span>
+        {/* Closed, the fold also holds whatever the model wrote between its calls, and a line
+            that only gives a duration reads as though the turn has nothing else to show. */}
+        {!open && actions > 0 && (
+          <span className="shrink-0 text-ink-3">
+            · {actions} action{actions === 1 ? '' : 's'}
+          </span>
+        )}
         <ChevronRight
           size={14}
           aria-hidden="true"

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import type { Message, ToolDefinition } from '../src/api/types';
 import {
+  compactionDigest,
   compactionNotice,
   conversationTokens,
   fitToBudget,
@@ -270,4 +271,99 @@ test('a generic marker never displaces the latest fitted protocol group', () => 
   assert.deepEqual(fit.messages.map((message) => message.id), ['system', 'task', 'latest']);
   assert.equal(fit.compacted, 1);
   assert.equal(fit.overflowTokens, 0);
+});
+
+const call = (name: string, args: Record<string, unknown>) => ({
+  id: `call_${name}`,
+  type: 'function' as const,
+  function: { name, arguments: JSON.stringify(args) },
+});
+
+test('a digest names the calls leaving the window, so their effect is not read as undone', () => {
+  const digest = compactionDigest([
+    {
+      id: 'a',
+      role: 'assistant',
+      content: 'Pulling the SDK down.',
+      toolCalls: [call('run_command', { command: 'git clone https://github.com/steinbergmedia/vst3sdk.git vst3sdk' })],
+    },
+    { id: 'r', role: 'tool', toolCallId: 'call_run_command', content: 'Cloning into vst3sdk...' },
+    {
+      id: 'b',
+      role: 'assistant',
+      content: 'Checking it.',
+      toolCalls: [call('list_directory', { path: '/home/u/beatinary/vst3sdk' })],
+    },
+  ]);
+
+  assert.ok(digest);
+  assert.match(digest!, /run_command git clone https:\/\/github\.com\/steinbergmedia\/vst3sdk\.git vst3sdk/);
+  assert.match(digest!, /list_directory \/home\/u\/beatinary\/vst3sdk/);
+  assert.match(digest!, /before concluding that work described here was never done/);
+});
+
+test('a digest carries the account the marker it replaces already held', () => {
+  const first = compactionDigest([
+    { id: 'a', role: 'assistant', content: '', toolCalls: [call('run_command', { command: 'git clone sdk' })] },
+  ]);
+  const second = compactionDigest([
+    compactionNotice(4, first),
+    { id: 'b', role: 'assistant', content: '', toolCalls: [call('write_file', { path: 'src/plugin.cpp' })] },
+  ]);
+
+  assert.ok(second);
+  assert.match(second!, /run_command git clone sdk/);
+  assert.match(second!, /write_file src\/plugin\.cpp/);
+  assert.equal(second!.match(/never done/g)?.length, 1, 'the advisory is stated once, not once per generation');
+});
+
+test('a model-written summary survives being replaced by a digest', () => {
+  const carried = compactionDigest([
+    compactionNotice(6, 'The SDK is cloned into vst3sdk and CMake is configured.'),
+    { id: 'b', role: 'assistant', content: '', toolCalls: [call('read_file', { path: 'CMakeLists.txt' })] },
+  ]);
+
+  assert.ok(carried);
+  assert.match(carried!, /The SDK is cloned into vst3sdk and CMake is configured\./);
+  assert.match(carried!, /read_file CMakeLists\.txt/);
+});
+
+test('a digest of nothing but prose-only turns is no digest at all', () => {
+  assert.equal(compactionDigest([{ id: 'a', role: 'assistant', content: 'Thinking about it.' }]), undefined);
+  assert.equal(compactionDigest([]), undefined);
+});
+
+test('a long turn cannot grow its digest without bound', () => {
+  const many: Message[] = Array.from({ length: 200 }, (_, index) => ({
+    id: `a${index}`,
+    role: 'assistant',
+    content: '',
+    toolCalls: [call('read_file', { path: `file-${index}.ts` })],
+  }));
+  const digest = compactionDigest(many)!;
+
+  assert.ok(digest.split('\n').filter((line) => line.startsWith('- ')).length <= 24);
+  assert.match(digest, /\(and 176 earlier calls not listed\)/);
+  // The newest calls are the ones worth keeping: they are the work still being built on.
+  assert.match(digest, /file-199\.ts/);
+  assert.equal(digest.includes('file-0.ts'), false);
+});
+
+test('the gap marker is worth one more old exchange, but never worth overflowing', () => {
+  const messages: Message[] = [
+    { id: 'system', role: 'system', content: 'system' },
+    { id: 'task', role: 'user', content: 'Build the plugin.' },
+    { id: 'old', role: 'assistant', content: 'old '.repeat(400) },
+    { id: 'middle', role: 'assistant', content: 'middle '.repeat(40) },
+    { id: 'latest', role: 'user', content: 'Carry on.' },
+  ];
+  // Room for the opening, the middle exchange and the request — and nothing else. A marker can
+  // only be had by giving up `middle`, which is the trade this makes.
+  const budget = conversationTokens([messages[0], messages[1], messages[3], messages[4]]);
+  const fit = fitWithCompactionNotice(messages, budget);
+
+  assert.ok(fit.messages.some(isCompactionNotice), 'a silent gap is read as work that never happened');
+  assert.ok(fit.messages.some((entry) => entry.id === 'latest'));
+  assert.equal(fit.overflowTokens, 0);
+  assert.equal(fit.messages.some((entry) => entry.id === 'middle'), false);
 });

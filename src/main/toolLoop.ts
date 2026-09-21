@@ -2,6 +2,15 @@ import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, To
 import { isToolArgumentObject, toolCallForHistory } from '../api/toolArguments';
 import * as mcp from './mcp';
 import {
+  AUTO_CONTINUE_NUDGE,
+  DEFAULT_AUTO_CONTINUE,
+  normalizeAutoContinue,
+  shouldAutoContinue,
+  type AutoContinueReason,
+  type AutoContinueSettings,
+} from './autoContinue';
+import {
+  compactionDigest,
   compactionNotice,
   conversationTokens,
   fitWithCompactionNotice,
@@ -259,6 +268,18 @@ export interface ToolLoopOptions {
   onCompaction?(event: ToolLoopCompaction): void;
   /** A steer message was taken up, so the transcript can show where it landed. */
   onSteer?(note: string): void;
+  /**
+   * Carrying on a turn the model put down mid-work. Off unless the person turns it on in
+   * Developer settings; see autoContinue.ts for what counts as putting it down.
+   */
+  autoContinue?: AutoContinueSettings;
+  /** The turn was carried on rather than allowed to end, so a carbon can record that it was. */
+  onAutoContinue?(event: {
+    round: number;
+    attempt: number;
+    of: number;
+    reason: AutoContinueReason;
+  }): void;
   /**
    * The server is still there but has nothing to show yet. A turn that is building a tool call
    * produces no content at all until the call is complete, so on a slow model this is the only
@@ -639,6 +660,10 @@ const messageForHistory = (message: Message): Message =>
  */
 async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopResult> {
   const maxRounds = options.maxRounds ?? MAX_TOOL_ROUNDS;
+  const autoContinue = normalizeAutoContinue(options.autoContinue ?? DEFAULT_AUTO_CONTINUE);
+  /** Rounds this turn may use. Auto-continue buys another `maxRounds` when it extends the turn. */
+  let ceiling = maxRounds;
+  let autoContinued = 0;
   const runtime: ToolRuntime = options.toolRuntime ?? mcp;
   const toolsetForRound = () => {
     if (options.request.useTools === false) return null;
@@ -840,7 +865,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     return true;
   };
 
-  for (let round = 0; round < maxRounds; round += 1) {
+  for (let round = 0; round < ceiling; round += 1) {
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
     // The boundary: anything typed while the last round ran joins the conversation here, and so
@@ -894,16 +919,24 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           if (fit?.budgetTokens !== undefined) {
             // Production fitters return their budget. Re-run the whole fit with the marker as an
             // input so inserting it can never push the actual provider request back over budget.
-            const finalFit = fitWithCompactionNotice(before, fit.budgetTokens);
+            //
+            // A turn's own rounds are where compaction actually bites: forty of them can roll the
+            // evidence of the turn's first ten out of the window while the model is still working
+            // from it. There is no summarizing model available mid-turn — that would be a second
+            // inference inside the loop that produced the overflow — so the marker carries a list
+            // of the calls themselves, read straight out of the messages leaving the window.
+            const digest = compactionDigest([...before.filter(isCompactionNotice), ...dropped]);
+            const finalFit = fitWithCompactionNotice(before, fit.budgetTokens, digest);
             next = [...finalFit.messages];
             finalMinimumRecentMet = finalFit.minimumRecentMet;
             dropped = omittedBy(before, next).filter((message) => !isCompactionNotice(message));
             newlyDropped = dropped.length;
             totalCompacted = previousGeneric + newlyDropped;
             const oldIds = new Set(before.map((message) => message.id));
+            // The marker this fit inserted, in whichever form survived: the digest above is a
+            // summarized marker, and the fallbacks below it are generic ones.
             const inserted = next.find(
-              (message) =>
-                isCompactionNotice(message) && !summaryNotice(message) && !oldIds.has(message.id)
+              (message) => isCompactionNotice(message) && !oldIds.has(message.id)
             );
             noticePersisted = !!inserted;
             notice = inserted ?? compactionNotice(totalCompacted);
@@ -1070,6 +1103,37 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       // ordinary finish, that is a turn that simply stops: no answer, no error, nothing in the
       // transcript to explain it. Whatever else is true, an empty reply must say why it is empty.
       const truncated = !result.content.trim() && (result.finishReason === 'length' || !!result.reasoning?.trim());
+
+      // Or it stopped on the announcement of its next step, which is what a smaller model does
+      // instead of finishing. Carry it on before the turn closes, up to the person's allowance.
+      if (
+        !truncated &&
+        shouldAutoContinue(autoContinue, {
+          reason: 'stopped-mid-work',
+          used: autoContinued,
+          executedToolCalls,
+          content: result.content,
+        })
+      ) {
+        if (result.content.trim()) {
+          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+        }
+        autoContinued += 1;
+        messages.push({
+          id: `auto_continue_${round}`,
+          role: 'user',
+          content: AUTO_CONTINUE_NUDGE['stopped-mid-work'],
+        });
+        checkpoint();
+        options.onAutoContinue?.({
+          round,
+          attempt: autoContinued,
+          of: autoContinue.maxContinues,
+          reason: 'stopped-mid-work',
+        });
+        separate = true;
+        continue;
+      }
       if (result.content.trim()) {
         messages.push({
           id: options.request.responseMessageId ?? options.runId,
@@ -1218,11 +1282,38 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       await reportOnStop('stalled', round + 1);
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'stalled', transcript: messages };
     }
+
+    // The ceiling is a guard against a runaway loop, not a judgement that the work is over. When
+    // the person has said a turn may be carried on, reaching it buys another allowance of rounds
+    // rather than ending the turn — with the model told plainly that it was extended, so it does
+    // not read the nudge as a new instruction from the person.
+    const lastRound = round === ceiling - 1;
+    if (
+      lastRound &&
+      shouldAutoContinue(autoContinue, {
+        reason: 'round-limit',
+        used: autoContinued,
+        executedToolCalls,
+        content: result.content,
+      })
+    ) {
+      autoContinued += 1;
+      ceiling += maxRounds;
+      messages.push({ id: `auto_continue_${round}`, role: 'user', content: AUTO_CONTINUE_NUDGE['round-limit'] });
+      checkpoint();
+      options.onAutoContinue?.({
+        round,
+        attempt: autoContinued,
+        of: autoContinue.maxContinues,
+        reason: 'round-limit',
+      });
+      separate = true;
+    }
   }
 
   if (options.signal?.aborted) throw new Error('the run was cancelled');
-  await reportOnStop('limit', maxRounds);
-  return { content, rounds: maxRounds, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages };
+  await reportOnStop('limit', ceiling);
+  return { content, rounds: ceiling, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages };
 }
 
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {

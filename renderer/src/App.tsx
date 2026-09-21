@@ -11,6 +11,7 @@ import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { SettingsPage } from './components/settings/SettingsPage';
+import { DeveloperPage } from './components/developer/DeveloperPage';
 import { ToolsPage } from './components/tools/ToolsPage';
 import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
 import { EnvironmentPage } from './environment/EnvironmentPage';
@@ -25,6 +26,7 @@ import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWin
 import type { ModelSelectionRequest, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
 import { conversationSubagents, previewIdentity, type ConversationPreview } from './lib/conversation';
+import { adoptThreadRevisions, mergeHostThread } from './lib/conversationSync';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
 import { resolveConversationModel } from './lib/modelSelection';
@@ -232,6 +234,7 @@ export default function App() {
   if (!conversationCheckpointRef.current) {
     conversationCheckpointRef.current = createBoundedCheckpoint(
       () => {
+        const sent = conversationSnapshotRef.current.threads;
         window.electronAPI.conversations
           .save(conversationSnapshotRef.current)
           .then((saved) => {
@@ -239,6 +242,9 @@ export default function App() {
             // Several bounded checkpoints can be in flight at once. Never let an older response
             // move the renderer's optimistic-concurrency base backwards.
             setConversationRevision((current) => Math.max(current, savedRevision));
+            // And the per-thread revisions the store assigned to what was just sent, without
+            // which the next checkpoint conflicts with this one. See lib/conversationSync.
+            setThreads((current) => adoptThreadRevisions(current, sent, saved.threads ?? []));
           })
           .catch((error) => console.error('Could not save conversations:', error));
       },
@@ -389,7 +395,11 @@ export default function App() {
         setThreads((current) => {
           const index = current.findIndex((thread) => thread.id === authoritative.id);
           if (index < 0) return [authoritative, ...current];
-          return current.map((thread, candidate) => (candidate === index ? authoritative : thread));
+          // The host's copy of a turn being streamed here is only ever as new as the last
+          // checkpoint, so it may not replace it. Merging costs nothing on the common path,
+          // where nothing is streaming and the host copy is taken whole.
+          const merged = mergeHostThread(current[index], authoritative, streamingMessageIdRef.current);
+          return current.map((thread, candidate) => (candidate === index ? merged : thread));
         });
         setPinned(stored.pinned ?? []);
       }),
@@ -1257,6 +1267,8 @@ export default function App() {
                   onSourcesChanged={refreshProviders}
                   onClose={() => setPage(modelSelection ? 'hub' : 'chat')}
                 />
+              ) : page === 'developer' ? (
+                <DeveloperPage onClose={() => setPage('chat')} />
               ) : page === 'tools' ? (
                 <ToolsPage onClose={() => setPage('chat')} />
               ) : page === 'orchestrator' ? (

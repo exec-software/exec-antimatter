@@ -240,6 +240,93 @@ export const compactionNotice = (count: number, summary?: string): Message => {
   };
 };
 
+/** A tool argument worth naming in a digest line, in the order most tools put the useful one. */
+const DIGEST_ARGUMENT = ['path', 'command', 'directory', 'query', 'pattern', 'url', 'agent', 'name'];
+
+const digestSubject = (rawArguments: string): string => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawArguments || '{}');
+  } catch {
+    return '';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
+  const args = parsed as Record<string, unknown>;
+  for (const name of DIGEST_ARGUMENT) {
+    const value = args[name];
+    if (typeof value !== 'string' && typeof value !== 'number') continue;
+    const text = String(value).replace(/\s+/g, ' ').trim();
+    if (text) return text.length > 96 ? `${text.slice(0, 95)}…` : text;
+  }
+  return '';
+};
+
+/** How many action lines a digest carries. Older ones become a count, so it cannot grow forever. */
+const DIGEST_LINES = 24;
+const DIGEST_HEADING = 'Actions from the compacted part of this conversation, oldest first:';
+
+/**
+ * What happened in a span that is about to fall out of the window, written from the span itself.
+ *
+ * A bare "12 messages were dropped" is read by a model as an absence, and an absence is easily
+ * read as "that was never done" — which is the failure this is for. A turn that had already
+ * cloned an SDK compacted the proof, then reported the SDK as missing while it sat in the
+ * directory it was told to work in, and went off to fetch it again.
+ *
+ * Each line is one call the conversation actually made, with the path or command it was given.
+ * No inference runs: those calls are in the messages being dropped, so this costs nothing and
+ * cannot be refused, be cut off, or invent a step that never happened. Lines already carried by
+ * the marker this one replaces come through unchanged, so the account stays cumulative while
+ * the window rolls.
+ */
+export function compactionDigest(dropped: readonly Message[]): string | undefined {
+  const prose: string[] = [];
+  const lines: string[] = [];
+  let elided = 0;
+
+  for (const message of dropped) {
+    if (isCompactionNotice(message)) {
+      // Carry what this marker already held rather than writing a new account over the top of it:
+      // a model-written summary from the turn's opening fit, and the actions listed since.
+      const body = message.content.split('\n').slice(1).join('\n');
+      const [carriedProse, carriedActions = ''] = body.split(DIGEST_HEADING);
+      if (carriedProse.trim()) prose.push(carriedProse.trim());
+      for (const line of carriedActions.split('\n')) {
+        const action = /^- (.+)$/.exec(line.trim());
+        if (action) {
+          lines.push(action[1]);
+          continue;
+        }
+        const older = /^\(and (\d+) earlier /.exec(line.trim());
+        if (older) elided += Number(older[1]);
+      }
+      continue;
+    }
+    for (const call of message.toolCalls ?? []) {
+      const subject = digestSubject(call.function.arguments);
+      lines.push(subject ? `${call.function.name} ${subject}` : call.function.name);
+    }
+  }
+
+  if (!prose.length && !lines.length) return undefined;
+  if (lines.length > DIGEST_LINES) {
+    elided += lines.length - DIGEST_LINES;
+    lines.splice(0, lines.length - DIGEST_LINES);
+  }
+
+  const actions = lines.length
+    ? [
+        DIGEST_HEADING,
+        ...lines.map((line) => `- ${line}`),
+        ...(elided ? [`(and ${elided} earlier ${elided === 1 ? 'call' : 'calls'} not listed)`] : []),
+        'These ran. Their output is gone, not their effect — check the workspace before ' +
+          'concluding that work described here was never done.',
+      ].join('\n')
+    : '';
+
+  return [...prose, ...(actions ? [actions] : [])].join('\n\n');
+}
+
 /**
  * Fit a conversation and insert its durable gap marker without letting that marker (or a model
  * summary) push the request back over budget. If a summary alone makes the preserved opening too
@@ -360,7 +447,13 @@ export function fitWithCompactionNotice(
   const withGeneric = summary ? assemble(undefined) : withSummary;
   if (preservesBaseMessages(withGeneric)) return withGeneric;
 
-  // A marker is useful context, not mandatory context. If even the generic one would displace
-  // real history (especially the current request), omit it and keep the base fit honest.
+  // Nothing here is free, so this is a trade rather than a preference: the compact marker costs
+  // about thirty tokens, and paying for it with one more old exchange is the better side of that
+  // trade. An unmarked gap is not a neutral omission — the model reads it as a conversation in
+  // which the compacted work never happened, and sets about doing it again.
+  if (withGeneric.overflowTokens <= base.overflowTokens) return withGeneric;
+
+  // Overflowing is the one thing it is never worth: a marker that pushed the current request out
+  // of the window would cost the turn instead of a memory of it.
   return base;
 }

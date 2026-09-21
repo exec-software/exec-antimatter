@@ -86,8 +86,14 @@ const clampOffset = (offset: number, contentLength: number): number =>
 
 /**
  * Derives the transcript's visual sequence from append-only assistant prose and tool anchors.
- * Tools at the same boundary stay together in first-seen order. Legacy tools are collected at
- * the end, where the UI can say their original position was not recorded instead of inventing it.
+ * Tools recorded at the same boundary stay together in first-seen order. Legacy tools are
+ * collected at the end, where the UI can say their original position was not recorded instead
+ * of inventing it.
+ *
+ * Grouping is on the recorded anchor, not on where that anchor lands in this text. Prose and
+ * anchors arrive on separate channels and are stored separately, so a transcript can be read
+ * back with anchors past the end of the text it has — and clamping first would then pile every
+ * one of those calls into a single block at the end, in place of the sequence they happened in.
  */
 export function buildTranscriptParts(
   content: string,
@@ -98,11 +104,7 @@ export function buildTranscriptParts(
 
   tools.forEach((activity, index) => {
     if (typeof activity.contentOffset === 'number' && Number.isFinite(activity.contentOffset)) {
-      positioned.push({
-        activity,
-        index,
-        offset: clampOffset(activity.contentOffset, content.length),
-      });
+      positioned.push({ activity, index, offset: Math.trunc(activity.contentOffset) });
     } else {
       legacy.push(activity);
     }
@@ -115,17 +117,18 @@ export function buildTranscriptParts(
   let positionedIndex = 0;
 
   while (positionedIndex < positioned.length) {
-    const offset = positioned[positionedIndex].offset;
+    const anchor = positioned[positionedIndex].offset;
+    const offset = clampOffset(anchor, content.length);
     if (offset > cursor) {
       parts.push({ kind: 'text', key: `text:${cursor}`, text: content.slice(cursor, offset), start: cursor, end: offset });
     }
 
     const group: ToolActivity[] = [];
-    while (positionedIndex < positioned.length && positioned[positionedIndex].offset === offset) {
+    while (positionedIndex < positioned.length && positioned[positionedIndex].offset === anchor) {
       group.push(positioned[positionedIndex].activity);
       positionedIndex += 1;
     }
-    parts.push({ kind: 'tools', key: `tools:${offset}`, tools: group, offset });
+    parts.push({ kind: 'tools', key: `tools:${anchor}`, tools: group, offset });
     cursor = offset;
   }
 
