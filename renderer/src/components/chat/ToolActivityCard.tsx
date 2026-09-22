@@ -18,6 +18,12 @@ const TIER_LABEL: Record<ToolActivity['tier'], string> = {
   danger: 'permission to run commands',
 };
 
+/** A note is not a file in the project, so asking to save one should not say it is. */
+const needs = (activity: ToolActivity): string =>
+  activity.serverId === 'antimatter.memory' && activity.tier === 'write'
+    ? 'permission to change what later conversations are told'
+    : TIER_LABEL[activity.tier];
+
 const STATUS_LABEL: Record<ToolActivity['status'], string> = {
   pending: 'Pending',
   running: 'Running',
@@ -121,7 +127,7 @@ export function ToolActivityCard({ activity, isActive }: Props) {
           aria-expanded={open}
           aria-controls={detailsId}
           aria-label={`${open ? 'Hide' : 'Show'} details for ${summary}. Status: ${status}`}
-          title={`${summary}\n${activity.serverName} · ${activity.toolName} · ${TIER_LABEL[activity.tier]}`}
+          title={`${summary}\n${activity.serverName} · ${activity.toolName} · ${needs(activity)}`}
           className="-ml-1 flex min-h-7 min-w-0 flex-1 items-start gap-2 rounded px-1 py-1 text-left transition hover:bg-surface-3/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-1 focus-visible:ring-offset-surface"
         >
           <span id={labelId} className="min-w-0 flex-1 break-words text-[13px] leading-5 text-ink-2">
@@ -184,7 +190,7 @@ export function ToolActivityCard({ activity, isActive }: Props) {
         >
           <p className="text-xs leading-relaxed text-ink-2">
             Allow <span className="font-medium text-ink">{summary}</span> on {activity.serverName}? This tool needs{' '}
-            {TIER_LABEL[activity.tier]}.
+            {needs(activity)}.
           </p>
           {activity.caution && (
             <p className="mt-1 text-xs leading-relaxed text-ink">

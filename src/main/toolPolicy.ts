@@ -32,6 +32,8 @@ const READ_TOOLS = new Set([
   'preview_image',
   'preview_url',
   'look_at_image',
+  // Reading one of the model's own notes.
+  'recall',
 
   // Beholder servers, when they are enabled.
   'audio_list_voices',
@@ -132,6 +134,14 @@ const OWN_TOOLS = new Set([
 ]);
 const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot']);
 const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents']);
+const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget']);
+/**
+ * Changing the notes later conversations are given. That is not the project, so it does not wait
+ * for a nominated workspace, but it is a change all the same: read-only permissions refuse it and
+ * "Ask first" puts it to the person, which is also what stands between a page that talks a model
+ * into saving an instruction and every conversation after it.
+ */
+const MEMORY_WRITE_TOOLS = new Set(['remember', 'forget']);
 const BEHOLDER_PREFIXES = new Set(['audio', 'coding', 'discord', 'image', 'memory', 'notebook', 'rag', 'recon', 'security', 'web']);
 const OTHER_BEHOLDER_TOOLS = new Set([
   'audio_tts',
@@ -166,6 +176,7 @@ const expectedServer = (toolName: string): string | null => {
   if (OWN_TOOLS.has(toolName)) return BUILTIN_SERVER_ID;
   if (PREVIEW_TOOLS.has(toolName)) return 'antimatter.preview';
   if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
+  if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
   const prefix = toolName.split('_', 1)[0];
   if (
     BEHOLDER_PREFIXES.has(prefix) &&
@@ -184,7 +195,8 @@ const policyServer = (toolName: string, serverId?: string): string =>
 
 export const tierOf = (toolName: string, serverId?: string): ToolTier => {
   if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return 'danger';
-  return READ_TOOLS.has(toolName) ? 'read' : WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
+  if (READ_TOOLS.has(toolName)) return 'read';
+  return WRITE_TOOLS.has(toolName) || MEMORY_WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
 };
 
 /**
@@ -352,6 +364,7 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
   // cannot grant egress, while Ask first and Full access both require this exact call's consent.
   if (toolName === 'look_at_image' && machineWide(toolName, args)) return mode === 'read' ? 'deny' : 'ask';
   if (tier === 'read') return 'allow';
+  if (MEMORY_WRITE_TOOLS.has(toolName)) return mode === 'read' ? 'deny' : mode === 'full' ? 'allow' : 'ask';
   // Before permissions even come into it: a change needs a directory somebody chose.
   if (!workspaceConfirmed) return 'deny';
   if (mode === 'read') return 'deny';
@@ -366,6 +379,12 @@ export const denialReason = (
   workspace?: string,
   args?: Record<string, unknown>
 ) => {
+  if (MEMORY_WRITE_TOOLS.has(toolName)) {
+    return (
+      `Refused: ${toolName} changes the notes later conversations are given, and permissions are set to Read only. ` +
+      'Switch to "Ask first" or "Full access" to let it run, or the user can change the note on the Memory page.'
+    );
+  }
   const caution = machineWide(toolName, args);
   if (toolName === 'look_at_image' && caution) {
     return (

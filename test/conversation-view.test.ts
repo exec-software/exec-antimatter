@@ -251,6 +251,18 @@ test('a handoff and a launch read as what they are in a one-line summary', () =>
   assert.equal(toolActivitySummary(call('launch_program', { command: './build/editor' })), 'Start ./build/editor');
 });
 
+test('a note kept, read or dropped says which note, and a save for every project says so', () => {
+  const memory = { serverId: 'antimatter.memory', serverName: 'Memory' };
+  assert.equal(toolActivitySummary(call('remember', { name: 'GPU source', content: 'x' }, memory)), 'Remember: GPU source');
+  assert.equal(
+    toolActivitySummary(call('remember', { name: 'Prefers short answers', scope: 'user', content: 'x' }, memory)),
+    'Remember: Prefers short answers (every project)'
+  );
+  assert.equal(toolActivitySummary(call('recall', { name: 'GPU source' }, memory)), 'Recall: GPU source');
+  assert.equal(toolActivitySummary(call('forget', { name: 'GPU source', scope: 'user' }, memory)), 'Forget: GPU source');
+  assert.equal(toolActivitySummary(call('antimatter_memory__remember', {}, memory)), 'Remember a note');
+});
+
 test("a run's record is read back as what it did, without the prompt it was given", () => {
   const carbon = [
     '# Carbon — abc',

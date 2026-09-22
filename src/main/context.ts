@@ -22,7 +22,7 @@ import type { ModelProfile } from './modelProfiles';
  * the prompt compacts a little early, while underestimating it overflows the window, and only
  * one of those is recoverable.
  */
-const CHARS_PER_TOKEN = 3.2;
+export const CHARS_PER_TOKEN = 3.2;
 /** Every message carries role and delimiter tokens the content does not account for. */
 const PER_MESSAGE_OVERHEAD = 4;
 /** Leave the window this much slack, for the toolset growing and the estimate being an estimate. */

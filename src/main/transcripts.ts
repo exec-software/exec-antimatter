@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Message } from '../api/types';
+import type { ContextSnapshot } from './memory/context';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 /**
@@ -16,6 +17,8 @@ interface StoredTranscript {
   visibleIds: Set<string>;
   /** Visible assistant text already represented by the expanded history at the last checkpoint. */
   visibleContent: Map<string, string>;
+  /** The instructions and notes the conversation started with; see memory/context.ts. */
+  context?: ContextSnapshot;
 }
 
 const transcripts = new Map<string, StoredTranscript>();
@@ -29,11 +32,24 @@ interface SerializedTranscript {
   messages: Message[];
   visibleIds: string[];
   visibleContent?: Array<[string, string]>;
+  context?: ContextSnapshot;
   updatedAt: string;
 }
 
 const filename = (threadId: string): string =>
   join(root, `${createHash('sha256').update(threadId).digest('hex')}.json`);
+
+/** Shape only: a snapshot that fails this is dropped, and the next turn builds a new one. */
+const isContextSnapshot = (value: unknown): value is ContextSnapshot => {
+  if (!value || typeof value !== 'object') return false;
+  const snapshot = value as Partial<ContextSnapshot>;
+  return (
+    typeof snapshot.key === 'string' &&
+    (snapshot.text === null || typeof snapshot.text === 'string') &&
+    !!snapshot.summary &&
+    typeof snapshot.summary === 'object'
+  );
+};
 
 const isMessage = (value: unknown): value is Message => {
   if (!value || typeof value !== 'object') return false;
@@ -87,6 +103,7 @@ function load(threadId: string): StoredTranscript | null {
       messages: parsed.messages,
       visibleIds: new Set(parsed.visibleIds),
       visibleContent: new Map(parsed.visibleContent ?? []),
+      ...(isContextSnapshot(parsed.context) ? { context: parsed.context } : {}),
     };
   } catch (error) {
     console.warn(`[transcripts] could not restore ${threadId}:`, error);
@@ -118,12 +135,14 @@ export function remember(
   threadId: string,
   messages: Message[],
   visibleIds: Iterable<string>,
-  visibleContent: Iterable<readonly [string, string]> = []
+  visibleContent: Iterable<readonly [string, string]> = [],
+  context?: ContextSnapshot
 ): void {
-  const stored = {
+  const stored: StoredTranscript = {
     messages: [...messages],
     visibleIds: new Set(visibleIds),
     visibleContent: new Map(visibleContent),
+    ...(context ? { context } : {}),
   };
   cache(threadId, stored);
   try {
@@ -133,6 +152,7 @@ export function remember(
       messages: stored.messages,
       visibleIds: [...stored.visibleIds],
       visibleContent: [...stored.visibleContent],
+      ...(stored.context ? { context: stored.context } : {}),
       updatedAt: new Date().toISOString(),
     };
     writePrivateFileAtomic(filename(threadId), `${JSON.stringify(durable, null, 2)}\n`);
@@ -211,6 +231,21 @@ export function resume(threadId: string | undefined, incoming: Message[]): Messa
   }
 
   return [...kept.messages, ...recovered, incoming[incoming.length - 1]];
+}
+
+/**
+ * The standing context a thread's conversation started with, if it has one stored.
+ *
+ * Read whether or not its history resumes: a conversation someone edited no longer matches its
+ * stored history, but it is the same conversation, and keeping its opening identical still lets a
+ * local server reuse everything up to the edit.
+ */
+export function context(threadId: string | undefined): ContextSnapshot | null {
+  if (!threadId) return null;
+  const kept = transcripts.get(threadId) ?? load(threadId);
+  if (!kept) return null;
+  cache(threadId, kept);
+  return kept.context ?? null;
 }
 
 /** Test and shutdown helper; runtime callers normally rely on the bounded LRU above. */

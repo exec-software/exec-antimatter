@@ -2,15 +2,15 @@ import { readFileSync } from 'node:fs';
 import { clip, num, str, type ToolDef } from '../types';
 import { display, insideWorkspace, looksBinary, walkFiles } from '../workspace';
 
-interface Pattern {
+export interface Pattern {
   id: string;
   severity: 'high' | 'medium' | 'low';
   description: string;
   regex: RegExp;
 }
 
-/** Credentials that should never be committed. */
-const SECRET_PATTERNS: Pattern[] = [
+/** Credentials that should never be committed. Memory refuses to keep them too (src/main/memory). */
+export const SECRET_PATTERNS: Pattern[] = [
   { id: 'aws-access-key', severity: 'high', description: 'AWS access key id', regex: /\bAKIA[0-9A-Z]{16}\b/ },
   { id: 'github-token', severity: 'high', description: 'GitHub token', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}\b/ },
   { id: 'slack-token', severity: 'high', description: 'Slack token', regex: /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/ },

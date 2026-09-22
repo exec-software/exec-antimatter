@@ -12,6 +12,7 @@ import { PendingSteer } from './components/chat/PendingSteer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { DeveloperPage } from './components/developer/DeveloperPage';
+import { MemoryPage } from './components/memory/MemoryPage';
 import { ToolsPage } from './components/tools/ToolsPage';
 import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
 import { EnvironmentPage } from './environment/EnvironmentPage';
@@ -1269,6 +1270,8 @@ export default function App() {
                 />
               ) : page === 'developer' ? (
                 <DeveloperPage onClose={() => setPage('chat')} />
+              ) : page === 'memory' ? (
+                <MemoryPage onClose={() => setPage('chat')} />
               ) : page === 'tools' ? (
                 <ToolsPage onClose={() => setPage('chat')} />
               ) : page === 'orchestrator' ? (

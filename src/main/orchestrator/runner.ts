@@ -1,6 +1,8 @@
 import type { AccessMode, Message, ToolDefinition } from '../../api/types';
 import { fitToBudget } from '../context';
 import * as mcp from '../mcp';
+import { projectInstructions } from '../memory/context';
+import { instructionAllowance } from '../memory/instructions';
 import { mergeInstructions, withSituation } from '../prompt';
 import {
   runToolLoop,
@@ -148,7 +150,10 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
     const runtime = deps.toolRuntime ?? ownedRuntime!;
 
     try {
-      const system = withSituation(mergeInstructions(choice.instructions), {
+      // A Snitch fix runs in the project's own checkout, and that checkout's AGENTS.md is written for
+      // exactly this: someone arriving to change the code without having been told how it is done.
+      const rules = projectInstructions(workspace.path, instructionAllowance(choice.budgetTokens));
+      const system = withSituation(mergeInstructions(choice.instructions, rules), {
         workspace: workspace.path,
         workspaceConfirmed: true,
         mode,

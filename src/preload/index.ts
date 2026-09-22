@@ -12,6 +12,8 @@ import type {
 } from '../api/types';
 import type { ProbeResult } from '../main/probe';
 import type { DeveloperSettings } from '../main/developerSettings';
+import type { MemoryPageState, MemoryPageTarget } from '../main/memory/page';
+import type { MemoryNote, MemoryScope, MemorySettings } from '../main/memory/store';
 import type { SourceResidency } from '../main/residency';
 
 /** Subscribes to a main-process channel and hands back an unsubscribe function. */
@@ -67,6 +69,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   developer: {
     get: (): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:get'),
     set: (next: DeveloperSettings): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:set', next),
+  },
+
+  // Notes kept between conversations, and a project's own instructions. A target names another
+  // project with notes to look at; without one, the page shows the tools' own workspace.
+  memory: {
+    state: (target?: MemoryPageTarget): Promise<MemoryPageState> => ipcRenderer.invoke('memory:state', target ?? {}),
+    setSettings: (patch: Partial<MemorySettings>): Promise<MemorySettings> => ipcRenderer.invoke('memory:settings', patch),
+    save: (target: MemoryPageTarget, scope: MemoryScope, note: { id?: string; name: string; description: string; content: string }): Promise<MemoryNote> =>
+      ipcRenderer.invoke('memory:save', target, scope, note),
+    remove: (target: MemoryPageTarget, scope: MemoryScope, id: string): Promise<boolean> =>
+      ipcRenderer.invoke('memory:remove', target, scope, id),
+    openFolder: (target: MemoryPageTarget, scope: MemoryScope): Promise<void> =>
+      ipcRenderer.invoke('memory:open-folder', target, scope),
+    openInstructions: (target: MemoryPageTarget, path: string): Promise<void> =>
+      ipcRenderer.invoke('memory:open-instructions', target, path),
   },
 
   // Chat
@@ -391,6 +408,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // What the window looked like for a turn: how full it was, and what had to be folded away.
   onChatContext: (callback: (report: unknown) => void) => subscribe('chat:context', callback),
+  onMemoryChanged: (callback: (change: { at: number }) => void) => subscribe('memory:changed', callback),
 
   // The queue moved: something was claimed, finished, or fell due.
   routingEnabled: (): Promise<boolean> => ipcRenderer.invoke('routing:enabled'),

@@ -60,6 +60,17 @@ const SOURCE_NOTE: Record<ContextReport['contextSource'], string> = {
   default: 'a conservative default; no window was reported or recognised',
 };
 
+/** What the conversation was told before it started, in a sentence; empty when it was told nothing. */
+const toldBefore = (memory: ContextReport['memory']): string => {
+  if (!memory) return '';
+  const parts = [
+    ...(memory.instructions.length ? [memory.instructions.map((file) => file.label).join(' and ')] : []),
+    ...(memory.notes.user ? [`${memory.notes.user} ${memory.notes.user === 1 ? 'note' : 'notes'} about you`] : []),
+    ...(memory.notes.project ? [`${memory.notes.project} ${memory.notes.project === 1 ? 'note' : 'notes'} about this project`] : []),
+  ];
+  return parts.length ? `Given before it started: ${parts.join(', ')}. ` : '';
+};
+
 export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode, panel }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
@@ -147,6 +158,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
                 `${context.compacted ? `${context.compacted} earlier message(s) were compacted. ` : ''}` +
                 `${context.minimumRecentMet ? '' : 'The safe fit kept a shorter recent tail. '}` +
                 `${context.overflowTokens ? `The required opening is about ${context.overflowTokens.toLocaleString()} tokens over budget. ` : ''}` +
+                toldBefore(context.memory) +
                 `Counts are estimated from text length.`
               }
             >

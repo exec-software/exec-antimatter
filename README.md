@@ -57,6 +57,9 @@ maintainer side.
   changes the machine rather than the project (sudo, a system package manager, pip's
   --break-system-packages) is put to you even with full access. The built-in screenshot action
   always asks too, including a capture narrowed to a named window; Full access is not an OS sandbox
+- Memory: notes that outlast a conversation, about you and about each project, which the model keeps
+  as it learns something worth knowing next time and you can read and edit on the Memory page. A
+  project's own AGENTS.md (or CLAUDE.md) is read into every conversation and agent run working in it
 - Subagents: the chat's model starts specialist agents on self-contained work and carries on with
   its own part while they run. Each report reaches it as that agent finishes, and it answers once
   they are all back. Every run is watchable from the panel beside the transcript, and never
@@ -108,6 +111,46 @@ window keeps the application, active turns, terminals, and server running behind
 icon; use **Show Antimatter** to bring it back or **Quit** to exit the application. A listener that
 was already running on the configured port is adopted for use and is never terminated by
 Antimatter.
+
+## Memory
+
+Every conversation used to start from nothing. Now it starts with two things it is told before the
+first message, both shown on the **Memory** page in the sidebar:
+
+- **The project's own instructions.** The `AGENTS.md` in each directory from the top of the
+  workspace's repository down to the workspace itself — or its `CLAUDE.md`, in a directory without
+  one, since where both exist the `CLAUDE.md` is usually a line pointing at the `AGENTS.md`. Up to
+  32 KB, outermost first. Delegated agents and orchestrated runs in the project are given them too.
+- **Notes.** Short Markdown files the model saves with `remember`, reads in full with `recall` and
+  deletes with `forget`: a preference, a correction and the reason for it, a fact about the project
+  its code and history will not show. Notes about you live in `~/.antimatter/memory` and reach every
+  conversation; notes about a project live in `~/.antimatter/projects/<project>/memory` and reach
+  conversations working in it. A project is the top of the workspace's git repository, so its
+  subdirectories and worktrees share one set. The prompt lists each note by name and one-line
+  summary; the rest is read when it is needed.
+
+```
+~/.antimatter/
+├── memory/prefers-short-answers.md         # about you, in every project
+└── projects/-home-me-code-app/
+    ├── project.json                         # which directory this is
+    └── memory/release-process.md            # about that project
+```
+
+A note is one file with its name and summary in frontmatter — the layout Claude Code's memory
+uses — so it can be read or fixed with any editor as well as on the page. Notes are app state,
+kept out of the repository, and never hold credentials: a note that looks like a key or a token is
+refused, because notes reach whichever source answers the conversation. Changing one follows the
+conversation's permissions: automatic under Full access, put to you under Ask first, and refused
+in a read-only conversation, which can still `recall`. Only the conversation's own model has these
+tools; an agent works from the brief the conversation writes for it.
+
+A conversation keeps the instructions and notes it started with. A local server caches a prompt
+against everything before each point in it, so text that changed near the top would make it read
+the whole conversation again; a note the model saves mid-conversation is already in its transcript.
+What a person changes on the Memory page, a Memory setting, another workspace or read-only
+permissions coming or going are the exceptions: the conversation reads its context again on its
+next turn, and its carbon says so.
 
 ## Plugins and tool windows
 
