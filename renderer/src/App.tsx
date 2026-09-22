@@ -43,6 +43,7 @@ import type {
   Draft,
   Message,
   ModelChoice,
+  Person,
   PinnedConversation,
   Project,
   ProviderConfig,
@@ -199,6 +200,8 @@ export default function App() {
   const [conversationRevision, setConversationRevision] = useState(0);
   /** What the model's window looked like on the last turn, reported by the main process. */
   const [context, setContext] = useState<ContextReport | null>(null);
+  /** Who Antimatter is talking to, so the app can use a name it has been told. */
+  const [person, setPerson] = useState<Person | null>(null);
   /** Where the tool servers are pointed, which is not always a directory anyone chose here. */
   const [workspace, setWorkspace] = useState<string | null>(null);
   const [workspaceConfirmed, setWorkspaceConfirmed] = useState(true);
@@ -527,6 +530,13 @@ export default function App() {
   }, []);
 
   useEffect(() => window.electronAPI.onChatContext(setContext), []);
+
+  // Set in Settings, or filled in by a model that was told a name mid-conversation.
+  const refreshPerson = useCallback(() => {
+    window.electronAPI.user.get().then(setPerson).catch((error) => console.error('Could not read who you are:', error));
+  }, []);
+  useEffect(refreshPerson, [refreshPerson]);
+  useEffect(() => window.electronAPI.onMemoryChanged(refreshPerson), [refreshPerson]);
 
   // The model took the note up. Say so, then let the bubble go.
   useEffect(
@@ -1267,6 +1277,7 @@ export default function App() {
                   sources={providers}
                   onSourcesChanged={refreshProviders}
                   onClose={() => setPage(modelSelection ? 'hub' : 'chat')}
+                  onOpenMemory={() => setPage('memory')}
                 />
               ) : page === 'developer' ? (
                 <DeveloperPage onClose={() => setPage('chat')} />
@@ -1323,6 +1334,7 @@ export default function App() {
                           seed={activeThread?.createdAt ?? 0}
                           hasSources={providers.length > 0}
                           workspace={access.directory}
+                          name={person?.name || null}
                         />
                       ) : (
                         renderConversation(activeThread)

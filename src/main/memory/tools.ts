@@ -1,11 +1,12 @@
 import type { McpTool, ToolCallResult } from '../mcp';
 import type { ToolRuntime } from '../toolLoop';
 import type { MemoryAccess } from './context';
+import * as person from './person';
 import * as store from './store';
 import type { MemoryNote, MemoryScope } from './store';
 
 /**
- * The model's hands on its own memory: remember, recall and forget.
+ * The model's hands on its own memory: remember, recall, forget, and about_user.
  *
  * Served by the app rather than an MCP server because the notes are the app's state, kept outside
  * the workspace — the file tools are confined to the workspace and could not reach them, and
@@ -14,6 +15,10 @@ import type { MemoryNote, MemoryScope } from './store';
  *
  * The prompt lists every note by its summary line (context.ts), so there is no tool for listing
  * or searching: recall is for the detail behind a line the model has already seen.
+ *
+ * about_user is the odd one out, and deliberately narrow: a name and pronouns, which a person
+ * says once and expects to be known from then on. Everything else about them is a note, and the
+ * paragraph they wrote about themselves on the Settings page is theirs alone (see person.ts).
  */
 
 export const SERVER_ID = 'antimatter.memory';
@@ -21,11 +26,12 @@ export const SERVER_NAME = 'Memory';
 export const REMEMBER = 'remember';
 export const RECALL = 'recall';
 export const FORGET = 'forget';
-export const MEMORY_TOOLS = [REMEMBER, RECALL, FORGET];
+export const ABOUT_USER = 'about_user';
+export const MEMORY_TOOLS = [REMEMBER, RECALL, FORGET, ABOUT_USER];
 
 export interface MemoryToolContext {
   workspace: string;
-  /** `read` offers recall alone; `write` all three. `list` offers none, and is not wrapped at all. */
+  /** `read` offers recall alone; `write` offers all four. `list` offers none, and is not wrapped. */
   access: Exclude<MemoryAccess, 'list'>;
   /** Tells whatever is showing the notes that they changed. */
   changed?: () => void;
@@ -88,6 +94,23 @@ export function definitions(access: MemoryToolContext['access']): McpTool[] {
       enabled: true,
     },
     recall,
+    {
+      name: ABOUT_USER,
+      description:
+        'Record who the user is: their name, and their pronouns if they give them. Only for what they have actually ' +
+        'told you about themselves — never a guess, and never from a git log or a file. Everything else you learn ' +
+        'about them is a note: use remember for that. What they have written about themselves is theirs to edit, and ' +
+        'this does not touch it.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'What to call them, as they said it.' },
+          pronouns: { type: 'string', description: 'For example "she/her" or "they/them". Leave out unless they said.' },
+        },
+        required: [],
+      },
+      enabled: true,
+    },
     {
       name: FORGET,
       description: 'Delete one of your notes: one that is wrong or no longer true, or one the user asks you to forget.',
@@ -162,6 +185,28 @@ export function withMemory(runtime: ToolRuntime, context: MemoryToolContext): To
     };
   };
 
+  const aboutUser = (args: Record<string, unknown>): ToolCallResult => {
+    const patch: { name?: string; pronouns?: string } = {};
+    if (args.name !== undefined) patch.name = text(args.name);
+    if (args.pronouns !== undefined) patch.pronouns = text(args.pronouns);
+    if (patch.name === undefined && patch.pronouns === undefined) {
+      return {
+        ok: false,
+        attempted: false,
+        text: 'about_user records a name, pronouns, or both. Call it with what the user actually told you.',
+      };
+    }
+    const who = person.save(patch);
+    context.changed?.();
+    return {
+      ok: true,
+      attempted: true,
+      text: who.name
+        ? `Noted: the user is called ${who.name}${who.pronouns ? ` (${who.pronouns})` : ''}. Later conversations start knowing it.`
+        : `Noted: the user's pronouns are ${who.pronouns}. Later conversations start knowing it.`,
+    };
+  };
+
   const forget = (args: Record<string, unknown>): ToolCallResult => {
     const name = text(args.name);
     const note = locate(name, scopeOf(args.scope));
@@ -186,6 +231,7 @@ export function withMemory(runtime: ToolRuntime, context: MemoryToolContext): To
       try {
         if (toolName === REMEMBER) return remember(args);
         if (toolName === RECALL) return recall(args);
+        if (toolName === ABOUT_USER) return aboutUser(args);
         return forget(args);
       } catch (error) {
         // A note that is too long, empty, or holds a key: the model can fix each, so none ends the turn.

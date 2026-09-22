@@ -1,4 +1,6 @@
 import { instructionFiles } from './instructions';
+import * as person from './person';
+import type { Person } from './person';
 import * as store from './store';
 import type { MemoryNote, MemoryScope, MemorySettings, ProjectSummary } from './store';
 
@@ -26,6 +28,8 @@ export interface InstructionFileView {
 
 export interface MemoryPageState {
   settings: MemorySettings;
+  /** Who Antimatter is talking to, which is edited in Settings rather than here. */
+  person: Person;
   /** The directory everything is kept under. */
   location: string;
   workspace: string;
@@ -62,6 +66,7 @@ export function pageState(target: unknown, workspace: string): MemoryPageState {
   const { current, root, instructionsFrom, projects } = resolveTarget(target, workspace);
   return {
     settings: store.settings(),
+    person: person.read(),
     location: store.location(),
     workspace,
     current,

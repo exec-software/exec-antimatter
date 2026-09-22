@@ -134,14 +134,14 @@ const OWN_TOOLS = new Set([
 ]);
 const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot']);
 const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents']);
-const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget']);
+const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
 /**
  * Changing the notes later conversations are given. That is not the project, so it does not wait
  * for a nominated workspace, but it is a change all the same: read-only permissions refuse it and
  * "Ask first" puts it to the person, which is also what stands between a page that talks a model
  * into saving an instruction and every conversation after it.
  */
-const MEMORY_WRITE_TOOLS = new Set(['remember', 'forget']);
+const MEMORY_WRITE_TOOLS = new Set(['remember', 'forget', 'about_user']);
 const BEHOLDER_PREFIXES = new Set(['audio', 'coding', 'discord', 'image', 'memory', 'notebook', 'rag', 'recon', 'security', 'web']);
 const OTHER_BEHOLDER_TOOLS = new Set([
   'audio_tts',

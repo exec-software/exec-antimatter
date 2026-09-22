@@ -34,6 +34,19 @@ const QUIPS = [
   'TODO: write a better tagline.',
 ];
 
+/**
+ * A few that use your name, once Antimatter has been told it (Settings → About you). Kept to a
+ * handful: an assistant that says your name in every line is not friendly, it is uncanny.
+ */
+const personal = (name: string | null): string[] => {
+  if (!name) return [];
+  return [
+    `Hello, ${name}. What are we breaking today?`,
+    `${name}. Good. I was starting to talk to myself.`,
+    `Ready when you are, ${name}.`,
+  ];
+};
+
 /** The workspace is the one thing the joke can know about, so a few of them use it. */
 const contextual = (directory: string | null): string[] => {
   if (!directory) return [];
@@ -52,10 +65,12 @@ interface Props {
   seed: number;
   hasSources: boolean;
   workspace: string | null;
+  /** What Antimatter calls you, when it has been told. */
+  name: string | null;
 }
 
-export function EmptyState({ seed, hasSources, workspace }: Props) {
-  const quips = useMemo(() => [...QUIPS, ...contextual(workspace)], [workspace]);
+export function EmptyState({ seed, hasSources, workspace, name }: Props) {
+  const quips = useMemo(() => [...QUIPS, ...contextual(workspace), ...personal(name)], [workspace, name]);
   const [index, setIndex] = useState(() => Math.floor(Math.random() * quips.length));
 
   // A new conversation gets a new line rather than continuing the rotation from where it was.

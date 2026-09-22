@@ -7,9 +7,16 @@ import type { McpTool, ToolCallResult } from '../src/main/mcp';
 import type { ToolRuntime } from '../src/main/toolLoop';
 import { decide, denialReason, isTrustedTool, tierOf } from '../src/main/toolPolicy';
 import { mergeInstructions, withSituation } from '../src/main/prompt';
-import { projectInstructions, renderInstructions, renderMemory, standingContext } from '../src/main/memory/context';
+import {
+  projectInstructions,
+  renderInstructions,
+  renderMemory,
+  renderPerson,
+  standingContext,
+} from '../src/main/memory/context';
 import { instructionAllowance, instructionFiles, MAX_INSTRUCTION_CHARS } from '../src/main/memory/instructions';
 import { openableInstruction, pageState } from '../src/main/memory/page';
+import * as person from '../src/main/memory/person';
 import * as store from '../src/main/memory/store';
 import { definitions, MEMORY_TOOLS, SERVER_ID, withMemory } from '../src/main/memory/tools';
 import * as transcripts from '../src/main/transcripts';
@@ -29,9 +36,11 @@ test.beforeEach((t) => {
   home = join(scratch, 'home');
   store.useRoot(home);
   store.useConfigPath(join(scratch, 'config', 'memory.json'));
+  person.forget();
   t.after(() => {
     store.useRoot(originalRoot);
     store.useConfigPath(join(originalRoot, 'memory.json'));
+    person.forget();
     rmSync(scratch, { recursive: true, force: true });
   });
 });
@@ -188,6 +197,82 @@ test('a note id cannot name a file outside its directory', () => {
   // A slug never carries a separator, whatever the name.
   assert.equal(store.slugFor('../../etc/passwd'), 'etc-passwd');
   assert.match(store.slugFor('日本語のメモ'), /^note-[0-9a-f]{8}$/);
+});
+
+// ─── Who Antimatter is talking to ────────────────────────────────────────────
+
+test('the identity card keeps a name, pronouns and the words the person wrote, and each field alone', () => {
+  assert.deepEqual(person.read(), person.EMPTY);
+
+  const named = person.save({ name: '  Nathan  ' }, 1_000);
+  assert.equal(named.name, 'Nathan');
+  assert.equal(named.updatedAt, 1_000);
+
+  // The model filling in pronouns must not wipe what the person wrote about themselves.
+  person.save({ about: 'Builds local inference tooling.\nWorks on Ubuntu.' }, 2_000);
+  const both = person.save({ pronouns: 'they/them' }, 3_000);
+  assert.equal(both.name, 'Nathan');
+  assert.equal(both.about, 'Builds local inference tooling.\nWorks on Ubuntu.');
+  assert.equal(both.pronouns, 'they/them');
+
+  person.forget();
+  assert.deepEqual(person.read(), both, 'read back from disk');
+  assert.equal(JSON.parse(readFileSync(join(home, 'user.json'), 'utf8')).version, 1);
+
+  // Saving what is already there is not a change; an empty string is a deliberate clearing.
+  assert.equal(person.save({ name: 'Nathan' }, 9_000).updatedAt, 3_000);
+  assert.equal(person.save({ name: '' }, 9_000).name, '');
+  assert.equal(person.unknown(person.read()), false, 'the rest of the card is still there');
+});
+
+test('a name is one tidy line, and a card is only as long as it is worth reading', () => {
+  const saved = person.save({
+    name: `  Nat\nhan   the\tLong ${'x'.repeat(120)}`,
+    pronouns: 'they/them\u0000',
+    about: 'y'.repeat(3000),
+  });
+  assert.equal(saved.name.length, person.MAX_NAME);
+  assert.match(saved.name, /^Nat han the Long/);
+  assert.equal(saved.pronouns, 'they/them');
+  assert.equal(saved.about.length, person.MAX_ABOUT);
+});
+
+test('the prompt says who it is talking to, and asks for they/them rather than a guess', () => {
+  const withName = renderPerson({ name: 'Nathan', pronouns: '', about: '', updatedAt: 1 }, true) ?? '';
+  assert.match(withName, /^You are talking to Nathan\. Use their name where it is natural/);
+  assert.match(withName, /pronouns are not recorded, so use they\/them when you write about them rather than guessing/);
+
+  const told = renderPerson({ name: 'Nathan', pronouns: 'he/him', about: 'Runs Execute.', updatedAt: 1 }, true) ?? '';
+  assert.match(told, /You are talking to Nathan \(he\/him\)\./);
+  assert.doesNotMatch(told, /they\/them/);
+  assert.match(told, /In their own words:\n\n<about-the-user>\nRuns Execute\.\n<\/about-the-user>/);
+
+  // Nothing known: the model is told how to record a name, and not to go asking for one.
+  assert.match(renderPerson(person.EMPTY, true) ?? '', /record it with about_user[\s\S]*Do not interrupt the work to ask for it/);
+  assert.equal(renderPerson(person.EMPTY, false), null, 'a conversation that cannot record one is told nothing');
+});
+
+test('who you are is told whether or not notes are switched on', () => {
+  const top = repository(join(scratch, 'repo'));
+  person.save({ name: 'Nathan', pronouns: 'they/them' });
+  store.rememberNote('user', null, { name: 'Prefers tabs', content: 'tabs' });
+
+  assert.match(standingContext(top, 'write').snapshot.text ?? '', /You are talking to Nathan \(they\/them\)/);
+  store.saveSettings({ enabled: false });
+  const withoutNotes = standingContext(top, 'write').snapshot.text ?? '';
+  assert.match(withoutNotes, /You are talking to Nathan/);
+  assert.doesNotMatch(withoutNotes, /Prefers tabs/);
+});
+
+test('a name a person changes in Settings reaches a conversation already open', () => {
+  const top = repository(join(scratch, 'repo'));
+  const opening = standingContext(top, 'write').snapshot;
+  person.save({ name: 'Nathan' });
+  assert.equal(standingContext(top, 'write', opening).fresh, false, 'the model recording one does not');
+  store.bumpRevision();
+  const reread = standingContext(top, 'write', opening);
+  assert.equal(reread.fresh, true);
+  assert.match(reread.snapshot.text ?? '', /You are talking to Nathan/);
 });
 
 // ─── Projects ────────────────────────────────────────────────────────────────
@@ -493,19 +578,25 @@ function baseRuntime(): ToolRuntime & { calls: string[] } {
 const call = (runtime: ToolRuntime, name: string, args: Record<string, unknown>) =>
   runtime.callTool(SERVER_ID, name, args);
 
-test('the conversation is offered all three tools, and a read-only one only recall', () => {
+test('the conversation is offered every memory tool, and a read-only one only recall', () => {
   const workspace = repository(join(scratch, 'repo'));
   const writing = withMemory(baseRuntime(), { workspace, access: 'write' });
   assert.deepEqual(
     writing.enabledTools().map((entry) => `${entry.serverId}:${entry.tool.name}`),
-    ['antimatter:read_file', 'antimatter.memory:remember', 'antimatter.memory:recall', 'antimatter.memory:forget']
+    [
+      'antimatter:read_file',
+      'antimatter.memory:remember',
+      'antimatter.memory:recall',
+      'antimatter.memory:about_user',
+      'antimatter.memory:forget',
+    ]
   );
   const reading = withMemory(baseRuntime(), { workspace, access: 'read' });
   assert.deepEqual(
     reading.enabledTools().map((entry) => entry.tool.name),
     ['read_file', 'recall']
   );
-  assert.deepEqual(MEMORY_TOOLS, ['remember', 'recall', 'forget']);
+  assert.deepEqual(MEMORY_TOOLS, ['remember', 'recall', 'forget', 'about_user']);
 });
 
 test("remember's schema asks for which note before what it says", () => {
@@ -540,6 +631,32 @@ test('remember saves to the project by default, recall reads it back, forget del
   assert.equal(forgotten.ok, true);
   assert.equal(store.notesFor('project', workspace).length, 0);
   assert.equal(changes, 3, 'every change is announced, and a read is not a change');
+});
+
+test('about_user records what the user said their name is, and nothing else about them', async () => {
+  const workspace = repository(join(scratch, 'repo'));
+  let changes = 0;
+  const runtime = withMemory(baseRuntime(), { workspace, access: 'write', changed: () => (changes += 1) });
+
+  const named = await call(runtime, 'about_user', { name: 'Nathan' });
+  assert.equal(named.ok, true);
+  assert.match(named.text, /^Noted: the user is called Nathan\. Later conversations start knowing it\.$/);
+  assert.equal(person.read().name, 'Nathan');
+
+  person.save({ about: 'Their own words.' });
+  const pronouns = await call(runtime, 'about_user', { pronouns: 'they/them' });
+  assert.match(pronouns.text, /called Nathan \(they\/them\)/);
+  assert.equal(person.read().about, 'Their own words.', 'the tool cannot touch what they wrote');
+
+  const empty = await call(runtime, 'about_user', {});
+  assert.equal(empty.ok, false);
+  assert.equal(empty.attempted, false);
+  assert.equal(changes, 2);
+
+  // Read-only conversations are not offered it, and naming it anyway changes nothing.
+  const reading = withMemory(baseRuntime(), { workspace, access: 'read' });
+  assert.equal((await call(reading, 'about_user', { name: 'Someone else' })).ok, false);
+  assert.equal(person.read().name, 'Nathan');
 });
 
 test("a note about the user goes to the user's notes, and recall looks in the project first", async () => {
@@ -594,7 +711,7 @@ test('recall is a read, and remember and forget follow the permissions but not t
   const memory = { serverId: 'antimatter.memory' };
   assert.equal(decide('recall', { mode: 'read', ...memory }), 'allow');
   assert.equal(tierOf('recall', 'antimatter.memory'), 'read');
-  for (const tool of ['remember', 'forget']) {
+  for (const tool of ['remember', 'forget', 'about_user']) {
     assert.equal(tierOf(tool, 'antimatter.memory'), 'write');
     assert.equal(decide(tool, { mode: 'full', workspaceConfirmed: false, ...memory }), 'allow', tool);
     assert.equal(decide(tool, { mode: 'ask', workspaceConfirmed: false, ...memory }), 'ask', tool);
