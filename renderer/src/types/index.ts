@@ -115,7 +115,8 @@ export type AppPage =
   | 'orchestrator'
   | 'environment'
   | 'whatsnew'
-  | 'hub';
+  | 'hub'
+  | 'memory';
 
 /**
  * How Antimatter runs a turn, as against which model answers it. Kept by the main process, one
@@ -553,6 +554,69 @@ export interface ContextReport {
   overflowTokens: number;
   /** False when a tight fit safely kept fewer than the preferred recent-message tail. */
   minimumRecentMet: boolean;
+  /** The project instructions and notes the conversation was given. */
+  memory?: MemoryContextSummary;
+}
+
+// ---------------------------------------------------------------------------
+// Memory: notes kept between conversations, and a project's own instructions
+// ---------------------------------------------------------------------------
+
+export type MemoryScope = 'user' | 'project';
+
+export interface MemoryNote {
+  /** The file's name without `.md`; stable across edits, including a rename. */
+  id: string;
+  scope: MemoryScope;
+  name: string;
+  /** The one line a conversation sees before it asks for the rest. */
+  description: string;
+  content: string;
+  updatedAt: number;
+}
+
+export interface MemorySettings {
+  /** Notes are read into conversations, and the model can keep them. */
+  enabled: boolean;
+  /** A project's AGENTS.md (or CLAUDE.md) is read into conversations and agent runs in it. */
+  instructions: boolean;
+}
+
+export interface MemoryInstructionFile {
+  path: string;
+  label: string;
+  length: number;
+  /** Part of it is left out of the prompt, because the allowance ran out. */
+  truncated: boolean;
+}
+
+export interface MemoryProjectSummary {
+  root: string;
+  directory: string;
+  notes: number;
+  updatedAt: number | null;
+}
+
+export interface MemoryPageState {
+  settings: MemorySettings;
+  location: string;
+  workspace: string;
+  /** The project the workspace belongs to. */
+  current: string;
+  project: { root: string; directory: string; notes: MemoryNote[]; instructions: MemoryInstructionFile[] };
+  user: { directory: string; notes: MemoryNote[] };
+  projects: MemoryProjectSummary[];
+}
+
+/** Another project with notes to look at, by root; the workspace's own without one. */
+export interface MemoryPageTarget {
+  project?: string | null;
+}
+
+export interface MemoryContextSummary {
+  projectRoot: string;
+  instructions: { label: string; path: string; truncated: boolean }[];
+  notes: { user: number; project: number };
 }
 
 export interface CarbonSummary {
@@ -1137,6 +1201,18 @@ declare global {
         get(): Promise<DeveloperSettings>;
         set(next: DeveloperSettings): Promise<DeveloperSettings>;
       };
+      memory: {
+        state(target?: MemoryPageTarget): Promise<MemoryPageState>;
+        setSettings(patch: Partial<MemorySettings>): Promise<MemorySettings>;
+        save(
+          target: MemoryPageTarget,
+          scope: MemoryScope,
+          note: { id?: string; name: string; description: string; content: string }
+        ): Promise<MemoryNote>;
+        remove(target: MemoryPageTarget, scope: MemoryScope, id: string): Promise<boolean>;
+        openFolder(target: MemoryPageTarget, scope: MemoryScope): Promise<void>;
+        openInstructions(target: MemoryPageTarget, path: string): Promise<void>;
+      };
       residency: {
         list(): Promise<SourceResidency[]>;
         unload(sourceId: string, modelId: string): Promise<void>;
@@ -1377,6 +1453,7 @@ declare global {
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
       onAgentContent(callback: (chunk: { taskId: string; content: string }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;
+      onMemoryChanged(callback: (change: { at: number }) => void): () => void;
       onHubDownloads(callback: (records: HubDownload[]) => void): () => void;
       onUpdateState(callback: (state: UpdateState) => void): () => void;
       onUpdateRestartRequested(callback: (request: UpdateRestartRequest) => void): () => void;

@@ -39,7 +39,13 @@ import { wireRecovery } from './recovery/wire';
 import * as mcp from './mcp';
 import { withMcpControl, withMcpWorkspace } from './mcpLease';
 import * as mcpStore from './mcpStore';
+import { ensurePrivateDirectory } from './privateState';
 import { fitToBudget, fitWithCompactionNotice, isCompactionNotice, promptBudget } from './context';
+import { standingContext, type ContextSnapshot, type MemoryAccess } from './memory/context';
+import { instructionAllowance } from './memory/instructions';
+import { openableInstruction, pageState, parseScope, resolveTarget } from './memory/page';
+import * as memoryStore from './memory/store';
+import { withMemory } from './memory/tools';
 import { mergeInstructions, withSituation, type Situation } from './prompt';
 import { HubService } from './hub/service';
 import { detectInstallation } from './updates/installation';
@@ -152,6 +158,9 @@ snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
 modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json'));
 modelChoice.useConfigPath(join(app.getPath('userData'), 'model.json'));
 developerSettings.useConfigPath(join(app.getPath('userData'), 'developer.json'));
+// Notes sit with the carbons and transcripts, which are keyed on HOME; their switches are settings.
+memoryStore.useRoot(join(homedir(), '.antimatter'));
+memoryStore.useConfigPath(join(app.getPath('userData'), 'memory.json'));
 carbon.useRoot(join(homedir(), '.antimatter', 'carbons'));
 carbon.migratePermissions();
 transcriptCache.useRoot(join(homedir(), '.antimatter', 'transcripts'));
@@ -814,6 +823,63 @@ ipcMain.handle('developer:set', (_event, next: unknown) => {
 });
 
 /**
+ * Memory: the notes conversations keep, and a project's own instructions (see memory/). The page
+ * reads the workspace the tools point at, because that is where the next turn will run.
+ *
+ * A change made here is a person's, so it bumps the revision: conversations already open read
+ * their notes again on their next turn instead of going on with the ones they started with.
+ */
+const memoryChanged = () => send('memory:changed', { at: Date.now() });
+
+ipcMain.handle('memory:state', (_event, target: unknown) => pageState(target, mcpStore.workspace()));
+ipcMain.handle('memory:settings', (_event, patch: unknown) => {
+  assertNotCommittingAutomaticRestart();
+  const saved = memoryStore.saveSettings(patch);
+  memoryChanged();
+  return saved;
+});
+ipcMain.handle('memory:save', (_event, target: unknown, scope: unknown, input: unknown) => {
+  assertNotCommittingAutomaticRestart();
+  const where = parseScope(scope);
+  const project = where === 'project' ? resolveTarget(target, mcpStore.workspace()).root : null;
+  const note = (input && typeof input === 'object' ? input : {}) as { id?: unknown; name?: unknown; description?: unknown; content?: unknown };
+  const saved = memoryStore.saveNote(where, project, {
+    id: typeof note.id === 'string' ? note.id : undefined,
+    name: typeof note.name === 'string' ? note.name : '',
+    description: typeof note.description === 'string' ? note.description : '',
+    content: typeof note.content === 'string' ? note.content : '',
+  });
+  memoryStore.bumpRevision();
+  memoryChanged();
+  return saved.note;
+});
+ipcMain.handle('memory:remove', (_event, target: unknown, scope: unknown, id: unknown) => {
+  assertNotCommittingAutomaticRestart();
+  const where = parseScope(scope);
+  const project = where === 'project' ? resolveTarget(target, mcpStore.workspace()).root : null;
+  const removed = memoryStore.removeNote(where, project, String(id ?? ''));
+  if (removed) {
+    memoryStore.bumpRevision();
+    memoryChanged();
+  }
+  return removed;
+});
+ipcMain.handle('memory:open-folder', async (_event, target: unknown, scope: unknown) => {
+  const where = parseScope(scope);
+  const project = where === 'project' ? resolveTarget(target, mcpStore.workspace()).root : null;
+  const directory = memoryStore.directoryFor(where, project, true);
+  ensurePrivateDirectory(directory);
+  const failure = await shell.openPath(directory);
+  if (failure) throw new Error(failure);
+});
+ipcMain.handle('memory:open-instructions', async (_event, target: unknown, path: unknown) => {
+  const file = openableInstruction(target, mcpStore.workspace(), path);
+  if (!file) throw new Error('That file is not one of this project\'s instructions.');
+  const failure = await shell.openPath(file);
+  if (failure) throw new Error(failure);
+});
+
+/**
  * The window and output ceiling for one model. The server's own reported context — captured by
  * the probe when the source was added — is the authority; everything else is a fallback the UI
  * labels as such.
@@ -1113,8 +1179,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   let delegated: delegation.Delegation | null = null;
   let partialTranscript: Message[] | null = [...conversation];
   let streamedContent = '';
+  /** The instructions and notes this conversation's model was given; kept with its transcript. */
+  let standingSnapshot: ContextSnapshot | undefined;
   const rememberInteractiveTranscript = (messages: Message[]): void =>
-    transcriptCache.remember(carbonKey, messages, visibleAliases, [[responseAlias, streamedContent]]);
+    transcriptCache.remember(carbonKey, messages, visibleAliases, [[responseAlias, streamedContent]], standingSnapshot);
   // Text and tool progress travel over separate IPC channels. Anchor each tool occurrence to
   // the amount of assistant text already emitted the first time we see it, then reuse that
   // anchor for pending/running/completed updates so the renderer can rebuild true chronology.
@@ -1199,11 +1267,28 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
               send('tools:activity', { ...positionToolActivity({ ...activity, runId }), requestId: runId }),
           })
         : null;
-    const tools: ToolRuntime | null = delegated?.runtime ?? seeing;
+    const working: ToolRuntime | null = delegated?.runtime ?? seeing;
+    // The conversation's own notes, outermost so that no agent it starts is handed them: what is
+    // worth remembering is for the conversation to decide. Read-only permissions can still recall.
+    const memoryAccess: MemoryAccess = !working ? 'list' : mode === 'read' ? 'read' : 'write';
+    const tools: ToolRuntime | null =
+      working && memoryAccess !== 'list' && memoryStore.settings().enabled
+        ? withMemory(working, { workspace, access: memoryAccess, changed: memoryChanged })
+        : working;
     const enabledTools = tools?.enabledTools() ?? [];
     const toolDefinitions = buildToolset(enabledTools).definitions;
     const toolNames = enabledTools.map((entry) => entry.tool.name);
     const budget = promptBudget(profile, toolDefinitions);
+
+  // The project's instructions and the notes kept from earlier conversations, as this
+  // conversation started with them unless something they were built from has changed since.
+  const standing = standingContext(
+    workspace,
+    memoryAccess,
+    transcriptCache.context(request.threadId),
+    instructionAllowance(budget)
+  );
+  standingSnapshot = standing.snapshot;
 
   /**
    * One system message, at the front, saying where the model is and that its tools are real.
@@ -1215,7 +1300,8 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   // every turn.
   const own = mergeInstructions(
     profile.instructions,
-    request.messages.find((message) => message.role === 'system')?.content
+    request.messages.find((message) => message.role === 'system')?.content,
+    standing.snapshot.text
   );
   const grounded: Message[] = [
     {
@@ -1254,6 +1340,15 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   // the carbon header. The prompt is recorded once per conversation, after tool discovery has
   // made it the exact prompt the model will receive.
   beginCarbonTurn(fit.compacted, grounded[0].content);
+  if (standing.fresh && request.messages.length > 1) {
+    // The opening of the prompt changed under a conversation already going, which is why a local
+    // server may take a while over this turn: it has to read the conversation again.
+    noteCarbon(
+      'Project instructions and memory were read again for this turn, because what they were built from changed ' +
+        '(the workspace, a Memory setting, a note edited on the Memory page, or read-only permissions).\n\n' +
+        grounded[0].content
+    );
+  }
   dispatchedAt = Date.now();
   noteCarbon(
     `Dispatched at ${new Date(dispatchedAt).toISOString()} to ${sourceName}; waiting for the source stream.`
@@ -1272,6 +1367,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     summarized: initiallySummarized,
     overflowTokens: fit.overflowTokens,
     minimumRecentMet: fit.minimumRecentMet,
+    memory: standing.snapshot.summary,
   });
 
     const result = await runToolLoop({
@@ -1349,6 +1445,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           summarized: initiallySummarized,
           overflowTokens: event.overflowTokens ?? 0,
           minimumRecentMet: event.minimumRecentMet ?? true,
+          memory: standing.snapshot.summary,
         });
       },
       // Proof of life while nothing is being printed, which is most of a tool call on a slow model.

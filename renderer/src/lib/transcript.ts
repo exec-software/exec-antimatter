@@ -245,6 +245,15 @@ export function toolActivitySummary(activity: ToolActivity): string {
       const agent = argument(args, 'agent') || 'An agent';
       return compact(`${agent} reported back`);
     }
+    case 'remember':
+    case 'recall':
+    case 'forget': {
+      const verb = bareName === 'remember' ? 'Remember' : bareName === 'recall' ? 'Recall' : 'Forget';
+      const name = argument(args, 'name');
+      // Saying where matters most for a save: a note about the user reaches every project.
+      const everywhere = bareName === 'remember' && argument(args, 'scope') === 'user' ? ' (every project)' : '';
+      return compact(name ? `${verb}: ${name}${everywhere}` : `${verb} a note`);
+    }
     default: {
       const detail = argument(args, 'path', 'query', 'pattern', 'url', 'name', 'ref');
       return compact(detail ? `${prettyToolName(bareName)} ${detail}` : prettyToolName(bareName));

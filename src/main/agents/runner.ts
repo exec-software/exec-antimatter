@@ -3,6 +3,8 @@ import type { AccessMode, ToolDefinition } from '../../api/types';
 import * as carbon from '../carbon';
 import * as mcp from '../mcp';
 import { fitToBudget } from '../context';
+import { projectInstructions } from '../memory/context';
+import { instructionAllowance } from '../memory/instructions';
 import { mergeInstructions, withSituation } from '../prompt';
 import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../toolLoop';
 import { allowedUnattended, isTrustedTool } from '../toolPolicy';
@@ -250,7 +252,10 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     const prompt = compose(agent, task, workspace);
     // The same grounding interactive chat gets: an unattended agent that decides it cannot run
     // commands fails the task and leaves a transcript that reads like a refusal.
-    const system = withSituation(mergeInstructions(choice.instructions), {
+    // The repository's own rules bind an agent working in it as much as the conversation. The
+    // conversation's notes stay with the conversation, which writes what the task needs into the brief.
+    const rules = projectInstructions(workspace, instructionAllowance(choice.budgetTokens));
+    const system = withSituation(mergeInstructions(choice.instructions, rules), {
       workspace,
       workspaceConfirmed: chosen,
       mode,

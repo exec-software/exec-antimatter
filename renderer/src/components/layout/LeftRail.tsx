@@ -134,8 +134,12 @@ export function LeftRail({
               <Bot size={14} className={isToolWindowOpen(AGENTS_WINDOW) ? 'text-primary' : 'text-ink-3'} />
               Agents
             </button>
-            <button className={`${rowClass} text-ink-2 hover:bg-surface-3/60 hover:text-ink`}>
-              <Brain size={14} className="text-ink-3" />
+            <button
+              onClick={() => onChangePage('memory')}
+              title="What conversations remember between them, and each project's own instructions"
+              className={pageRow('memory')}
+            >
+              <Brain size={14} className={pageIcon('memory')} />
               Memory
             </button>
             <button
