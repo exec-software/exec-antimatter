@@ -13,6 +13,7 @@ import type {
 import type { ProbeResult } from '../main/probe';
 import type { DeveloperSettings } from '../main/developerSettings';
 import type { MemoryPageState, MemoryPageTarget } from '../main/memory/page';
+import type { Person } from '../main/memory/person';
 import type { MemoryNote, MemoryScope, MemorySettings } from '../main/memory/store';
 import type { SourceResidency } from '../main/residency';
 
@@ -84,6 +85,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('memory:open-folder', target, scope),
     openInstructions: (target: MemoryPageTarget, path: string): Promise<void> =>
       ipcRenderer.invoke('memory:open-instructions', target, path),
+  },
+
+  // Who Antimatter is talking to: a name to use, and whatever they want it to know about them.
+  user: {
+    get: (): Promise<Person> => ipcRenderer.invoke('user:get'),
+    set: (patch: Partial<Person>): Promise<Person> => ipcRenderer.invoke('user:set', patch),
   },
 
   // Chat

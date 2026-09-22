@@ -1,6 +1,8 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { instructionFiles, MAX_INSTRUCTION_CHARS, type InstructionFile } from './instructions';
+import * as person from './person';
+import type { Person } from './person';
 import * as store from './store';
 import type { MemoryNote } from './store';
 
@@ -102,6 +104,38 @@ function list(notes: MemoryNote[]): string[] {
   return lines;
 }
 
+/**
+ * Who the conversation is with.
+ *
+ * Separate from the notes, and shown before them, because it is not something the model worked
+ * out: it is what the person said about themselves. The pronoun line is there because a name is
+ * not evidence of anything, and a model with a name and no pronouns will guess from it.
+ */
+export function renderPerson(who: Person, canWrite: boolean): string | null {
+  if (person.unknown(who)) {
+    return canWrite
+      ? 'Nobody has told you the user\'s name. If they say it, record it with about_user so later conversations have ' +
+          'it too. Do not interrupt the work to ask for it.'
+      : null;
+  }
+  const lines: string[] = [];
+  if (who.name) {
+    lines.push(
+      `You are talking to ${who.name}${who.pronouns ? ` (${who.pronouns})` : ''}. Use their name where it is natural — ` +
+        'greeting them, or telling them apart from someone else in the work — and not in every message.'
+    );
+    if (!who.pronouns) {
+      lines.push(
+        'Their pronouns are not recorded, so use they/them when you write about them rather than guessing from a name.'
+      );
+    }
+  } else if (who.pronouns) {
+    lines.push(`The user's pronouns are ${who.pronouns}. You have not been told their name.`);
+  }
+  if (who.about) lines.push('In their own words:', '', '<about-the-user>', who.about, '</about-the-user>');
+  return lines.join('\n');
+}
+
 const RECALL = 'recall shows a note in full; each line here is only its summary.';
 
 const KEEPING = [
@@ -150,9 +184,13 @@ function build(workspace: string, projectRoot: string, access: MemoryAccess, all
   const notes = settings.enabled
     ? { user: store.notesFor('user', null), project: store.notesFor('project', projectRoot) }
     : { user: [], project: [] };
-  const parts = [renderInstructions(files), settings.enabled ? renderMemory(notes, projectRoot, access) : null].filter(
-    (part): part is string => !!part
-  );
+  // Who they are comes from Settings rather than from the notes, so it is told whether or not
+  // notes are switched on. Only the tool that keeps it up to date belongs to memory.
+  const parts = [
+    renderInstructions(files),
+    renderPerson(person.read(), settings.enabled && access === 'write'),
+    settings.enabled ? renderMemory(notes, projectRoot, access) : null,
+  ].filter((part): part is string => !!part);
   return {
     key,
     text: parts.length ? parts.join('\n\n') : null,
@@ -185,6 +223,9 @@ export function standingContext(
   const settings = store.settings();
   const here = canonical(workspace);
   const projectRoot = store.projectRoot(here);
+  // The identity card rides on the same revision as the notes: a person changing it on the
+  // Settings page reaches conversations already open, and the model recording a name it was just
+  // told does not, because that conversation has it in front of it either way.
   const key = JSON.stringify([
     FORMAT,
     here,

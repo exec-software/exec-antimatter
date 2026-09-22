@@ -599,6 +599,8 @@ export interface MemoryProjectSummary {
 
 export interface MemoryPageState {
   settings: MemorySettings;
+  /** Who Antimatter is talking to, which is edited in Settings rather than on the page. */
+  person: Person;
   location: string;
   workspace: string;
   /** The project the workspace belongs to. */
@@ -611,6 +613,16 @@ export interface MemoryPageState {
 /** Another project with notes to look at, by root; the workspace's own without one. */
 export interface MemoryPageTarget {
   project?: string | null;
+}
+
+/** Who Antimatter is talking to. Kept in ~/.antimatter/user.json, edited in Settings. */
+export interface Person {
+  name: string;
+  /** How to refer to them; empty means they/them rather than a guess from a name. */
+  pronouns: string;
+  /** Their own words about themselves. The model never edits this. */
+  about: string;
+  updatedAt: number;
 }
 
 export interface MemoryContextSummary {
@@ -1200,6 +1212,10 @@ declare global {
       developer: {
         get(): Promise<DeveloperSettings>;
         set(next: DeveloperSettings): Promise<DeveloperSettings>;
+      };
+      user: {
+        get(): Promise<Person>;
+        set(patch: Partial<Person>): Promise<Person>;
       };
       memory: {
         state(target?: MemoryPageTarget): Promise<MemoryPageState>;

@@ -44,6 +44,7 @@ import { fitToBudget, fitWithCompactionNotice, isCompactionNotice, promptBudget 
 import { standingContext, type ContextSnapshot, type MemoryAccess } from './memory/context';
 import { instructionAllowance } from './memory/instructions';
 import { openableInstruction, pageState, parseScope, resolveTarget } from './memory/page';
+import * as person from './memory/person';
 import * as memoryStore from './memory/store';
 import { withMemory } from './memory/tools';
 import { mergeInstructions, withSituation, type Situation } from './prompt';
@@ -872,6 +873,19 @@ ipcMain.handle('memory:open-folder', async (_event, target: unknown, scope: unkn
   const failure = await shell.openPath(directory);
   if (failure) throw new Error(failure);
 });
+/**
+ * Who Antimatter is talking to: the card on the Settings page. A person editing it bumps the
+ * same revision the notes use, so a conversation already open is told on its next turn.
+ */
+ipcMain.handle('user:get', () => person.read());
+ipcMain.handle('user:set', (_event, patch: unknown) => {
+  assertNotCommittingAutomaticRestart();
+  const saved = person.save(patch);
+  memoryStore.bumpRevision();
+  memoryChanged();
+  return saved;
+});
+
 ipcMain.handle('memory:open-instructions', async (_event, target: unknown, path: unknown) => {
   const file = openableInstruction(target, mcpStore.workspace(), path);
   if (!file) throw new Error('That file is not one of this project\'s instructions.');

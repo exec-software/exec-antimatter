@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, Settings as SettingsIcon, Sparkles, X } from 'lucide-react';
+import { KeyRound, Settings as SettingsIcon, Sparkles, UserRound, X } from 'lucide-react';
 import type { ProviderConfig, SourceKind, SourceStoreInfo } from '../../types';
+import { AboutYouPanel } from './AboutYouPanel';
 import { AddSourceForm } from './AddSourceForm';
 import { BeholddPanel } from './BeholddPanel';
 import { HuggingFacePanel } from './HuggingFacePanel';
@@ -13,9 +14,11 @@ interface Props {
   sources: ProviderConfig[];
   onSourcesChanged: () => void;
   onClose: () => void;
+  /** Where the notes live, which is the other half of what a conversation is told about you. */
+  onOpenMemory: () => void;
 }
 
-export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
+export function SettingsPage({ sources, onSourcesChanged, onClose, onOpenMemory }: Props) {
   const [store, setStore] = useState<SourceStoreInfo | null>(null);
   const [prefill, setPrefill] = useState<{ kind: SourceKind; baseUrl: string } | null>(null);
   const [showWhatsNew, setShowWhatsNew] = useState(false);
@@ -44,6 +47,20 @@ export function SettingsPage({ sources, onSourcesChanged, onClose }: Props) {
       </header>
 
       <div className="mx-auto w-full max-w-3xl px-4 py-5">
+        <section className="mb-5" id="about-you">
+          <h2 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-3">
+            <UserRound size={12} aria-hidden="true" />
+            About you
+          </h2>
+          <p className="mt-1 text-xs text-ink-2">
+            Who Antimatter is talking to. Every conversation is told this before your first message, so it can use your
+            name and work the way you want without being told again.
+          </p>
+          <div className="mt-3">
+            <AboutYouPanel onOpenMemory={onOpenMemory} />
+          </div>
+        </section>
+
         <section>
           <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Inference</h2>
           <p className="mt-1 text-xs text-ink-2">

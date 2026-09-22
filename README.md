@@ -57,9 +57,11 @@ maintainer side.
   changes the machine rather than the project (sudo, a system package manager, pip's
   --break-system-packages) is put to you even with full access. The built-in screenshot action
   always asks too, including a capture narrowed to a named window; Full access is not an OS sandbox
-- Memory: notes that outlast a conversation, about you and about each project, which the model keeps
-  as it learns something worth knowing next time and you can read and edit on the Memory page. A
-  project's own AGENTS.md (or CLAUDE.md) is read into every conversation and agent run working in it
+- Memory: a conversation starts knowing who you are and what the last one learned. Settings → About
+  you holds your name, your pronouns and whatever you want every conversation told; notes about you
+  and about each project are kept by the model as it works and are yours to read, fix or delete on
+  the Memory page. A project's own AGENTS.md (or CLAUDE.md) is read into every conversation and
+  agent run working in it
 - Subagents: the chat's model starts specialist agents on self-contained work and carries on with
   its own part while they run. Each report reaches it as that agent finishes, and it answers once
   they are all back. Every run is watchable from the panel beside the transcript, and never
@@ -114,9 +116,15 @@ Antimatter.
 
 ## Memory
 
-Every conversation used to start from nothing. Now it starts with two things it is told before the
-first message, both shown on the **Memory** page in the sidebar:
+Every conversation used to start from nothing. Now it starts with three things it is told before
+the first message:
 
+- **Who you are.** Your name, your pronouns, and anything you want every conversation to know,
+  filled in under **Settings → About you** and kept in `~/.antimatter/user.json`. A model that has
+  not been told cannot work it out, and a model given only a name will guess pronouns from it, so
+  it is asked to use they/them until you say otherwise. Tell it your name in a conversation and it
+  records that much itself (`about_user`); the paragraph you write about yourself is yours alone,
+  and nothing in a conversation edits it.
 - **The project's own instructions.** The `AGENTS.md` in each directory from the top of the
   workspace's repository down to the workspace itself — or its `CLAUDE.md`, in a directory without
   one, since where both exist the `CLAUDE.md` is usually a line pointing at the `AGENTS.md`. Up to
@@ -131,7 +139,8 @@ first message, both shown on the **Memory** page in the sidebar:
 
 ```
 ~/.antimatter/
-├── memory/prefers-short-answers.md         # about you, in every project
+├── user.json                                # who Antimatter is talking to
+├── memory/prefers-short-answers.md          # about you, in every project
 └── projects/-home-me-code-app/
     ├── project.json                         # which directory this is
     └── memory/release-process.md            # about that project

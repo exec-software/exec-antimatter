@@ -226,6 +226,12 @@ export function MemoryPage({ onClose }: Props) {
 
             <section className="mt-6">
               <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">About you — every project</h2>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink-3">
+                {state.person.name
+                  ? `Antimatter calls you ${state.person.name}${state.person.pronouns ? ` (${state.person.pronouns})` : ''}.`
+                  : 'Antimatter has not been told your name.'}{' '}
+                Who you are is set in Settings, under About you; what it works out about you as you work is kept here.
+              </p>
               <NoteList
                 title="Notes about you"
                 scope="user"

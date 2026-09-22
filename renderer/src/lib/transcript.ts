@@ -245,6 +245,12 @@ export function toolActivitySummary(activity: ToolActivity): string {
       const agent = argument(args, 'agent') || 'An agent';
       return compact(`${agent} reported back`);
     }
+    case 'about_user': {
+      const name = argument(args, 'name');
+      const pronouns = argument(args, 'pronouns');
+      const said = [name, pronouns].filter(Boolean).join(', ');
+      return compact(said ? `Remember who you are: ${said}` : 'Remember who you are');
+    }
     case 'remember':
     case 'recall':
     case 'forget': {
