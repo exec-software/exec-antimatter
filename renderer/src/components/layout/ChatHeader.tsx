@@ -92,15 +92,28 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
    */
   const silentFor = active && stats.lastAliveAt ? (now - stats.lastAliveAt) / 1000 : null;
   const recentlyAlive = silentFor !== null && silentFor < 20;
+  /**
+   * A cold local model reads its weights for minutes before it can answer a single token. The
+   * source says so, and saying it back is the difference between a turn that is starting and one
+   * that has hung — the two looked identical here, and only one is worth waiting out.
+   */
+  const loading = active && recentlyAlive ? stats.aliveNote : undefined;
   const phaseLabel = waiting
     ? 'Waiting on agents'
-    : stats.phase === 'thinking'
-      ? recentlyAlive
-        ? 'Source working'
-        : stats.lastAliveAt
-          ? 'Waiting'
-          : 'Connecting'
-      : PHASE_LABEL[stats.phase];
+    : loading
+      ? loading.label
+      : stats.phase === 'thinking'
+        ? recentlyAlive
+          ? 'Source working'
+          : stats.lastAliveAt
+            ? 'Waiting'
+            : 'Connecting'
+        : PHASE_LABEL[stats.phase];
+  /** The runtime's own count where it gives one, so it includes a load already under way. */
+  const loadingSeconds = loading ? (loading.seconds ?? Math.round(turnSeconds)) : 0;
+  const loadingTitle = loading
+    ? `${loading.model ?? 'The model'} is loading — ${formatElapsedSeconds(loadingSeconds)} so far. The request will be sent again as soon as it answers.`
+    : undefined;
   const slowBundledTurn =
     stats.phase === 'thinking' && turnSeconds >= 60 && !!source && isBundledCpuSource(source);
   const rateTitle = stats.firstTokenAt
@@ -117,12 +130,18 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
             {thread?.title ?? 'Antimatter'}
           </h1>
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line" />
-          <span className="flex min-w-[112px] shrink-0 items-baseline gap-1.5 text-xs font-medium tabular-nums">
-            <span role="status" className={waiting ? PHASE_CLASS.thinking : PHASE_CLASS[stats.phase]}>
+          <span
+            className="flex min-w-[112px] shrink-0 items-baseline gap-1.5 text-xs font-medium tabular-nums"
+            title={loadingTitle}
+          >
+            <span
+              role="status"
+              className={waiting || loading ? PHASE_CLASS.thinking : PHASE_CLASS[stats.phase]}
+            >
               {phaseLabel}
             </span>
             {stats.phase !== 'idle' && stats.phase !== 'error' && (
-              <span className="text-ink-3">{formatElapsedSeconds(turnSeconds)}</span>
+              <span className="text-ink-3">{formatElapsedSeconds(loading ? loadingSeconds : turnSeconds)}</span>
             )}
           </span>
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line" />

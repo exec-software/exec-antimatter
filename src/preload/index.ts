@@ -386,7 +386,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     subscribe('chat:steered', callback),
 
   // The source is alive but has produced nothing yet — a keepalive, or a frame with no content.
-  onChatAlive: (callback: (beat: { id: string; at: number }) => void) => subscribe('chat:alive', callback),
+  // A note says why, when the source was specific about it: a cold model still reading its weights.
+  onChatAlive: (
+    callback: (beat: { id: string; at: number; note?: { label: string; model?: string; seconds?: number } }) => void
+  ) => subscribe('chat:alive', callback),
 
   // The turn is holding for the agents it started, or has stopped holding.
   onChatWaiting: (callback: (event: { id: string; waiting: boolean; at: number }) => void) =>

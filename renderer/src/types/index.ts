@@ -1146,6 +1146,18 @@ export interface StreamStats {
    * then, and the turn is not generating anything, so it should not say it is.
    */
   waitingSince: number;
+  /**
+   * What the source last said it was doing while producing nothing — a cold model reading its
+   * weights, say. Cleared once real output arrives, because by then it is no longer true.
+   */
+  aliveNote?: LivenessNote;
+}
+
+/** Why the source is quiet, when it says. Mirrors `LivenessNote` in the main process. */
+export interface LivenessNote {
+  label: string;
+  model?: string;
+  seconds?: number;
 }
 
 export interface StreamData {
@@ -1437,7 +1449,7 @@ declare global {
         };
       };
       onStreamData(callback: (data: StreamData) => void): () => void;
-      onChatAlive(callback: (beat: { id: string; at: number }) => void): () => void;
+      onChatAlive(callback: (beat: { id: string; at: number; note?: LivenessNote }) => void): () => void;
       onChatWaiting(callback: (event: { id: string; waiting: boolean; at: number }) => void): () => void;
       onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;
       onChatCarbon(callback: (event: { threadId: string; id: string; path: string }) => void): () => void;

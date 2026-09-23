@@ -458,3 +458,165 @@ test('repairs malformed tool arguments in legacy history before sending them', a
     originalCharacters: malformed.length,
   });
 });
+
+// ---------------------------------------------------------------------------
+// Cold-model loads. A local runtime reading 156 GiB of weights is not a failure,
+// and used to be reported as one ("did not answer … Is the server running?").
+// ---------------------------------------------------------------------------
+
+const localConfig: ProviderConfig = { ...config, kind: 'beholdd', name: 'beholdd GPU (Vulkan)' };
+
+/** The provider with its between-attempt pause shortened, so these tests run in milliseconds. */
+class ImpatientProvider extends OpenAICompatibleProvider {
+  protected override loadRetryPauseMs(): number {
+    return 1;
+  }
+}
+
+function loadingResponse(retryAfter?: string): Response {
+  return new Response(
+    JSON.stringify({ error: { type: 'model_loading', model: 'mimo-v26-flash', message: 'loading' } }),
+    {
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: retryAfter
+        ? { 'content-type': 'application/json', 'retry-after': retryAfter }
+        : { 'content-type': 'application/json' },
+    }
+  );
+}
+
+/** What undici raises when a connection is accepted but no response headers ever arrive. */
+function headersTimeout(): Error {
+  const error = new TypeError('fetch failed');
+  (error as Error & { cause?: Error }).cause = Object.assign(new Error('Headers Timeout Error'), {
+    code: 'UND_ERR_HEADERS_TIMEOUT',
+    name: 'HeadersTimeoutError',
+  });
+  return error;
+}
+
+function refused(): Error {
+  const error = new TypeError('fetch failed');
+  (error as Error & { cause?: Error }).cause = Object.assign(
+    new Error('connect ECONNREFUSED 127.0.0.1:6767'),
+    { code: 'ECONNREFUSED' }
+  );
+  return error;
+}
+
+test('a model_loading 503 is waited out rather than reported as a failure', async () => {
+  const original = globalThis.fetch;
+  const seen: string[] = [];
+  globalThis.fetch = (async (input) => {
+    seen.push(String(input));
+    return seen.length < 3
+      ? loadingResponse('1')
+      : Response.json({ choices: [{ message: { content: 'MiMo online.' } }] });
+  }) as typeof fetch;
+  try {
+    assert.equal(await new ImpatientProvider(localConfig).chat(request), 'MiMo online.');
+    assert.equal(seen.length, 3, 'both 503s should be retried');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('a hosted source never re-sends a request after a 503', async () => {
+  const original = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    return loadingResponse('1');
+  }) as typeof fetch;
+  try {
+    await assert.rejects(
+      new ImpatientProvider({ ...config, kind: 'openai' }).chat(request),
+      /refused the request: 503/
+    );
+    assert.equal(attempts, 1, 'a remote endpoint must not be re-sent');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('the request that triggers the load stalls, and is retried while the port answers', async () => {
+  const original = globalThis.fetch;
+  const posts: string[] = [];
+  let probes = 0;
+  globalThis.fetch = (async (input, init) => {
+    if ((init?.method ?? 'GET') === 'GET') {
+      probes += 1;
+      return Response.json({ data: [] });
+    }
+    posts.push(String(input));
+    if (posts.length === 1) throw headersTimeout();
+    return Response.json({ choices: [{ message: { content: 'loaded at last' } }] });
+  }) as typeof fetch;
+  try {
+    assert.equal(await new ImpatientProvider(localConfig).chat(request), 'loaded at last');
+    assert.equal(posts.length, 2);
+    assert.equal(probes, 1, 'the stall should be checked against the socket once');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('a stall whose probe is also unanswered counts as loading, not as death', async () => {
+  const original = globalThis.fetch;
+  let posts = 0;
+  globalThis.fetch = (async (_input, init) => {
+    if ((init?.method ?? 'GET') === 'GET') {
+      // beholdd holds its registry lock for the whole load: the probe stalls too.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return Response.json({ data: [] });
+    }
+    posts += 1;
+    if (posts === 1) throw headersTimeout();
+    return Response.json({ choices: [{ message: { content: 'up' } }] });
+  }) as typeof fetch;
+  try {
+    assert.equal(await new ImpatientProvider(localConfig).chat(request), 'up');
+    assert.equal(posts, 2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('a runtime that is actually gone is reported at once', async () => {
+  const original = globalThis.fetch;
+  let posts = 0;
+  globalThis.fetch = (async (_input, init) => {
+    if ((init?.method ?? 'GET') === 'GET') throw refused();
+    posts += 1;
+    throw headersTimeout();
+  }) as typeof fetch;
+  try {
+    await assert.rejects(new ImpatientProvider(localConfig).chat(request), (error: Error) => {
+      assert.match(error.message, /did not answer/);
+      assert.match(error.message, /a cold model may still be loading/);
+      return true;
+    });
+    assert.equal(posts, 1, 'a refused socket must not be retried');
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('stopping the turn interrupts the wait between attempts', async () => {
+  const original = globalThis.fetch;
+  const controller = new AbortController();
+  globalThis.fetch = (async (_input, init) => {
+    if ((init?.method ?? 'GET') === 'GET') return Response.json({ data: [] });
+    controller.abort();
+    return loadingResponse('120');
+  }) as typeof fetch;
+  try {
+    await assert.rejects(
+      new ImpatientProvider(localConfig).chat(request, controller.signal),
+      /the turn was stopped/
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});
