@@ -207,13 +207,15 @@ export class OpenAICompatibleProvider extends BaseProvider {
     const url = this.endpoint(connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
 
-    // A cold model arrives as one of two shapes, and only one of them is an error. beholdd
-    // answers 503 model_loading + Retry-After to every request that arrives *during* a load,
-    // but the request that TRIGGERED the load has no one to answer it: it parks with no
-    // response headers for the minutes the weights take to read, until undici gives up — the
-    // "Headers Timeout Error" this block used to surface as "Is the server running?". For
-    // local runtimes, wait out both within one budget: honour Retry-After on the 503, and
-    // treat a stall as a load in progress for as long as the runtime is still listening.
+    // A cold model arrives as one of two shapes, and neither is an error. beholdd answers
+    // 503 model_loading + Retry-After while it is starting the worker, but that is the short
+    // half: measured against MiMo, the 503 window is about two seconds and the weight read
+    // that follows is nine minutes, during which every request — the one that triggered the
+    // load included — parks with no response headers until undici gives up. That is the
+    // "Headers Timeout Error" this block used to surface as "Is the server running?", and it
+    // is the shape that carries the wait. For local runtimes, wait out both within one
+    // budget: honour Retry-After on the 503, and treat a stall as a load in progress for as
+    // long as the runtime is still listening.
     const localRetry = LOCAL_LOADING_KINDS.has(this.config.kind ?? '');
     const startedAt = Date.now();
     const deadline = startedAt + (localRetry ? MODEL_LOAD_RETRY_WINDOW_MS : 0);
