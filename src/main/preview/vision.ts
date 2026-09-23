@@ -183,21 +183,31 @@ export function lookBody(request: Omit<LookRequest, 'signal' | 'timeoutMs'>): Re
   };
 }
 
-/** The answer out of an OpenAI-shaped reply, whichever of the two places it is in. */
+/** The answer out of an OpenAI-shaped reply, whichever of the places it is in. */
 export function answerOf(payload: unknown): string {
-  const choice = (payload as { choices?: { message?: { content?: unknown }; text?: unknown }[] })?.choices?.[0];
+  const choice = (
+    payload as {
+      choices?: { message?: { content?: unknown; reasoning_content?: unknown }; text?: unknown }[];
+    }
+  )?.choices?.[0];
   if (!choice) return '';
   const content = choice.message?.content;
-  if (typeof content === 'string') return content.trim();
+  if (typeof content === 'string' && content.trim()) return content.trim();
   // Some servers answer a content-array request with a content array.
   if (Array.isArray(content)) {
-    return content
+    const joined = content
       .map((part) => (typeof part === 'string' ? part : ((part as { text?: unknown })?.text ?? '')))
       .filter((part): part is string => typeof part === 'string')
       .join('')
       .trim();
+    if (joined) return joined;
   }
-  return typeof choice.text === 'string' ? choice.text.trim() : '';
+  if (typeof choice.text === 'string' && choice.text.trim()) return choice.text.trim();
+  // A reasoning model that spends its budget thinking answers with an empty `content` and a
+  // full `reasoning_content`. It did look at the picture and it did say what it saw, so hand
+  // that back rather than reporting an empty answer from a model that was not silent.
+  const reasoning = choice.message?.reasoning_content;
+  return typeof reasoning === 'string' ? reasoning.trim() : '';
 }
 
 /** The useful half of an OpenAI error envelope, for a message someone can act on. */

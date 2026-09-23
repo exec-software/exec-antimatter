@@ -83,7 +83,15 @@ const KNOWN: [RegExp, number][] = [
 const DEFAULT_CONTEXT = 8_192;
 /** Output is capped at a share of the window so a reply can never crowd out its own prompt. */
 const OUTPUT_SHARE = 0.25;
-const OUTPUT_CEILING = 8_192;
+/**
+ * The most a reply may be allowed, whatever the window.
+ *
+ * Raised from 8192, which a reasoning model reaches without writing much: its thinking is
+ * billed as completion, so a long deliberation followed by a whole-file `write_file` ran out
+ * mid-call and had to be recovered from. The share above still does the real work — a small
+ * model's window is unaffected — and this only lifts the lid for the large ones.
+ */
+const OUTPUT_CEILING = 32_768;
 const OUTPUT_FLOOR = 512;
 
 /** Electron owns the real userData path; main sets it once at startup. */
