@@ -89,6 +89,19 @@ test('an answer is read from either place a compatible server puts it', () => {
     'Two windows.'
   );
   assert.equal(answerOf({ choices: [{ text: 'legacy completion' }] }), 'legacy completion');
+  // A reasoning model that thinks past its budget leaves `content` empty. It still looked.
+  assert.equal(
+    answerOf({
+      choices: [{ message: { content: '', reasoning_content: '  Top: red. Middle: green.  ' } }],
+    }),
+    'Top: red. Middle: green.'
+  );
+  // When it managed a real answer, that is the answer; the thinking is not appended to it.
+  assert.equal(
+    answerOf({ choices: [{ message: { content: 'Red, green, blue.', reasoning_content: 'Let me look…' } }] }),
+    'Red, green, blue.'
+  );
+  assert.equal(answerOf({ choices: [{ message: { content: '   ', reasoning_content: '' } }] }), '');
   assert.equal(answerOf({ choices: [] }), '');
   assert.equal(answerOf(null), '');
 });
