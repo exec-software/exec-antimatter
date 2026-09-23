@@ -212,7 +212,20 @@ export interface ToolLoopOptions {
   provider: StreamingProvider;
   request: ChatRequest;
   runId: string;
+  /** The permissions this turn started under, and the fallback when nothing can say otherwise. */
   mode: AccessMode;
+  /**
+   * The permissions as they stand right now, asked once per tool call.
+   *
+   * A turn is not an instant. An agentic one runs for minutes over many tool calls, and someone
+   * watching it do the wrong thing reaches for the permission control — which, when the mode was
+   * read once at dispatch, changed nothing until the turn was abandoned and started again. Asked
+   * here instead, a change applies to the next call the model makes.
+   *
+   * Absent for callers with no one watching (scheduled agents, orchestrator runs), where the mode
+   * is fixed by configuration for the length of the run.
+   */
+  currentMode?: () => AccessMode;
   maxRounds?: number;
   signal?: AbortSignal;
   steer?: Steering;
@@ -338,6 +351,14 @@ export interface ToolLoopResult {
    * this back lets the caller keep it and carry on from it.
    */
   transcript: Message[];
+  /**
+   * The model the source says answered, from the first round that named one.
+   *
+   * The first rather than the last: a turn's rounds all go to the same source with the same id,
+   * so a later round cannot be more authoritative, and the first is the one that would have
+   * triggered a substitution.
+   */
+  servedModel?: string;
 }
 
 /** One signal that fires when either input does, plus a disposer for non-fired listeners. */
@@ -513,6 +534,9 @@ async function runOne(
     prepared = preparation.prepared;
   }
 
+  // Read per call, not per turn: a permission changed while this turn is running applies to the
+  // next thing it tries, rather than to the next turn.
+  const liveMode = options.currentMode?.() ?? mode;
   const caution = machineWide(target.toolName, args);
   const base: ToolActivity = {
     runId,
@@ -527,7 +551,7 @@ async function runOne(
     ...(caution ? { caution } : {}),
   };
   const confirmed = options.workspaceConfirmed ?? true;
-  const decision = decide(target.toolName, { mode, workspaceConfirmed: confirmed, serverId: target.serverId }, args);
+  const decision = decide(target.toolName, { mode: liveMode, workspaceConfirmed: confirmed, serverId: target.serverId }, args);
   const maxTokens = options.request.maxTokens;
   // Whatever stops a salvaged write, the model still has to hear that its call was cut off.
   const unwritten = (text: string) => (salvaged ? `${text} ${notKeptReason(salvaged, maxTokens)}` : text);
@@ -675,6 +699,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     return buildToolset(offered);
   };
   const messages: Message[] = options.request.messages.map(messageForHistory);
+  /** Whichever model the source first named as the one answering; see ToolLoopResult. */
+  let servedModel: string | undefined;
   const checkpoint = () => options.onTranscript?.([...messages]);
   const checkpointToolBatch = (pending: StreamResult['toolCalls'], firstStarted = false): void => {
     if (!pending.length) return checkpoint();
@@ -1023,6 +1049,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         // Either signal ends this stream; only the outer one ends the turn.
         streamSignal.signal
       );
+      servedModel ??= result.servedModel;
     } catch (error) {
       // Cut short to steer: keep what it managed to say, then go round again with the note.
       if (options.steer?.interrupt.aborted && !options.signal?.aborted) {
@@ -1160,6 +1187,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         stoppedAtLimit: false,
         reason: truncated ? 'truncated' : 'finished',
         transcript: messages,
+        servedModel,
       };
     }
 
@@ -1281,7 +1309,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 
     if (stalled) {
       await reportOnStop('stalled', round + 1);
-      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'stalled', transcript: messages };
+      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'stalled', transcript: messages, servedModel };
     }
 
     // The ceiling is a guard against a runaway loop, not a judgement that the work is over. When
@@ -1314,7 +1342,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 
   if (options.signal?.aborted) throw new Error('the run was cancelled');
   await reportOnStop('limit', ceiling);
-  return { content, rounds: ceiling, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages };
+  return { content, rounds: ceiling, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages, servedModel };
 }
 
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {

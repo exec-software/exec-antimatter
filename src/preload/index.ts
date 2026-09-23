@@ -103,6 +103,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     steer: (runId: string, text: string, now = false): Promise<boolean> =>
       ipcRenderer.invoke('chat:steer', runId, text, now),
     unsteer: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:steer-cancel', runId),
+    /**
+     * Changes the permissions of a turn already in flight, so the next tool call it makes is
+     * gated on the new mode. Returns false when the turn had already finished.
+     */
+    setAccess: (runId: string, mode: 'read' | 'ask' | 'full'): Promise<boolean> =>
+      ipcRenderer.invoke('chat:access', runId, mode),
   },
 
   // Tool calls the model makes during a chat
