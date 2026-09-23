@@ -86,15 +86,44 @@ export function persistedModel(model: ProbedModel, previous?: Model): Model {
 }
 
 /**
- * Add models newly observed on a source and refresh durable metadata on IDs already configured.
- * Models absent from the observation remain untouched: launch-time adoption is deliberately
- * additive so a starting or curated server cannot empty the user's picker.
+ * Add models newly observed on a source, refresh durable metadata on IDs already configured, and
+ * drop discovered IDs the source has stopped listing.
+ *
+ * Adoption used to be purely additive, so that a starting or curated server could not empty the
+ * user's picker. The cost of never removing anything was a picker that accumulated ids which had
+ * once been listed and were no longer servable. beholdd reports its *loaded engine* alongside its
+ * configured models, so probing while a model happened to be loaded adopted that engine's alias —
+ * `MiMo-V2.6-Flash-RL-MXFP4` beside the real `mimo-v26-flash` — and the alias then stayed in the
+ * catalog forever, selectable, pinnable and remembered across restarts, while resolving on the
+ * server only for as long as that engine stayed up. Picking it later produced a turn the source
+ * could not serve; on a server with a default model it produced something worse, an answer from a
+ * different model under the chosen model's name.
+ *
+ * For an OpenAI-compatible source the model list *is* the catalog: an id it does not list is an id
+ * it will not serve. So a previously discovered id that is absent from a successful observation is
+ * removed. Two things are never removed — a model the user declared by hand, which is precisely the
+ * case of a server that serves more than it advertises, and everything at all when the observation
+ * is empty, since one odd answer should not empty a picker. Both callers additionally require the
+ * probe to have succeeded before any of this runs.
  */
 export function mergeProbedModels(configured: Model[], observed: ProbedModel[]): Model[] {
   const byId = new Map(observed.map((model) => [model.id, model]));
   const known = new Set(configured.map((model) => model.id));
-  let changed = false;
-  const models = configured.map((model) => {
+  // An empty observation is not evidence that the catalog is empty.
+  const prunable = observed.length > 0;
+  /**
+   * Anything the user put work into stays, whether or not the source still lists it: a model they
+   * declared by hand, and one whose window or vision flag they corrected in the Library. Removing
+   * those would throw away something the probe cannot reconstruct, and a source that briefly lists
+   * less than usual would silently undo their edits. An id that was only ever adopted from a
+   * listing carries nothing that is not in the next listing, so it is safe to drop and comes
+   * straight back if the source lists it again.
+   */
+  const invested = (model: Model): boolean =>
+    model.manuallyDeclared === true || model.contextWindowCurated === true || model.visionCurated === true;
+  const stale = (model: Model): boolean => prunable && !invested(model) && !byId.has(model.id);
+  let changed = configured.some(stale);
+  const models = configured.filter((model) => !stale(model)).map((model) => {
     const probe = byId.get(model.id);
     if (!probe) return model;
     const merged = persistedModel(probe, model);

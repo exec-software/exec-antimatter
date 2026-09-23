@@ -74,6 +74,9 @@ test('refresh merges durable metadata and preserves configured models and the pr
 
   assert.equal(result.saved, written);
   assert.equal(written?.apiKey, 'stored-secret');
+  // `curated` is absent from the probe and carries no declaration or Library edit, so it goes:
+  // it was only ever adopted from a listing, and the source has stopped listing it. `kept-unknown`
+  // is the same shape plus curated metadata, which is exactly what makes it survive.
   assert.deepEqual(written?.models, [
     {
       id: 'known',
@@ -86,7 +89,6 @@ test('refresh merges durable metadata and preserves configured models and the pr
       contextWindowCurated: true,
       visionCurated: true,
     },
-    { id: 'curated', name: 'Curated' },
     { id: 'kept-unknown', name: 'Kept unknown', contextWindowCurated: true, visionCurated: true },
     { id: 'observed', name: 'Observed', contextWindow: 65_536, vision: false },
     { id: 'new', name: 'New model', vision: true },
