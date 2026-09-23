@@ -65,6 +65,8 @@ import { readResidency, reportsResidency, unloadModel, type SourceResidency } fr
 import * as modelChoice from './modelChoice';
 import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
+import * as recipes from './recipes';
+import { modelsAgree, substitutionWarning } from './servedModel';
 import * as capture from './preview/capture';
 import * as eyes from './preview/eyes';
 import { hideWindowWithPreviewCleanup } from './preview/lifecycle';
@@ -1072,6 +1074,26 @@ interface Steer {
 }
 const steering = new Map<string, Steer>();
 
+/**
+ * The permissions each running turn is operating under, as they stand now.
+ *
+ * Separate from the mode the turn was dispatched with because the two can differ: a turn can run
+ * for minutes, and the control that changes permissions has to reach the turn already in flight,
+ * not merely the next one. Keyed by run id and removed when the turn ends.
+ */
+const runAccess = new Map<string, AccessMode>();
+
+/** Applies a permission change to a turn that is already running. False when it has ended. */
+function setRunAccess(runId: string, mode: AccessMode): boolean {
+  if (!runAccess.has(runId)) return false;
+  runAccess.set(runId, mode);
+  return true;
+}
+
+ipcMain.handle('chat:access', (_event, runId: string, mode: AccessMode) =>
+  setRunAccess(runId, mode === 'read' || mode === 'ask' || mode === 'full' ? mode : 'ask')
+);
+
 function cancelTurn(runId: string): boolean {
   const controller = runningTurns.get(runId);
   controller?.abort();
@@ -1189,6 +1211,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   runningTurns.set(runId, controller);
   const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
   steering.set(runId, steer);
+  runAccess.set(runId, mode);
   let runtime: mcp.WorkspaceRuntime | null = null;
   let delegated: delegation.Delegation | null = null;
   let partialTranscript: Message[] | null = [...conversation];
@@ -1354,6 +1377,28 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   // the carbon header. The prompt is recorded once per conversation, after tool discovery has
   // made it the exact prompt the model will receive.
   beginCarbonTurn(fit.compacted, grounded[0].content);
+
+  // A model that does not fit on this box needs the machines its recipe names. Probe them before
+  // the request goes out, and start the ones that are down, because the alternative is a load
+  // that fails several minutes in and reaches the person as an unattributed 500 from the local
+  // server. A peer that will not come up does not stop the turn: some models still answer from
+  // one box, and refusing outright would be the worse of the two outcomes.
+  const recipe = recipes.forModel(request.model);
+  if (recipe) {
+    const outcomes = await recipes.ensurePeers(recipe, {
+      onProgress: (message) => {
+        send('chat:alive', { id: runId, at: Date.now(), note: { label: message } });
+        noteCarbon(message);
+      },
+    });
+    const summary = recipes.summarize(recipe, outcomes);
+    if (summary) {
+      noteCarbon(summary);
+      if (outcomes.some((outcome) => !outcome.ready)) {
+        send('chat:stream-data', { id: runId, content: `_${summary}_\n\n` });
+      }
+    }
+  }
   if (standing.fresh && request.messages.length > 1) {
     // The opening of the prompt changed under a conversation already going, which is why a local
     // server may take a while over this turn: it has to read the conversation again.
@@ -1390,6 +1435,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       request: { ...request, messages, maxTokens: profile.maxOutputTokens },
       runId,
       mode,
+      currentMode: () => runAccess.get(runId) ?? mode,
       signal: controller.signal,
       // Interactive turns only: an unattended run's workspace comes from configuration.
       workspaceConfirmed,
@@ -1523,6 +1569,15 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       }.`
     );
 
+    // A source that does not recognise the requested id may answer on its own default instead of
+    // refusing, and that reply is well-formed: the picker, the header and this carbon all still
+    // say the model that was chosen. Said here because there is nowhere else it would surface.
+    if (!modelsAgree(request.model, result.servedModel)) {
+      const warning = substitutionWarning(request.model, result.servedModel as string);
+      noteCarbon(warning);
+      send('chat:stream-data', { id: runId, content: `\n\n_${warning}_` });
+    }
+
     // Keep the expanded conversation so "carry on" is a real continuation and not a fresh start
     // working from the model's own account of what it did.
     rememberInteractiveTranscript(result.transcript);
@@ -1590,6 +1645,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     if (!options.reservedTurn) activeThreads.finish(carbonKey, runId);
     runningTurnCarbons.delete(runId);
     steering.delete(runId);
+    runAccess.delete(runId);
     await runtime?.shutdown();
   }
 }

@@ -1,5 +1,6 @@
 import type { AccessMode, ToolDefinition, ToolTier } from '../api/types';
 import type { McpTool } from './mcp';
+import { OWNED_WINDOW_ARG } from './preview/targets';
 import { isLoopbackVisionEndpoint, publicVisionEndpoint } from './preview/vision';
 
 /**
@@ -234,6 +235,15 @@ const visionDestination = (args?: Record<string, unknown>): VisionDestination | 
   return provider && model && baseUrl ? { provider, model, baseUrl } : null;
 };
 
+/**
+ * Why a command-line screen capture is put to the person, kept as a constant because the advice
+ * that follows a refusal is chosen by matching it: the generic command advice sends a model off
+ * to build a virtual environment, which is exactly the wrong next move here.
+ */
+const SCREEN_CAPTURE_COMMAND =
+  'it photographs the screen, whose contents are outside the project, and the system capture ' +
+  'tools wait for someone to click';
+
 /** Tools whose argument is a command line. */
 const COMMAND_TOOLS = new Set(['run_command', 'launch_program', 'coding_run_command']);
 
@@ -270,6 +280,20 @@ const MACHINE_WIDE: ReadonlyArray<readonly [RegExp, string]> = [
     new RegExp(`${AT_COMMAND}(?:pip3?|python3?\\s+-m\\s+pip)\\s+install\\b[^;&|\\n]*\\s--user\\b`),
     'pip --user installs for every Python program the user runs',
   ],
+  // A model told it may not photograph the screen looks for another way to photograph the screen,
+  // and the system tools are the obvious one. They are worse than the tool it was refused: most
+  // open a picker or a crosshair and wait for a person to click, so an unattended run stops dead
+  // on a dialog nobody is watching, with no indication of what it is waiting for. `import` and
+  // `xwd` are matched only in a form that names a target, since both words occur innocently.
+  [
+    new RegExp(
+      `${AT_COMMAND}(?:gnome-screenshot|spectacle|flameshot|scrot|maim|grim|shutter|ksnip|` +
+        'screencapture|snippingtool|xfce4-screenshooter|deepin-screenshot' +
+        '|import\\s+(?:-\\S+\\s+)*(?:-window\\b|[^;&|\\n]*\\.(?:png|jpg|jpeg)\\b)' +
+        '|xwd\\s+(?:-\\S+\\s+)*-root\\b)'
+    ),
+    SCREEN_CAPTURE_COMMAND,
+  ],
 ];
 
 /**
@@ -292,6 +316,10 @@ export function machineWide(toolName: string, args?: Record<string, unknown>): s
     );
   }
   if (toolName === 'screenshot') {
+    // Set by the preview runtime from Electron, after discarding anything the model put there:
+    // the window that would actually be photographed is one of Antimatter's own, so it shows
+    // only what Antimatter is already showing and reaches past nothing.
+    if (args?.[OWNED_WINDOW_ARG] === true) return null;
     const window = typeof args?.window === 'string' ? args.window.trim() : '';
     return window
       ? 'it photographs a desktop window, whose contents are outside the project'
@@ -320,6 +348,13 @@ export const machineWideAdvice = (why: string, toolName?: string): string => {
     return (
       `${refused} No image was sent. A loopback vision source can run automatically; otherwise the user can ` +
       'explicitly approve a future look_at_image request for the named destination.'
+    );
+  }
+  if (why === SCREEN_CAPTURE_COMMAND) {
+    return (
+      `${refused} Nothing was captured. Use the screenshot tool instead of a command: it returns an image ` +
+      'without waiting for anyone to click, and naming the exact window in its window argument captures that ' +
+      'window rather than a whole display.'
     );
   }
   return (

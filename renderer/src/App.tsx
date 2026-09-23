@@ -281,6 +281,11 @@ export default function App() {
    */
   const updateAccess = useCallback((newAccess: AccessSettings) => {
     setAccess(newAccess);
+    // A turn already running read its permissions when it was dispatched. Tell it about the
+    // change too, or the control does nothing until the turn is abandoned and started again —
+    // which is exactly when someone reaches for it.
+    const runId = streamingMessageIdRef.current;
+    if (runId) window.electronAPI.chat.setAccess(runId, newAccess.mode).catch(console.error);
     if (activeThread) {
       setThreads((prev) =>
         prev.map((thread) => {

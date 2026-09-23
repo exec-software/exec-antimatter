@@ -1251,6 +1251,8 @@ declare global {
         cancel(runId: string): Promise<boolean>;
         steer(runId: string, text: string, now?: boolean): Promise<boolean>;
         unsteer(runId: string): Promise<boolean>;
+        /** Applies a permission change to a turn already running. False once it has ended. */
+        setAccess(runId: string, mode: 'read' | 'ask' | 'full'): Promise<boolean>;
       };
       tools: {
         approve(approvalId: string, approved: boolean): Promise<boolean>;

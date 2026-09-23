@@ -388,6 +388,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     let content = '';
     let reasoning = '';
     let finishReason: string | undefined;
+    let servedModel: string | undefined;
 
     /** Applies either a streamed delta or a complete message from a compatible server. */
     const applyPayload = (payload: any): void => {
@@ -397,6 +398,10 @@ export class OpenAICompatibleProvider extends BaseProvider {
           `${this.config.name} stream failed: ${redactProviderSecrets(error, connection?.apiKey, this.config.apiKey)}`
         );
       }
+
+      // Read before the choice guard: the frame naming the model is not always one that
+      // carries content, and on a substituted model it is the only thing that differs.
+      if (typeof payload?.model === 'string' && payload.model) servedModel = payload.model;
 
       const choice = payload?.choices?.[0];
       const packet = choice?.delta ?? choice?.message;
@@ -436,7 +441,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       const payload = await boundedResponseJson(response);
       applyPayload(payload);
-      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason };
+      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel };
     }
 
     const reader = response.body?.getReader();
@@ -519,7 +524,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
       throw new Error(`${this.config.name} returned malformed streaming data without usable output.`);
     }
 
-    return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason };
+    return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel };
   }
 
   private finishToolCalls(partials: PartialToolCall[]): ToolCall[] {

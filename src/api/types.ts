@@ -62,6 +62,15 @@ export interface StreamResult {
   reasoning?: string;
   /** The server's `finish_reason`: 'stop', 'length', 'tool_calls'. */
   finishReason?: string;
+  /**
+   * The model the server says actually answered, from the response's own `model` field.
+   *
+   * Not the same question as which model was asked for. A server that does not recognise an id
+   * may answer on its configured default instead of refusing, and the reply is well-formed
+   * either way — so the only evidence that a turn ran on the model the person picked is this
+   * field. Absent on servers that do not send one.
+   */
+  servedModel?: string;
 }
 
 export interface Model {

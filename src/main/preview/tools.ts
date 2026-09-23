@@ -4,7 +4,7 @@ import { insideWorkspace } from '../../../mcp/workspace';
 import type { McpTool, ToolCallResult } from '../mcp';
 import type { ToolCallOptions, ToolRuntime } from '../toolLoop';
 import * as capture from './capture';
-import { previewableUrl, READABLE_IMAGES } from './targets';
+import { OWNED_WINDOW_ARG, previewableUrl, READABLE_IMAGES } from './targets';
 import {
   look,
   publicVisionDestination,
@@ -307,6 +307,14 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
     prepareTool: async (serverId, toolName, args, options) => {
       if (serverId !== SERVER_ID) {
         return runtime.prepareTool ? runtime.prepareTool(serverId, toolName, args, options) : { args };
+      }
+      if (toolName === SCREENSHOT) {
+        // Reserved: whatever the model put here is discarded before the real answer replaces it,
+        // so naming the argument itself cannot buy a capture the person did not approve.
+        const publicArgs = { ...args };
+        delete publicArgs[OWNED_WINDOW_ARG];
+        if (await capture.capturesOwnWindow(text(args.window))) publicArgs[OWNED_WINDOW_ARG] = true;
+        return { args: publicArgs };
       }
       if (toolName !== LOOK_AT_IMAGE) return { args };
 

@@ -1,7 +1,13 @@
-import { desktopCapturer, nativeImage, screen, type NativeImage } from 'electron';
+import { BrowserWindow, desktopCapturer, nativeImage, screen, type NativeImage } from 'electron';
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { boundedDimensions, boundedEncodedImageDimensions } from './imageDimensions';
-import { captureSourceTypes, mediaTypeOf, READABLE_IMAGES, uniqueNamedCaptureSource } from './targets';
+import {
+  captureSourceTypes,
+  isOwnedCaptureSource,
+  mediaTypeOf,
+  READABLE_IMAGES,
+  uniqueNamedCaptureSource,
+} from './targets';
 import { insideWorkspace } from '../../../mcp/workspace';
 
 /**
@@ -212,4 +218,36 @@ export async function capture(target: CaptureTarget = {}): Promise<Capture> {
 
   const { width, height } = chosen.thumbnail.getSize();
   return { bytes: asBuffer(chosen.thumbnail), width, height, name: chosen.name };
+}
+
+/**
+ * Whether the window a capture would select is one of Antimatter's own.
+ *
+ * Answered by resolving the name exactly as `capture` will, then comparing the chosen source
+ * against this process's own windows — so the answer is about the window that would actually be
+ * photographed, not about the string that named it. A model can call a window anything; it
+ * cannot make one of ours out of somebody else's.
+ *
+ * False for every failure: no name, no match, an ambiguous match, or an error reaching the
+ * window server. The caller treats false as "ask the person", which is the safe direction.
+ */
+export async function capturesOwnWindow(window: string | undefined): Promise<boolean> {
+  const wanted = window?.trim();
+  if (!wanted) return false;
+  try {
+    const owned = BrowserWindow.getAllWindows()
+      .filter((candidate) => !candidate.isDestroyed())
+      .map((candidate) => candidate.getMediaSourceId());
+    if (!owned.length) return false;
+    // No thumbnails: this resolves identity, and decoding every window's pixels to answer a
+    // policy question would cost more than the capture it is deciding about.
+    const sources = await desktopCapturer.getSources({
+      types: ['window'],
+      thumbnailSize: { width: 0, height: 0 },
+      fetchWindowIcons: false,
+    });
+    return isOwnedCaptureSource(uniqueNamedCaptureSource(sources, wanted).id, owned);
+  } catch {
+    return false;
+  }
 }

@@ -119,3 +119,38 @@ export function previewableUrl(value: string): string {
   }
   return parsed.toString();
 }
+
+/**
+ * The argument carrying "Antimatter owns this window", set by prepareTool and never by a model.
+ *
+ * A screen capture is put to the person on every call because a display, or a window picked out
+ * by a substring a model chose, can hold anything — the mail client, the password manager. That
+ * is worth an interruption. What is not is a capture of Antimatter's own window, which holds only
+ * what Antimatter is already showing, and which a validation loop takes over and over.
+ *
+ * The difference between the two is provenance, and a title match is not provenance: a model can
+ * name any substring. This carries the one fact that is provenance — that the window selected for
+ * capture is one of this process's own — resolved from Electron and stamped on the arguments
+ * before policy sees them. It is a reserved name: whatever a model puts here is discarded.
+ */
+export const OWNED_WINDOW_ARG = 'window_owned_by_antimatter';
+
+/**
+ * Whether a capture source is one of this process's windows.
+ *
+ * Electron gives a `BrowserWindow` its capture identity as `window:<handle>:<n>`, and
+ * desktopCapturer names the same window the same way — but the trailing field has differed
+ * across platforms and versions, so both sides are reduced to the handle that identifies the
+ * window itself before they are compared.
+ */
+export const isOwnedCaptureSource = (sourceId: string, ownedIds: readonly string[]): boolean => {
+  const handle = captureHandle(sourceId);
+  if (!handle) return false;
+  return ownedIds.some((owned) => captureHandle(owned) === handle);
+};
+
+/** `window:12345:0` → `12345`. Null for a display, an empty id, or anything unrecognised. */
+export function captureHandle(sourceId: string): string | null {
+  const match = /^window:([^:]+)/.exec(sourceId.trim());
+  return match ? match[1] : null;
+};
