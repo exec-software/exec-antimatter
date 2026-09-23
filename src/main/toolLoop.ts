@@ -61,6 +61,26 @@ import {
 export const MAX_TOOL_ROUNDS = 64;
 
 /**
+ * The most tool calls one reply may ask for at once.
+ *
+ * Rounds were bounded; a single round was not. An assistant message and the results answering it
+ * are one protocol group — an orphaned `role: tool` message is invalid on most servers — so the
+ * rolling window can only move whole groups, and the newest group is mandatory because dropping
+ * it would answer the wrong turn. A reply carrying enough calls therefore builds a group larger
+ * than the window, which nothing downstream can compact: the fit drops everything it is allowed
+ * to and still overflows.
+ *
+ * Observed rather than theorised. One reply spent thirty-four minutes emitting 1,363 `read_file`
+ * calls; their results came to roughly 899k tokens in a single group against a 131k window, and
+ * the turn died on the server's own 400 with compaction having worked exactly as designed.
+ *
+ * The remainder is not lost work — the model is told what was left and asks again on the next
+ * round, which is a boundary the window can actually move at. This bounds one batch, while
+ * MAX_TOOL_ROUNDS bounds how many batches a turn may take.
+ */
+export const MAX_CALLS_PER_MESSAGE = 32;
+
+/**
  * The same call, with the same arguments, this many times in a row means it is stuck. Two in a
  * row is ordinary — reading a file again after an edit, retrying a command. Three identical
  * calls with nothing in between is a loop, and no number of further rounds will break it.
@@ -1191,8 +1211,16 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       };
     }
 
-    // Only the reply's last call can have been interrupted, and only by the output limit.
-    const cutOffAt = result.finishReason === 'length' ? result.toolCalls.length - 1 : -1;
+    // Hold one reply's batch to a size the window can carry. Trimming before the assistant
+    // message is recorded is what keeps the transcript valid: a call that never runs must not be
+    // in it at all, or it is a tool_call with no result on every later request.
+    const requested = result.toolCalls;
+    const deferredCalls = Math.max(0, requested.length - MAX_CALLS_PER_MESSAGE);
+    const batch = deferredCalls ? requested.slice(0, MAX_CALLS_PER_MESSAGE) : requested;
+
+    // Only the reply's last call can have been interrupted, and only by the output limit — and
+    // only when that call is still in the batch. A trimmed batch ends well before it.
+    const cutOffAt = !deferredCalls && result.finishReason === 'length' ? batch.length - 1 : -1;
 
     // Execution still receives the raw stream (a cut-off write may be salvageable), but history
     // must always be valid JSON. Otherwise this one truncated call is re-sent and repaired by the
@@ -1201,16 +1229,16 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       id: `assistant_${round}`,
       role: 'assistant',
       content: result.content,
-      toolCalls: result.toolCalls.map((call, index) =>
+      toolCalls: batch.map((call, index) =>
         toolCallForHistory(call, index === cutOffAt ? 'output_limit' : 'invalid_json')
       ),
     });
 
-    for (let callIndex = 0; callIndex < result.toolCalls.length; callIndex += 1) {
-      const call = result.toolCalls[callIndex];
+    for (let callIndex = 0; callIndex < batch.length; callIndex += 1) {
+      const call = batch[callIndex];
       const activityId = `${round}:${callIndex}:${call.id}`;
       if (options.signal?.aborted) {
-        for (const pending of result.toolCalls.slice(callIndex)) {
+        for (const pending of batch.slice(callIndex)) {
           messages.push({
             id: pending.id,
             role: 'tool',
@@ -1225,7 +1253,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 
       // Pair the assistant batch immediately. Until validation and approval finish, every
       // remaining call is still accurately recoverable as not run.
-      checkpointToolBatch(result.toolCalls.slice(callIndex));
+      checkpointToolBatch(batch.slice(callIndex));
 
       const target = toolset.lookup.get(call.function.name);
       const waitsBefore = waits;
@@ -1241,7 +1269,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
             callIndex === cutOffAt,
             idle,
             continuations,
-            () => checkpointToolBatch(result.toolCalls.slice(callIndex), true)
+            () => checkpointToolBatch(batch.slice(callIndex), true)
           );
           text = execution.text;
           if (execution.executed) {
@@ -1278,7 +1306,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           result: text,
         });
         messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
-        for (const pending of result.toolCalls.slice(callIndex + 1)) {
+        for (const pending of batch.slice(callIndex + 1)) {
           messages.push({
             id: pending.id,
             role: 'tool',
@@ -1293,7 +1321,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       toolCalls += 1;
 
       messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
-      checkpointToolBatch(result.toolCalls.slice(callIndex + 1));
+      checkpointToolBatch(batch.slice(callIndex + 1));
 
       // Same tool, same arguments, three times running: it is not going to get anywhere. Unless
       // the call waited on background work — asking again after a wait is how a model waits
@@ -1303,6 +1331,32 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       if (recent.length > REPEAT_LIMIT) recent.shift();
       if (recent.length === REPEAT_LIMIT && recent.every((entry) => entry === recent[0])) stalled = true;
     }
+    // Say what was left, in the same place a tool result would be said. Without this the model
+    // sees results for the calls it made and no sign that the rest of its batch never existed,
+    // so it carries on as though the whole thing had run.
+    if (deferredCalls) {
+      const note =
+        `Only the first ${batch.length} of ${requested.length} tool calls in that reply were run. ` +
+        `A reply may ask for at most ${MAX_CALLS_PER_MESSAGE} at once, because one assistant message and ` +
+        `all of its results have to stay together in the context window. The other ${deferredCalls} ` +
+        'were not run and nothing about them was recorded — ask for the ones you still need, in batches this size.';
+      messages.push({ id: `deferred_${round}`, role: 'user', content: note });
+      options.onActivity({
+        runId: options.runId,
+        callId: `deferred_${round}`,
+        activityId: `deferred_${round}`,
+        serverId: 'antimatter',
+        serverName: 'Antimatter tools',
+        toolName: 'tool_batch_limit',
+        tier: 'read',
+        args: JSON.stringify({ requested: requested.length, ran: batch.length }, null, 2),
+        status: 'done',
+        result: note,
+      });
+      checkpoint();
+      separate = true;
+    }
+
     // callTool reports transport aborts as ordinary failed results so they can be shown in the
     // transcript. Reassert the run-level cancellation here, including on the final allowed round.
     if (options.signal?.aborted) throw new Error('the run was cancelled');
