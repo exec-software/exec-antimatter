@@ -1,19 +1,17 @@
 import { app, safeStorage } from 'electron';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { Model, ProviderConfig } from '../api/types';
+import type { Model, ProviderConfig, ProviderKind } from '../api/types';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 import { secureRemoteStorageAvailable } from './remote/safeStorageProtector';
 
-/** Product/connector identity. The actual request schema is `protocol`, not this label. */
-export type SourceKind =
-  | 'beholdd'
-  | 'llama-cpp'
-  | 'ollama'
-  | 'openai'
-  | 'anthropic'
-  | 'opencode-zen'
-  | 'openai-compatible';
+/**
+ * Product/connector identity. The actual request schema is `protocol`, not this label.
+ *
+ * A stored source always has one; `ProviderConfig` leaves it optional because a config can also
+ * be assembled in-process, and the request path must not assume a kind it was never given.
+ */
+export type SourceKind = ProviderKind;
 
 export interface InferenceSource extends ProviderConfig {
   kind: SourceKind;

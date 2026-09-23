@@ -1368,6 +1368,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     `Dispatched at ${new Date(dispatchedAt).toISOString()} to ${sourceName}; waiting for the source stream.`
   );
   let sawSourceHeartbeat = false;
+  let sawLoadingNote = false;
 
   send('chat:context', {
     runId,
@@ -1465,7 +1466,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
       // Preserve the first one in the carbon: otherwise an interrupted slow turn looks exactly
       // like a request that never reached its source.
-      onAlive: () => {
+      onAlive: (note) => {
         const at = Date.now();
         if (!sawSourceHeartbeat) {
           sawSourceHeartbeat = true;
@@ -1473,7 +1474,15 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
             `Source stream opened after ${Math.max(0, at - dispatchedAt)} ms; inference is active and has not produced visible output yet.`
           );
         }
-        send('chat:alive', { id: runId, at });
+        // A cold load is worth recording once: a seven-minute first turn is otherwise unexplained
+        // in the carbon, and the reader cannot tell it from a stall.
+        if (note && !sawLoadingNote) {
+          sawLoadingNote = true;
+          noteCarbon(
+            `The source is loading ${note.model ?? 'its model'}; the request is being retried until it answers.`
+          );
+        }
+        send('chat:alive', { id: runId, at, note });
       },
       // Holding for agents the turn started. The window says so rather than "streaming".
       onWaiting: (waiting) => {

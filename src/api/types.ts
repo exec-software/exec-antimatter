@@ -114,6 +114,20 @@ export interface ModelMetadataPatch {
  */
 export type WireProtocol = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
 
+/**
+ * What kind of thing is on the other end. The wire protocol says how to *talk* to a source;
+ * this says what it *is*, which is a different question: a locally managed runtime that
+ * lazy-loads its weights needs different patience from a hosted endpoint that always answers.
+ */
+export type ProviderKind =
+  | 'beholdd'
+  | 'llama-cpp'
+  | 'ollama'
+  | 'openai'
+  | 'anthropic'
+  | 'opencode-zen'
+  | 'openai-compatible';
+
 export interface ProviderConfig {
   id: string;
   name: string;
@@ -123,6 +137,8 @@ export interface ProviderConfig {
   supportsStreaming: boolean;
   /** Omitted by sources saved before native connectors existed; those remain openai-chat. */
   protocol?: WireProtocol;
+  /** Omitted by sources saved before kinds existed; absence only means "assume nothing". */
+  kind?: ProviderKind;
 }
 
 /**
@@ -131,14 +147,6 @@ export interface ProviderConfig {
  */
 export interface PublicProviderConfig extends Omit<ProviderConfig, 'apiKey'> {
   credentialConfigured: boolean;
-  kind?:
-    | 'beholdd'
-    | 'llama-cpp'
-    | 'ollama'
-    | 'openai'
-    | 'anthropic'
-    | 'opencode-zen'
-    | 'openai-compatible';
   createdAt?: number;
 }
 
@@ -152,5 +160,21 @@ export type StreamCallback = (data: { id: string; content: string }) => void;
  * the whole call is built and validated, so on a slow engine a healthy turn can be silent for
  * minutes, and silence is indistinguishable from a hang. The servers already say they are alive;
  * before this, Antimatter parsed those lines and threw them away.
+ *
+ * A note is attached when the source has said something specific about the silence.
  */
-export type LivenessCallback = () => void;
+export type LivenessCallback = (note?: LivenessNote) => void;
+
+/**
+ * Why the source is quiet, when it tells us. A local runtime reading a 156 GiB checkpoint is
+ * working rather than hung, and a window that says "Waiting" for seven minutes is lying about
+ * which. Optional throughout: a keepalive carries no note, and nothing may depend on one.
+ */
+export interface LivenessNote {
+  /** Short enough for the status line: "Loading model". */
+  label: string;
+  /** Which model, when the runtime names it. */
+  model?: string;
+  /** How long the runtime says it has been at this — its clock, not ours. */
+  seconds?: number;
+}

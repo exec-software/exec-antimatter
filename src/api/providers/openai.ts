@@ -42,6 +42,107 @@ function responseError(payload: any): string | null {
   return `${message}${code}`;
 }
 
+/**
+ * Local runtimes that lazy-load a cold model on first use and can keep that first request (and
+ * requests arriving mid-load) unanswered while it loads. For these, a transport stall means a
+ * load-in-progress, not a dead server, so `post()` retries within a budget. Remote endpoints
+ * must never be re-sent after a transport failure, so the retry is scoped to this set.
+ */
+const LOCAL_LOADING_KINDS = new Set(['beholdd', 'llama-cpp', 'ollama']);
+
+/** Hard ceiling on retrying a request parked behind a cold-model load. MiMo cold load ≈ 8 min. */
+const MODEL_LOAD_RETRY_WINDOW_MS = 20 * 60_000;
+
+/** Pause between retries; beholdd's own Retry-After is 10s. */
+const LOAD_RETRY_PAUSE_MS = 10_000;
+
+/** How long the socket probe waits before treating silence as "listening but busy". */
+const LISTENING_PROBE_TIMEOUT_MS = 5_000;
+
+/**
+ * Transport failures that mean nothing is on the other end, as opposed to something slow. Only
+ * these end the retry: a refused or unreachable socket is a runtime that is not running.
+ */
+const UNREACHABLE_CODES =
+  /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|ECONNRESET|EAI_AGAIN|EPIPE/i;
+
+/** beholdd's 503 loading envelope: `{"error": {"type": "model_loading", ...}}`. */
+interface LoadingPayload {
+  error?: { type?: string; message?: string; model?: string; loading_seconds?: number };
+}
+
+function parseErrorPayload(raw: string): LoadingPayload | null {
+  try {
+    const parsed = JSON.parse(raw) as LoadingPayload;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How long `Retry-After` asks us to wait, in milliseconds. Accepts the integer-seconds form and
+ * the HTTP-date form, and falls back to the caller's pause when the header is absent or junk.
+ * Capped, because a server is allowed to say an hour and the caller has its own deadline.
+ */
+function loadRetryAfterMs(response: Response, fallbackMs: number): number {
+  const header = response.headers.get('retry-after')?.trim();
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds, 120) * 1000;
+    const date = Date.parse(header);
+    if (Number.isFinite(date)) return Math.min(Math.max(1000, date - Date.now()), 120_000);
+  }
+  return fallbackMs;
+}
+
+/**
+ * undici reports a connection that accepted a request but never sent response headers as a
+ * "Headers Timeout" transport failure — the shape this app logs as `did not answer …
+ * (Headers Timeout Error)`. That is the signature of a request parked behind a cold-model
+ * load, not a dead upstream.
+ */
+function isStalledTransportError(error: unknown): boolean {
+  const chain = errorChain(error);
+  return /\bheaders?\s*timeout\b/i.test(chain) || /UND_ERR_HEADERS_TIMEOUT/i.test(chain);
+}
+
+/** fetch reports the interesting part on `cause`; flatten both levels into one searchable string. */
+function errorChain(error: unknown): string {
+  const e = error as Error & { code?: string; cause?: Error & { code?: string } };
+  return [e?.name, e?.message, e?.code, e?.cause?.name, e?.cause?.message, e?.cause?.code]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** Nothing is on the other end, as opposed to something too busy to answer yet. */
+function isUnreachable(error: unknown): boolean {
+  return UNREACHABLE_CODES.test(errorChain(error));
+}
+
+/** Sleep that honors the caller's abort signal, so stopping a turn interrupts the retry loop. */
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('the turn was stopped'));
+      return;
+    }
+    const onAbort = () => {
+      cleanup();
+      reject(new Error('the turn was stopped'));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    function cleanup() {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export class OpenAICompatibleProvider extends BaseProvider {
   /** Called as a request opens; the function it returns is called once it is over. */
   constructor(
@@ -100,45 +201,144 @@ export class OpenAICompatibleProvider extends BaseProvider {
   private async post(
     body: Record<string, unknown>,
     signal?: AbortSignal,
-    connection?: PreparedProviderConnection | void
+    connection?: PreparedProviderConnection | void,
+    onAlive?: LivenessCallback
   ): Promise<Response> {
     const url = this.endpoint(connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
-    let response: Response;
 
+    // A cold model arrives as one of two shapes, and only one of them is an error. beholdd
+    // answers 503 model_loading + Retry-After to every request that arrives *during* a load,
+    // but the request that TRIGGERED the load has no one to answer it: it parks with no
+    // response headers for the minutes the weights take to read, until undici gives up — the
+    // "Headers Timeout Error" this block used to surface as "Is the server running?". For
+    // local runtimes, wait out both within one budget: honour Retry-After on the 503, and
+    // treat a stall as a load in progress for as long as the runtime is still listening.
+    const localRetry = LOCAL_LOADING_KINDS.has(this.config.kind ?? '');
+    const startedAt = Date.now();
+    const deadline = startedAt + (localRetry ? MODEL_LOAD_RETRY_WINDOW_MS : 0);
+
+    for (;;) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(body),
+          // Carried into fetch so stopping a turn closes the connection, rather than leaving the
+          // server generating tokens nobody will read.
+          signal,
+        });
+      } catch (error) {
+        if ((error as Error).name === 'AbortError' || signal?.aborted) throw new Error('the turn was stopped');
+        const stalled = localRetry && isStalledTransportError(error);
+        if (stalled && Date.now() < deadline && (await this.stillListening(connection, apiKey, signal))) {
+          onAlive?.({ label: 'Loading model', seconds: Math.round((Date.now() - startedAt) / 1000) });
+          await sleepWithSignal(this.loadRetryPauseMs(), signal);
+          continue;
+        }
+        const cause = (error as Error & { cause?: Error }).cause?.message ?? (error as Error).message;
+        const hint = stalled
+          ? 'The server accepted the request but never answered — a cold model may still be loading. Check the server log.'
+          : 'Is the server running?';
+        throw new Error(
+          `${this.config.name} did not answer at ${publicProviderEndpoint(url)} ` +
+            `(${redactProviderSecrets(cause, apiKey)}). ${hint}`
+        );
+      }
+
+      if (response.status === 503) {
+        const raw = await boundedResponseText(response, MAX_PROVIDER_ERROR_BYTES).catch(() => '');
+        const payload = parseErrorPayload(raw);
+        const loading = payload?.error?.type === 'model_loading';
+        if (localRetry && loading) {
+          if (Date.now() >= deadline) {
+            throw new Error(
+              `${this.config.name} is still loading its model after ${Math.round(MODEL_LOAD_RETRY_WINDOW_MS / 60_000)} minutes and did not answer at ` +
+                `${publicProviderEndpoint(url)}. Check the server log — the load may have failed.`
+            );
+          }
+          onAlive?.({
+            label: 'Loading model',
+            model: payload?.error?.model,
+            seconds: payload?.error?.loading_seconds,
+          });
+          await sleepWithSignal(loadRetryAfterMs(response, this.loadRetryPauseMs()), signal);
+          continue;
+        }
+        const detail = redactProviderSecrets(
+          payload?.error?.message ? String(payload.error.message) : raw.trim(),
+          apiKey
+        );
+        throw new Error(
+          `${this.config.name} refused the request: ${response.status} ${response.statusText}${detail ? ` — ${detail.slice(0, 400)}` : ''}`
+        );
+      }
+
+      if (!response.ok) {
+        const detail = redactProviderSecrets(
+          (await boundedResponseText(response, MAX_PROVIDER_ERROR_BYTES).catch(() => '')).trim(),
+          apiKey
+        );
+        throw new Error(
+          `${this.config.name} refused the request: ${response.status} ${response.statusText}${detail ? ` — ${detail.slice(0, 400)}` : ''}`
+        );
+      }
+
+      return response;
+    }
+  }
+
+  /**
+   * How long to wait before re-sending, when the server did not say. Overridable so a test can
+   * exercise the retry without sleeping the real ten seconds between attempts.
+   */
+  protected loadRetryPauseMs(): number {
+    return LOAD_RETRY_PAUSE_MS;
+  }
+
+  /**
+   * Is anything still listening? Asked before retrying a request that stalled with no headers.
+   *
+   * Deliberately not a health check. beholdd holds its engine-registry lock for the whole of a
+   * cold load, so `/health` and `/v1/models` both stall *while a model is loading* — the exact
+   * case this probe exists to survive, and a probe that demanded an answer would give up there.
+   * What a socket can still establish is whether the runtime is there at all: an answer means
+   * yes, a second silence means yes-and-busy, and only a refused or unreachable connection
+   * means the process is gone and the caller should surface the original transport error.
+   */
+  private async stillListening(
+    connection: PreparedProviderConnection | void,
+    apiKey: string,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const base = (connection?.baseUrl ?? this.config.baseUrl).replace(/\/+$/, '');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LISTENING_PROBE_TIMEOUT_MS);
+    const stop = () => controller.abort();
     try {
-      response = await fetch(url, {
-        method: 'POST',
+      signal?.addEventListener('abort', stop, { once: true });
+      await fetch(`${base}/models`, {
+        method: 'GET',
         redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(body),
-        // Carried into fetch so stopping a turn closes the connection, rather than leaving the
-        // server generating tokens nobody will read.
-        signal,
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: controller.signal,
       });
+      // Any status at all answers the question; an auth error still proves a live listener.
+      return true;
     } catch (error) {
-      if ((error as Error).name === 'AbortError') throw new Error('the turn was stopped');
-      const cause = (error as Error & { cause?: Error }).cause?.message ?? (error as Error).message;
-      throw new Error(
-        `${this.config.name} did not answer at ${publicProviderEndpoint(url)} ` +
-          `(${redactProviderSecrets(cause, apiKey)}). Is the server running?`
-      );
+      if (signal?.aborted) return false;
+      // Our own 5s cutoff, not the socket's: busy, which is what a loading runtime looks like.
+      if (controller.signal.aborted) return true;
+      return !isUnreachable(error);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
     }
-
-    if (!response.ok) {
-      const detail = redactProviderSecrets(
-        (await boundedResponseText(response, MAX_PROVIDER_ERROR_BYTES).catch(() => '')).trim(),
-        apiKey
-      );
-      throw new Error(
-        `${this.config.name} refused the request: ${response.status} ${response.statusText}${detail ? ` — ${detail.slice(0, 400)}` : ''}`
-      );
-    }
-
-    return response;
   }
 
   override async chat(chatRequest: ChatRequest, signal?: AbortSignal): Promise<string> {
@@ -180,7 +380,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     signal?: AbortSignal,
     connection?: PreparedProviderConnection | void
   ): Promise<StreamResult> {
-    const response = await this.post(this.body(chatRequest, true), signal, connection);
+    const response = await this.post(this.body(chatRequest, true), signal, connection, onAlive);
 
     const partials: PartialToolCall[] = [];
     let content = '';

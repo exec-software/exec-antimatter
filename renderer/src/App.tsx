@@ -641,7 +641,8 @@ export default function App() {
   useEffect(
     () =>
       window.electronAPI.onChatAlive((beat) => {
-        if (beat.id === streamingMessageIdRef.current) setStreamStats((prev) => ({ ...prev, lastAliveAt: beat.at }));
+        if (beat.id === streamingMessageIdRef.current)
+          setStreamStats((prev) => ({ ...prev, lastAliveAt: beat.at, aliveNote: beat.note ?? prev.aliveNote }));
       }),
     []
   );
@@ -731,6 +732,8 @@ export default function App() {
           lastTokenAt: receivedAt,
           chunks: prev.chunks + 1,
           chars: prev.chars + data.content.length,
+          // Text is arriving: whatever the source was waiting on has finished.
+          aliveNote: undefined,
         }));
       }
 
@@ -917,7 +920,13 @@ export default function App() {
           setIsStreaming(false);
           setTurnSource(null);
           setSteer(null);
-          setStreamStats((prev) => ({ ...prev, phase: failed ? 'error' : 'done', finishedAt, waitingSince: 0 }));
+          setStreamStats((prev) => ({
+            ...prev,
+            phase: failed ? 'error' : 'done',
+            finishedAt,
+            waitingSince: 0,
+            aliveNote: undefined,
+          }));
         }
         setThreads((prev) =>
           prev.map((thread) =>

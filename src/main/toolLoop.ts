@@ -1,4 +1,4 @@
-import type { AccessMode, ChatRequest, Message, StreamCallback, StreamResult, ToolDefinition, ToolTier } from '../api/types';
+import type { AccessMode, ChatRequest, LivenessNote, Message, StreamCallback, StreamResult, ToolDefinition, ToolTier } from '../api/types';
 import { isToolArgumentObject, toolCallForHistory } from '../api/toolArguments';
 import * as mcp from './mcp';
 import * as modelUse from './modelUse';
@@ -107,7 +107,7 @@ export interface StreamingProvider {
   stream(
     request: ChatRequest,
     callback: StreamCallback,
-    onAlive?: () => void,
+    onAlive?: (note?: LivenessNote) => void,
     signal?: AbortSignal
   ): Promise<StreamResult>;
 }
@@ -286,7 +286,7 @@ export interface ToolLoopOptions {
    * produces no content at all until the call is complete, so on a slow model this is the only
    * evidence for minutes at a time that anything is happening.
    */
-  onAlive?(): void;
+  onAlive?(note?: LivenessNote): void;
   /**
    * The turn has started or stopped holding for background work. Nothing streams meanwhile, and
    * what it is doing is waiting, not generating.
@@ -773,7 +773,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           content += chunk;
           options.onContent(chunk);
         },
-        () => options.onAlive?.(),
+        (note) => options.onAlive?.(note),
         options.signal
       );
       if (result.content.trim()) {
@@ -1019,7 +1019,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           roundContent += data.content;
           options.onContent(chunk);
         },
-        () => options.onAlive?.(),
+        (note) => options.onAlive?.(note),
         // Either signal ends this stream; only the outer one ends the turn.
         streamSignal.signal
       );
