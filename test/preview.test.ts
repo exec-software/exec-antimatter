@@ -144,10 +144,12 @@ test('model-list vision and context evidence survive after transient probe state
 });
 
 test('startup adoption refreshes known metadata without deleting curated models or transient facts', () => {
+  // `curated` carries a Library edit, which is what makes it survive an observation that omits it;
+  // an id that was only ever adopted from a listing is dropped instead (see catalog-pruning.test.ts).
   const configured: ProviderConfig['models'] = [
     { id: 'known', name: 'Known', contextWindow: 4096, vision: true },
     { id: 'silent', name: 'Silent', contextWindow: 16384, vision: false },
-    { id: 'curated', name: 'Keep me' },
+    { id: 'curated', name: 'Keep me', contextWindow: 2048, contextWindowCurated: true },
   ];
   const merged = mergeProbedModels(configured, [
     { id: 'known', name: 'known', loaded: true, contextWindow: 32768, vision: false },
@@ -158,18 +160,26 @@ test('startup adoption refreshes known metadata without deleting curated models 
   assert.deepEqual(merged, [
     { id: 'known', name: 'Known', contextWindow: 32768, vision: false },
     { id: 'silent', name: 'Silent', contextWindow: 16384, vision: false },
-    { id: 'curated', name: 'Keep me' },
+    { id: 'curated', name: 'Keep me', contextWindow: 2048, contextWindowCurated: true },
     { id: 'new', name: 'new', contextWindow: 8192, vision: true },
   ]);
   assert.equal('loaded' in merged[0], false);
   assert.deepEqual(configured, [
     { id: 'known', name: 'Known', contextWindow: 4096, vision: true },
     { id: 'silent', name: 'Silent', contextWindow: 16384, vision: false },
-    { id: 'curated', name: 'Keep me' },
+    { id: 'curated', name: 'Keep me', contextWindow: 2048, contextWindowCurated: true },
   ]);
+
+  // `silent` was adopted from a listing and carries no edit, so a probe that omits it drops it.
+  const narrowed = mergeProbedModels(configured, [{ id: 'known', name: 'Known', contextWindow: 4096, vision: true }]);
+  assert.deepEqual(
+    narrowed.map((model) => model.id),
+    ['known', 'curated']
+  );
 
   const unchanged = mergeProbedModels(configured, [
     { id: 'known', name: 'Known', contextWindow: 4096, vision: true },
+    { id: 'silent', name: 'Silent', contextWindow: 16384, vision: false },
   ]);
   assert.equal(unchanged, configured, 'an unchanged launch probe does not rewrite the source store');
 });
