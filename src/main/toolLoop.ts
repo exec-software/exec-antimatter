@@ -1,5 +1,5 @@
 import type { AccessMode, ChatRequest, LivenessNote, Message, StreamCallback, StreamResult, ToolDefinition, ToolTier } from '../api/types';
-import { isToolArgumentObject, toolCallForHistory } from '../api/toolArguments';
+import { DEFAULT_MAX_TOOL_CALLS, isToolArgumentObject, toolCallCap, toolCallForHistory } from '../api/toolArguments';
 import * as mcp from './mcp';
 import * as modelUse from './modelUse';
 import {
@@ -61,24 +61,26 @@ import {
 export const MAX_TOOL_ROUNDS = 64;
 
 /**
- * The most tool calls one reply may ask for at once.
+ * The most tool calls one reply may ask for when the model's profile does not say.
  *
- * Rounds were bounded; a single round was not. An assistant message and the results answering it
- * are one protocol group — an orphaned `role: tool` message is invalid on most servers — so the
- * rolling window can only move whole groups, and the newest group is mandatory because dropping
- * it would answer the wrong turn. A reply carrying enough calls therefore builds a group larger
- * than the window, which nothing downstream can compact: the fit drops everything it is allowed
- * to and still overflows.
- *
- * Observed rather than theorised. One reply spent thirty-four minutes emitting 1,363 `read_file`
- * calls; their results came to roughly 899k tokens in a single group against a 131k window, and
- * the turn died on the server's own 400 with compaction having worked exactly as designed.
- *
- * The remainder is not lost work — the model is told what was left and asks again on the next
- * round, which is a boundary the window can actually move at. This bounds one batch, while
- * MAX_TOOL_ROUNDS bounds how many batches a turn may take.
+ * The reasoning lives with the constant in `api/toolArguments`, because the providers enforce it
+ * while the stream is still open: a batch the loop would trim is a batch the engine is still
+ * being paid to decode. This bounds one batch, while MAX_TOOL_ROUNDS bounds how many batches a
+ * turn may take, and `ChatRequest.maxToolCalls` narrows it per model.
  */
-export const MAX_CALLS_PER_MESSAGE = 32;
+export const MAX_CALLS_PER_MESSAGE = DEFAULT_MAX_TOOL_CALLS;
+
+/**
+ * Overrunning the batch cap this many rounds in a row means the model is not going to stop.
+ *
+ * One overrun is a misjudgement, and the note telling the model its batch was cut is usually
+ * enough. What was actually observed is the other thing: a model whose context has just been
+ * compacted emits a degenerate batch, is told, and emits another. Each of those rounds costs a
+ * full prompt and a capped batch of decoding for nothing, and the turn walks its whole round
+ * allowance without advancing. At that point the turn is stuck in the same way a repeated call
+ * is stuck, and is ended the same way — with the model asked to report what it did find.
+ */
+const BATCH_OVERRUN_LIMIT = 3;
 
 /**
  * The same call, with the same arguments, this many times in a row means it is stuck. Two in a
@@ -94,7 +96,7 @@ const REPEAT_LIMIT = 3;
 const IDLE_POLL_MS = 1_000;
 const IDLE_ALIVE_MS = 5_000;
 
-export type StopReason = 'finished' | 'limit' | 'stalled' | 'truncated';
+export type StopReason = 'finished' | 'limit' | 'stalled' | 'truncated' | 'flooding';
 
 export interface ToolActivity {
   /** Identifies the run these events belong to: a chat message id, or an agent session id. */
@@ -783,20 +785,27 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   /** The last few call signatures, for noticing when it is going round in circles. */
   const recent: string[] = [];
   let stalled = false;
+  /** Consecutive rounds whose reply asked for more tool calls than this model is allowed. */
+  let batchOverruns = 0;
   let requiredSatisfied = false;
   let requiredRetries = 0;
+  /** What one reply of this model's may ask for; see ChatRequest.maxToolCalls. */
+  const maxCallsPerMessage = toolCallCap(options.request.maxToolCalls);
 
   /**
    * The last word from a run that was stopped rather than finished. Tools are withdrawn, so what
    * comes back is prose about the work instead of one more step of it. A report is a courtesy:
    * failing to get one leaves the run stopped, not crashed.
    */
-  const reportOnStop = async (reason: 'limit' | 'stalled', rounds: number): Promise<void> => {
+  const reportOnStop = async (reason: 'limit' | 'stalled' | 'flooding', rounds: number): Promise<void> => {
     if (!options.reportWhenStopped) return;
     const why =
       reason === 'limit'
         ? `That was the last of your ${rounds} rounds of tool calls, so no more will run.`
-        : `You made the same tool call with the same arguments ${REPEAT_LIMIT} times in a row, so no more will run.`;
+        : reason === 'flooding'
+          ? `Your last ${BATCH_OVERRUN_LIMIT} replies each asked for more than ${maxCallsPerMessage} ` +
+            'tool calls and were cut off, so no more will run.'
+          : `You made the same tool call with the same arguments ${REPEAT_LIMIT} times in a row, so no more will run.`;
     messages.push({
       id: `report_${rounds}`,
       role: 'user',
@@ -1053,7 +1062,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     const streamSignal = options.steer ? anyOf(options.signal, options.steer.interrupt) : anyOf(options.signal);
     try {
       result = await options.provider.stream(
-        { ...options.request, messages, tools },
+        // The cap goes down with the request so the provider can stop the stream at it, rather
+        // than the loop trimming a batch the engine has already been paid to finish.
+        { ...options.request, messages, tools, maxToolCalls: maxCallsPerMessage },
         (data) => {
           let chunk = data.content;
           // Otherwise the two run together, with nothing to show where one ended.
@@ -1211,16 +1222,21 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       };
     }
 
-    // Hold one reply's batch to a size the window can carry. Trimming before the assistant
+    // Hold one reply's batch to a size the window can carry. The provider ordinarily stops the
+    // stream at the cap, so `requested` is already the allowed prefix; this trims anyway because
+    // a server that answered in one frame had nothing to stop. Trimming before the assistant
     // message is recorded is what keeps the transcript valid: a call that never runs must not be
     // in it at all, or it is a tool_call with no result on every later request.
     const requested = result.toolCalls;
-    const deferredCalls = Math.max(0, requested.length - MAX_CALLS_PER_MESSAGE);
-    const batch = deferredCalls ? requested.slice(0, MAX_CALLS_PER_MESSAGE) : requested;
+    const overflowed = Math.max(0, requested.length - maxCallsPerMessage);
+    const batch = overflowed ? requested.slice(0, maxCallsPerMessage) : requested;
+    /** The reply asked for more than it is allowed, whether the stream was cut or the loop trimmed. */
+    const batchCut = overflowed > 0 || !!result.toolCallsCutOff;
+    batchOverruns = batchCut ? batchOverruns + 1 : 0;
 
     // Only the reply's last call can have been interrupted, and only by the output limit — and
-    // only when that call is still in the batch. A trimmed batch ends well before it.
-    const cutOffAt = !deferredCalls && result.finishReason === 'length' ? batch.length - 1 : -1;
+    // only when that call is still in the batch. A cut batch ends well before it.
+    const cutOffAt = !batchCut && result.finishReason === 'length' ? batch.length - 1 : -1;
 
     // Execution still receives the raw stream (a cut-off write may be salvageable), but history
     // must always be valid JSON. Otherwise this one truncated call is re-sent and repaired by the
@@ -1333,13 +1349,16 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     }
     // Say what was left, in the same place a tool result would be said. Without this the model
     // sees results for the calls it made and no sign that the rest of its batch never existed,
-    // so it carries on as though the whole thing had run.
-    if (deferredCalls) {
+    // so it carries on as though the whole thing had run. It cannot be told how many it asked
+    // for: the stream was stopped at the cap, so the rest of that batch was never generated.
+    if (batchCut) {
       const note =
-        `Only the first ${batch.length} of ${requested.length} tool calls in that reply were run. ` +
-        `A reply may ask for at most ${MAX_CALLS_PER_MESSAGE} at once, because one assistant message and ` +
-        `all of its results have to stay together in the context window. The other ${deferredCalls} ` +
-        'were not run and nothing about them was recorded — ask for the ones you still need, in batches this size.';
+        `That reply asked for more than ${maxCallsPerMessage} tool calls, so it was cut off after ` +
+        `${batch.length} and the rest was never generated. A reply may ask for at most ` +
+        `${maxCallsPerMessage} at once, because one assistant message and all of its results have to ` +
+        'stay together in the context window. Only the calls above ran. Ask for what you still ' +
+        'need in batches this size — and if you were about to read the same file at many offsets, ' +
+        'read it once and stop.';
       messages.push({ id: `deferred_${round}`, role: 'user', content: note });
       options.onActivity({
         runId: options.runId,
@@ -1349,7 +1368,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         serverName: 'Antimatter tools',
         toolName: 'tool_batch_limit',
         tier: 'read',
-        args: JSON.stringify({ requested: requested.length, ran: batch.length }, null, 2),
+        args: JSON.stringify({ limit: maxCallsPerMessage, ran: batch.length }, null, 2),
         status: 'done',
         result: note,
       });
@@ -1361,9 +1380,13 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // transcript. Reassert the run-level cancellation here, including on the final allowed round.
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
-    if (stalled) {
-      await reportOnStop('stalled', round + 1);
-      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'stalled', transcript: messages, servedModel };
+    // Told apart from a repeated call because the way out is different: a repeating model is
+    // looking in the wrong place, while a flooding one is asking for too much at once.
+    const flooding = !stalled && batchOverruns >= BATCH_OVERRUN_LIMIT;
+    if (stalled || flooding) {
+      const reason = flooding ? 'flooding' : 'stalled';
+      await reportOnStop(reason, round + 1);
+      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason, transcript: messages, servedModel };
     }
 
     // The ceiling is a guard against a runaway loop, not a judgement that the work is over. When

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { resolve, useConfigPath } from '../src/main/modelProfiles';
+import { resolve, setOverride, useConfigPath } from '../src/main/modelProfiles';
 
 const scratch = (t: { after(fn: () => unknown): void }) => {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-model-profiles-'));
@@ -39,4 +39,36 @@ test('a window the server reported is believed over the published one', (t) => {
   });
   assert.equal(served.contextTokens, 32_768);
   assert.equal(served.contextSource, 'server');
+});
+
+test('a model that floods its batches gets a narrower one than the default', (t) => {
+  scratch(t);
+
+  // MiMo twice emitted a degenerate batch — 1,306 read_file calls on one reply, 433 on another —
+  // and each of those was decoded at the price of any other token. Sixteen is well above what
+  // its healthy rounds asked for and cuts a runaway in about half a minute.
+  const mimo = resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash' });
+  assert.equal(mimo.maxToolCallsPerMessage, 16);
+  assert.equal(mimo.toolCallSource, 'known');
+
+  const other = resolve({ providerId: 'beholdd', modelId: 'qwen3-coder-30b' });
+  assert.equal(other.maxToolCallsPerMessage, 32);
+  assert.equal(other.toolCallSource, 'default');
+});
+
+test('a batch cap set by hand wins, and a nonsensical one is refused', (t) => {
+  scratch(t);
+
+  setOverride('beholdd', 'mimo-v26-flash', { maxToolCallsPerMessage: 4 });
+  const narrowed = resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash' });
+  assert.equal(narrowed.maxToolCallsPerMessage, 4);
+  assert.equal(narrowed.toolCallSource, 'override');
+
+  // Above the point where a cap stops protecting anything, and below one call, are both the
+  // failure the cap exists to prevent rather than a preference.
+  setOverride('beholdd', 'mimo-v26-flash', { maxToolCallsPerMessage: 100_000 });
+  assert.equal(resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash' }).maxToolCallsPerMessage, 128);
+
+  setOverride('beholdd', 'mimo-v26-flash', { maxToolCallsPerMessage: 0 });
+  assert.equal(resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash' }).maxToolCallsPerMessage, 16);
 });

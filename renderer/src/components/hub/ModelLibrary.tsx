@@ -225,6 +225,7 @@ function ModelCard({
   const [instructions, setInstructions] = useState('');
   const [context, setContext] = useState('');
   const [output, setOutput] = useState('');
+  const [toolCalls, setToolCalls] = useState('');
   const [compaction, setCompaction] = useState<'summarize' | 'drop'>('summarize');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -250,6 +251,7 @@ function ModelCard({
     setInstructions(next.instructions ?? '');
     setContext(String(next.contextTokens));
     setOutput(String(next.maxOutputTokens));
+    setToolCalls(String(next.maxToolCallsPerMessage));
     setCompaction(next.compaction);
   };
 
@@ -281,6 +283,7 @@ function ModelCard({
           instructions,
           contextTokens: Number(context) || undefined,
           maxOutputTokens: Number(output) || undefined,
+          maxToolCallsPerMessage: Number(toolCalls) || undefined,
           compaction,
         })
       );
@@ -339,6 +342,7 @@ function ModelCard({
     (instructions !== (profile.instructions ?? '') ||
       Number(context) !== profile.contextTokens ||
       Number(output) !== profile.maxOutputTokens ||
+      Number(toolCalls) !== profile.maxToolCallsPerMessage ||
       compaction !== profile.compaction);
   const metadataDirty =
     displayName.trim() !== model.name ||
@@ -514,7 +518,7 @@ function ModelCard({
             Shared by chat, routed agents, recovery, and orchestrated runs that use this exact source and model.
           </p>
 
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
               Runtime context override
               <input value={context} onChange={(event) => setContext(event.target.value)} disabled={loadingProfile} inputMode="numeric" className={`${field} mt-1 w-full font-mono`} />
@@ -522,6 +526,10 @@ function ModelCard({
             <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
               Max reply
               <input value={output} onChange={(event) => setOutput(event.target.value)} disabled={loadingProfile} inputMode="numeric" className={`${field} mt-1 w-full font-mono`} />
+            </label>
+            <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+              Tool calls per reply
+              <input value={toolCalls} onChange={(event) => setToolCalls(event.target.value)} disabled={loadingProfile} inputMode="numeric" className={`${field} mt-1 w-full font-mono`} />
             </label>
             <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
               Compaction
@@ -533,8 +541,10 @@ function ModelCard({
           </div>
 
           {profile && (
-            <p className="mt-2 text-[10px] text-ink-3">
-              Context source: {profile.contextSource} · output source: {profile.outputSource}
+            <p className="mt-2 text-[10px] leading-relaxed text-ink-3">
+              Context source: {profile.contextSource} · output source: {profile.outputSource} · tool-call limit:{' '}
+              {profile.toolCallSource}. A reply asking for more calls than this is cut off at the limit while it is
+              still being written, so the engine stops instead of decoding a batch that cannot fit the window.
             </p>
           )}
           {error && <p className="mt-2 text-[10px] text-danger">{error}</p>}

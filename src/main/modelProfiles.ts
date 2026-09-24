@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { DEFAULT_MAX_TOOL_CALLS, toolCallCap } from '../api/toolArguments';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
@@ -32,8 +33,11 @@ export interface ModelProfile {
   contextTokens: number;
   /** Ceiling on one reply. Never more than a sensible slice of the window. */
   maxOutputTokens: number;
+  /** The most tool calls one reply of this model's may ask for at once. */
+  maxToolCallsPerMessage: number;
   contextSource: ProfileSource;
   outputSource: ProfileSource;
+  toolCallSource: ProfileSource;
   /** Summarize what is about to fall out of the window rather than dropping it. */
   compaction: 'summarize' | 'drop';
 }
@@ -42,6 +46,7 @@ export interface ProfileOverride {
   instructions?: string;
   contextTokens?: number;
   maxOutputTokens?: number;
+  maxToolCallsPerMessage?: number;
   compaction?: 'summarize' | 'drop';
 }
 
@@ -78,6 +83,23 @@ const KNOWN: [RegExp, number][] = [
   [/gpt-4\.1|gpt-4o|o[34]-/i, 128_000],
   [/claude/i, 200_000],
 ];
+
+/**
+ * How wide a batch each model may ask for, matched longest-pattern-first against the model id.
+ *
+ * A cap is not a judgement about a model's ability; it is what its failure looks like. Most
+ * models that overreach do so by a few calls. Some do it by a thousand: MiMo, asked to read its
+ * way around a repository with a nearly full window, twice emitted a batch of degenerate
+ * `read_file` calls — 1,306 on one reply, 433 on another — walking the same handful of files at
+ * drifting line offsets. Every one of those was decoded at the same cost as any other token, so
+ * the turn spent sixteen and then thirty-four minutes producing calls that the window could
+ * never have carried, and from the outside it looked like a hang with the GPUs at forty percent.
+ *
+ * So the number to pick is the one comfortably above what the model asks for when it is working
+ * and far below what it asks for when it is lost. MiMo's healthy rounds here used one to six
+ * calls, which makes sixteen generous and still cuts a runaway in about half a minute.
+ */
+const KNOWN_TOOL_CALLS: [RegExp, number][] = [[/mimo/i, 16]];
 
 /** Small enough to be safe on a server nobody has asked, large enough to hold a conversation. */
 const DEFAULT_CONTEXT = 8_192;
@@ -134,6 +156,9 @@ const positive = (value: unknown): number | null =>
 const knownContext = (modelId: string): number | null =>
   KNOWN.find(([pattern]) => pattern.test(modelId))?.[1] ?? null;
 
+const knownToolCalls = (modelId: string): number | null =>
+  KNOWN_TOOL_CALLS.find(([pattern]) => pattern.test(modelId))?.[1] ?? null;
+
 /** A reply may use a quarter of the window, within reason, so the prompt keeps the rest. */
 const defaultOutput = (contextTokens: number): number =>
   Math.max(OUTPUT_FLOOR, Math.min(OUTPUT_CEILING, Math.floor(contextTokens * OUTPUT_SHARE)));
@@ -160,6 +185,8 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
         : 'default';
 
   const overrideOutput = positive(override.maxOutputTokens);
+  const overrideToolCalls = positive(override.maxToolCallsPerMessage);
+  const fromKnownToolCalls = knownToolCalls(modelId);
   return {
     modelId,
     instructions: typeof override.instructions === 'string' ? override.instructions.trim() : '',
@@ -167,8 +194,10 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
     // An override is still bounded by the window: asking for more output than the model can
     // hold is not a preference, it is a request the server will reject.
     maxOutputTokens: Math.min(overrideOutput ?? defaultOutput(contextTokens), contextTokens),
+    maxToolCallsPerMessage: toolCallCap(overrideToolCalls ?? fromKnownToolCalls ?? DEFAULT_MAX_TOOL_CALLS),
     contextSource,
     outputSource: overrideOutput ? 'override' : contextSource === 'override' ? 'override' : contextSource,
+    toolCallSource: overrideToolCalls ? 'override' : fromKnownToolCalls ? 'known' : 'default',
     compaction: override.compaction ?? 'summarize',
   };
 }

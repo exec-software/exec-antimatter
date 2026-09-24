@@ -36,40 +36,37 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
   const [open, setOpen] = useState(false);
   const [context, setContext] = useState('');
   const [output, setOutput] = useState('');
+  const [toolCalls, setToolCalls] = useState('');
 
-  const load = () =>
-    window.electronAPI.profiles
-      .get(source.id, modelId)
-      .then((next) => {
-        setProfile(next);
-        setContext(String(next.contextTokens));
-        setOutput(String(next.maxOutputTokens));
-      })
-      .catch(console.error);
+  const apply = (next: ModelProfile) => {
+    setProfile(next);
+    setContext(String(next.contextTokens));
+    setOutput(String(next.maxOutputTokens));
+    setToolCalls(String(next.maxToolCallsPerMessage));
+  };
+
+  const load = () => window.electronAPI.profiles.get(source.id, modelId).then(apply).catch(console.error);
 
   useEffect(() => {
     void load();
   }, [source.id, modelId]);
 
-  const save = async () => {
-    const next = await window.electronAPI.profiles.set(source.id, modelId, {
-      contextTokens: Number(context) || undefined,
-      maxOutputTokens: Number(output) || undefined,
-    });
-    setProfile(next);
-    setContext(String(next.contextTokens));
-    setOutput(String(next.maxOutputTokens));
-  };
+  const save = async () =>
+    apply(
+      await window.electronAPI.profiles.set(source.id, modelId, {
+        contextTokens: Number(context) || undefined,
+        maxOutputTokens: Number(output) || undefined,
+        maxToolCallsPerMessage: Number(toolCalls) || undefined,
+      })
+    );
 
-  const reset = async () => {
-    const next = await window.electronAPI.profiles.set(source.id, modelId, null);
-    setProfile(next);
-    setContext(String(next.contextTokens));
-    setOutput(String(next.maxOutputTokens));
-  };
+  const reset = async () => apply(await window.electronAPI.profiles.set(source.id, modelId, null));
 
   if (!profile) return null;
-  const dirty = Number(context) !== profile.contextTokens || Number(output) !== profile.maxOutputTokens;
+  const dirty =
+    Number(context) !== profile.contextTokens ||
+    Number(output) !== profile.maxOutputTokens ||
+    Number(toolCalls) !== profile.maxToolCallsPerMessage;
 
   return (
     <div className="rounded-md border border-line bg-surface-3/50">
@@ -107,6 +104,10 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
               <span className="mb-1 block">Max reply</span>
               <input className={field} value={output} onChange={(event) => setOutput(event.target.value)} inputMode="numeric" />
             </label>
+            <label className="text-[10px] uppercase tracking-wide text-ink-3">
+              <span className="mb-1 block">Calls per reply</span>
+              <input className={field} value={toolCalls} onChange={(event) => setToolCalls(event.target.value)} inputMode="numeric" />
+            </label>
             <button
               type="button"
               onClick={() => void save()}
@@ -130,7 +131,9 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
           <p className="mt-2 text-[10px] leading-relaxed text-ink-3">
             A conversation that outgrows the window is rolled forward automatically: the task and the most recent
             exchanges are kept, and the middle is{' '}
-            {profile.compaction === 'summarize' ? 'summarized by the model' : 'dropped with a marker'}.
+            {profile.compaction === 'summarize' ? 'summarized by the model' : 'dropped with a marker'}. A reply asking
+            for more than {profile.maxToolCallsPerMessage} tool calls at once is cut off at that many while it is still
+            being written, because one reply and all of its results have to fit the window together.
           </p>
         </div>
       )}

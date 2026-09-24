@@ -15,12 +15,26 @@ const reads = (count: number): ToolCall[] =>
 
 /** One reply asking for `count` reads, then a plain answer. */
 function turn(count: number, resultText = 'x'.repeat(2_000)) {
+  return replies(
+    [
+      { content: 'Let me look around.', toolCalls: reads(count) },
+      { content: 'Done.', toolCalls: [] },
+    ],
+    resultText
+  );
+}
+
+/** A provider that answers with each of `results` in turn, and a runtime that records the reads. */
+function replies(results: StreamResult[], resultText = 'x'.repeat(2_000)) {
   const ran: string[] = [];
-  const results: StreamResult[] = [
-    { content: 'Let me look around.', toolCalls: reads(count) },
-    { content: 'Done.', toolCalls: [] },
-  ];
-  const provider: StreamingProvider = { stream: async () => results.shift()! };
+  const asked: (number | undefined)[] = [];
+  const queue = [...results];
+  const provider: StreamingProvider = {
+    stream: async (chatRequest) => {
+      asked.push(chatRequest.maxToolCalls);
+      return queue.shift() ?? { content: 'Done.', toolCalls: [] };
+    },
+  };
   const runtime: ToolRuntime = {
     enabledTools: () => [
       {
@@ -34,14 +48,14 @@ function turn(count: number, resultText = 'x'.repeat(2_000)) {
       return { ok: true, text: resultText };
     },
   };
-  return { provider, runtime, ran };
+  return { provider, runtime, ran, asked };
 }
 
-const run = (model: ReturnType<typeof turn>) =>
+const run = (model: ReturnType<typeof turn>, overrides: Partial<ChatRequest> = {}) =>
   runToolLoop({
     provider: model.provider,
     toolRuntime: model.runtime,
-    request,
+    request: { ...request, ...overrides },
     runId: 'run',
     mode: 'full',
     onContent: () => undefined,
@@ -56,7 +70,7 @@ test('a batch within the cap runs untouched', async () => {
   assert.equal(result.transcript.some((m) => m.id.startsWith('deferred_')), false);
 });
 
-test('an oversized batch runs only the cap and says what it left', async () => {
+test('an oversized batch runs only the cap and says it was cut', async () => {
   // The observed failure: 1,363 read_file calls in one reply.
   const model = turn(1_363);
   const result = await run(model);
@@ -64,8 +78,62 @@ test('an oversized batch runs only the cap and says what it left', async () => {
 
   const note = result.transcript.find((m) => m.id.startsWith('deferred_'));
   assert.ok(note, 'the model is told, or it carries on as though the whole batch ran');
-  assert.match(note.content, /first 32 of 1363 tool calls/);
-  assert.match(note.content, new RegExp(`${1_363 - MAX_CALLS_PER_MESSAGE} `));
+  assert.match(note.content, /more than 32 tool calls/);
+  assert.match(note.content, /cut off after 32/);
+});
+
+test('the cap goes down with the request, so the provider can stop the stream at it', async () => {
+  const model = turn(4);
+  await run(model, { maxToolCalls: 16 });
+  assert.deepEqual(model.asked, [16, 16], 'every round carries the model, not a constant');
+});
+
+test('a model with a narrower profile is held to it', async () => {
+  const model = turn(40);
+  const result = await run(model, { maxToolCalls: 16 });
+  assert.equal(model.ran.length, 16);
+  const note = result.transcript.find((m) => m.id.startsWith('deferred_'));
+  assert.match(note!.content, /more than 16 tool calls/);
+});
+
+test('a stream the provider cut is reported even though nothing needed trimming', async () => {
+  // The ordinary case once the cap is enforced on the wire: exactly the cap arrives, and the
+  // only evidence that more was coming is the provider's flag.
+  const model = replies([
+    { content: '', toolCalls: reads(MAX_CALLS_PER_MESSAGE), toolCallsCutOff: true },
+    { content: 'Done.', toolCalls: [] },
+  ]);
+  const result = await run(model);
+  const note = result.transcript.find((m) => m.id.startsWith('deferred_'));
+  assert.ok(note, 'a cut the loop did not have to make still has to be explained');
+  assert.match(note.content, /cut off after 32/);
+});
+
+test('a model that floods three rounds running is stopped rather than left going', async () => {
+  // What made this look like a hang: told its batch was cut, the model emitted another.
+  const model = replies(
+    Array.from({ length: 8 }, () => ({ content: '', toolCalls: reads(200) })),
+    'x'
+  );
+  const result = await run(model, { maxToolCalls: 4 });
+  // Its own reason, not 'stalled': a repeating model is looking in the wrong place, and what
+  // the person is told to do about it is not the same thing.
+  assert.equal(result.reason, 'flooding');
+  assert.equal(result.rounds, 3, 'three overruns in a row, not the whole round allowance');
+  assert.equal(model.ran.length, 12);
+});
+
+test('an overrun run of rounds resets when the model comes back inside the cap', async () => {
+  const model = replies([
+    { content: '', toolCalls: reads(200) },
+    { content: '', toolCalls: reads(200) },
+    { content: '', toolCalls: reads(2) },
+    { content: '', toolCalls: reads(200) },
+    { content: '', toolCalls: reads(200) },
+    { content: 'Done.', toolCalls: [] },
+  ], 'x');
+  const result = await run(model, { maxToolCalls: 4 });
+  assert.equal(result.reason, 'finished', 'two overruns either side of a good round is not a loop');
 });
 
 test('the transcript stays protocol-valid: every recorded call has exactly one result', async () => {

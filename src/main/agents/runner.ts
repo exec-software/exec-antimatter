@@ -33,6 +33,8 @@ export interface ProviderChoice {
   /** Model-specific standing brief from the central Model Library. */
   instructions?: string;
   maxOutputTokens: number;
+  /** From the model's profile: the widest batch one of its replies may ask for. */
+  maxToolCalls?: number;
   /** What is left of the window for the prompt, so a long run can be trimmed back into it. */
   budgetTokens: number;
   /** Recomputes that budget from the definitions actually offered on a particular round. */
@@ -279,6 +281,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
         requestId: sessionId,
         threadId: sessionId,
         maxTokens: choice.maxOutputTokens,
+        maxToolCalls: choice.maxToolCalls,
         accessMode: mode,
         useTools: true,
       },
@@ -337,9 +340,11 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
         ? null
         : result.reason === 'stalled'
           ? 'it kept repeating the same tool call'
-          : result.reason === 'truncated'
-            ? 'it reached its output limit before writing an answer'
-            : `it reached its ${agent.maxRounds}-round ceiling with work still to do`;
+          : result.reason === 'flooding'
+            ? 'every reply asked for more tool calls than one reply may carry'
+            : result.reason === 'truncated'
+              ? 'it reached its output limit before writing an answer'
+              : `it reached its ${agent.maxRounds}-round ceiling with work still to do`;
 
     keep({ kind: 'assistant', body: result.content });
     note(`${result.rounds} round(s), ${result.toolCalls} tool call(s)${ending ? `; ended because ${ending}` : ''}.`);

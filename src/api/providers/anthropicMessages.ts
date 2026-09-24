@@ -1,4 +1,4 @@
-import { toolCallForHistory } from '../toolArguments';
+import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import type {
   ChatRequest,
   LivenessCallback,
@@ -65,9 +65,13 @@ class MessageAccumulator {
   reasoning = '';
   finishReason: string | undefined;
 
+  /** Set once a reply asked for a call beyond the cap; see ChatRequest.maxToolCalls. */
+  cutOff = false;
+
   constructor(
     private readonly requestId: string,
-    private readonly callback?: StreamCallback
+    private readonly callback?: StreamCallback,
+    private readonly cap: number = toolCallCap()
   ) {}
 
   private appendText(text: unknown): void {
@@ -80,9 +84,15 @@ class MessageAccumulator {
     if (typeof text === 'string' && text) this.reasoning += text;
   }
 
-  private callAt(index: number): PartialToolUse {
+  private callAt(index: number): PartialToolUse | undefined {
     const existing = this.calls.get(index);
     if (existing) return existing;
+    // Block indices count text and thinking blocks too, so the cap is on how many calls are
+    // open rather than on the index. Refusing the one past it is what ends the stream.
+    if (this.calls.size >= this.cap) {
+      this.cutOff = true;
+      return undefined;
+    }
     const created = { id: '', name: '', arguments: '' };
     this.calls.set(index, created);
     return created;
@@ -90,15 +100,22 @@ class MessageAccumulator {
 
   private startBlock(block: unknown, index: number, includeText: boolean): void {
     if (!isRecord(block)) return;
-    this.replayBlocks.set(index, { ...block });
     if (block.type === 'tool_use') {
       const call = this.callAt(index);
+      // A call the cap refused must not be replayed either. Recorded here rather than above so
+      // the native history never carries a tool_use with no tool_result answering it.
+      if (!call) return;
+      this.replayBlocks.set(index, { ...block });
       if (typeof block.id === 'string') call.id = block.id;
       if (typeof block.name === 'string') call.name = block.name;
       if (isRecord(block.input) && Object.keys(block.input).length > 0) {
         call.arguments = JSON.stringify(block.input);
       }
-    } else if (block.type === 'text' && includeText) {
+      return;
+    }
+
+    this.replayBlocks.set(index, { ...block });
+    if (block.type === 'text' && includeText) {
       this.appendText(block.text);
     } else if ((block.type === 'thinking' || block.type === 'redacted_thinking') && includeText) {
       this.appendReasoning(block.thinking);
@@ -141,13 +158,17 @@ class MessageAccumulator {
         this.appendText(payload.delta.refusal);
       } else if (payload.delta.type === 'input_json_delta') {
         const call = this.callAt(index);
-        if (typeof payload.delta.partial_json === 'string') call.arguments += payload.delta.partial_json;
+        if (call && typeof payload.delta.partial_json === 'string') call.arguments += payload.delta.partial_json;
       }
     } else if (type === 'message_delta' && isRecord(payload.delta)) {
       this.finishReason = stopReason(payload.delta.stop_reason) ?? this.finishReason;
     } else if (type === 'message_stop') {
       return true;
     }
+    // A reply over the cap is finished as far as this turn is concerned: reading on would only
+    // pay for calls that cannot run. Reported as terminal so the caller stops and the SSE
+    // reader's own cleanup cancels the body.
+    if (this.cutOff) return true;
     // Ping and future event types are intentionally ignored after proving liveness at the SSE layer.
     return false;
   }
@@ -174,8 +195,9 @@ class MessageAccumulator {
     return {
       content: this.content,
       toolCalls,
-      reasoning: this.reasoning,
       finishReason,
+      reasoning: this.reasoning,
+      toolCallsCutOff: this.cutOff,
     };
   }
 
@@ -376,7 +398,7 @@ export class AnthropicMessagesProvider extends BaseProvider {
   ): Promise<StreamResult> {
     const response = await this.post(this.body(request, stream), signal, connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
-    const accumulator = new MessageAccumulator(request.requestId ?? request.model, callback);
+    const accumulator = new MessageAccumulator(request.requestId ?? request.model, callback, toolCallCap(request.maxToolCalls));
 
     if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       let payload: unknown;

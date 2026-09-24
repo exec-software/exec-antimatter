@@ -217,6 +217,7 @@ async function runRecoveryTurn(
         requestId: runId,
         responseMessageId: `${runId}-assistant`,
         maxTokens: profile.maxOutputTokens,
+        maxToolCalls: profile.maxToolCallsPerMessage,
         accessMode: 'ask',
         useTools: true,
       },

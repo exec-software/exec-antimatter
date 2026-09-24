@@ -47,6 +47,14 @@ export interface ChatRequest {
   accessMode?: AccessMode;
   /** Set false to talk to the model without offering any tools. */
   useTools?: boolean;
+  /**
+   * The most tool calls one reply may carry, from the model's profile.
+   *
+   * Enforced while the stream is still open rather than after it closes: a reply the loop will
+   * trim anyway is a reply the server is still being paid to generate. Once this many calls have
+   * arrived the provider cancels the body, which closes the connection and stops the engine.
+   */
+  maxToolCalls?: number;
 }
 
 export interface StreamResult {
@@ -71,6 +79,14 @@ export interface StreamResult {
    * field. Absent on servers that do not send one.
    */
   servedModel?: string;
+  /**
+   * The reply was asking for more tool calls than `maxToolCalls` allowed and was cut off mid
+   * stream, so `toolCalls` is the allowed prefix and nothing is known about the rest.
+   *
+   * Distinct from a reply that simply ended: the loop has to tell the model its batch was
+   * truncated, or the model reads the results it got back as the whole answer to what it asked.
+   */
+  toolCallsCutOff?: boolean;
 }
 
 export interface Model {
