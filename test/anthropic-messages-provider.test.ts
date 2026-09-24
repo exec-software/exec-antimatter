@@ -539,3 +539,74 @@ test('reports actionable HTTP failures', async () => {
     }
   );
 });
+
+test('a native reply over the cap stops the stream and never replays the calls it refused', async () => {
+  const provider = new AnthropicMessagesProvider(config);
+  const block = (index: number) =>
+    `event: content_block_start\ndata: ${JSON.stringify({
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'tool_use', id: `toolu_${index}`, name: 'read_file', input: { path: `f${index}.ts` } },
+    })}\n\n`;
+
+  let pulled = 0;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      // Deliberately never ends: a runaway batch is only bounded by the output limit, so the
+      // only thing that can stop this is the cap closing the connection.
+      controller.enqueue(encoder.encode(block(pulled)));
+      pulled += 1;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+
+  let continuationBody: any;
+  let call = 0;
+  const result = await withFetch(
+    (async (_input, init) => {
+      call += 1;
+      if (call === 1) {
+        return new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+      }
+      continuationBody = JSON.parse(String(init?.body));
+      return Response.json({ type: 'message', content: [{ type: 'text', text: 'Done.' }], stop_reason: 'end_turn' });
+    }) as typeof fetch,
+    async () => {
+      const toolRound = await provider.stream({ ...request, maxToolCalls: 3 }, () => undefined);
+      await provider.stream(
+        {
+          ...request,
+          messages: [
+            request.messages[0],
+            { id: 'assistant-tools', role: 'assistant', content: '', toolCalls: toolRound.toolCalls },
+            ...toolRound.toolCalls.map((tool) => ({
+              id: `result-${tool.id}`,
+              role: 'tool' as const,
+              toolCallId: tool.id,
+              name: 'read_file',
+              content: 'contents',
+            })),
+          ],
+        },
+        () => undefined
+      );
+      return toolRound;
+    }
+  );
+
+  assert.equal(result.toolCalls.length, 3);
+  assert.equal(result.toolCallsCutOff, true);
+  assert.equal(result.finishReason, 'tool_calls');
+  assert.equal(cancelled, true, 'an endless batch is only stopped by closing the body');
+
+  // The native replay must carry exactly the calls that were answered. A refused one here would
+  // be a tool_use with no tool_result, which the API rejects for the rest of the conversation.
+  const assistant = continuationBody.messages.find((message: any) => message.role === 'assistant');
+  assert.deepEqual(
+    assistant.content.map((entry: any) => entry.id),
+    ['toolu_0', 'toolu_1', 'toolu_2']
+  );
+});

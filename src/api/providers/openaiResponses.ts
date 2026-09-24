@@ -1,4 +1,4 @@
-import { toolCallForHistory } from '../toolArguments';
+import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import type {
   ChatRequest,
   LivenessCallback,
@@ -80,9 +80,13 @@ class ResponseAccumulator {
   reasoning = '';
   finishReason: string | undefined;
 
+  /** Set once a reply asked for a call beyond the cap; see ChatRequest.maxToolCalls. */
+  cutOff = false;
+
   constructor(
     private readonly requestId: string,
-    private readonly callback?: StreamCallback
+    private readonly callback?: StreamCallback,
+    private readonly cap: number = toolCallCap()
   ) {}
 
   private appendText(text: unknown): void {
@@ -95,9 +99,15 @@ class ResponseAccumulator {
     if (typeof text === 'string' && text) this.reasoning += text;
   }
 
-  private callAt(index: number): PartialFunctionCall {
+  private callAt(index: number): PartialFunctionCall | undefined {
     const existing = this.calls.get(index);
     if (existing) return existing;
+    // Output indices count message and reasoning items too, so the cap is on how many calls are
+    // open rather than on the index. Refusing the one past it is what ends the stream.
+    if (this.calls.size >= this.cap) {
+      this.cutOff = true;
+      return undefined;
+    }
     const created = { id: '', name: '', arguments: '' };
     this.calls.set(index, created);
     return created;
@@ -105,11 +115,12 @@ class ResponseAccumulator {
 
   private absorbOutputItem(item: unknown, index: number, includeText: boolean): void {
     if (!isRecord(item)) return;
-    // Response output items are valid input items on the following request. Preserve the native
-    // form so opaque reasoning/encrypted fields survive a stateless tool loop.
-    this.replayItems.set(index, item);
     if (item.type === 'function_call') {
       const call = this.callAt(index);
+      // A call the cap refused must not be replayed either, or the next request carries a
+      // function_call with no function_call_output answering it.
+      if (!call) return;
+      this.replayItems.set(index, item);
       if (typeof item.call_id === 'string') call.id = item.call_id;
       else if (!call.id && typeof item.id === 'string') call.id = item.id;
       if (typeof item.name === 'string') call.name = item.name;
@@ -117,6 +128,10 @@ class ResponseAccumulator {
       if (args) call.arguments = args;
       return;
     }
+
+    // Response output items are valid input items on the following request. Preserve the native
+    // form so opaque reasoning/encrypted fields survive a stateless tool loop.
+    this.replayItems.set(index, item);
 
     if (item.type === 'message' && includeText && Array.isArray(item.content)) {
       for (const block of item.content) {
@@ -179,20 +194,28 @@ class ResponseAccumulator {
     } else if (type === 'response.function_call_arguments.delta') {
       const index = typeof payload.output_index === 'number' ? payload.output_index : 0;
       const call = this.callAt(index);
-      if (!call.id && typeof payload.item_id === 'string') call.id = payload.item_id;
-      if (typeof payload.delta === 'string') call.arguments += payload.delta;
+      if (call) {
+        if (!call.id && typeof payload.item_id === 'string') call.id = payload.item_id;
+        if (typeof payload.delta === 'string') call.arguments += payload.delta;
+      }
     } else if (type === 'response.function_call_arguments.done') {
       const index = typeof payload.output_index === 'number' ? payload.output_index : 0;
       const call = this.callAt(index);
-      if (!call.id && typeof payload.item_id === 'string') call.id = payload.item_id;
-      const args = wireArguments(payload.arguments);
-      if (args) call.arguments = args;
+      if (call) {
+        if (!call.id && typeof payload.item_id === 'string') call.id = payload.item_id;
+        const args = wireArguments(payload.arguments);
+        if (args) call.arguments = args;
+      }
     } else if (type === 'response.completed' || type === 'response.incomplete') {
       // A completed event contains the full Response. Fill metadata and calls from it, but only
       // use its text if this server omitted the normal text deltas.
       this.absorbResponse(payload.response, !this.content);
       return true;
     }
+    // A reply over the cap is finished as far as this turn is concerned: reading on would only
+    // pay for calls that cannot run. Reported as terminal so the caller stops and the SSE
+    // reader's own cleanup cancels the body.
+    if (this.cutOff) return true;
     return false;
   }
 
@@ -221,6 +244,7 @@ class ResponseAccumulator {
       toolCalls,
       reasoning: this.reasoning,
       finishReason,
+      toolCallsCutOff: this.cutOff,
     };
   }
 
@@ -395,7 +419,7 @@ export class OpenAIResponsesProvider extends BaseProvider {
   ): Promise<StreamResult> {
     const response = await this.post(this.body(request, stream), signal, connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
-    const accumulator = new ResponseAccumulator(request.requestId ?? request.model, callback);
+    const accumulator = new ResponseAccumulator(request.requestId ?? request.model, callback, toolCallCap(request.maxToolCalls));
 
     if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       let payload: unknown;

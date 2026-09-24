@@ -527,8 +527,11 @@ export interface ModelProfile {
   instructions?: string;
   contextTokens: number;
   maxOutputTokens: number;
+  /** The most tool calls one reply may ask for before the stream is cut at that many. */
+  maxToolCallsPerMessage: number;
   contextSource: ProfileSource;
   outputSource: ProfileSource;
+  toolCallSource: ProfileSource;
   compaction: 'summarize' | 'drop';
 }
 
@@ -536,6 +539,7 @@ export interface ProfileOverride {
   instructions?: string;
   contextTokens?: number;
   maxOutputTokens?: number;
+  maxToolCallsPerMessage?: number;
   compaction?: 'summarize' | 'drop';
 }
 

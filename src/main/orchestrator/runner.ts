@@ -43,6 +43,8 @@ export interface ProviderChoice {
   instructions?: string;
   /** From the model's profile, so an unattended run is bounded by the model, not by a constant. */
   maxOutputTokens: number;
+  /** From the model's profile: the widest batch one of its replies may ask for. */
+  maxToolCalls?: number;
   /** Prompt-side budget after reserving output and tool headroom. */
   budgetTokens: number;
   /** Recomputes the prompt budget from the definitions offered on this exact round. */
@@ -235,6 +237,7 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
             requestId: turnId,
             responseMessageId: `${turnId}-assistant`,
             maxTokens: choice.maxOutputTokens,
+            maxToolCalls: choice.maxToolCalls,
             accessMode: mode,
             useTools: true,
           },
@@ -363,6 +366,8 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
       const failure =
         result.reason === 'stalled'
           ? new OrchestratorError('turn_failed', `${issue.identifier}: the agent repeated the same tool call without progress.`)
+          : result.reason === 'flooding'
+          ? new OrchestratorError('turn_failed', `${issue.identifier}: every reply asked for more tool calls than one reply may carry.`)
           : result.reason === 'truncated'
             ? new OrchestratorError('turn_failed', `${issue.identifier}: the model reached its output limit before answering.`)
           : result.stoppedAtLimit

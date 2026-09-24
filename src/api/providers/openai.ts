@@ -1,6 +1,6 @@
 import { BaseProvider } from './base';
 import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
-import { toolCallForHistory } from '../toolArguments';
+import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import {
   boundedResponseJson,
   boundedResponseText,
@@ -390,6 +390,13 @@ export class OpenAICompatibleProvider extends BaseProvider {
     let finishReason: string | undefined;
     let servedModel: string | undefined;
 
+    // How many calls this reply may carry, and whether one arrived beyond that. A model that has
+    // lost the plot emits hundreds of them, each taking as long to decode as any other token, so
+    // the cost of noticing late is the whole generation — measured at sixteen minutes for a reply
+    // whose first thirty-two calls were all that could ever have run.
+    const cap = toolCallCap(chatRequest.maxToolCalls);
+    let cutOff = false;
+
     /** Applies either a streamed delta or a complete message from a compatible server. */
     const applyPayload = (payload: any): void => {
       const error = responseError(payload);
@@ -424,6 +431,13 @@ export class OpenAICompatibleProvider extends BaseProvider {
       calls.forEach((part: any, position: number) => {
         // Streamed calls carry an index; complete assistant messages ordinarily do not.
         const index = Number.isInteger(part?.index) ? part.index : position;
+        // Servers emit one call at a time, so the call after the last allowed one beginning is
+        // the first moment the allowed ones are all complete — and the last moment before the
+        // rest of the batch is decoded for nothing.
+        if (index >= cap) {
+          cutOff = true;
+          return;
+        }
         const existing = (partials[index] ??= { id: '', name: '', arguments: '' });
         if (part?.id) existing.id = String(part.id);
         if (part?.function?.name) existing.name = String(part.function.name);
@@ -441,7 +455,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
     if (!response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       const payload = await boundedResponseJson(response);
       applyPayload(payload);
-      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel };
+      // A whole completion arrived at once, so nothing was saved by capping it — but the reply
+      // still asked for more than it is allowed, and the loop has to say so.
+      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel, toolCallsCutOff: cutOff };
     }
 
     const reader = response.body?.getReader();
@@ -491,18 +507,20 @@ export class OpenAICompatibleProvider extends BaseProvider {
       const lines = buffer.split('\n');
       buffer = flush ? '' : (lines.pop() ?? '');
       for (const line of lines) {
-        if (processLine(line)) {
+        if (processLine(line) || cutOff) {
           done = true;
           break;
         }
       }
     };
 
+    let reachedEof = false;
     try {
       while (!done) {
         if (signal?.aborted) throw new Error('the turn was stopped');
         const { done: finished, value } = await reader.read();
         if (finished) {
+          reachedEof = true;
           // Flush a possibly unterminated final frame and any buffered multi-byte character.
           buffer += decoder.decode();
           processBuffer(true);
@@ -513,6 +531,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
         processBuffer();
       }
     } finally {
+      // Leaving early is the whole point of the cap, and releasing the lock alone would leave the
+      // engine decoding a batch nobody will read. Cancelling the body closes the connection.
+      if (!reachedEof) await reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
 
@@ -524,7 +545,15 @@ export class OpenAICompatibleProvider extends BaseProvider {
       throw new Error(`${this.config.name} returned malformed streaming data without usable output.`);
     }
 
-    return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel };
+    return {
+      content,
+      toolCalls: this.finishToolCalls(partials),
+      reasoning,
+      // The server never got to send one; this is what it was about to say.
+      finishReason: cutOff ? (finishReason ?? 'tool_calls') : finishReason,
+      servedModel,
+      toolCallsCutOff: cutOff,
+    };
   }
 
   private finishToolCalls(partials: PartialToolCall[]): ToolCall[] {

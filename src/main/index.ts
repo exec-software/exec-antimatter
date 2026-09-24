@@ -1432,7 +1432,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
 
     const result = await runToolLoop({
       provider,
-      request: { ...request, messages, maxTokens: profile.maxOutputTokens },
+      request: { ...request, messages, maxTokens: profile.maxOutputTokens, maxToolCalls: profile.maxToolCallsPerMessage },
       runId,
       mode,
       currentMode: () => runAccess.get(runId) ?? mode,
@@ -1563,9 +1563,11 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           ? 'finished'
           : result.reason === 'stalled'
             ? 'was repeating itself'
-            : result.reason === 'truncated'
-              ? 'ran out of output before answering'
-              : 'hit the round ceiling'
+            : result.reason === 'flooding'
+              ? 'kept asking for more tool calls than one reply may carry'
+              : result.reason === 'truncated'
+                ? 'ran out of output before answering'
+                : 'hit the round ceiling'
       }.`
     );
 
@@ -1605,6 +1607,14 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
         content:
           `\n\n_Stopped: the same tool call was repeating with no change, ${result.rounds} rounds in. ` +
           `Something it needs is not where it is looking — say what, and it can carry on._`,
+      });
+    } else if (result.reason === 'flooding') {
+      send('chat:stream-data', {
+        id: runId,
+        content:
+          `\n\n_Stopped: every reply for ${result.rounds} rounds asked for more tool calls than one reply ` +
+          `may carry, and each was cut off at the limit. Narrowing the job — one file, one question — ` +
+          `usually settles it, and the limit for this model is in the Model Library._`,
       });
     }
   } catch (error) {
@@ -1837,6 +1847,7 @@ const orchestratorRunner = createRunner({
       model,
       instructions: profile.instructions,
       maxOutputTokens: profile.maxOutputTokens,
+      maxToolCalls: profile.maxToolCallsPerMessage,
       budgetTokens: promptBudget(profile, []),
       budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
     };
@@ -2000,6 +2011,7 @@ const agentProvider = (providerName: string | null, model: string | null) => {
     instructions: profile.instructions,
     sourceName: resolved.source.name,
     maxOutputTokens: profile.maxOutputTokens,
+    maxToolCalls: profile.maxToolCallsPerMessage,
     budgetTokens: promptBudget(profile, []),
     budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
   };

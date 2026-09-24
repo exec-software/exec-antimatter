@@ -5,6 +5,7 @@ import { ProviderManager } from '../src/api/providers';
 import { AnthropicMessagesProvider } from '../src/api/providers/anthropicMessages';
 import { OpenAICompatibleProvider } from '../src/api/providers/openai';
 import { OpenAIResponsesProvider } from '../src/api/providers/openaiResponses';
+import { DEFAULT_MAX_TOOL_CALLS } from '../src/api/toolArguments';
 import type { ChatRequest, ProviderConfig, ToolCall } from '../src/api/types';
 
 const config: ProviderConfig = {
@@ -619,4 +620,84 @@ test('stopping the turn interrupts the wait between attempts', async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+/**
+ * A stream of `count` tool-call deltas that reports how far it was actually pulled, and whether
+ * it was cancelled. Standing in for an engine: every frame here is a frame somebody paid to
+ * decode, so the count is the cost of noticing a runaway batch late.
+ */
+function toolCallStream(count: number) {
+  const state = { sent: 0, cancelled: false };
+  const frame = (index: number) =>
+    `data: ${JSON.stringify({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                index,
+                id: `call_${index}`,
+                function: { name: 'read_file', arguments: JSON.stringify({ path: `src/f${index}.ts` }) },
+              },
+            ],
+          },
+        },
+      ],
+    })}\n\n`;
+
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (state.sent >= count) {
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(frame(state.sent)));
+      state.sent += 1;
+    },
+    cancel() {
+      state.cancelled = true;
+    },
+  });
+
+  const response = new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+  return { response, state };
+}
+
+test('a reply over the cap is cut off mid-stream instead of read to the end', async () => {
+  // The whole point of the cap: a reply asking for 500 calls costs 500 calls of decoding unless
+  // the connection is closed, and only the first few could ever have run.
+  const { response, state } = toolCallStream(500);
+  const result = await withFetch(response, () =>
+    new OpenAICompatibleProvider(config).stream({ ...request, maxToolCalls: 8 }, () => undefined)
+  );
+
+  assert.equal(result.toolCalls.length, 8);
+  assert.equal(result.toolCallsCutOff, true, 'the loop has to know the batch was truncated');
+  assert.equal(result.finishReason, 'tool_calls');
+  // The cap, the call past it that reveals the overrun, and whatever the stream had already
+  // read ahead. The number that matters is the one it is not: 500.
+  assert.ok(state.sent <= 12, `stopped near the cap, but ${state.sent} calls were generated`);
+  assert.equal(state.cancelled, true, 'cancelling the body is what stops the engine generating');
+});
+
+test('a reply inside the cap is read to the end and not marked as cut', async () => {
+  const { response, state } = toolCallStream(4);
+  const result = await withFetch(response, () =>
+    new OpenAICompatibleProvider(config).stream({ ...request, maxToolCalls: 8 }, () => undefined)
+  );
+
+  assert.equal(result.toolCalls.length, 4);
+  assert.equal(result.toolCallsCutOff, false);
+  assert.equal(state.cancelled, false, 'a stream that reached [DONE] needs no cancelling');
+});
+
+test('the cap defaults to the shared limit when the request does not narrow it', async () => {
+  const { response } = toolCallStream(500);
+  const result = await withFetch(response, () =>
+    new OpenAICompatibleProvider(config).stream(request, () => undefined)
+  );
+  assert.equal(result.toolCalls.length, DEFAULT_MAX_TOOL_CALLS);
+  assert.equal(result.toolCallsCutOff, true);
 });
