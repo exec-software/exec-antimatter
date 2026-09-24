@@ -367,3 +367,64 @@ test('the gap marker is worth one more old exchange, but never worth overflowing
   assert.equal(fit.overflowTokens, 0);
   assert.equal(fit.messages.some((entry) => entry.id === 'middle'), false);
 });
+
+test('compaction leaves headroom, so the turns after it reuse the same prefix', () => {
+  // Why this matters: a local engine reuses the prompt it has already processed only while the
+  // next prompt starts the same way. Trimming to the brim means the next turn folds again and
+  // the match ends at the fold, so every turn pays a full reprocess. Measured on this box:
+  // 15,024 tokens came back in 0.5s unchanged, against 62.4s cold.
+  const turn = (index: number): Message[] => [
+    { id: `u${index}`, role: 'user', content: `question ${index} `.repeat(40) },
+    { id: `a${index}`, role: 'assistant', content: `answer ${index} `.repeat(40) },
+  ];
+  const opening: Message[] = [
+    { id: 'system', role: 'system', content: 'system' },
+    { id: 'task', role: 'user', content: 'Build it.' },
+  ];
+  let conversation = [...opening, ...Array.from({ length: 40 }, (_, i) => turn(i)).flat()];
+  const budget = Math.floor(conversationTokens(conversation) * 0.6);
+
+  const first = fitToBudget(conversation, budget);
+  assert.ok(first.compacted > 0, 'the conversation did not fit, so it was compacted');
+  assert.ok(first.estimatedTokens <= budget, 'and it fits now');
+
+  // The prefix an engine would cache: everything up to the newest exchange.
+  const prefixOf = (messages: Message[]) => messages.slice(0, -2).map((message) => message.id).join(',');
+  const settled = prefixOf(first.messages);
+
+  // Carry on. Each turn appends, as a conversation does, and must not force another fold.
+  let reused = 0;
+  conversation = first.messages;
+  for (let next = 40; next < 44; next += 1) {
+    conversation = [...conversation, ...turn(next)];
+    const fit = fitToBudget(conversation, budget);
+    if (fit.compacted === 0 && prefixOf(fit.messages).startsWith(settled)) reused += 1;
+    conversation = fit.messages;
+  }
+  assert.ok(reused >= 2, `expected several turns to reuse the compacted prefix, got ${reused}`);
+});
+
+test('headroom is taken from old context, never from the recent tail', () => {
+  const recent: Message[] = [
+    { id: 'r1', role: 'user', content: 'one' },
+    { id: 'r2', role: 'assistant', content: 'two' },
+    { id: 'r3', role: 'user', content: 'three' },
+    { id: 'r4', role: 'assistant', content: 'four' },
+  ];
+  const messages: Message[] = [
+    { id: 'system', role: 'system', content: 'system' },
+    { id: 'task', role: 'user', content: 'Build it.' },
+    { id: 'old', role: 'assistant', content: 'old '.repeat(4_000) },
+    ...recent,
+  ];
+  // A budget that fits the opening and the whole recent tail, and nothing more.
+  const budget = conversationTokens([messages[0], messages[1], ...recent]);
+  const fit = fitToBudget(messages, budget);
+  assert.deepEqual(
+    fit.messages.filter((message) => message.id.startsWith('r')).map((message) => message.id),
+    recent.map((message) => message.id),
+    'the preferred tail survives even though it uses more than the compaction target'
+  );
+  assert.equal(fit.minimumRecentMet, true);
+  assert.equal(fit.overflowTokens, 0);
+});

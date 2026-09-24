@@ -30,6 +30,24 @@ const SAFETY = 0.1;
 /** Preferred recent tail; a tight budget may keep fewer rather than knowingly overflow. */
 const MIN_RECENT = 4;
 
+/**
+ * When the window is exceeded, how much of it to refill — not all of it.
+ *
+ * Trimming to the brim means the next turn exceeds the window again, and the turn after that,
+ * so every turn from then on removes another group from the middle. That is the expensive part:
+ * a local engine caches the prompt it has already processed and reuses it when the next prompt
+ * starts the same way, and removing something from the middle ends the match there. Measured on
+ * this box, an unchanged prompt of 15,024 tokens came back in 0.5s against 62.4s cold, while the
+ * same conversation with its middle folded away reused 6 tokens and reprocessed 10,036.
+ *
+ * Leaving headroom turns that from every turn into one turn in several: the compacted prefix
+ * stays byte-identical while the conversation grows into the space, and each of those turns is a
+ * cache hit. The cost is discarding some context that would still have fit, which is the cheaper
+ * side of the trade — it is older context, and the alternative is paying to reprocess everything
+ * that survived.
+ */
+const COMPACTION_TARGET = 0.7;
+
 export const estimateTokens = (text: string): number => Math.ceil(text.length / CHARS_PER_TOKEN);
 
 export const messageTokens = (message: Message): number =>
@@ -195,11 +213,20 @@ export function fitToBudget(messages: Message[], budgetTokens: number): FitResul
   // complete group is mandatory: silently dropping the current user request would produce a
   // numerically valid prompt that answers the wrong turn. MIN_RECENT remains a preference, not
   // permission for older history to overflow.
+  //
+  // Filled to COMPACTION_TARGET of the budget rather than to the budget, so the turns after this
+  // one grow into the headroom instead of each forcing another fold. Only reached when the
+  // conversation did not fit, so a conversation inside its window is never trimmed for this.
+  const fillTo = Math.max(headTokens, Math.floor(budgetTokens * COMPACTION_TARGET));
   const tail: Message[] = [];
   let used = headTokens;
   for (let index = groups.length - 1; index >= 0; index -= 1) {
     const group = groups[index];
-    if (used + group.tokens > budgetTokens && index !== groups.length - 1) break;
+    // Headroom is taken out of old context, never out of recent context. Until the preferred
+    // tail is there, the whole budget is available; past it, the target applies and what is
+    // left over buys the next few turns an unchanged prefix.
+    const limit = tail.length < MIN_RECENT ? budgetTokens : fillTo;
+    if (used + group.tokens > limit && index !== groups.length - 1) break;
     tail.unshift(...group.messages);
     used += group.tokens;
   }
