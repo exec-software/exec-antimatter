@@ -81,7 +81,10 @@ class MessageAccumulator {
   }
 
   private appendReasoning(text: unknown): void {
-    if (typeof text === 'string' && text) this.reasoning += text;
+    if (typeof text !== 'string' || !text) return;
+    this.reasoning += text;
+    // Its own field, never `content`: see StreamCallback.
+    this.callback?.({ id: this.requestId, content: '', reasoning: text });
   }
 
   private callAt(index: number): PartialToolUse | undefined {

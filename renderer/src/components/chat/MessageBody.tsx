@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { AGENT_REPORT, splitWork, startsAgent, unfinishedSubagents } from '../../lib/conversation';
 import { buildTranscriptParts, type TranscriptPart } from '../../lib/transcript';
 import type { Message } from '../../types';
-import { AtomIndicator } from '../status/AtomIndicator';
 import { AttachmentChip } from './AttachmentChip';
 import { useConversationUi } from './conversationUi';
 import { MarkdownContent } from './MarkdownContent';
 import { SubagentReportRow, SubagentRow, WaitingForAgents } from './SubagentRow';
+import { ThinkingTrace } from './ThinkingTrace';
 import { ToolActivityCard } from './ToolActivityCard';
 import { WorkedFor } from './WorkedFor';
 
@@ -32,7 +32,9 @@ export function MessageBody({ message, isActive = false }: Props) {
     (activity) => activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running'
   );
   // Holding for agents it started: say who, rather than that it is thinking.
-  const { waitingOnAgents } = useConversationUi();
+  const { waitingOnAgents, reasoning } = useConversationUi();
+  const thinking = message.role === 'assistant' ? reasoning(message.id) : '';
+  const thoughtTokens = message.meta?.reasoningTokens;
   const waitingFor = isActive && waitingOnAgents ? unfinishedSubagents(tools) : [];
   const waitingOnPerson = isActive && tools.some((activity) => activity.awaitingApproval);
   const hasAnswer = answer.some((part) => part.kind === 'text' && part.text.trim());
@@ -109,19 +111,18 @@ export function MessageBody({ message, isActive = false }: Props) {
         <div className={hasVisibleTurn ? 'mt-2' : ''}>
           <WaitingForAgents agents={waitingFor} />
         </div>
-      ) : isActive && !hasActiveTool && (
-        <div
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-          className={`flex items-center gap-2 py-0.5 ${hasVisibleTurn ? 'mt-2' : ''}`}
-        >
-          <AtomIndicator phase="thinking" size={16} />
-          <span className="shimmer-text text-xs font-medium">
-            {hasVisibleTurn ? 'Thinking…' : 'Waiting for model output'}
-          </span>
+      ) : (isActive && !hasActiveTool) || thinking || thoughtTokens ? (
+        // The deliberation belongs with the turn it explains, after its work and its answer,
+        // and it is the whole of what a reasoning model does between tool calls.
+        <div className={hasVisibleTurn ? 'mt-2' : ''}>
+          <ThinkingTrace
+            reasoning={thinking}
+            recordedTokens={thoughtTokens}
+            isActive={isActive && !hasActiveTool}
+            idleLabel={hasVisibleTurn ? 'Thinking…' : 'Waiting for model output'}
+          />
         </div>
-      )}
+      ) : null}
 
       {attachments.length > 0 && (
         <div className={`flex flex-wrap gap-1.5 ${message.content || tools.length ? 'mt-2' : ''}`}>

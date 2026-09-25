@@ -383,6 +383,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onStreamData: (callback: (data: { id: string; content: string }) => void) =>
     subscribe('chat:stream-data', callback),
 
+  // The model's thinking, which is not its answer and does not belong in the transcript. On a
+  // reasoning model this is most of the turn, and the only evidence for minutes that it is working.
+  onReasoning: (callback: (data: { id: string; content: string }) => void) =>
+    subscribe('chat:reasoning', callback),
+
   // Which carbon a conversation is being written to.
   onChatCarbon: (callback: (event: { threadId: string; id: string; path: string }) => void) =>
     subscribe('chat:carbon', callback),

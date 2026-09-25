@@ -701,3 +701,40 @@ test('the cap defaults to the shared limit when the request does not narrow it',
   assert.equal(result.toolCalls.length, DEFAULT_MAX_TOOL_CALLS);
   assert.equal(result.toolCallsCutOff, true);
 });
+
+test('streams a reasoning model\'s thinking apart from its answer', async () => {
+  // The shape beholdd serves MiMo in: llama.cpp parses <think> out of the content and sends it
+  // as `reasoning_content`, so a turn that deliberates for twelve minutes and then writes one
+  // sentence arrives as hundreds of these frames and a couple of the other kind.
+  const wire = [
+    { choices: [{ delta: { reasoning_content: 'The console ' } }] },
+    { choices: [{ delta: { reasoning_content: 'already has tabs.' } }] },
+    { choices: [{ delta: { content: 'Here is the plan.' } }] },
+  ]
+    .map((frame) => `data: ${JSON.stringify(frame)}\n\n`)
+    .join('');
+
+  const delivered: { content: string; reasoning?: string }[] = [];
+  const result = await withFetch(chunkedSseResponse(wire, [17, 64]), () =>
+    new OpenAICompatibleProvider(config).stream(request, (data) => delivered.push(data))
+  );
+
+  // The answer is the answer. Thinking that reached `content` would be indistinguishable from
+  // something the model said, in the transcript and in the carbon.
+  assert.equal(result.content, 'Here is the plan.');
+  assert.equal(result.reasoning, 'The console already has tabs.');
+  assert.ok(
+    delivered.every((frame) => !(frame.content && frame.reasoning)),
+    'no frame may carry both an answer and the thinking behind it'
+  );
+  assert.deepEqual(
+    delivered.filter((frame) => frame.content).map((frame) => frame.content),
+    ['Here is the plan.']
+  );
+  // Delivered as it arrives rather than in one lump at the end: the point of forwarding it is
+  // that a silent turn is indistinguishable from a hung one while it is still running.
+  assert.deepEqual(
+    delivered.filter((frame) => frame.reasoning).map((frame) => frame.reasoning),
+    ['The console ', 'already has tabs.']
+  );
+});

@@ -1514,3 +1514,66 @@ test('the round ceiling still ends a turn when that switch is off', async () => 
   assert.equal(result.reason, 'limit');
   assert.equal(result.rounds, 1);
 });
+
+test('thinking reaches the caller as it arrives, and never as part of the answer', async () => {
+  // The frames a reasoning model actually produces: a long deliberation, then a short answer and
+  // a tool call. On MiMo here the ratio was 12,400 tokens of the first to about 300 of the rest,
+  // so what the loop does with these frames decides whether a twelve-minute turn shows anything.
+  const provider: StreamingProvider = {
+    async stream(_next, callback) {
+      callback({ id: 'chunk', content: '', reasoning: 'Which file owns ' });
+      callback({ id: 'chunk', content: '', reasoning: 'the console?' });
+      callback({ id: 'chunk', content: 'Looking now.' });
+      return { content: 'Looking now.', reasoning: 'Which file owns the console?', toolCalls: [] };
+    },
+  };
+  const f = fixture([]);
+  const content: string[] = [];
+  const thinking: string[] = [];
+
+  const result = await runToolLoop({
+    provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: (chunk) => content.push(chunk),
+    onReasoning: (chunk) => thinking.push(chunk),
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  // Fragment by fragment, in order: a caller that only learns of it at the end learns of it too
+  // late to show anything while the turn is running.
+  assert.deepEqual(thinking, ['Which file owns ', 'the console?']);
+  // A reasoning frame carries no content, so it must not reach onContent at all — an empty chunk
+  // there is a token the transcript counts and a first-token time it would move.
+  assert.deepEqual(content, ['Looking now.']);
+  assert.equal(result.content, 'Looking now.');
+});
+
+test('a loop given no reasoning handler still runs a thinking model', async () => {
+  const provider: StreamingProvider = {
+    async stream(_next, callback) {
+      callback({ id: 'chunk', content: '', reasoning: 'At length.' });
+      callback({ id: 'chunk', content: 'Done.' });
+      return { content: 'Done.', reasoning: 'At length.', toolCalls: [] };
+    },
+  };
+  const f = fixture([]);
+  const content: string[] = [];
+
+  const result = await runToolLoop({
+    provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: (chunk) => content.push(chunk),
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.deepEqual(content, ['Done.']);
+  assert.equal(result.content, 'Done.');
+});

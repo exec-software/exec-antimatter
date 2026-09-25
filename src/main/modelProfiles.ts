@@ -101,6 +101,29 @@ const KNOWN: [RegExp, number][] = [
  */
 const KNOWN_TOOL_CALLS: [RegExp, number][] = [[/mimo/i, 16]];
 
+/**
+ * How long one reply may run for a model whose thinking is billed as output, matched
+ * longest-pattern-first against the model id.
+ *
+ * `OUTPUT_CEILING` below is a lid on what any reply may ask for. This is the narrower question of
+ * what a particular model does with that lid, and it is a two-sided number, because the output
+ * reservation is taken out of the same window the prompt has to live in — see `promptBudget`.
+ *
+ * Measured here, on a four-hour MiMo session that read 207 files and wrote nothing. Its decode
+ * held 16 tok/s from the first turn to the last, so nothing was slow; each turn simply spent
+ * 11,000-12,400 tokens deliberating and emitted about 300 of them as text and tool calls. At the
+ * 32,768 lid one turn may run thirty-four minutes at that rate. The reservation cost as much as
+ * the delay did: on a 131,072 window it left a prompt that compacted to 57,043 tokens, so files
+ * fell out of the window faster than the model could read them — 73% of its reads were re-reads,
+ * and `src/main/index.ts` was read twenty-eight times.
+ *
+ * 12,288 is above every healthy round observed and below the deliberations that ran away with the
+ * turn. Giving back 20,480 tokens of reservation is exactly 18,432 more budget and 12,902 more
+ * room before compaction, whatever the toolset costs, and that is the side of the trade that
+ * stops the re-reading.
+ */
+const KNOWN_OUTPUT: [RegExp, number][] = [[/mimo/i, 12_288]];
+
 /** Small enough to be safe on a server nobody has asked, large enough to hold a conversation. */
 const DEFAULT_CONTEXT = 8_192;
 /** Output is capped at a share of the window so a reply can never crowd out its own prompt. */
@@ -159,6 +182,9 @@ const knownContext = (modelId: string): number | null =>
 const knownToolCalls = (modelId: string): number | null =>
   KNOWN_TOOL_CALLS.find(([pattern]) => pattern.test(modelId))?.[1] ?? null;
 
+const knownOutput = (modelId: string): number | null =>
+  KNOWN_OUTPUT.find(([pattern]) => pattern.test(modelId))?.[1] ?? null;
+
 /** A reply may use a quarter of the window, within reason, so the prompt keeps the rest. */
 const defaultOutput = (contextTokens: number): number =>
   Math.max(OUTPUT_FLOOR, Math.min(OUTPUT_CEILING, Math.floor(contextTokens * OUTPUT_SHARE)));
@@ -187,16 +213,26 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
   const overrideOutput = positive(override.maxOutputTokens);
   const overrideToolCalls = positive(override.maxToolCallsPerMessage);
   const fromKnownToolCalls = knownToolCalls(modelId);
+  // A model-specific cap is a ceiling on the share, never a floor under it: a 16k window's
+  // quarter is smaller than any entry in the table and stays smaller.
+  const fromKnownOutput = knownOutput(modelId);
+  const output = overrideOutput ?? Math.min(fromKnownOutput ?? OUTPUT_CEILING, defaultOutput(contextTokens));
   return {
     modelId,
     instructions: typeof override.instructions === 'string' ? override.instructions.trim() : '',
     contextTokens,
     // An override is still bounded by the window: asking for more output than the model can
     // hold is not a preference, it is a request the server will reject.
-    maxOutputTokens: Math.min(overrideOutput ?? defaultOutput(contextTokens), contextTokens),
+    maxOutputTokens: Math.min(output, contextTokens),
     maxToolCallsPerMessage: toolCallCap(overrideToolCalls ?? fromKnownToolCalls ?? DEFAULT_MAX_TOOL_CALLS),
     contextSource,
-    outputSource: overrideOutput ? 'override' : contextSource === 'override' ? 'override' : contextSource,
+    outputSource: overrideOutput
+      ? 'override'
+      : fromKnownOutput && fromKnownOutput < defaultOutput(contextTokens)
+        ? 'known'
+        : contextSource === 'override'
+          ? 'override'
+          : contextSource,
     toolCallSource: overrideToolCalls ? 'override' : fromKnownToolCalls ? 'known' : 'default',
     compaction: override.compaction ?? 'summarize',
   };

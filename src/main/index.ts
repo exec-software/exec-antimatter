@@ -1481,6 +1481,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
         if (progress) progress.partial = streamedContent;
         send('chat:stream-data', { id: runId, content });
       },
+      // Its own channel rather than a field on stream-data: the renderer rebuilds the thread tree
+      // for every content frame, and a reasoning model sends forty times as many of these.
+      onReasoning: (content) => send('chat:reasoning', { id: runId, content }),
       onTranscript: (messages) => {
         partialTranscript = messages;
         // Tool checkpoints are the recovery boundary. Persist them synchronously so an orderly

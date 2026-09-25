@@ -257,21 +257,31 @@ test('assembles fragmented content blocks, UTF-8 text, thinking, and tool JSON',
     frame('message_stop', { type: 'message_stop' }),
   ].join('');
   const unicodeStart = encoder.encode(wire.slice(0, wire.indexOf('é'))).length;
-  const streamed: string[] = [];
+  const frames: { content: string; reasoning?: string }[] = [];
   let alive = 0;
   const result = await withFetch(
     (async () => chunkedSse(wire, [2, 29, unicodeStart + 1, encoder.encode(wire).length - 2])) as typeof fetch,
     () =>
       new AnthropicMessagesProvider(config).stream(
         request,
-        ({ content }) => streamed.push(content),
+        (data) => frames.push(data),
         () => {
           alive += 1;
         }
       )
   );
 
-  assert.deepEqual(streamed, ['hé']);
+  // Thinking streams on its own frames. A frame carrying both would put a deliberation in the
+  // transcript as though the model had said it — see StreamCallback.
+  assert.ok(
+    frames.every((frame) => !(frame.content && frame.reasoning)),
+    'no frame may carry both an answer and the thinking behind it'
+  );
+  assert.deepEqual(
+    frames.filter((frame) => frame.content).map((frame) => frame.content),
+    ['hé']
+  );
+  assert.equal(frames.map((frame) => frame.reasoning ?? '').join(''), 'Checked. ');
   assert.equal(result.content, 'hé');
   assert.equal(result.reasoning, 'Checked. ');
   assert.equal(result.finishReason, 'tool_calls');
@@ -295,12 +305,17 @@ test('accepts non-stream JSON fallback with text, thinking, tool use, and stop r
     ],
     stop_reason: 'max_tokens',
   });
-  const streamed: string[] = [];
+  const frames: { content: string; reasoning?: string }[] = [];
   const result = await withFetch(
     (async () => response) as typeof fetch,
-    () => new AnthropicMessagesProvider(config).stream(request, ({ content }) => streamed.push(content))
+    () => new AnthropicMessagesProvider(config).stream(request, (data) => frames.push(data))
   );
-  assert.deepEqual(streamed, ['Use this.']);
+  assert.deepEqual(
+    frames.filter((frame) => frame.content).map((frame) => frame.content),
+    ['Use this.']
+  );
+  // A whole message arrives at once, and its thinking is still delivered apart from its answer.
+  assert.equal(frames.map((frame) => frame.reasoning ?? '').join(''), 'I checked.');
   assert.equal(result.reasoning, 'I checked.');
   // Preserve truncation even when a partial tool call exists; the loop uses it to avoid executing
   // the last cut-off call and to salvage/retry safely.

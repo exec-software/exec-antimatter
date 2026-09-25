@@ -228,7 +228,7 @@ test('assembles fragmented semantic text, reasoning, and function argument event
     })}\n\n`,
   ].join('');
   const unicodeStart = encoder.encode(frames.slice(0, frames.indexOf('é'))).length;
-  const streamed: string[] = [];
+  const delivered: { content: string; reasoning?: string }[] = [];
   let alive = 0;
 
   const result = await withFetch(
@@ -236,14 +236,24 @@ test('assembles fragmented semantic text, reasoning, and function argument event
     () =>
       new OpenAIResponsesProvider(config).stream(
         request,
-        ({ content }) => streamed.push(content),
+        (data) => delivered.push(data),
         () => {
           alive += 1;
         }
       )
   );
 
-  assert.deepEqual(streamed, ['hé']);
+  // Reasoning streams on its own frames. A frame carrying both would put a deliberation in the
+  // transcript as though the model had said it — see StreamCallback.
+  assert.ok(
+    delivered.every((frame) => !(frame.content && frame.reasoning)),
+    'no frame may carry both an answer and the thinking behind it'
+  );
+  assert.deepEqual(
+    delivered.filter((frame) => frame.content).map((frame) => frame.content),
+    ['hé']
+  );
+  assert.equal(delivered.map((frame) => frame.reasoning ?? '').join(''), 'Checked. ');
   assert.equal(result.content, 'hé');
   assert.equal(result.reasoning, 'Checked. ');
   assert.equal(result.finishReason, 'tool_calls');
