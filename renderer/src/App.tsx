@@ -31,6 +31,7 @@ import { adoptThreadRevisions, mergeHostThread } from './lib/conversationSync';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
 import { resolveConversationModel } from './lib/modelSelection';
+import { estimateReasoningTokens, useReasoningStream } from './lib/useReasoningStream';
 import {
   mergeToolActivity as mergeTranscriptToolActivity,
   settleRestoredToolActivities,
@@ -225,6 +226,8 @@ export default function App() {
   const appRootRef = useRef<HTMLDivElement>(null);
 
   const toolWindows = useToolWindowLayout();
+
+  const reasoningStream = useReasoningStream();
 
   const composerRef = useRef<ChatComposerHandle>(null);
   const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
@@ -772,6 +775,13 @@ export default function App() {
     });
   }, []);
 
+  // Thinking, which is not the answer and so does not enter the thread. Liveness is already
+  // covered: every frame of it is an SSE frame, and those drive onChatAlive above.
+  useEffect(
+    () => window.electronAPI.onReasoning((data) => reasoningStream.append(data.id, data.content)),
+    [reasoningStream]
+  );
+
   useEffect(() => {
     if (!providers.length) {
       setActiveProviderId('');
@@ -933,6 +943,10 @@ export default function App() {
             aliveNote: undefined,
           }));
         }
+        // The thinking itself stays out of the thread; how much of it there was does not, or a
+        // turn that spent twelve minutes deliberating reads afterwards as twelve minutes of
+        // nothing. See MessageMeta.reasoningTokens.
+        const thought = estimateReasoningTokens(reasoningStream.take(assistantMessageId));
         setThreads((prev) =>
           prev.map((thread) =>
             thread.messages.some((message) => message.id === assistantMessageId)
@@ -940,7 +954,15 @@ export default function App() {
                   ...thread,
                   messages: thread.messages.map((message) =>
                     message.id === assistantMessageId && message.meta
-                      ? { ...message, meta: { ...message.meta, finishedAt, failed } }
+                      ? {
+                          ...message,
+                          meta: {
+                            ...message.meta,
+                            finishedAt,
+                            failed,
+                            ...(thought > 0 ? { reasoningTokens: thought } : {}),
+                          },
+                        }
                       : message
                   ),
                 }
@@ -1218,8 +1240,14 @@ export default function App() {
     setOpenPreview(preview);
   }, []);
   const conversationUi = useMemo(
-    () => ({ openSubagent: showSubagent, openPreview: showPreview, waitingOnAgents, activeWorkspace: workspace }),
-    [showPreview, showSubagent, waitingOnAgents, workspace]
+    () => ({
+      openSubagent: showSubagent,
+      openPreview: showPreview,
+      waitingOnAgents,
+      activeWorkspace: workspace,
+      reasoning: reasoningStream.read,
+    }),
+    [showPreview, showSubagent, waitingOnAgents, workspace, reasoningStream.read]
   );
 
   const renderConversation = (thread: Thread) => {

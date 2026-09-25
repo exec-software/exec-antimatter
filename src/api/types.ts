@@ -175,7 +175,15 @@ export interface PublicProviderConfig extends Omit<ProviderConfig, 'apiKey'> {
   createdAt?: number;
 }
 
-export type StreamCallback = (data: { id: string; content: string }) => void;
+/**
+ * One streamed fragment, in order.
+ *
+ * A frame carries either answer text or thinking, never both. Thinking rides in its own field
+ * with `content: ''` rather than sharing one, so that a consumer written before this existed —
+ * or one that simply does not want it — appends an empty string and shows the answer alone.
+ * Silently rendering a model's deliberation as its reply is the failure worth designing against.
+ */
+export type StreamCallback = (data: { id: string; content: string; reasoning?: string }) => void;
 
 /**
  * Called whenever the server proves it is still there without having produced a token —

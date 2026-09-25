@@ -72,3 +72,34 @@ test('a batch cap set by hand wins, and a nonsensical one is refused', (t) => {
   setOverride('beholdd', 'mimo-v26-flash', { maxToolCallsPerMessage: 0 });
   assert.equal(resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash' }).maxToolCallsPerMessage, 16);
 });
+
+test('a model whose thinking is billed as output gets a shorter reply than the share allows', (t) => {
+  scratch(t);
+
+  // Reserving a quarter of a 131,072 window hits the 32,768 lid, and MiMo spends it: measured at
+  // 16 tok/s, one turn ran thirty-four minutes. The reservation is taken out of the same window
+  // the prompt lives in, so it also decided how soon the conversation started compacting.
+  const mimo = resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash', serverContextTokens: 131_072 });
+  assert.equal(mimo.maxOutputTokens, 12_288);
+  assert.equal(mimo.outputSource, 'known');
+
+  // Everything else still gets the share, up to the lid.
+  const other = resolve({ providerId: 'beholdd', modelId: 'qwen3-coder-30b', serverContextTokens: 131_072 });
+  assert.equal(other.maxOutputTokens, 32_768);
+  assert.notEqual(other.outputSource, 'known');
+});
+
+test('the per-model cap is a ceiling on the share, never a floor under it', (t) => {
+  scratch(t);
+
+  // A quarter of 16,384 is 4,096. The table exists to shorten a reply, so it must not lengthen
+  // one on a window that cannot afford it.
+  const small = resolve({ providerId: 'beholdd', modelId: 'mimo-small', serverContextTokens: 16_384 });
+  assert.equal(small.maxOutputTokens, 4_096);
+
+  // And a cap set by hand still wins over the table.
+  setOverride('beholdd', 'mimo-v26-flash', { maxOutputTokens: 20_000 });
+  const raised = resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash', serverContextTokens: 131_072 });
+  assert.equal(raised.maxOutputTokens, 20_000);
+  assert.equal(raised.outputSource, 'override');
+});

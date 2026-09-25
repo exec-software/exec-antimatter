@@ -421,11 +421,14 @@ export class OpenAICompatibleProvider extends BaseProvider {
         callback({ id: chatRequest.requestId ?? chatRequest.model, content: packet.content });
       }
 
-      // Not forwarded to the callback: thinking is not the answer, and streaming it into the
-      // reply would put it in the transcript as though it were. It is kept so an empty answer
-      // can say why it is empty.
+      // Forwarded in its own field, never as content: thinking is not the answer, and streaming
+      // it into the reply would put it in the transcript as though it were. It is also kept whole
+      // so an empty answer can say why it is empty.
       const thought = packet.reasoning_content ?? packet.reasoning;
-      if (typeof thought === 'string' && thought) reasoning += thought;
+      if (typeof thought === 'string' && thought) {
+        reasoning += thought;
+        callback({ id: chatRequest.requestId ?? chatRequest.model, content: '', reasoning: thought });
+      }
 
       const calls = Array.isArray(packet.tool_calls) ? packet.tool_calls : [];
       calls.forEach((part: any, position: number) => {

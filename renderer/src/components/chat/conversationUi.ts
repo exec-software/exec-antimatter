@@ -14,6 +14,13 @@ export interface ConversationUi {
   activeWorkspace: string | null;
   /** The turn in flight has nothing to do until an agent it started reports. */
   waitingOnAgents: boolean;
+  /**
+   * What the model has thought so far on this message, or '' if it has not thought aloud.
+   *
+   * Held outside the thread so it is never persisted — see MessageMeta.reasoningTokens — and so
+   * arriving thinking does not rebuild the transcript the way a content frame does.
+   */
+  reasoning(messageId: string): string;
 }
 
 const ConversationUiContext = createContext<ConversationUi>({
@@ -21,6 +28,7 @@ const ConversationUiContext = createContext<ConversationUi>({
   openPreview: () => undefined,
   activeWorkspace: null,
   waitingOnAgents: false,
+  reasoning: () => '',
 });
 
 export const ConversationUiProvider = ConversationUiContext.Provider;

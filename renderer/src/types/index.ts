@@ -95,6 +95,15 @@ export interface MessageMeta {
   chunks?: number;
   failed?: boolean;
   tools?: ToolActivity[];
+  /**
+   * Roughly how much the model thought before answering, in tokens.
+   *
+   * The count is durable and the thinking itself is not: on a reasoning model it is the bulk of
+   * the turn — 12,400 tokens for 300 of answer, measured — and persisting every word of it would
+   * put a session's whole deliberation in conversations.json to be read back and re-rendered.
+   * What survives the reload is the one fact the transcript needs: that the gap was work.
+   */
+  reasoningTokens?: number;
 }
 
 export interface Message {
@@ -1455,6 +1464,7 @@ declare global {
         };
       };
       onStreamData(callback: (data: StreamData) => void): () => void;
+      onReasoning(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number; note?: LivenessNote }) => void): () => void;
       onChatWaiting(callback: (event: { id: string; waiting: boolean; at: number }) => void): () => void;
       onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;

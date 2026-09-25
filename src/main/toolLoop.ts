@@ -298,6 +298,15 @@ export interface ToolLoopOptions {
   toolTimeoutMs?: number;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
+  /**
+   * Called with each fragment of the model's thinking, in order, separately from its answer.
+   *
+   * On a reasoning model this is most of what a turn generates and none of what it says: a
+   * measured MiMo turn here decoded 12,400 tokens to emit about 300. Nothing depends on it, and
+   * a caller that does not want it may leave it unset — but an unattended turn is then silent
+   * for as long as it takes, which is indistinguishable from a hang.
+   */
+  onReasoning?(chunk: string): void;
   /** Snapshot after hidden tool/history mutations, so callers can preserve interrupted work. */
   onTranscript?(messages: Message[]): void;
   /** A rolling-window fit removed history; `noticePersisted` says whether its marker fit too. */
@@ -822,6 +831,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       const result = await options.provider.stream(
         { ...options.request, messages, tools: undefined },
         (data) => {
+          if (data.reasoning) options.onReasoning?.(data.reasoning);
           if (!data.content) return;
           const chunk = started ? data.content : `${lead}${data.content}`;
           started = true;
@@ -1066,6 +1076,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         // than the loop trimming a batch the engine has already been paid to finish.
         { ...options.request, messages, tools, maxToolCalls: maxCallsPerMessage },
         (data) => {
+          // Thinking arrives on its own frames and is not part of the answer being assembled.
+          if (data.reasoning) options.onReasoning?.(data.reasoning);
+          if (!data.content) return;
           let chunk = data.content;
           // Otherwise the two run together, with nothing to show where one ended.
           if (separate && chunk) {
