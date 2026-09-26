@@ -213,7 +213,7 @@ const dirty = capture('git', ['status', '--porcelain', '--untracked-files=all'])
 if (dirty && process.env.ANTIMATTER_ALLOW_DIRTY_RELEASE !== '1') {
   throw new Error(
     'Release builds require a clean worktree. Commit the release inputs first, or set ' +
-      'ANTIMATTER_ALLOW_DIRTY_RELEASE=1 only for a disposable rehearsal.'
+      'ANTIMATTER_ALLOW_DIRTY_RELEASE=1 only for a disposable rehearsal.\n' + dirty
   );
 }
 
