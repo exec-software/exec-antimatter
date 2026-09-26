@@ -3,7 +3,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { ensurePeers, forModel, list, summarize, useRoot, type Recipe, type RecipePeer } from '../src/main/recipes';
+import {
+  ensurePeers,
+  forModel,
+  list,
+  peerInUse,
+  summarize,
+  useRoot,
+  type Recipe,
+  type RecipePeer,
+} from '../src/main/recipes';
 
 const withRecipes = <T>(files: Record<string, string>, body: () => T): T => {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-recipes-'));
@@ -150,4 +159,44 @@ test('a start command that fails is reported with the reason', async () => {
   });
   assert.equal(outcomes[0].ready, false);
   assert.match(outcomes[0].detail, /could not be started: Permission denied/);
+});
+
+test('a shard already serving this machine is ready, and is never probed or started', async () => {
+  // The bug this fixes: `ggml-rpc-server` serves one client, so once llama-server has attached,
+  // a probe to its port gets no answer and times out. Measured on the real pair — the peer had an
+  // established socket from this box and inference was running — the probe said false. Antimatter
+  // then tried to SSH-start a machine that was already working, failed, and told the person on
+  // every turn that the model would not load, while the model was loaded and answering.
+  let probed = 0;
+  let started = 0;
+  const outcomes = await ensurePeers(recipe([peer()]), {
+    inUse: async () => true,
+    probe: async () => {
+      probed += 1;
+      return false;
+    },
+    run: async () => {
+      started += 1;
+    },
+  });
+
+  assert.equal(probed, 0, 'a peer we are already talking to has nothing left to ask');
+  assert.equal(started, 0);
+  assert.equal(outcomes[0].ready, true);
+  assert.equal(outcomes[0].started, false);
+  assert.match(outcomes[0].detail, /already serving this machine/);
+  assert.equal(summarize(recipe([peer()]), outcomes), null, 'nothing to report when everything is up');
+});
+
+test('a peer nothing is talking to still falls through to the probe', async () => {
+  const outcomes = await ensurePeers(recipe([peer()]), { inUse: async () => false, probe: async () => true });
+  assert.equal(outcomes[0].ready, true);
+  assert.match(outcomes[0].detail, /already listening/);
+});
+
+test('peerInUse reads the socket table and never throws on what it cannot answer', async () => {
+  // 192.0.2.0/24 is TEST-NET-1: routable nowhere, so nothing can be established to it.
+  assert.equal(await peerInUse('192.0.2.10', 50052), false);
+  // A name that cannot resolve is not an error here, just an unanswered question.
+  assert.equal(await peerInUse('no-such-host.invalid', 50052), false);
 });

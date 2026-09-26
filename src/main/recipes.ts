@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
@@ -163,6 +164,60 @@ export function forModel(modelId: string, recipes: Recipe[] = list()): Recipe | 
   return recipes.find((recipe) => recipe.models.some((model) => model.toLowerCase() === wanted)) ?? null;
 }
 
+/**
+ * Whether this machine is already talking to the peer.
+ *
+ * Asked before the probe below, because for the shard this exists to manage the two questions
+ * have opposite answers. `ggml-rpc-server` serves one client: once our llama-server has attached,
+ * a second connection to its port gets no response at all, so the probe times out and reports the
+ * peer down at exactly the moment it is doing its job. Antimatter then tried to start a machine
+ * that was already running, and said the model would fail to load while the model was loaded and
+ * answering — on every turn, because the recipe runs before each one.
+ *
+ * An established socket from this box to that endpoint settles it. It is better evidence than a
+ * fresh connection could be: not merely that something is listening, but that the thing we need
+ * it for is already happening.
+ *
+ * Linux only, by reading the kernel's socket tables — there is no portable way to ask this, and
+ * nowhere else runs the RPC split. Anything unexpected reads as false, which is the old
+ * behaviour: probe, and start it if the probe says nothing is there.
+ */
+export async function peerInUse(host: string, port: number): Promise<boolean> {
+  try {
+    const { address: first } = await lookup(host);
+    const addresses = new Set([first]);
+    const wanted = port.toString(16).toUpperCase().padStart(4, '0');
+
+    for (const table of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      if (!existsSync(table)) continue;
+      for (const line of readFileSync(table, 'utf8').split('\n').slice(1)) {
+        // sl local_address rem_address st …; `01` is ESTABLISHED.
+        const [, , remote, state] = line.trim().split(/\s+/);
+        if (state !== '01' || !remote) continue;
+        const [remoteAddress, remotePort] = remote.split(':');
+        if (remotePort?.toUpperCase() !== wanted) continue;
+        if (addresses.has(decodeProcAddress(remoteAddress))) return true;
+      }
+    }
+  } catch {
+    // An unreadable table, a name that will not resolve: fall through to the probe.
+  }
+  return false;
+}
+
+/**
+ * One address out of the kernel's socket table, as dotted quad, or '' for anything else.
+ *
+ * Each 32-bit word is written little-endian, so the bytes of `DC00000A` read back as 10.0.0.220.
+ * IPv6 is decoded only in its IPv4-mapped form, which is what a v4 peer reached over a dual-stack
+ * socket looks like; a native v6 address returns '' and the caller falls back to the probe.
+ */
+function decodeProcAddress(hex: string): string {
+  const word = hex.length === 8 ? hex : hex.length === 32 && /^0{16}0000FFFF$/i.test(hex.slice(0, 24)) ? hex.slice(24) : '';
+  if (!word) return '';
+  return [6, 4, 2, 0].map((at) => parseInt(word.slice(at, at + 2), 16)).join('.');
+}
+
 /** Whether something is listening, which is all that can be asked of an RPC shard over TCP. */
 export function peerAnswers(host: string, port: number, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   return new Promise((resolve) => {
@@ -212,6 +267,8 @@ export interface EnsureOptions {
   /** Told about each step, so a waiting turn can say what it is waiting for. */
   onProgress?: (message: string) => void;
   probe?: (host: string, port: number) => Promise<boolean>;
+  /** Asked before `probe`; see peerInUse for why a busy shard cannot answer one. */
+  inUse?: (host: string, port: number) => Promise<boolean>;
   run?: (command: string, peer: RecipePeer) => Promise<void>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -226,6 +283,7 @@ export interface EnsureOptions {
  */
 export async function ensurePeers(recipe: Recipe, options: EnsureOptions = {}): Promise<PeerOutcome[]> {
   const probe = options.probe ?? peerAnswers;
+  const inUse = options.inUse ?? peerInUse;
   const run = options.run ?? runStartCommand;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
@@ -233,6 +291,12 @@ export async function ensurePeers(recipe: Recipe, options: EnsureOptions = {}): 
 
   for (const peer of recipe.peers) {
     const where = `${peer.name} (${peer.host}:${peer.port})`;
+    // Already attached beats listening: a shard serving this machine is the state the recipe is
+    // trying to reach, and it is the one state a probe cannot see. See peerInUse.
+    if (await inUse(peer.host, peer.port)) {
+      outcomes.push({ peer, ready: true, started: false, detail: `${where} is already serving this machine.` });
+      continue;
+    }
     if (await probe(peer.host, peer.port)) {
       outcomes.push({ peer, ready: true, started: false, detail: `${where} is already listening.` });
       continue;
