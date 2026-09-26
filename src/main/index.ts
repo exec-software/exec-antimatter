@@ -1,4 +1,7 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
+import type { AppearanceSettings } from '../api/appearance';
+import { ChatImportService } from './chatImports/service';
 import { VoiceSession } from './voice/session';
 import { defaultVoiceSettings, VoiceSettingsStore, voiceSources } from './voice/settings';
 import { VoiceGuidanceQueue } from './voice/guidance';
@@ -142,6 +145,7 @@ if (!primaryInstance) app.quit();
 
 let mainWindow: BrowserWindow | null = null;
 let desktopAvatar: DesktopAvatar | null = null;
+const appearanceStore = new AppearanceSettingsStore(join(app.getPath('userData'), 'appearance.json'));
 const extensions = new ExtensionRegistry({
   storePath: join(app.getPath('userData'), 'extensions.json'),
   personalSkillsRoot: join(homedir(), '.antimatter', 'skills'),
@@ -474,7 +478,7 @@ async function createWindow() {
     minWidth: 640,
     minHeight: 480,
     title: 'Antimatter',
-    backgroundColor: '#141414',
+    backgroundColor: appearanceBackground(appearanceStore.get()),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -594,7 +598,9 @@ async function createWindow() {
     if (voiceSession.snapshot().active && !desktopAvatar?.visible()) stopVoice();
   });
 
+  const importOwner = window.webContents.id;
   window.on('closed', () => {
+    chatImports.discard(importOwner);
     // The preview page is a child of this window; leaving it alive would strand a renderer
     // process behind a window that no longer exists.
     pane.close();
@@ -619,7 +625,7 @@ function createAboutWindow() {
     width: 600,
     height: 500,
     title: 'About Antimatter',
-    backgroundColor: '#141414',
+    backgroundColor: appearanceBackground(appearanceStore.get()),
     autoHideMenuBar: true,
     resizable: false,
     webPreferences: {
@@ -2443,6 +2449,38 @@ ipcMain.handle('env:debugStop', () => envDebug.stop());
 // Conversations: the threads themselves, what is selected, what is pinned, and anything typed
 // but not sent. Saved here rather than in the renderer's storage so a conversation survives a
 // reload, a restart, and a look at the file.
+const chatImports = new ChatImportService({
+  origins: () => conversations.snapshot().threads.flatMap((thread) => thread.importedFrom ? [thread.importedFrom] : []),
+  import: (input) => conversations.importThreads(input),
+});
+function requireChatImportFrame(event: Electron.IpcMainInvokeEvent): void {
+  requireMainFrame(event);
+  if (!event.senderFrame || !isAppearancePage(event.senderFrame.url, 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
+    throw new Error('Chat imports are available only in the main Antimatter window.');
+  }
+}
+ipcMain.handle('chat-import:choose', async (event, value: unknown) => {
+  requireChatImportFrame(event);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid import choice.');
+  const { source, mode } = value as Record<string, unknown>;
+  if ((source !== 'claude' && source !== 'codex' && source !== 'opencode') || (mode !== 'files' && mode !== 'folder')) throw new Error('Invalid import choice.');
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: `Import ${{ claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' }[source]} chats`,
+    defaultPath: source === 'codex' ? join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions')
+      : source === 'claude' && mode === 'folder' ? join(homedir(), '.claude', 'projects') : app.getPath('downloads'),
+    properties: mode === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
+    ...(mode === 'files' ? { filters: [{ name: 'Chat exports and sessions', extensions: source === 'opencode' ? ['json'] : ['json', 'jsonl'] }] } : {}),
+  });
+  requireChatImportFrame(event);
+  if (result.canceled || !result.filePaths.length) return null;
+  return chatImports.prepare(event.sender.id, result.filePaths, source, mode);
+});
+ipcMain.handle('chat-import:commit', (event, value: unknown) => { requireChatImportFrame(event); return chatImports.commit(event.sender.id, value); });
+ipcMain.handle('chat-import:discard', (event, batchId: unknown) => {
+  requireChatImportFrame(event);
+  if (typeof batchId !== 'string' || batchId.length > 64) throw new Error('Invalid import preview.');
+  chatImports.discard(event.sender.id, batchId);
+});
 ipcMain.handle('conversations:load', () => conversations.load());
 ipcMain.handle('conversations:removeTranscript', (_event, threadId: string) => {
   if (activeThreads.runFor(threadId)) {
@@ -2469,7 +2507,7 @@ conversations.subscribe((change) => {
   // The compatibility renderer checkpoints whole state. A paired client treats that as an
   // invalidation and fetches one authoritative snapshot, which also discovers desktop-started
   // turns without exposing the renderer's broad save operation as a remote API.
-  if ((change.kind === 'replace' || change.kind === 'conflict') && remoteHost) {
+  if ((change.kind === 'replace' || change.kind === 'conflict' || change.kind === 'import') && remoteHost) {
     remoteHost.emitAll(remoteEvent('catalog.changed', { revision: String(change.revision) }));
   }
 });
@@ -3673,6 +3711,43 @@ ipcMain.handle('terminal:list', (event) => { requireMainFrame(event); return ter
 const requireMainFrame = (event: Electron.IpcMainInvokeEvent): void => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('This action is only available in the Antimatter window.');
 };
+const appearanceAuthority = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => {
+  const surface: 'main' | 'about' | 'avatar' | null = event.sender === mainWindow?.webContents ? 'main'
+    : event.sender === aboutWindow?.webContents ? 'about'
+      : desktopAvatar?.ownsWebContents(event.sender) ? 'avatar' : null;
+  const mainFrame = !event.sender.isDestroyed() && event.senderFrame !== null && event.senderFrame === event.sender.mainFrame;
+  const entry = surface === 'main' ? 'index.html' : surface === 'about' ? 'about.html' : 'avatar.html';
+  const trustedPage = mainFrame && isAppearancePage(event.senderFrame!.url, entry, join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL);
+  return { surface, mainFrame, trustedPage };
+};
+const requireAppearanceAccess = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent, write = false): void => {
+  const { surface, mainFrame, trustedPage } = appearanceAuthority(event);
+  if (!(write ? mayUpdateAppearance : mayReadAppearance)(surface, mainFrame, trustedPage)) throw new Error('Appearance settings are only available in the trusted Antimatter window.');
+};
+const applyAppearance = (settings: AppearanceSettings): void => {
+  nativeTheme.themeSource = settings.theme;
+  for (const window of [mainWindow, aboutWindow]) {
+    if (!window || window.isDestroyed() || window.webContents.isDestroyed()) continue;
+    window.setBackgroundColor(appearanceBackground(settings));
+    const entry = window === mainWindow ? 'index.html' : 'about.html';
+    if (isAppearancePage(window.webContents.getURL(), entry, join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
+      window.webContents.send('appearance:changed', settings);
+    }
+  }
+  desktopAvatar?.sendAppearance(settings);
+};
+ipcMain.on('appearance:initial', (event) => {
+  // Always resolve synchronous IPC, even for rejected frames. No filesystem work on this path.
+  try { requireAppearanceAccess(event); event.returnValue = appearanceStore.get(); }
+  catch { event.returnValue = null; }
+});
+ipcMain.handle('appearance:get', (event) => { requireAppearanceAccess(event); return appearanceStore.get(); });
+ipcMain.handle('appearance:update', (event, patch: unknown) => {
+  requireAppearanceAccess(event, true);
+  const next = appearanceStore.update(patch);
+  applyAppearance(next);
+  return next;
+});
 const requireVoiceFrame = (event: Electron.IpcMainInvokeEvent): void => {
   requireMainFrame(event);
   if (!isVoiceRenderer(event.sender)) throw new Error('Voice is available only in the main chat window.');
@@ -3873,6 +3948,7 @@ if (primaryInstance) {
   });
 
   app.whenReady().then(async () => {
+    applyAppearance(appearanceStore.get());
     let compatibility: InferenceSource | null = null;
     try {
       compatibility = llamaVulkan.sourceConfig();

@@ -24,7 +24,7 @@ import { languageName } from './highlight';
 const button =
   'flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35';
 const primaryButton =
-  'flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-surface-0 transition hover:bg-primary-strong disabled:opacity-40';
+  'flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:opacity-40';
 
 export function Toolbar() {
   const state = useEnvironment();

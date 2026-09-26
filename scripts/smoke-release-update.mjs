@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Real alpha.2 -> current release installer/update smoke. All writes use a new private home/XDG
+ * Real previous release -> current release installer/update smoke. All writes use a new private home/XDG
  * tree; the managed share and releases/dist are read-only inputs. No UI, models, services or real
- * relaunch helpers are started. Usage: node scripts/smoke-release-update.mjs [--dist DIR] [--keep]
+ * relaunch helpers are started. Usage: node scripts/smoke-release-update.mjs [--dist DIR]
+ *   [--previous-feed DIR] [--previous-version 1.0.0] [--keep]
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -13,14 +14,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
+import { compareReleaseVersions, parseReleaseVersion } from './lib/release-version.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 let dist = path.join(repository, 'releases', 'dist');
 let previousFeed = '/mnt/builds/managed/antimatter';
+let previousVersion = '1.0.0';
 let keep = false;
+const seenOptions = new Set();
 for (let index = 2; index < process.argv.length; index += 1) {
   const flag = process.argv[index];
+  if (seenOptions.has(flag)) throw new Error(`${flag} may be specified only once`);
+  seenOptions.add(flag);
   if (flag === '--keep') keep = true;
+  else if (flag === '--previous-version') {
+    const value = process.argv[++index];
+    if (!value || value.startsWith('--')) throw new Error('--previous-version requires a compatibility version');
+    if (value.length > 80 || !parseReleaseVersion(value)) throw new Error('--previous-version must be a bounded stable or numbered-alpha compatibility version');
+    previousVersion = value;
+  }
   else if (flag === '--dist' || flag === '--previous-feed') {
     const value = process.argv[++index];
     if (!value || value.startsWith('--')) throw new Error(`${flag} requires a directory`);
@@ -38,8 +50,8 @@ const manifest = await readJson(path.join(dist, 'release-manifest.json'));
 const packageJson = await readJson(path.join(repository, 'package.json'));
 assert.equal(manifest.name, 'Antimatter');
 assert.equal(manifest.version, packageJson.version, 'build the current release before running this smoke');
-assert.match(manifest.version, /^[1-9]\d*\.\d+\.\d+$/, 'the target must be a stable release');
-const previousVersion = '0.1.0-alpha.2';
+assert.equal(parseReleaseVersion(manifest.version)?.channel, 'stable', 'the target must be a stable release');
+assert.ok(compareReleaseVersions(previousVersion, manifest.version) < 0, 'the previous version must be older than the target release');
 const index = await readJson(path.join(previousFeed, 'index.json'));
 assert.equal(index.schema, 'execute.buildd/index-v2');
 assert.equal(index.project, 'antimatter');
@@ -104,10 +116,10 @@ try {
   await fs.mkdir(initial);
   for (const name of installerAssets(previousVersion)) {
     const artifact = previous.artifacts.get(name);
-    assert.ok(artifact, `The alpha release lacks ${name}`);
+    assert.ok(artifact, `The ${previousVersion} release lacks ${name}`);
     await copyVerified(artifact, path.join(initial, name));
   }
-  console.log('Installing the real, hash-verified alpha.2 archive without downloading a model.');
+  console.log(`Installing the real, hash-verified ${previousVersion} archive without downloading a model.`);
   await run('bash', [
     path.join(initial, 'install.sh'), '--skip-model', '--package',
     path.join(initial, `Antimatter-${previousVersion}-linux-x86_64.tar.gz`),
@@ -168,7 +180,7 @@ try {
   };
   const updates = service(previousVersion);
   assert.equal(updates.state().install.kind, 'installer');
-  console.log('Running the real UpdateService and v1 installer against the isolated feed.');
+  console.log(`Running the real UpdateService and ${manifest.version} installer to upgrade ${previousVersion} against the isolated feed.`);
   const ready = await updates.check();
   assert.equal(ready.status, 'ready', ready.error ?? undefined);
   assert.equal(ready.readyVersion, manifest.version);

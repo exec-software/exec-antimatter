@@ -1,5 +1,6 @@
 /** Test-only bridge: no preload, audio devices, network, or real application state. */
 import type { VoiceCommand, VoiceState } from '../../src/api/voice';
+import { themeVariables } from '../../renderer/src/theme';
 
 type State = { kind: 'atom' | 'robot' | 'cat'; running: number; approvals: number;
   voice?: Pick<VoiceState, 'active' | 'phase' | 'muted' | 'speaking'> };
@@ -9,8 +10,21 @@ let listener: (next: State) => void = () => {};
 let resolveCommand: (() => void) | undefined;
 let rejectCommand: (() => void) | undefined;
 const actions: string[] = [];
+type Appearance = { theme: 'dark' | 'light'; secondaryAccent: string };
+let appearance: Appearance = { theme: 'dark', secondaryAccent: '#33b7a6' };
+const appearanceListeners = new Set<(value: Appearance) => void>();
 Object.assign(window, {
   desktopAvatar: {
+    ...(new URLSearchParams(window.location.search).get('appearance') === 'missing' ? {} : {
+      appearance: {
+        initial: structuredClone(appearance),
+        get: async () => structuredClone(appearance),
+        onChanged: (callback: (value: Appearance) => void) => {
+          appearanceListeners.add(callback);
+          return () => { appearanceListeners.delete(callback); };
+        },
+      },
+    }),
     get: async () => structuredClone(state),
     openApp: async () => { actions.push('openApp'); },
     menu: async () => { actions.push('menu'); },
@@ -28,9 +42,15 @@ Object.assign(window, {
   },
   avatarSmoke: {
     actions,
+    expectedAccent: () => themeVariables(appearance)['--color-accent'],
     emit: (next?: State) => { if (next) state = structuredClone(next); listener(structuredClone(state)); },
     resolve: () => resolveCommand?.(),
     reject: () => rejectCommand?.(),
+    emitAppearance: (next: Appearance) => {
+      appearance = structuredClone(next);
+      for (const callback of appearanceListeners) callback(structuredClone(appearance));
+    },
+    appearanceListeners: () => appearanceListeners.size,
   },
 });
 await import('../../renderer/src/avatar');

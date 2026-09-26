@@ -9,6 +9,20 @@ interface ChangeLogEntry {
 
 export const changeLog: ChangeLogEntry[] = [
   {
+    version: 'v2',
+    date: '2026-09-26',
+    changes: [
+      'Dark and light themes with a customizable secondary accent; orange remains the primary action color and appearance is saved across restarts',
+      'Live appearance updates across the workspace, About window, desktop companion, code editor, and terminal without restarting shells or discarding editor state',
+      'Drag the desktop companion, its name, or status area to move it; compact icon controls stay clickable and the position is remembered',
+      'Eight complete Model test prompts in Developer, from small command-line tools to full local applications, with exact-text copy and a manual selection fallback',
+      'Review and import Claude exports, Claude Code sessions, Codex rollout files, and official OpenCode v1 session JSON exports into new Antimatter conversations',
+      'Foldable Claude chats, Codex chats, and OpenCode chats sidebar groups with search, saved expansion state, and the existing pin, rename, and delete controls',
+      'Imported text and tool history stay historical: no command replay, attachment fetching, or inherited permissions; review private content before continuing with a provider',
+      'The Linux runtime baseline remains native Beholdd CPU plus llama.cpp Vulkan compatibility, with the pinned 30B coder installer default; Android remains a separate testing/signing track',
+    ],
+  },
+  {
     version: 'v1.0.0',
     date: '2026-09-26',
     changes: [
@@ -63,7 +77,7 @@ export function WhatsNewPage({ onClose }: { onClose: () => void }) {
     setCurrentVersion(newVersion);
   };
 
-  const packagedVersion = `v${window.electronAPI.about.info.version}`;
+  const packagedVersion = window.electronAPI.about.info.releaseVersion ?? `v${window.electronAPI.about.info.version}`;
   const latestVersion = changeLog.find((entry) => entry.version === packagedVersion)?.version ?? changeLog[0]?.version ?? '';
 
   return (
@@ -135,7 +149,7 @@ export function WhatsNewPage({ onClose }: { onClose: () => void }) {
           <div className="mt-3 flex items-center gap-2">
             <button 
               onClick={() => handleVersionChange(latestVersion)}
-              className="rounded-md bg-primary px-3 py-1.5 text-sm text-white transition hover:bg-primary/90"
+              className="rounded-md bg-primary px-3 py-1.5 text-sm text-on-primary transition hover:bg-primary-strong"
             >
               Mark as Read
             </button>

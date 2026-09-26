@@ -3,6 +3,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { prepareMarkdownFragment } from '../../lib/markdown';
 import { CodeBlock } from '../CodeBlock';
+import { useConversationUi } from './conversationUi';
 
 interface Props {
   content: string;
@@ -30,6 +31,7 @@ const codeFromPre = (children: ReactNode): { code: string; language: string } | 
 
 /** CommonMark/GFM prose with the restrained hierarchy used by the transcript. */
 export function MarkdownContent({ content, start = 0, end = content.length, fullContent = content, tone = 'default' }: Props) {
+  const { importedHistory } = useConversationUi();
   const markdown = prepareMarkdownFragment(fullContent, start, end);
 
   return (
@@ -40,6 +42,7 @@ export function MarkdownContent({ content, start = 0, end = content.length, full
         remarkPlugins={[remarkGfm]}
         skipHtml
         components={{
+          ...(importedHistory ? { img: ({ alt }: { alt?: string }) => <span className="text-xs text-ink-3">[Imported image{alt ? `: ${alt}` : ''} · not loaded]</span> } : {}),
           p: ({ children }) => <p className="my-3 first:mt-0 last:mb-0">{children}</p>,
           h1: ({ children }) => (
             <h1 className="mb-3 mt-6 text-xl font-semibold leading-7 text-ink first:mt-0">{children}</h1>

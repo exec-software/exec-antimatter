@@ -15,11 +15,11 @@ interface Props {
 }
 
 const PALETTE: Record<CoreState, { core: string; ring: string; glow: string }> = {
-  idle: { core: '#33b7a6', ring: '#2a2a2a', glow: 'rgba(51, 183, 166, 0.45)' },
-  thinking: { core: '#f2661a', ring: '#f2661a', glow: 'rgba(242, 102, 26, 0.55)' },
-  tool: { core: '#4fd1bf', ring: '#33b7a6', glow: 'rgba(79, 209, 191, 0.55)' },
-  waiting: { core: '#e0a23c', ring: '#e0a23c', glow: 'rgba(224, 162, 60, 0.5)' },
-  error: { core: '#e05252', ring: '#e05252', glow: 'rgba(224, 82, 82, 0.5)' },
+  idle: { core: 'var(--ds-accent)', ring: 'var(--ds-border)', glow: 'rgb(var(--color-accent) / 0.45)' },
+  thinking: { core: 'var(--ds-primary)', ring: 'var(--ds-primary)', glow: 'rgb(var(--color-primary) / 0.55)' },
+  tool: { core: 'var(--ds-accent-hover)', ring: 'var(--ds-accent)', glow: 'rgb(var(--color-accent-strong) / 0.55)' },
+  waiting: { core: 'var(--ds-warning)', ring: 'var(--ds-warning)', glow: 'rgb(var(--color-warning) / 0.5)' },
+  error: { core: 'var(--ds-error)', ring: 'var(--ds-error)', glow: 'rgb(var(--color-danger) / 0.5)' },
 };
 
 export function Reactor({ state, size = 54 }: Props) {
@@ -45,7 +45,7 @@ export function Reactor({ state, size = 54 }: Props) {
       </defs>
 
       {/* Vessel */}
-      <circle cx="30" cy="30" r="26" fill="#111111" stroke="#2a2a2a" strokeWidth="1" />
+      <circle cx="30" cy="30" r="26" fill="rgb(var(--color-surface-0))" stroke="var(--ds-border)" strokeWidth="1" />
 
       {/* Containment ring: dashed, and it turns while there is anything to do. */}
       <circle

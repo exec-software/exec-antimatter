@@ -213,7 +213,7 @@ export function RemoteConnectionsPanel() {
               type="button"
               disabled={busy}
               onClick={() => void addDevice()}
-              className="ml-auto flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-[11px] font-medium text-black disabled:opacity-50"
+              className="ml-auto flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-[11px] font-medium text-on-primary disabled:opacity-50"
             >
               {busy ? <LoaderCircle size={12} className="animate-spin" /> : <Plus size={12} />}
               Add device

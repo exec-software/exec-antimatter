@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
 import type { AutoContinueSettings, DeveloperSettings } from '../../types';
 import { AutoContinuePanel } from './AutoContinuePanel';
+import { ModelTestPromptsPanel } from './ModelTestPromptsPanel';
 
 interface Props {
   onClose: () => void;
@@ -90,6 +91,7 @@ export function DeveloperPage({ onClose }: Props) {
             />
           </div>
         </section>
+        <ModelTestPromptsPanel />
       </div>
     </div>
   );

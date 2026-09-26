@@ -173,7 +173,7 @@ export function Avatar({ source }: Props) {
                   state.state === 'error'
                     ? 'text-danger'
                     : state.state === 'waiting'
-                      ? 'text-[#e0a23c]'
+                      ? 'text-warning'
                       : running
                         ? 'text-accent'
                         : 'text-ink-3'
@@ -210,9 +210,9 @@ export function Avatar({ source }: Props) {
             </div>
 
             {state.approval && (
-              <div className="shrink-0 border-t border-[#e0a23c]/40 bg-[#e0a23c]/10 px-2 py-1.5">
+              <div className="shrink-0 border-t border-warning/40 bg-warning/10 px-2 py-1.5">
                 <p className="flex items-center gap-1 text-[11px] text-ink">
-                  <ShieldAlert size={11} className="shrink-0 text-[#e0a23c]" />
+                  <ShieldAlert size={11} className="shrink-0 text-warning" />
                   <span className="min-w-0 flex-1 truncate font-mono">{state.approval.toolName}</span>
                 </p>
                 <p className="mt-0.5 max-h-16 overflow-y-auto whitespace-pre-wrap font-mono text-[10px] text-ink-3">
@@ -222,7 +222,7 @@ export function Avatar({ source }: Props) {
                   <button
                     type="button"
                     onClick={() => void actions.approve(true)}
-                    className="rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-surface-0"
+                    className="rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-on-primary"
                   >
                     Allow
                   </button>
@@ -268,7 +268,7 @@ export function Avatar({ source }: Props) {
                     type="button"
                     onClick={() => void actions.scram()}
                     title="Drop the rods — stop this turn, keep what it wrote"
-                    className="flex items-center gap-1 rounded bg-danger px-2 py-0.5 text-[11px] font-semibold text-surface-0"
+                    className="flex items-center gap-1 rounded bg-danger px-2 py-0.5 text-[11px] font-semibold text-on-primary"
                   >
                     <Zap size={11} />
                     SCRAM
@@ -278,7 +278,7 @@ export function Avatar({ source }: Props) {
                     type="button"
                     onClick={send}
                     disabled={!text.trim()}
-                    className="rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-surface-0 disabled:opacity-40"
+                    className="rounded bg-primary px-2 py-0.5 text-[11px] font-semibold text-on-primary disabled:opacity-40"
                   >
                     Send
                   </button>

@@ -86,7 +86,7 @@ export function DownloadCard({ record, providers, onPause, onResume, onCancel, o
             <button
               type="button"
               onClick={() => onUse(target.providerId, target.modelId)}
-              className="flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong"
+              className="flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-on-primary transition hover:bg-primary-strong"
             >
               <MessageSquare size={12} />
               Use in chat

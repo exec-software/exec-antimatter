@@ -123,6 +123,7 @@ export type AppPage =
   | 'chat'
   | 'settings'
   | 'developer'
+  | 'imports'
   | 'tools'
   | 'orchestrator'
   | 'environment'
@@ -1094,6 +1095,7 @@ export interface Thread {
   createdAt: number;
   /** Main-process optimistic concurrency boundary; preserved through renderer edits. */
   revision?: number;
+  importedFrom?: import('../../../src/api/chatImports').ImportedChatOrigin;
   providerId?: string;
   modelId?: string;
   /** When the whole conversation was pinned; absent when it is not. See lib/pins.ts. */
@@ -1229,6 +1231,7 @@ export interface RecoveryState {
 declare global {
   interface Window {
     electronAPI: {
+      appearance: import('../../../src/api/appearance').AppearanceAPI;
       providers: {
         list(): Promise<ProviderConfig[]>;
         add(config: ProviderInput): Promise<ProviderConfig>;
@@ -1386,6 +1389,7 @@ declare global {
         reload(): Promise<void>;
         closePage(): Promise<void>;
       };
+      chatImports: import('../../../src/api/chatImports').ChatImportsAPI;
       conversations: {
         load(): Promise<StoredConversations>;
         removeTranscript(threadId: string): Promise<void>;
@@ -1504,6 +1508,7 @@ declare global {
           description: string;
           version: string;
           copyrightYear: number;
+          releaseVersion?: string;
           electron: string;
           chrome: string;
           node: string;

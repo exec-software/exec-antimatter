@@ -1,12 +1,16 @@
 import './avatar.css';
 import type { VoiceCommand, VoiceState } from '../../src/api/voice';
+import { initializeAppearance } from './appearance';
 
 type State = { kind: 'atom' | 'robot' | 'cat'; running: number; approvals: number;
   voice?: Pick<VoiceState, 'active' | 'phase' | 'muted' | 'speaking'> };
 const api = (window as unknown as { desktopAvatar: {
   get(): Promise<State>; openApp(): Promise<void>; menu(): Promise<void>; voiceControl(command: VoiceCommand): Promise<State>;
   onState(callback: (state: State) => void): () => void;
+  appearance?: Parameters<typeof initializeAppearance>[0];
 } }).desktopAvatar;
+const disposeAppearance = initializeAppearance(api.appearance);
+window.addEventListener('unload', disposeAppearance, { once: true });
 const voiceStatus = document.getElementById('voice-status')!;
 const voiceControls = document.getElementById('voice-controls')!;
 // Small, local vector controls match the app's outline icons without loading React here.
@@ -92,8 +96,8 @@ function renderVoice(): void {
 // Original vector companions; no remote images, downloads, or plugins run in this window.
 const faces: Record<State['kind'], string> = {
   atom: '<g fill="none" stroke="currentColor" stroke-width="4"><ellipse cx="60" cy="60" rx="48" ry="19"/><ellipse cx="60" cy="60" rx="48" ry="19" transform="rotate(60 60 60)"/><ellipse cx="60" cy="60" rx="48" ry="19" transform="rotate(120 60 60)"/></g><circle cx="60" cy="60" r="12" fill="currentColor"/>',
-  robot: '<path d="M60 27V13" stroke="currentColor" stroke-width="5"/><circle cx="60" cy="11" r="6" fill="currentColor"/><rect x="19" y="28" width="82" height="70" rx="22" fill="#1b1b1b" stroke="currentColor" stroke-width="5"/><rect x="34" y="47" width="13" height="18" rx="6" fill="currentColor"/><rect x="73" y="47" width="13" height="18" rx="6" fill="currentColor"/><path d="M43 78Q60 88 77 78" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>',
-  cat: '<path d="M23 57L17 18L47 34Q60 30 73 34L103 18L97 57Q107 105 60 107Q13 105 23 57Z" fill="#1b1b1b" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/><path d="M32 64L45 61M75 61L88 64" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><path d="M54 76L60 81L66 76M60 81Q51 90 47 84M60 81Q69 90 73 84" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>',
+  robot: '<path d="M60 27V13" stroke="currentColor" stroke-width="5"/><circle cx="60" cy="11" r="6" fill="currentColor"/><rect class="face-surface" x="19" y="28" width="82" height="70" rx="22" stroke="currentColor" stroke-width="5"/><rect x="34" y="47" width="13" height="18" rx="6" fill="currentColor"/><rect x="73" y="47" width="13" height="18" rx="6" fill="currentColor"/><path d="M43 78Q60 88 77 78" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>',
+  cat: '<path class="face-surface" d="M23 57L17 18L47 34Q60 30 73 34L103 18L97 57Q107 105 60 107Q13 105 23 57Z" stroke="currentColor" stroke-width="5" stroke-linejoin="round"/><path d="M32 64L45 61M75 61L88 64" stroke="currentColor" stroke-width="5" stroke-linecap="round"/><path d="M54 76L60 81L66 76M60 81Q51 90 47 84M60 81Q69 90 73 84" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>',
 };
 function render(state: State) {
   current = state;
@@ -106,6 +110,7 @@ function render(state: State) {
 }
 document.getElementById('open')!.addEventListener('click', () => void api.openApp());
 document.getElementById('menu')!.addEventListener('click', () => void api.menu());
-document.addEventListener('contextmenu', (event) => { event.preventDefault(); void api.menu(); });
+// The drag surface belongs to the window manager. Keep custom menus in the no-drag toolbar.
+document.getElementById('avatar-actions')!.addEventListener('contextmenu', (event) => { event.preventDefault(); void api.menu(); });
 api.onState(render);
 void api.get().then(render).catch(() => { document.getElementById('status')!.textContent = 'Open Antimatter'; });

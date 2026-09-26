@@ -343,7 +343,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                       ? 'Stop this turn'
                       : 'Send'
                 }
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-surface-0 transition disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3 ${
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-on-primary transition disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3 ${
                   steering && canSend
                     ? 'bg-primary hover:bg-primary-strong'
                     : streaming

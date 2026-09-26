@@ -1,7 +1,8 @@
 /** Isolated settings fixture. No application preload, network, device, or real settings store. */
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { applyDisplacerTokens } from '../../renderer/src/displacer';
+import { initializeAppearance } from '../../renderer/src/appearance';
+import { DEFAULT_APPEARANCE, normalizeAppearance, type AppearanceSettings } from '../../src/api/appearance';
 import { SettingsPage } from '../../renderer/src/components/settings/SettingsPage';
 import type { SettingsTarget } from '../../renderer/src/components/settings/navigation';
 import type { ProviderConfig } from '../../renderer/src/types';
@@ -14,6 +15,10 @@ let failEngineInfo = true;
 const read = <T,>(name: string, value: T) => async () => { reads[name] = (reads[name] ?? 0) + 1; return structuredClone(value); };
 const action = (name: string) => async () => { actions.push(name); throw new Error(`Unexpected fixture action: ${name}`); };
 const subscribe = () => () => undefined;
+let appearance = normalizeAppearance(JSON.parse(localStorage.getItem('fixture.appearance') ?? JSON.stringify(DEFAULT_APPEARANCE)));
+let failAppearance = false;
+const appearanceWrites: AppearanceSettings[] = [];
+const appearanceListeners = new Set<(next: AppearanceSettings) => void>();
 const sources: ProviderConfig[] = [{ id: 'local', name: 'Local inference', baseUrl: 'http://127.0.0.1:6768/v1', kind: 'beholdd', protocol: 'openai-chat', models: [{ id: 'qwen3-coder-30b', name: 'Qwen3 Coder 30B' }] }];
 const voice: VoiceConfiguration = {
   settings: { inputSourceId: 'local', inputModel: 'omni-30b', inputMode: 'chat-audio', speechSourceId: 'local', speechModel: 'kokoro', speechVoice: 'coral', speechEnabled: true, allowRemote: false },
@@ -23,6 +28,19 @@ const voice: VoiceConfiguration = {
 const remote = { enabled: true, running: true, address: '192.0.2.10', port: 43128, keepAwake: false, endpoint: 'https://192.0.2.10:43128', certificatePin: 'fixture', interfaces: [{ name: 'Fixture LAN', address: '192.0.2.10', internal: false }], devices: [], error: null };
 const offerId = 'abcdefghijklmnopqrstuv';
 window.electronAPI = {
+  appearance: {
+    initial: appearance,
+    get: async () => appearance,
+    update: async (patch: Partial<AppearanceSettings>) => {
+      if (failAppearance) { failAppearance = false; throw new Error('Synthetic disk failure'); }
+      appearance = normalizeAppearance({ ...appearance, ...patch });
+      localStorage.setItem('fixture.appearance', JSON.stringify(appearance));
+      appearanceWrites.push(appearance);
+      appearanceListeners.forEach((listener) => listener(appearance));
+      return appearance;
+    },
+    onChanged: (listener: (next: AppearanceSettings) => void) => { appearanceListeners.add(listener); return () => { appearanceListeners.delete(listener); }; },
+  },
   user: { get: read('user', { name: 'Alex', pronouns: 'they/them', about: 'I build useful software.', updatedAt: 1 }), set: action('user.set') },
   onMemoryChanged: subscribe,
   avatar: { get: read('avatar', { enabled: true, kind: 'atom', position: null }), update: action('avatar.update') },
@@ -58,6 +76,7 @@ function Fixture() {
     onOpenMemory={() => actions.push('memory')} onOpenModels={() => actions.push('models')}
     onVoiceConfigurationChanged={() => actions.push('voice.changed')} />;
 }
-Object.assign(window, { settingsSmoke: { reads, actions, cancellations, offerId, navigate: (target: SettingsTarget) => navigate(target) } });
-applyDisplacerTokens();
+Object.assign(window, { settingsSmoke: { reads, actions, cancellations, offerId, appearanceWrites,
+  failAppearance: () => { failAppearance = true; }, navigate: (target: SettingsTarget) => navigate(target) } });
+initializeAppearance(window.electronAPI.appearance);
 createRoot(document.getElementById('root')!).render(<Fixture />);

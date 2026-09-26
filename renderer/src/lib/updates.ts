@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { UpdateState } from '../types';
+import { displayReleaseVersion } from '../../../src/api/releaseVersion';
 
 /** The updater's state as the main process reports it, current as it changes. */
 export function useUpdateState(): UpdateState | null {
@@ -31,7 +32,7 @@ export function sidebarNotice(state: UpdateState | null): { label: string; tone:
   if (!state || state.install.kind === 'development') return null;
   switch (state.status) {
     case 'ready':
-      return { label: `Restart for ${state.readyVersion}`, tone: 'primary' };
+      return { label: `Restart for ${displayReleaseVersion(state.readyVersion)}`, tone: 'primary' };
     case 'downloading': {
       const progress = state.progress;
       const percent = progress?.bytesTotal ? Math.floor((progress.bytesDone / progress.bytesTotal) * 100) : 0;
@@ -40,7 +41,7 @@ export function sidebarNotice(state: UpdateState | null): { label: string; tone:
     case 'installing':
       return { label: 'Installing update…', tone: 'muted' };
     case 'available':
-      return state.install.canApply ? { label: `Update ${state.available?.version} available`, tone: 'primary' } : null;
+      return state.install.canApply ? { label: `Update ${displayReleaseVersion(state.available?.version)} available`, tone: 'primary' } : null;
     case 'failed':
       // A copy that cannot install updates has nothing to retry; Settings still shows what happened.
       return state.install.canApply ? { label: state.available ? 'Update failed' : 'Update check failed', tone: 'danger' } : null;

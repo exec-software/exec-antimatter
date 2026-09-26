@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { Folder, MessageSquare, MessageSquareQuote, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, Import, MessageSquare, MessageSquareQuote, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
 import type { PinnedConversation, Project, Thread, Draft } from '../../types';
-import { isPinnedThread, sidebarLists } from '../../lib/pins';
+import type { ChatImportSource } from '../../../../src/api/chatImports';
+import { importedChatSource, importedSidebarGroupExpanded, isPinnedThread, loadImportedSidebarGroups, saveImportedSidebarGroups, sidebarLists } from '../../lib/pins';
 import type { Point } from '../../lib/menu';
 import { ContextMenu, type MenuEntry } from '../ContextMenu';
 
@@ -25,6 +26,8 @@ interface Props {
   onPinThread: (id: string, pinned: boolean) => void;
   /** Unsent text, by thread. A conversation holding one is not an empty conversation. */
   drafts: Record<string, Draft>;
+  /** Opens a review/import flow; selecting a group never reads source files automatically. */
+  onImportChats?: (source: ChatImportSource) => void;
 }
 
 const formatTime = (timestamp: number) =>
@@ -42,7 +45,8 @@ const preview = (thread: Thread, draft?: Draft) => {
 
   const last = thread.messages[thread.messages.length - 1];
   if (!last) return { text: 'Empty thread', draft: false };
-  return { text: `${last.role === 'user' ? 'You' : 'Antimatter'}: ${last.content || '…'}`, draft: false };
+  const speaker = last.role === 'user' ? 'You' : importedChatSource(thread) ? 'Assistant' : 'Antimatter';
+  return { text: `${speaker}: ${last.content || '…'}`, draft: false };
 };
 
 function PreviewLine({ thread, draft }: { thread: Thread; draft?: Draft }) {
@@ -124,12 +128,14 @@ export default function Sidebar({
   onRenameThread,
   onPinThread,
   drafts,
+  onImportChats,
 }: Props) {
   /** The row being renamed in place, if any. */
   const [editing, setEditing] = useState<string | null>(null);
   /** The conversation a context menu is open for, and where. */
   const [menu, setMenu] = useState<{ threadId: string; at: Point } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const [importedGroups, setImportedGroups] = useState(() => loadImportedSidebarGroups());
 
   const lists = sidebarLists(threads, pinned, { projectId: activeProjectId, query: search });
   const query = search.trim();
@@ -165,6 +171,43 @@ export default function Sidebar({
       onCancel={() => setEditing(null)}
     />
   );
+
+  // Imported and native unpinned rows share every action, draft preview, and keyboard/menu path.
+  const conversationRow = (thread: Thread, source?: ChatImportSource) => {
+    const isActive = thread.id === activeThreadId;
+    return (
+      <div key={thread.id} className="group relative">
+        {editing === thread.id ? renameRow(thread) : <>
+          <button
+            onClick={() => onSelectThread(thread.id)}
+            onDoubleClick={() => setEditing(thread.id)}
+            onContextMenu={openMenu(thread.id)}
+            data-thread-row={thread.id}
+            data-imported-source={source}
+            className={`${rowClass(isActive)} pr-14`}
+          >
+            <MessageSquare size={14} className={`mt-0.5 shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline justify-between gap-2">
+                <span className={`min-w-0 truncate text-[13px] font-medium ${isActive ? 'text-ink' : 'text-ink-2'}`}>{thread.title}</span>
+                <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
+              </span>
+              <PreviewLine thread={thread} draft={drafts[thread.id]} />
+            </span>
+          </button>
+          <div className="absolute right-1.5 top-2 flex items-center gap-0.5 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
+            <button onClick={() => setEditing(thread.id)} aria-label={`Rename ${thread.title}`} title="Rename conversation" className={iconButton}>
+              <Pencil size={12} />
+            </button>
+            <button onClick={() => onDeleteThread(thread.id)} aria-label={`Delete ${thread.title}`} title="Delete conversation"
+              className="rounded p-1 text-ink-3 transition hover:bg-surface-3 hover:text-danger">
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </>}
+      </div>
+    );
+  };
 
   return (
     <div className="flex flex-col gap-4 p-3">
@@ -270,63 +313,46 @@ export default function Sidebar({
         })}
       </Section>
 
+      {(['claude', 'codex', 'opencode'] as const).map((source) => {
+        const title = source === 'claude' ? 'Claude chats' : source === 'codex' ? 'Codex chats' : 'OpenCode chats';
+        const rows = lists.imported[source];
+        const searchExpanded = !!query && rows.length > 0;
+        const expanded = importedSidebarGroupExpanded(importedGroups[source], query, rows.length);
+        const contentId = `sidebar-imported-${source}`;
+        const toggle = () => {
+          if (searchExpanded) return;
+          const next = { ...importedGroups, [source]: !importedGroups[source] };
+          setImportedGroups(next);
+          saveImportedSidebarGroups(next);
+        };
+        return <section key={source} aria-label={title} data-imported-group={source}>
+          <div className="mb-1.5 flex items-center gap-1">
+            <button type="button" onClick={toggle} aria-expanded={expanded} aria-controls={contentId}
+              aria-label={`Toggle ${title}`} disabled={searchExpanded}
+              title={searchExpanded ? 'Matching chats are expanded while searching; your saved preference is unchanged.' : `${expanded ? 'Collapse' : 'Expand'} ${title}`}
+              className="flex min-w-0 flex-1 items-center gap-1 rounded px-0.5 py-0.5 text-left text-[11px] font-medium uppercase tracking-wide text-ink-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
+              {expanded ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+              <span className="min-w-0 flex-1 truncate">{title}</span>
+              <span className="rounded-full border border-line bg-surface-3 px-1.5 text-[10px] leading-4" aria-label={`${rows.length} unpinned ${title}`}>{rows.length}</span>
+            </button>
+            <button type="button" onClick={() => onImportChats?.(source)} disabled={!onImportChats}
+              aria-label={`Import ${title}`} title={onImportChats ? `Import ${title}` : 'Chat import is unavailable here'}
+              className={`${iconButton} disabled:cursor-not-allowed disabled:opacity-40`}>
+              <Import size={13} aria-hidden="true" />
+            </button>
+          </div>
+          <div id={contentId} hidden={!expanded} className={`${expanded ? 'grid' : 'hidden'} grid-cols-1 gap-0.5`}>
+            {rows.length > 0 ? rows.map((thread) => conversationRow(thread, source))
+              : <EmptyRow>{query ? 'No matching imported conversations.' : `No unpinned ${title} in this project.`}</EmptyRow>}
+          </div>
+        </section>;
+      })}
+
       <Section title="Recent">
         {lists.recent.length === 0 ? (
           <EmptyRow>{query ? 'No matching conversations.' : 'No recent conversations yet.'}</EmptyRow>
         ) : (
-          lists.recent.map((thread) => {
-            const isActive = thread.id === activeThreadId;
-            return (
-              // The row actions are siblings rather than children: a button inside a button is
-              // invalid, and a click on one must not also open the conversation.
-              <div key={thread.id} className="group relative">
-                {editing === thread.id ? (
-                  renameRow(thread)
-                ) : (
-                  <>
-                    <button
-                      onClick={() => onSelectThread(thread.id)}
-                      // Double-click renames, the habit from file managers. Right-click opens the
-                      // conversation's menu, which holds renaming too, alongside pinning.
-                      onDoubleClick={() => setEditing(thread.id)}
-                      onContextMenu={openMenu(thread.id)}
-                      data-thread-row={thread.id}
-                      className={`${rowClass(isActive)} pr-14`}
-                    >
-                      <MessageSquare size={14} className={`mt-0.5 shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-baseline justify-between gap-2">
-                          <span className={`min-w-0 truncate text-[13px] font-medium ${isActive ? 'text-ink' : 'text-ink-2'}`}>
-                            {thread.title}
-                          </span>
-                          <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
-                        </span>
-                        <PreviewLine thread={thread} draft={drafts[thread.id]} />
-                      </span>
-                    </button>
-                    <div className="absolute right-1.5 top-2 flex items-center gap-0.5 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100">
-                      <button
-                        onClick={() => setEditing(thread.id)}
-                        aria-label={`Rename ${thread.title}`}
-                        title="Rename conversation"
-                        className={iconButton}
-                      >
-                        <Pencil size={12} />
-                      </button>
-                      <button
-                        onClick={() => onDeleteThread(thread.id)}
-                        aria-label={`Delete ${thread.title}`}
-                        title="Delete conversation"
-                        className="rounded p-1 text-ink-3 transition hover:bg-surface-3 hover:text-danger"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })
+          lists.recent.map((thread) => conversationRow(thread))
         )}
       </Section>
 

@@ -34,7 +34,7 @@ function StripeButton({ definition, active, onClick }: StripeButtonProps) {
       <Icon size={15} className={active ? 'text-primary' : ''} />
       <span className="[writing-mode:vertical-rl] tracking-wide">{definition.title}</span>
       {badge !== null && badge > 0 && (
-        <span className="absolute right-1 top-1 min-w-[14px] rounded-full bg-primary px-1 text-[9px] font-semibold leading-[14px] text-surface-0">
+        <span className="absolute right-1 top-1 min-w-[14px] rounded-full bg-primary px-1 text-[9px] font-semibold leading-[14px] text-on-primary">
           {badge > 99 ? '99+' : badge}
         </span>
       )}

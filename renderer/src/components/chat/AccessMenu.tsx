@@ -119,7 +119,7 @@ export function AccessMenu({ settings, onChange, workspace, confirmed, onConfirm
               <button
                 type="button"
                 onClick={onConfirm}
-                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-2 py-1.5 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong"
+                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-2 py-1.5 text-[11px] font-medium text-on-primary transition hover:bg-primary-strong"
               >
                 <Check size={12} />
                 Work here

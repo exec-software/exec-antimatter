@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -13,6 +13,7 @@ function scratchProject(t: { after(fn: () => unknown): void }, script: string): 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'project', 'scripts'), { recursive: true });
   copyFileSync(join(process.cwd(), 'scripts', script), join(root, 'project', 'scripts', script));
+  copyFileSync(join(process.cwd(), 'scripts', 'bump-version.sh'), join(root, 'project', 'scripts', 'bump-version.sh'));
   mkdirSync(join(root, 'project', 'scripts', 'lib'), { recursive: true });
   copyFileSync(join(process.cwd(), 'scripts', 'lib', 'release-version.mjs'), join(root, 'project', 'scripts', 'lib', 'release-version.mjs'));
   return root;
@@ -102,6 +103,100 @@ test('release:version moves every pin to the next alpha and nothing else', (t) =
   assert.equal(JSON.parse(read('package.json')).version, '1.0.1');
 });
 
+function rollingFixture(t: { after(fn: () => unknown): void }): string {
+  const project = join(scratchProject(t, 'set-release-version.mjs'), 'project');
+  write(join(project, 'VERSION'), 'v2\n');
+  write(join(project, 'package.json'), '{\n  "name": "antimatter",\n  "version": "2.0.0",\n  "releaseVersion": "v2",\n  "dependencies": { "tiny": "2.0.0" }\n}\n');
+  write(join(project, 'package-lock.json'), '{\n  "name": "antimatter",\n  "version": "2.0.0",\n  "packages": {\n    "": {\n      "name": "antimatter",\n      "version": "2.0.0"\n    }\n  }\n}\n');
+  write(join(project, 'releases/linux-x86_64/install.sh'), "readonly VERSION='2.0.0'\n", 0o755);
+  const anchor = 'Current release: **v2** (compatibility package 2.0.0).\n';
+  write(join(project, 'README.md'), anchor + 'gh release download v2.0.0\nPlugin example: { "version": "2.0.0" }\nBeholdd v2; history began at v2.\n');
+  write(join(project, 'releases/README.md'), anchor + 'Antimatter-2.0.0-linux-x86_64.tar.gz\nbeholdd-2.0.0-linux-x86_64.tar.gz\n~/.local/share/antimatter/releases/2.0.0\n');
+  write(join(project, 'releases/RELEASE_NOTES.md'), '# Antimatter v2\n\nHistorical v2 and package 2.0.0.\n');
+  write(join(project, 'android/app/build.gradle.kts'), 'versionCode = 10004\nversionName = "2.0.0"\n');
+  write(join(project, 'android/README.md'), anchor + 'The current Android package version is `2.0.0`, synchronized.\n');
+  return project;
+}
+
+test('rolling release:version bumps once and synchronizes only current pins, not examples or history', (t) => {
+  const project = rollingFixture(t);
+  const result = run(project, 'set-release-version.mjs', ['--no-verify']);
+  assert.equal(result.status, 0, result.stderr);
+  const read = (relative: string) => readFileSync(join(project, relative), 'utf8');
+  assert.equal(read('VERSION'), 'v3\n');
+  const pkg = JSON.parse(read('package.json'));
+  assert.deepEqual([pkg.version, pkg.releaseVersion, pkg.dependencies.tiny], ['3.0.0', 'v3', '2.0.0']);
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.deepEqual([lock.version, lock.packages[''].version], ['3.0.0', '3.0.0']);
+  assert.equal(read('releases/linux-x86_64/install.sh'), "readonly VERSION='3.0.0'\n");
+  assert.match(read('README.md'), /Current release: \*\*v3\*\* \(compatibility package 3\.0\.0\)/);
+  assert.match(read('README.md'), /gh release download v3\.0\.0/);
+  assert.match(read('README.md'), /Plugin example: \{ "version": "2\.0\.0" \}/);
+  assert.match(read('README.md'), /Beholdd v2; history began at v2/);
+  assert.doesNotMatch(read('releases/README.md'), /2\.0\.0/);
+  assert.equal(read('releases/RELEASE_NOTES.md'), '# Antimatter v3\n\nHistorical v2 and package 2.0.0.\n');
+  assert.equal(read('android/app/build.gradle.kts'), 'versionCode = 10005\nversionName = "3.0.0"\n');
+  assert.match(read('android/README.md'), /current Android package version is `3\.0\.0`/);
+  assert.match(result.stdout, /git tag v3 && git tag v3\.0\.0/);
+  assert.equal(run(project, 'set-release-version.mjs', ['v4', '--no-verify']).status, 0, 'explicit next counter is allowed');
+  assert.equal(read('VERSION'), 'v4\n');
+});
+
+test('rolling release:version help is read-only, and skipped counters or malformed pins never increment VERSION', (t) => {
+  const project = rollingFixture(t);
+  const packageBefore = readFileSync(join(project, 'package.json'), 'utf8');
+  for (const args of [['--help'], ['-h']]) {
+    const result = run(project, 'set-release-version.mjs', args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Usage: npm run release:version/);
+    assert.equal(readFileSync(join(project, 'VERSION'), 'utf8'), 'v2\n');
+  }
+  for (const target of ['v2', 'v4', '2.0.1', '3.0.0']) {
+    const result = run(project, 'set-release-version.mjs', [target, '--no-verify']);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /increment exactly once to v3/);
+    assert.equal(readFileSync(join(project, 'VERSION'), 'utf8'), 'v2\n');
+  }
+  const mutations = [
+    ['README.md', 'No current release anchor.\n'],
+    ['README.md', 'Current release: **v2** (compatibility package 2.0.0).\n'.repeat(2)],
+    ['android/app/build.gradle.kts', 'versionCode = 2100000000\nversionName = "2.0.0"\n'],
+    ['package.json', packageBefore.replace('"releaseVersion": "v2"', '"releaseVersion": "v9"')],
+    ['VERSION', 'v02\n'],
+  ];
+  for (const [relative, malformed] of mutations) {
+    const file = join(project, relative);
+    const before = readFileSync(file, 'utf8');
+    writeFileSync(file, malformed);
+    const result = run(project, 'set-release-version.mjs', ['--no-verify']);
+    assert.equal(result.status, 1, `${relative}: ${result.stdout}`);
+    assert.equal(readFileSync(join(project, 'VERSION'), 'utf8'), relative === 'VERSION' ? malformed : 'v2\n');
+    assert.equal(readFileSync(join(project, 'package.json'), 'utf8'), relative === 'package.json' ? malformed : packageBefore);
+    writeFileSync(file, before);
+  }
+});
+
+test('standalone mechanical counter accepts only a safe regular vN file', (t) => {
+  const project = rollingFixture(t);
+  const script = join(project, 'scripts/bump-version.sh');
+  const file = join(project, 'counter');
+  const bump = (target = file) => spawnSync('bash', [script, target], { encoding: 'utf8' });
+  writeFileSync(file, 'v9\n');
+  assert.equal(bump().status, 0);
+  assert.equal(readFileSync(file, 'utf8'), 'v10\n');
+  for (const content of ['v0\n', 'v01\n', 'v2 junk\n', 'v2\nv3\n', 'v9007199254740991\n']) {
+    writeFileSync(file, content);
+    assert.equal(bump().status, 1);
+    assert.equal(readFileSync(file, 'utf8'), content);
+  }
+  writeFileSync(file, 'v9007199254740990\n');
+  assert.equal(bump().status, 0);
+  assert.equal(readFileSync(file, 'utf8'), 'v9007199254740991\n');
+  symlinkSync(file, join(project, 'linked-counter'));
+  assert.equal(bump(join(project, 'linked-counter')).status, 1);
+  assert.equal(readFileSync(join(project, 'VERSION'), 'utf8'), 'v2\n', 'explicit fixture counter never touches the project counter');
+});
+
 interface Release {
   root: string;
   project: string;
@@ -112,16 +207,21 @@ interface Release {
   anchors: { manifest: string; checksums: string };
 }
 
-function release(t: { after(fn: () => unknown): void }, version = '0.1.0-alpha.2'): Release {
+function release(t: { after(fn: () => unknown): void }, version = '0.1.0-alpha.2', releaseVersion?: string): Release {
   const root = scratchProject(t, 'stage-lich-release.mjs');
   const project = join(root, 'project');
   write(join(project, 'README.md'), 'Antimatter\n');
+  if (releaseVersion) {
+    write(join(project, 'VERSION'), `${releaseVersion}\n`);
+    write(join(project, 'package.json'), JSON.stringify({ version, releaseVersion }));
+  }
   git(project, ['init', '--quiet']);
   git(project, ['config', 'user.email', 'release-test@example.invalid']);
   git(project, ['config', 'user.name', 'Release Test']);
   git(project, ['add', '.']);
   git(project, ['commit', '--quiet', '-m', 'release']);
   git(project, ['tag', `v${version}`]);
+  if (releaseVersion) git(project, ['tag', releaseVersion]);
   const commit = git(project, ['rev-parse', 'HEAD']);
 
   const dist = join(root, 'dist');
@@ -138,6 +238,7 @@ function release(t: { after(fn: () => unknown): void }, version = '0.1.0-alpha.2
     schemaVersion: 1,
     name: 'Antimatter',
     version,
+    ...(releaseVersion ? { releaseVersion } : {}),
     tag: `v${version}`,
     channel: version.includes('-alpha.') ? 'alpha' : 'stable',
     commit,
@@ -172,6 +273,29 @@ test('release:lich stages a stable v1 with the same exact-asset and integrity ch
   assert.ok(result.stdout.includes('--version 1.0.0'));
   assert.ok(result.stdout.includes('--git-ref v1.0.0'));
   assert.deepEqual(readdirSync(join(box.incoming, `1.0.0-${box.commit.slice(0, 8)}`)).sort(), readdirSync(box.dist).sort());
+});
+
+test('release:lich keeps the SemVer buildd transport for public v2 and requires its public tag', (t) => {
+  const box = release(t, '2.0.0', 'v2');
+  git(box.project, ['tag', '-d', 'v2']);
+  const refused = stage(box);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /tag v2 does not exist/);
+  assert.equal(existsSync(box.incoming), false);
+  git(box.project, ['tag', 'v2']);
+  const result = stage(box);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /--version 2\.0\.0/);
+  assert.match(result.stdout, /--git-ref v2\.0\.0/);
+  assert.deepEqual(readdirSync(join(box.incoming, `2.0.0-${box.commit.slice(0, 8)}`)).sort(), readdirSync(box.dist).sort());
+});
+
+test('release:lich rejects a public version that does not map to its transport version', (t) => {
+  const box = release(t, '2.0.0', 'v3');
+  const result = stage(box);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /expected matching stable\/alpha/);
+  assert.equal(existsSync(box.incoming), false);
 });
 
 test('release:lich refuses a stable version mislabeled as alpha before staging', (t) => {

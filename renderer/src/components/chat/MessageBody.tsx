@@ -36,7 +36,11 @@ export function MessageBody({ message, isActive = false }: Props) {
     (activity) => activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running'
   );
   // Holding for agents it started: say who, rather than that it is thinking.
-  const { waitingOnAgents, reasoning } = useConversationUi();
+  const { waitingOnAgents, reasoning, importedHistory } = useConversationUi();
+  const historical = Boolean(importedHistory && (
+    message.meta?.sourceName === 'Imported Claude history' || message.meta?.sourceName === 'Imported Codex history'
+    || message.meta?.sourceName === 'Imported OpenCode history'
+  ));
   const thinking = message.role === 'assistant' ? reasoning(message.id) : '';
   const thoughtTokens = message.meta?.reasoningTokens;
   const waitingFor = isActive && waitingOnAgents ? unfinishedSubagents(tools) : [];
@@ -110,6 +114,7 @@ export function MessageBody({ message, isActive = false }: Props) {
       ) : work.length ? (
         <>
           <WorkedFor
+            historical={historical}
             startedAt={message.meta?.createdAt}
             finishedAt={message.meta?.finishedAt}
             failed={message.meta?.failed}

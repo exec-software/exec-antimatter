@@ -7,6 +7,8 @@ import { createContext, useContext } from 'react';
  * a click on it opens that agent's run there without threading a callback through every layer.
  */
 export interface ConversationUi {
+  /** Historical import text must not fetch embedded images just by being opened. */
+  importedHistory?: boolean;
   openSubagent(taskId: string): void;
   /** Shows an image or page in the dockable Preview tool panel. */
   openPreview(preview: { kind: 'image' | 'page'; target: string; title: string; workspace?: string }): void;

@@ -100,7 +100,7 @@ export function ItemDetail({ project, item, busy, onBack }: Props) {
                     ? `Run an agent in ${project.repo}, then a QA pass over what it changed`
                     : 'Set this project’s repository in Settings first'
                 }
-                className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-surface-0 transition hover:bg-primary-strong disabled:opacity-40"
+                className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:opacity-40"
               >
                 <Zap size={12} />
                 Fix it

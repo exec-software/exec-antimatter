@@ -202,7 +202,7 @@ export function ToolActivityCard({ activity, isActive }: Props) {
               type="button"
               onClick={() => void answer(true)}
               disabled={answering}
-              className="flex min-h-7 items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-surface-0 transition hover:bg-primary-strong disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-strong focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              className="flex min-h-7 items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-on-primary transition hover:bg-primary-strong disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-strong focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
               <Check size={12} aria-hidden="true" />
               {answering ? 'Submitting…' : 'Allow'}

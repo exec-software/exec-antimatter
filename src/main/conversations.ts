@@ -1,7 +1,9 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
+import type { ImportedChatOrigin } from '../api/chatImports';
 
 /**
  * The compatibility shape spoken by the current renderer. New host-side callers should use
@@ -119,6 +121,8 @@ export interface ConversationThread {
   /** Host-private project path. A remote projection never includes it. */
   directory?: string | null;
   accessMode?: ConversationAccessMode;
+  /** Host-owned import identity; never a credential, active execution, or source workspace. */
+  importedFrom?: ImportedChatOrigin;
 }
 
 export interface PinnedMessage {
@@ -225,6 +229,7 @@ export type ConversationChangeKind =
   | 'replace'
   | 'conflict'
   | 'create'
+  | 'import'
   | 'rename'
   | 'pin'
   | 'model'
@@ -465,6 +470,18 @@ function normalizeAccess(value: unknown): ConversationAccessMode | undefined {
   return value === 'read' || value === 'ask' || value === 'full' ? value : undefined;
 }
 
+function normalizeImportedOrigin(value: unknown): ImportedChatOrigin | undefined {
+  const item = record(value);
+  if (!item || !((item.source === 'claude' && (item.format === 'claude-export' || item.format === 'claude-code')) ||
+    (item.source === 'codex' && item.format === 'codex-rollout') ||
+    (item.source === 'opencode' && item.format === 'opencode-export')) ||
+    typeof item.importedAt !== 'number' || !Number.isFinite(item.importedAt) || item.importedAt < 0) return undefined;
+  try {
+    return { source: item.source as ImportedChatOrigin['source'], format: item.format as ImportedChatOrigin['format'],
+      externalId: cleanId(item.externalId, 'Imported conversation id'), importedAt: item.importedAt };
+  } catch { return undefined; }
+}
+
 function normalizeThread(value: unknown, revision = 1): ConversationThread | null {
   const item = record(value);
   if (!item) return null;
@@ -492,6 +509,8 @@ function normalizeThread(value: unknown, revision = 1): ConversationThread | nul
     if (item.directory === null || typeof item.directory === 'string') thread.directory = item.directory;
     const accessMode = normalizeAccess(item.accessMode);
     if (accessMode) thread.accessMode = accessMode;
+    const importedFrom = normalizeImportedOrigin(item.importedFrom);
+    if (importedFrom) thread.importedFrom = importedFrom;
     return thread;
   } catch {
     return null;
@@ -712,6 +731,7 @@ function legacyThread(thread: ConversationThread): StoredThread {
     ...(thread.pinnedAt !== undefined ? { pinnedAt: thread.pinnedAt } : {}),
     ...(thread.directory !== undefined ? { directory: thread.directory } : {}),
     ...(thread.accessMode ? { accessMode: thread.accessMode } : {}),
+    ...(thread.importedFrom ? { importedFrom: clone(thread.importedFrom) } : {}),
   };
 }
 
@@ -752,7 +772,7 @@ function notify(change: ConversationChange): void {
 }
 
 function commitThread(
-  kind: Exclude<ConversationChangeKind, 'replace' | 'conflict' | 'create' | 'delete'>,
+  kind: Exclude<ConversationChangeKind, 'replace' | 'conflict' | 'create' | 'import' | 'delete'>,
   state: ConversationsSnapshot,
   index: number,
   previous: ConversationThread,
@@ -836,6 +856,9 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
       conflicts.push({ threadId: thread.id, expected: thread.revision, current: previous.revision });
       return previous;
     }
+    // Import identity is host-owned and survives older renderers that do not know this field.
+    // A compatibility checkpoint must neither erase nor rewrite the deduplication identity.
+    if (previous.importedFrom) thread = { ...thread, importedFrom: clone(previous.importedFrom) };
     return {
       ...thread,
       revision: same(comparableThread(previous), comparableThread(thread)) ? previous.revision : previous.revision + 1,
@@ -912,6 +935,153 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
 export function subscribe(listener: (change: ConversationChange) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export interface ImportThreadsInput {
+  projectId: string;
+  conversations: Array<Omit<ImportedChatOrigin, 'importedAt'> & {
+    title: string;
+    createdAt: number;
+    updatedAt: number;
+    messages: ConversationMessage[];
+  }>;
+}
+
+function importTimestamp(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`${label} is invalid.`);
+  return value;
+}
+
+/** Import never uses normal startup's empty-store recovery or implicit capacity trimming. */
+function readForImport(): ConversationsSnapshot {
+  if (!existsSync(storePath)) return cache ?? clone(EMPTY_V2);
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(storePath, 'utf8')); }
+  catch { throw new Error('Cannot import into an unreadable conversation store. Existing data was not changed.'); }
+  const raw = record(parsed);
+  if (!raw || (raw.version !== 1 && raw.version !== 2) || !Array.isArray(raw.threads) ||
+    raw.threads.some((thread) => !normalizeThread(thread)) ||
+    new Set(raw.threads.map((thread) => record(thread)?.id)).size !== raw.threads.length) {
+    throw new Error('Cannot import into an invalid conversation store. Existing data was not changed.');
+  }
+  if (raw.threads.length > MAX_THREADS) throw new Error(`Conversation capacity exceeded (${MAX_THREADS}). Existing data was not changed.`);
+  const disk = normalizeV2(parsed) ?? migrateV1(parsed);
+  // Compare canonical ordering too: a successful import appends in memory while reload sorts.
+  // Never let a warm process cache overwrite a valid edit made outside this process.
+  if (cache && !same(normalizeV2(cache), disk)) throw new Error('The conversation store changed on disk. Reload before importing; existing data was not changed.');
+  const state = cache ?? disk;
+  if (!state) throw new Error('Cannot import into an invalid conversation store.');
+  return state;
+}
+
+/** Append validated historical transcripts in one durable transaction; no tools are replayed. */
+export function importThreads(input: ImportThreadsInput, now = Date.now()): { imported: ConversationThread[]; skipped: number } {
+  const request = record(input);
+  const projectId = cleanId(request?.projectId, 'Project id');
+  const importedAt = importTimestamp(now, 'Import time');
+  if (!Array.isArray(request?.conversations) || request.conversations.length > 2000) throw new Error('Imported conversations are invalid or too numerous.');
+  let bytes = 0;
+  let messageCount = 0;
+  const boundedText = (value: unknown, label: string): string => {
+    const text = cleanContent(value, label);
+    bytes += Buffer.byteLength(text, 'utf8');
+    if (bytes > 64 * 1024 * 1024) throw new Error('Imported conversation content exceeds 64 MiB.');
+    return text;
+  };
+  const candidates = request.conversations.map((raw): ConversationThread => {
+    const item = record(raw);
+    const origin = normalizeImportedOrigin({ ...item, importedAt });
+    if (!item || !origin) throw new Error('Imported conversation provenance is invalid.');
+    const createdAt = importTimestamp(item.createdAt, 'Conversation creation time');
+    const updatedAt = importTimestamp(item.updatedAt, 'Conversation update time');
+    if (updatedAt < createdAt || !Array.isArray(item.messages)) throw new Error('Imported conversation history is invalid.');
+    const sourceMessageIds = new Set<string>();
+    const messages = item.messages.map((rawMessage): ConversationMessage => {
+      if (++messageCount > 20_000) throw new Error('Imported conversations contain too many messages.');
+      const message = record(rawMessage);
+      const metadata = record(message?.meta);
+      if (!message || !metadata || (message.role !== 'user' && message.role !== 'assistant')) throw new Error('Imported messages must be user or assistant history, not system instructions.');
+      const sourceMessageId = cleanId(message.id, 'Imported message id');
+      if (sourceMessageIds.has(sourceMessageId)) throw new Error('Imported message identities are duplicated.');
+      sourceMessageIds.add(sourceMessageId);
+      const id = randomUUID();
+      const at = importTimestamp(metadata.createdAt, 'Message creation time');
+      const meta: ConversationMessageMeta = { createdAt: at };
+      for (const key of ['modelId', 'sourceName'] as const) {
+        if (metadata[key] !== undefined) {
+          if (typeof metadata[key] !== 'string' || metadata[key].length > 512) throw new Error('Imported message metadata is invalid.');
+          meta[key] = metadata[key];
+        }
+      }
+      for (const key of ['firstTokenAt', 'finishedAt', 'chunks'] as const) {
+        if (metadata[key] !== undefined) meta[key] = importTimestamp(metadata[key], 'Message metadata');
+      }
+      if (metadata.failed !== undefined) {
+        if (typeof metadata.failed !== 'boolean') throw new Error('Imported message completion is invalid.');
+        meta.failed = metadata.failed;
+      }
+      // An imported assistant is completed history, never an in-flight local turn. Unknown
+      // duration must not be inferred from a conversation that may continue for weeks.
+      if (message.role === 'assistant' && meta.finishedAt === undefined) meta.finishedAt = at;
+      if (metadata.tools !== undefined) {
+        if (!Array.isArray(metadata.tools) || metadata.tools.length > 10_000) throw new Error('Imported tools are invalid or too numerous.');
+        meta.tools = metadata.tools.map((rawTool) => {
+          const raw = record(rawTool);
+          if (!raw || typeof raw.tier !== 'string' || typeof raw.status !== 'string' ||
+            typeof raw.toolName !== 'string' || !raw.toolName || raw.toolName.length > 240 ||
+            typeof raw.serverName !== 'string' || !raw.serverName || raw.serverName.length > 240 ||
+            (raw.args !== undefined && typeof raw.args !== 'string') || (raw.result !== undefined && typeof raw.result !== 'string') ||
+            (raw.contentOffset !== undefined && (typeof raw.contentOffset !== 'number' || !Number.isSafeInteger(raw.contentOffset) || raw.contentOffset < 0))) {
+            throw new Error('Imported tool activity is invalid.');
+          }
+          const tool = normalizeTool(rawTool);
+          if (!tool) throw new Error('Imported tool activity is invalid.');
+          const historical: ConversationToolActivity = {
+            callId: randomUUID(), requestId: id, serverName: tool.serverName, toolName: tool.toolName, tier: tool.tier,
+            status: tool.status === 'pending' || tool.status === 'running' ? 'failed' : tool.status,
+            awaitingApproval: false,
+            caution: 'Imported historical tool record; not executed or independently verified by Antimatter.',
+          };
+          if (tool.args !== undefined) historical.args = boundedText(tool.args, 'Imported tool arguments');
+          if (tool.result !== undefined) historical.result = boundedText(tool.result, 'Imported tool result');
+          if (tool.contentOffset !== undefined) historical.contentOffset = Math.min(tool.contentOffset, typeof message.content === 'string' ? message.content.length : 0);
+          return historical;
+        });
+      }
+      const result: ConversationMessage = { id, role: message.role as ConversationRole, content: boundedText(message.content, 'Imported message content'), meta };
+      if (message.attachments !== undefined) {
+        if (!Array.isArray(message.attachments) || message.attachments.length > 1000) throw new Error('Imported attachments are invalid or too numerous.');
+        result.attachments = message.attachments.map((rawAttachment) => {
+          const raw = record(rawAttachment);
+          if (!raw || typeof raw.name !== 'string' || raw.name.length > 512 || typeof raw.size !== 'number' || !Number.isFinite(raw.size) || raw.size < 0 ||
+            (raw.content !== undefined && typeof raw.content !== 'string')) throw new Error('Imported attachment is invalid.');
+          const attachment = normalizeAttachment(rawAttachment);
+          if (!attachment) throw new Error('Imported attachment is invalid.');
+          return { id: randomUUID(), name: attachment.name, size: attachment.size,
+            ...(attachment.content !== undefined ? { content: boundedText(attachment.content, 'Imported attachment content') } : {}) };
+        });
+      }
+      return result;
+    });
+    return { id: randomUUID(), title: cleanTitle(item.title), projectId, createdAt, updatedAt, revision: 1,
+      messages, importedFrom: origin, accessMode: 'ask', directory: null };
+  });
+  const state = readForImport();
+  const identity = (origin: ImportedChatOrigin) => JSON.stringify([origin.source, origin.format, origin.externalId]);
+  const seen = new Set(state.threads.flatMap((thread) => thread.importedFrom ? [identity(thread.importedFrom)] : []));
+  const imported = candidates.filter((thread) => {
+    const key = identity(thread.importedFrom!);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (state.threads.length + imported.length > MAX_THREADS) throw new Error(`Import would exceed the ${MAX_THREADS}-conversation capacity. No conversations were imported or removed.`);
+  if (imported.length) {
+    const next = { ...state, revision: state.revision + 1, threads: [...state.threads, ...imported] };
+    write(next);
+    notify({ kind: 'import', revision: next.revision });
+  }
+  return { imported: clone(imported), skipped: candidates.length - imported.length };
 }
 
 export interface CreateThreadInput {

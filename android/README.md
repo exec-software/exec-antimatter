@@ -3,7 +3,10 @@
 The Android client is a native Jetpack Compose application inside the Antimatter repository. It
 uses the same flat Clay roles as the desktop renderer and treats a paired desktop host as the
 authority for inference, tools, files, credentials, orchestration, and active turns.
-The current Android package version is `1.0.0`, synchronized with the desktop release.
+Current release: **v2** (compatibility package 2.0.0).
+
+The current Android package version is `2.0.0`, synchronized with the desktop compatibility identity;
+the monotonically increasing versionCode remains separate from the public Execute release label.
 
 The current companion preview provides the mobile application shell and its real remote-host path:
 

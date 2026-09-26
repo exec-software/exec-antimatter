@@ -1,4 +1,5 @@
 import type { Draft, PinnedConversation, Thread } from '../types';
+import type { ChatImportSource } from '../../../src/api/chatImports';
 
 /**
  * Two things can be pinned, and they are different things.
@@ -36,9 +37,44 @@ export type PinnedRow =
 export interface SidebarLists {
   /** Pinned conversations and pinned messages together, most recently pinned first. */
   pinned: PinnedRow[];
-  /** Everything in the project that is not pinned as a whole, newest first. */
+  /** Native conversations that are not pinned as a whole, newest first. */
   recent: Thread[];
+  /** Imported conversations have their own source group, never a second entry in Recent. */
+  imported: Record<ChatImportSource, Thread[]>;
 }
+
+export type ImportedSidebarGroups = Record<ChatImportSource, boolean>;
+export const IMPORTED_SIDEBAR_GROUPS_KEY = 'antimatter.sidebar.imported-groups';
+
+/** Invalid/legacy origin metadata must not hide a conversation from every group. */
+export function importedChatSource(thread: Pick<Thread, 'importedFrom'>): ChatImportSource | null {
+  const source = thread.importedFrom?.source;
+  return source === 'claude' || source === 'codex' || source === 'opencode' ? source : null;
+}
+
+export function loadImportedSidebarGroups(storage?: Pick<Storage, 'getItem'>): ImportedSidebarGroups {
+  try {
+    const target = storage ?? (typeof localStorage === 'undefined' ? undefined : localStorage);
+    const saved: unknown = JSON.parse(target?.getItem(IMPORTED_SIDEBAR_GROUPS_KEY) ?? '{}');
+    const value = saved && typeof saved === 'object' ? saved as Record<string, unknown> : {};
+    return { claude: value.claude === true, codex: value.codex === true, opencode: value.opencode === true };
+  } catch {
+    return { claude: false, codex: false, opencode: false };
+  }
+}
+
+export function saveImportedSidebarGroups(value: ImportedSidebarGroups, storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    const target = storage ?? (typeof localStorage === 'undefined' ? undefined : localStorage);
+    target?.setItem(IMPORTED_SIDEBAR_GROUPS_KEY, JSON.stringify(value));
+  } catch {
+    // Restricted storage does not make the in-memory sidebar unusable.
+  }
+}
+
+/** Search reveals matching rows temporarily, without writing over the user's collapsed state. */
+export const importedSidebarGroupExpanded = (saved: boolean, query: string, matchingCount: number): boolean =>
+  saved || (!!query.trim() && matchingCount > 0);
 
 const lastContent = (thread: Thread) => thread.messages[thread.messages.length - 1]?.content ?? '';
 
@@ -62,12 +98,18 @@ export function sidebarLists(
     if (!thread || thread.projectId !== options.projectId || !matches(`${thread.title} ${entry.snippet}`)) return [];
     return [{ kind: 'message' as const, thread, entry, at: entry.createdAt }];
   });
+  const unpinned = inProject
+    .filter((thread) => !isPinnedThread(thread) && matches(`${thread.title} ${lastContent(thread)}`))
+    .sort((a, b) => b.createdAt - a.createdAt);
 
   return {
     pinned: [...conversations, ...messages].sort((a, b) => b.at - a.at),
-    recent: inProject
-      .filter((thread) => !isPinnedThread(thread) && matches(`${thread.title} ${lastContent(thread)}`))
-      .sort((a, b) => b.createdAt - a.createdAt),
+    recent: unpinned.filter((thread) => importedChatSource(thread) === null),
+    imported: {
+      claude: unpinned.filter((thread) => importedChatSource(thread) === 'claude'),
+      codex: unpinned.filter((thread) => importedChatSource(thread) === 'codex'),
+      opencode: unpinned.filter((thread) => importedChatSource(thread) === 'opencode'),
+    },
   };
 }
 

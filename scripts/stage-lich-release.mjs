@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseChannel } from './lib/release-version.mjs';
+import { isReleaseIdentity } from './lib/release-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHARE_INCOMING = '/mnt/builds/antimatter/.incoming';
@@ -78,7 +78,7 @@ try {
 }
 const { version, tag, commit, channel } = manifest;
 if (manifest.schemaVersion !== 1 || manifest.name !== 'Antimatter') fail('release-manifest.json is not an Antimatter release manifest');
-if (!releaseChannel(version) || tag !== `v${version}` || channel !== releaseChannel(version)) {
+if (!isReleaseIdentity(manifest)) {
   fail(`release-manifest.json names ${JSON.stringify({ version, tag, channel })}; expected matching stable/alpha version, channel and v<version> tag`);
 }
 if (manifest.platform?.os !== 'linux' || manifest.platform?.architecture !== 'x86_64') fail('release is not linux/x86_64');
@@ -124,6 +124,15 @@ try {
   fail(`tag ${tag} does not exist; tag the release commit first (git tag ${tag})`);
 }
 if (tagCommit !== head) fail(`${tag} points at ${tagCommit}, not the release commit ${head}`);
+if (manifest.releaseVersion !== undefined) {
+  const rolling = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  if (rolling !== manifest.releaseVersion || pkg.releaseVersion !== rolling || pkg.version !== version) fail('public VERSION and package pins do not match the assembled release');
+  let publicCommit = '';
+  try { publicCommit = capture('git', ['rev-list', '-n', '1', manifest.releaseVersion]); }
+  catch { fail(`public tag ${manifest.releaseVersion} does not exist; tag the release commit first`); }
+  if (publicCommit !== head) fail(`${manifest.releaseVersion} points at ${publicCommit}, not the release commit ${head}`);
+}
 
 // ── buildd refuses a version or a commit it already published with a different identity ──────────
 const indexPath = path.join(opts.managed, 'index.json');

@@ -7,6 +7,8 @@ interface Props {
   startedAt?: number;
   finishedAt?: number;
   isActive: boolean;
+  /** Imported source records do not establish how long the agent actually worked. */
+  historical?: boolean;
   /** The turn ended in an error or was stopped. */
   failed?: boolean;
   /** Actions folded away here. Shown closed, so the line says what there is rather than only how long. */
@@ -27,6 +29,7 @@ export function WorkedFor({
   startedAt,
   finishedAt,
   isActive,
+  historical = false,
   failed = false,
   actions = 0,
   open,
@@ -36,7 +39,7 @@ export function WorkedFor({
   const now = useNow(isActive);
   const bodyId = useId();
   const elapsed = startedAt ? formatElapsedMilliseconds((isActive ? now : finishedAt ?? now) - startedAt) : null;
-  const label = isActive
+  const label = historical && !isActive ? 'Imported activity' : isActive
     ? elapsed
       ? `Working for ${elapsed}`
       : 'Working'

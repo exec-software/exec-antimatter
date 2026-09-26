@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { basicSetup } from 'codemirror';
-import { EditorState, StateEffect, StateField, type Extension } from '@codemirror/state';
+import { Compartment, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state';
 import {
   Decoration,
   EditorView,
@@ -11,8 +11,9 @@ import {
 } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { actions, breakpointsIn, pausedAt, useEnvironment, type OpenFile } from './store';
-import { clayTheme, languageFor } from './highlight';
+import { editorAppearanceFor, languageFor } from './highlight';
 import { registerEditor } from './editorBridge';
+import { getAppearance, subscribeAppearance } from '../appearance';
 
 /**
  * The editor.
@@ -118,6 +119,7 @@ export function CodeEditor({ file }: Props) {
   const view = useRef<EditorView | null>(null);
   /** Per-file editor state, so switching tabs keeps the cursor and the undo history. */
   const states = useRef(new Map<string, EditorState>());
+  const appearance = useRef(new Compartment());
   /** The listener lives as long as the view, so it reads the current path rather than closing over one. */
   const activePath = useRef(file.path);
   activePath.current = file.path;
@@ -133,8 +135,18 @@ export function CodeEditor({ file }: Props) {
     view.current = editor;
     // The floating assistant needs the caret, which only the view has.
     registerEditor(editor);
+    const stopAppearance = subscribeAppearance((settings) => {
+      const extension = editorAppearanceFor(settings);
+      for (const [path, saved] of states.current) {
+        states.current.set(path, saved.update({ effects: appearance.current.reconfigure(extension) }).state);
+      }
+      if (appearance.current.get(editor.state)) {
+        editor.dispatch({ effects: appearance.current.reconfigure(extension) });
+      }
+    });
 
     return () => {
+      stopAppearance();
       registerEditor(null);
       editor.destroy();
       view.current = null;
@@ -150,7 +162,7 @@ export function CodeEditor({ file }: Props) {
         breakpointGutter((line) => actions.toggleBreakpoint(activePath.current, line)),
         markedLines,
         basicSetup,
-        clayTheme,
+        appearance.current.of(editorAppearanceFor(getAppearance())),
         ...(language ? [language] : []),
         keymap.of([
           indentWithTab,
@@ -178,7 +190,7 @@ export function CodeEditor({ file }: Props) {
 
     const existing = states.current.get(file.path);
     if (existing) {
-      editor.setState(existing);
+      editor.setState(existing.update({ effects: appearance.current.reconfigure(editorAppearanceFor(getAppearance())) }).state);
     } else {
       editor.setState(makeState(file));
     }

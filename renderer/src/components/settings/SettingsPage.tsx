@@ -11,6 +11,7 @@ import { WhatsNewPage } from '../whatsnew/WhatsNewPage';
 import { SourceList } from './SourceList';
 import { RemoteConnectionsPanel } from './RemoteConnectionsPanel';
 import { AvatarPanel } from './AvatarPanel';
+import { AppearancePanel } from './AppearancePanel';
 import { VoicePreferencesPanel } from './VoicePreferencesPanel';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { matchingSource, SETTINGS_SECTIONS, type SettingsSection, type SettingsTarget } from './navigation';
@@ -94,6 +95,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
             <div className="mx-auto max-w-3xl">
               <header className="mb-7"><h2 className="text-lg font-semibold text-ink">{info.label}</h2><p className="mt-1 text-xs leading-5 text-ink-3">{info.description}</p></header>
               <div hidden={section !== 'general'}>{shown('general') && <>
+                <AppearancePanel />
                 <section className="mb-6"><h3 className="text-sm font-medium text-ink">About you</h3>
                   <p className="mb-3 mt-1 text-xs leading-5 text-ink-3">What every conversation should know. Your saved memories are managed separately.</p>
                   <AboutYouPanel onOpenMemory={onOpenMemory} />

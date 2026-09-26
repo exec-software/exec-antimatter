@@ -3,7 +3,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { Braces, Layers, TerminalSquare } from 'lucide-react';
 import '@xterm/xterm/css/xterm.css';
-import { FONT_STACK, THEME } from '../plugins/terminal/session';
+import { FONT_STACK } from '../plugins/terminal/session';
+import { followTerminalAppearance, terminalThemeFor } from '../plugins/terminal/theme';
+import { getAppearance } from '../appearance';
 import { actions, useEnvironment } from './store';
 
 /**
@@ -29,7 +31,7 @@ function Output() {
     const terminal = new Terminal({
       fontFamily: FONT_STACK,
       fontSize: 12,
-      theme: THEME,
+      theme: terminalThemeFor(getAppearance()),
       cursorBlink: false,
       // Nothing types into this except a program asking for input; a block cursor implies more.
       cursorStyle: 'underline',
@@ -43,6 +45,7 @@ function Output() {
 
     term.current = terminal;
     fit.current = addon;
+    const stopAppearance = followTerminalAppearance(terminal);
 
     // A program that prompts should be answerable without switching to the terminal panel.
     const typed = terminal.onData((data) => void window.electronAPI.environment.input(data));
@@ -67,6 +70,7 @@ function Output() {
       typed.dispose();
       stop();
       exited();
+      stopAppearance();
       terminal.dispose();
       term.current = null;
     };

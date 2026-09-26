@@ -54,8 +54,10 @@ export default defineConfig({
           },
         },
       },
-      {
-        entry: ['../../src/preload/index.ts', '../../src/preload/avatar.ts'],
+      // Sandboxed preloads cannot require local chunks. Build each entry independently so
+      // shared helpers are inlined without weakening the avatar's sandbox.
+      ...['index', 'avatar'].map((name) => ({
+        entry: `../../src/preload/${name}.ts`,
         onstart() {
           // Preload is part of the Electron IPC ABI. Reloading only the renderer can expose a
           // new bridge against an old main-process handler table, so replace the whole Electron
@@ -65,12 +67,14 @@ export default defineConfig({
         vite: {
           build: {
             outDir: '../../dist-electron/preload',
+            emptyOutDir: false,
             rollupOptions: {
               external: ['electron'],
+              output: { inlineDynamicImports: true },
             },
           },
         },
-      },
+      })),
       {
         // Antimatter's own MCP server. It runs as its own process, spawned by the main process,
         // so it is bundled separately and never imports electron.

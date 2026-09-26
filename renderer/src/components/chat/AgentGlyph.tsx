@@ -1,3 +1,6 @@
+import { useMemo, useSyncExternalStore } from 'react';
+import { getAppearance, subscribeAppearance } from '../../appearance';
+import { paletteFor } from '../../theme';
 import {
   AudioLines,
   BookOpen,
@@ -66,7 +69,10 @@ interface Props {
 }
 
 export function AgentGlyph({ agentId, tags, size = 20, active = false, className = '' }: Props) {
-  const color = agentColor(agentId);
+  const { theme } = useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance);
+  // Preserve each agent's identity hue, with a darker tone on the light surfaces.
+  const color = useMemo(() => theme === 'dark' ? agentColor(agentId)
+    : paletteFor({ theme, secondaryAccent: agentColor(agentId) }).accent, [agentId, theme]);
   const Symbol = agentSymbol(agentId, tags);
   return (
     <span

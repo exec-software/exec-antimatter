@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { BrowserWindow, BrowserWindowConstructorOptions, IpcMainInvokeEvent } from 'electron';
+import type { BrowserWindow, BrowserWindowConstructorOptions, IpcMainInvokeEvent, Rectangle } from 'electron';
 import { DesktopAvatar, type AvatarRuntime } from '../src/main/avatar/desktop';
+import { AvatarSettingsStore } from '../src/main/avatar/settings';
 import type { VoiceCommand } from '../src/api/voice';
 
 class FakeWindow extends EventEmitter {
@@ -17,12 +18,14 @@ class FakeWindow extends EventEmitter {
   reject!: (error: Error) => void;
   loading = new Promise<void>((resolve, reject) => { this.resolve = resolve; this.reject = reject; });
   updates: unknown[] = [];
+  position: [number, number] = [100, 100];
   webContents = Object.assign(new EventEmitter(), { mainFrame: {},
     setWindowOpenHandler: () => {}, send: (_channel: string, state: unknown) => { this.updates.push(state); } });
   isDestroyed() { return this.destroyed; }
   isVisible() { return this.visible; }
   isMinimized() { return this.minimized; }
-  getPosition() { return [100, 100]; }
+  getPosition() { assert.equal(this.destroyed, false, 'a destroyed native window has no readable position'); return this.position; }
+  move(x: number, y: number) { this.position = [x, y]; this.emit('move'); }
   showInactive() { this.visible = true; this.shown++; this.emit('show'); }
   hide() { this.visible = false; this.emit('hide'); }
   minimize() { this.minimized = true; this.emit('minimize'); }
@@ -36,18 +39,21 @@ function fixture(t: { after(callback: () => void): void }, options: Partial<Cons
   const directory = mkdtempSync(join(tmpdir(), 'avatar-lifecycle-'));
   const windows: FakeWindow[] = [];
   const windowOptions: BrowserWindowConstructorOptions[] = [];
+  const workAreas: Rectangle[] = [{ x: 0, y: 0, width: 1000, height: 800 }];
   const handlers = new Map<string, (...args: any[]) => unknown>();
   const runtime: AvatarRuntime = {
-    createWindow: (options) => { windowOptions.push(options); const window = new FakeWindow(); windows.push(window); return window as unknown as BrowserWindow; },
+    createWindow: (options) => { windowOptions.push(options); const window = new FakeWindow();
+      window.position = [options.x ?? 100, options.y ?? 100]; windows.push(window); return window as unknown as BrowserWindow; },
     ipc: { handle: (name, callback) => { assert.equal(handlers.has(name), false); handlers.set(name, callback); },
       removeHandler: (name) => { handlers.delete(name); } },
-    workAreas: () => [{ x: 0, y: 0, width: 1000, height: 800 }], menu: () => {},
+    workAreas: () => workAreas, menu: () => {},
   };
   const avatar = new DesktopAvatar({ dataDirectory: directory, mainDirectory: directory,
     isMainSender: () => false, showMain: () => {}, activity: () => ({ running: 1, approvals: 0 }), ...options }, runtime);
   avatar.initialize();
   t.after(() => { avatar.dispose(); rmSync(directory, { recursive: true, force: true }); });
-  return { avatar, windows, handlers, windowOptions };
+  const saved = () => new AvatarSettingsStore(join(directory, 'desktop-avatar.json')).get();
+  return { avatar, windows, handlers, windowOptions, workAreas, saved };
 }
 
 test('avatar stays hidden until loaded and applies the latest toggle and kind', async (t) => {
@@ -175,4 +181,71 @@ test('minimized avatar is not an accessible background microphone control surfac
   windows[0].restore();
   assert.equal(avatar.visible(), true);
   assert.deepEqual(transitions, [true, false, true]);
+});
+
+test('avatar drag coalesces writes and saves only the latest native position', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { avatar, windows, saved } = fixture(t);
+  const loading = avatar.update({ enabled: true, kind: 'cat' });
+  const window = windows[0];
+  window.resolve();
+  await loading;
+  window.move(240, 200);
+  t.mock.timers.tick(250);
+  window.move(360, 420);
+  t.mock.timers.tick(399);
+  assert.equal(saved().x, null, 'dragging must not synchronously write on every movement');
+  t.mock.timers.tick(1);
+  assert.deepEqual(saved(), { enabled: true, kind: 'cat', x: 360, y: 420 });
+});
+
+for (const ending of ['hide', 'disable', 'dispose', 'crash', 'destroy'] as const) {
+  test(`avatar preserves the final drag when ${ending} occurs before the debounce`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { avatar, windows, saved, windowOptions } = fixture(t);
+    const loading = avatar.update({ enabled: true, kind: 'robot' });
+    const window = windows[0];
+    window.resolve();
+    await loading;
+    window.move(200, 180);
+    t.mock.timers.tick(100);
+    window.move(620, 460);
+    assert.equal(saved().x, null);
+    if (ending === 'hide') window.hide();
+    else if (ending === 'disable') await avatar.update({ enabled: false });
+    else if (ending === 'dispose') avatar.dispose();
+    else if (ending === 'crash') window.webContents.emit('render-process-gone');
+    else window.destroy();
+    const expected = { enabled: ending !== 'disable', kind: 'robot', x: 620, y: 460 };
+    assert.deepEqual(saved(), expected, 'closing must flush the cached coordinates even after native destruction');
+    t.mock.timers.tick(1000);
+    assert.deepEqual(saved(), expected, 'the discarded debounce must not overwrite later settings');
+    if (ending === 'crash' || ending === 'destroy') {
+      const retry = avatar.update({ enabled: true });
+      assert.equal(windowOptions[1].x, 620);
+      assert.equal(windowOptions[1].y, 460);
+      windows[1].resolve();
+      await retry;
+    }
+  });
+}
+
+test('avatar restore keeps its full bounds on negative-origin displays and recovers an unplugged display', async (t) => {
+  const { avatar, windows, windowOptions, workAreas } = fixture(t);
+  workAreas.unshift({ x: -1000, y: 0, width: 1000, height: 800 });
+  const loading = avatar.update({ enabled: true, x: -30, y: 790 });
+  windows[0].resolve();
+  await loading;
+  assert.equal(windowOptions[0].x, -180);
+  assert.equal(windowOptions[0].y, 592);
+  windows[0].move(-450, 320);
+  windows[0].webContents.emit('render-process-gone');
+  workAreas.shift();
+  const retry = avatar.update({ enabled: true });
+  assert.equal(windowOptions[1].x, 0, 'an unplugged negative-origin monitor must not strand the avatar');
+  assert.equal(windowOptions[1].y, 320);
+  assert.equal(windowOptions[1].width, 180);
+  assert.equal(windowOptions[1].height, 208);
+  windows[1].resolve();
+  await retry;
 });

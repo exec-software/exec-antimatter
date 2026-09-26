@@ -30,7 +30,7 @@ interface Props {
 const button =
   'flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40';
 const primary =
-  'flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-40';
+  'flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-on-primary transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-40';
 const SPACE_MARGIN = 512 * 1024 * 1024;
 
 function Engines({ architecture, providers }: { architecture: string | null; providers: ProviderConfig[] }) {

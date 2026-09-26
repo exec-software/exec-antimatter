@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseChannel } from './lib/release-version.mjs';
+import { releaseChannel, isReleaseIdentity } from './lib/release-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'releases', 'dist');
@@ -23,7 +23,7 @@ if (!fs.statSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
 }
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 const channel = releaseChannel(manifest.version);
-if (!channel || manifest.tag !== `v${manifest.version}` || manifest.channel !== channel) {
+if (!isReleaseIdentity(manifest)) {
   throw new Error('release manifest version, tag and stable/alpha channel do not agree');
 }
 if (!Array.isArray(manifest.publishedAssets) || !manifest.publishedAssets.length) {
@@ -69,6 +69,15 @@ const tagCommit = capture('git', ['rev-list', '-n', '1', manifest.tag]);
 if (tagCommit !== head) throw new Error(`${manifest.tag} does not identify the assembled commit`);
 
 const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+if (manifest.releaseVersion !== undefined) {
+  const rolling = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+  if (rolling !== manifest.releaseVersion || packageJson.releaseVersion !== rolling || packageJson.version !== manifest.version) {
+    throw new Error('public VERSION and package pins do not match the assembled release');
+  }
+  if (capture('git', ['rev-list', '-n', '1', manifest.releaseVersion]) !== head) {
+    throw new Error(`${manifest.releaseVersion} does not identify the assembled commit`);
+  }
+}
 const repository = new URL(packageJson.repository.url).pathname.replace(/^\//, '').replace(/\.git$/, '');
 run('gh', [
   'release',
@@ -80,7 +89,7 @@ run('gh', [
   '--verify-tag',
   '--draft',
   '--title',
-  `Antimatter ${manifest.version}${channel === 'alpha' ? ' (alpha)' : ''}`,
+  `Antimatter ${manifest.releaseVersion ?? manifest.version}${channel === 'alpha' ? ' (alpha)' : ''}`,
   '--notes-file',
   path.join(ROOT, 'releases', 'RELEASE_NOTES.md'),
 ]);

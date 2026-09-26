@@ -13,6 +13,8 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { SettingsPage } from './components/settings/SettingsPage';
 import type { SettingsTarget } from './components/settings/navigation';
 import { DeveloperPage } from './components/developer/DeveloperPage';
+import { ImportChatsPage } from './components/imports/ImportChatsPage';
+import type { ChatImportSource } from '../../src/api/chatImports';
 import { MemoryPage } from './components/memory/MemoryPage';
 import { ToolsPage } from './components/tools/ToolsPage';
 import { OrchestratorPage } from './components/orchestrator/OrchestratorPage';
@@ -206,6 +208,7 @@ export default function App() {
   const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+  const [importSource, setImportSource] = useState<ChatImportSource>('claude');
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget>({ section: 'general' });
   const [settingsReturnPage, setSettingsReturnPage] = useState<AppPage>('chat');
@@ -422,6 +425,14 @@ export default function App() {
     () =>
       window.electronAPI.onConversationsChanged(({ change, stored }) => {
         setConversationRevision((current) => Math.max(current, stored.revision ?? change.revision));
+        if (change.kind === 'import') {
+          // Imports are additive. Do not replace a streaming turn, draft, pins, or selection.
+          setThreads((current) => {
+            const known = new Set(current.map((thread) => thread.id));
+            return [...current, ...stored.threads.filter((thread) => !known.has(thread.id))];
+          });
+          return;
+        }
         if (change.kind === 'delete' && change.threadId) {
           setThreads((current) => current.filter((thread) => thread.id !== change.threadId));
           setPinned((current) => current.filter((pin) => pin.threadId !== change.threadId));
@@ -1194,6 +1205,8 @@ export default function App() {
   };
 
   const handleSelectThread = (threadId: string) => {
+    const thread = threads.find((candidate) => candidate.id === threadId);
+    if (thread) setActiveProjectId(thread.projectId);
     setActiveThreadId(threadId);
     setOpenSubagentId(null);
     setPage('chat');
@@ -1397,8 +1410,9 @@ export default function App() {
       waitingOnAgents,
       activeWorkspace: activeThread?.directory || workspace,
       reasoning: reasoningStream.read,
+      importedHistory: !!activeThread?.importedFrom,
     }),
-    [showPreview, showSubagent, waitingOnAgents, activeThread?.directory, workspace, reasoningStream.read]
+    [showPreview, showSubagent, waitingOnAgents, activeThread?.directory, activeThread?.importedFrom, workspace, reasoningStream.read]
   );
 
   const renderConversation = (thread: Thread) => {
@@ -1458,6 +1472,7 @@ export default function App() {
           isToolWindowOpen={toolWindows.isOpen}
           drafts={drafts}
           onOpenUpdates={() => openSettings({ section: 'application' })}
+          onImportChats={(source) => { setImportSource(source); setPage('imports'); }}
         />
 
         {/* Tool windows dock around the main area: left and right beside it, bottom beneath both. */}
@@ -1482,6 +1497,9 @@ export default function App() {
                 />
               ) : page === 'developer' ? (
                 <DeveloperPage onClose={() => setPage('chat')} />
+              ) : page === 'imports' ? (
+                <ImportChatsPage key={importSource} source={importSource} projects={PROJECTS} projectId={activeProjectId}
+                  threadCount={threads.length} onClose={() => setPage('chat')} onOpenThread={handleSelectThread} />
               ) : page === 'memory' ? (
                 <MemoryPage onClose={() => setPage('chat')} />
               ) : page === 'tools' ? (

@@ -2,6 +2,8 @@ import { BrowserWindow, ipcMain, Menu, screen, type BrowserWindowConstructorOpti
 import { join } from 'node:path';
 import { AVATARS, AvatarSettingsStore, avatarPosition, type DesktopAvatarSettings } from './settings';
 import type { VoiceCommand, VoiceState } from '../../api/voice';
+import type { AppearanceSettings } from '../../api/appearance';
+import { isAppearancePage } from '../appearance';
 
 export type AvatarVoiceState = Pick<VoiceState, 'active' | 'phase' | 'muted' | 'speaking'>;
 
@@ -25,6 +27,7 @@ export class DesktopAvatar {
   private window: BrowserWindow | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
   private moveTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingPosition: { x: number; y: number } | null = null;
   private stopping = false;
   private initialized = false;
   private loading: Promise<void> | null = null;
@@ -95,12 +98,31 @@ export class DesktopAvatar {
   visible(): boolean {
     return Boolean(this.window && !this.window.isDestroyed() && this.window.isVisible() && !this.window.isMinimized());
   }
+  ownsWebContents(contents: Electron.WebContents): boolean {
+    return Boolean(this.window && !this.window.isDestroyed() && !contents.isDestroyed() && this.window.webContents === contents);
+  }
+  sendAppearance(settings: AppearanceSettings): void {
+    if (!this.window || this.window.isDestroyed()) return;
+    const contents = this.window.webContents;
+    if (this.ownsWebContents(contents) && isAppearancePage(contents.getURL(), 'avatar.html', join(this.options.mainDirectory, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
+      contents.send('appearance:changed', settings);
+    }
+  }
   private notifyVisibility(): void {
     const visible = this.visible();
     if (this.lastVisible === visible) return;
     this.lastVisible = visible;
     try { this.options.onVisibilityChange?.(visible); }
     catch (error) { console.error('[avatar] visibility callback failed:', error); }
+  }
+  private flushPosition(): void {
+    if (this.moveTimer) clearTimeout(this.moveTimer);
+    this.moveTimer = null;
+    if (!this.pendingPosition) return;
+    try {
+      this.store.update(this.pendingPosition);
+      this.pendingPosition = null;
+    } catch (error) { console.error('[avatar] position not saved:', error); }
   }
   private async apply(settings: DesktopAvatarSettings): Promise<void> {
     if (this.stopping) return;
@@ -123,7 +145,7 @@ export class DesktopAvatar {
         nodeIntegration: false, contextIsolation: true, sandbox: true } });
     this.window = window;
     window.on('show', () => this.notifyVisibility());
-    window.on('hide', () => this.notifyVisibility());
+    window.on('hide', () => { this.flushPosition(); this.notifyVisibility(); });
     window.on('minimize', () => this.notifyVisibility());
     window.on('restore', () => this.notifyVisibility());
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -138,15 +160,17 @@ export class DesktopAvatar {
       void this.update({ enabled: false }).catch(console.error);
     });
     window.on('move', () => {
+      if (this.window !== window || window.isDestroyed()) return;
+      // Capture while the native window is alive. Only the disk write is debounced, so a
+      // hide, renderer crash, or quit before the timeout cannot discard the final drag.
+      const [x, y] = window.getPosition();
+      this.pendingPosition = { x, y };
       if (this.moveTimer) clearTimeout(this.moveTimer);
-      this.moveTimer = setTimeout(() => {
-        if (window.isDestroyed()) return;
-        const [x, y] = window.getPosition();
-        try { this.store.update({ x, y }); } catch (error) { console.error('[avatar] position not saved:', error); }
-      }, 400);
+      this.moveTimer = setTimeout(() => this.flushPosition(), 400);
     });
     window.on('closed', () => {
       if (this.window !== window) return;
+      this.flushPosition();
       this.window = null;
       this.notifyVisibility();
       if (this.timer) clearInterval(this.timer);
@@ -179,6 +203,7 @@ export class DesktopAvatar {
   }
   dispose(): void {
     this.stopping = true;
+    this.flushPosition();
     if (this.initialized) for (const channel of CHANNELS) this.runtime.ipc.removeHandler(channel);
     this.initialized = false;
     if (this.timer) clearInterval(this.timer);

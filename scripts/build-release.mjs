@@ -14,7 +14,7 @@ import path from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { releaseChannel } from './lib/release-version.mjs';
+import { releaseChannel, rollingPackageVersion } from './lib/release-version.mjs';
 import { createBackendInventory } from './lib/backend-inventory.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,6 +23,10 @@ const DIST = path.join(RELEASES, 'dist');
 const LINUX_INPUTS = path.join(RELEASES, 'linux-x86_64');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version;
+const releaseVersion = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+if (rollingPackageVersion(releaseVersion) !== version || pkg.releaseVersion !== releaseVersion) {
+  throw new Error('VERSION, package releaseVersion and compatibility version are out of sync');
+}
 const channel = releaseChannel(version);
 const releaseTag = `v${version}`;
 const platformName = 'linux-x86_64';
@@ -459,6 +463,7 @@ const manifest = {
   schemaVersion: 1,
   name: 'Antimatter',
   version,
+  releaseVersion,
   tag: releaseTag,
   channel,
   commit,

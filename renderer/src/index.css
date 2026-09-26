@@ -3,11 +3,12 @@
 @tailwind utilities;
 
 /*
-  "Clay" theme — dark, flat, two-color (ZBrush-orange primary + teal accent),
+  "Clay" theme — flat, two-color (ZBrush-orange primary + customizable secondary accent),
   built for Antimatter and now Displacer's default theme (see Displacer's
   spec/themes/clay.md for the role mapping and contrast contract).
   These values are first-paint fallbacks. renderer/src/displacer.ts replaces them from the
-  installed libdisplacer-ts token package before React mounts. Colors stay as R G B triplets so
+  Displacer Clay tokens and the saved dark/light interpretation before React mounts. Dark is
+  the default; light is Antimatter's warm-neutral counterpart. Colors stay as R G B triplets so
   Tailwind's `/alpha` opacity modifiers work (e.g. bg-primary/10).
 */
 /*
@@ -45,6 +46,11 @@
   --color-accent-strong: 79 209 191;
 
   --color-danger: 224 82 82;
+  --color-success: 108 192 127;
+  --color-warning: 227 179 65;
+  --color-info: 94 168 232;
+  --color-on-primary: 15 15 15;
+  --color-on-accent: 15 15 15;
 }
 
 @layer base {

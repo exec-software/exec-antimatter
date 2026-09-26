@@ -12,7 +12,7 @@ const write = (file: string, content: string, mode?: number) => {
   writeFileSync(file, content, mode === undefined ? undefined : { mode });
 };
 
-function fixture(t: { after(fn: () => void): void }, version = '1.0.0') {
+function fixture(t: { after(fn: () => void): void }, version = '1.0.0', releaseVersion?: string) {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-publish-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, 'project');
@@ -21,7 +21,8 @@ function fixture(t: { after(fn: () => void): void }, version = '1.0.0') {
   for (const relative of ['publish-release.mjs', 'lib/release-version.mjs']) {
     copyFileSync(join(process.cwd(), 'scripts', relative), join(project, 'scripts', relative));
   }
-  write(join(project, 'package.json'), JSON.stringify({ version, repository: { url: 'https://github.com/example/fixture.git' } }));
+  write(join(project, 'package.json'), JSON.stringify({ version, releaseVersion, repository: { url: 'https://github.com/example/fixture.git' } }));
+  if (releaseVersion) write(join(project, 'VERSION'), `${releaseVersion}\n`);
   write(join(project, '.gitignore'), 'releases/dist/\n');
   write(join(project, 'releases', 'RELEASE_NOTES.md'), `# Antimatter ${version}\n`);
   const git = (args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -32,6 +33,7 @@ function fixture(t: { after(fn: () => void): void }, version = '1.0.0') {
   git(['commit', '--quiet', '-m', 'fixture']);
   const commit = git(['rev-parse', 'HEAD']);
   git(['tag', `v${version}`]);
+  if (releaseVersion) git(['tag', releaseVersion]);
 
   const files: Record<string, string> = {
     [`Antimatter-${version}-linux-x86_64.tar.gz`]: 'synthetic archive, not executable',
@@ -41,7 +43,7 @@ function fixture(t: { after(fn: () => void): void }, version = '1.0.0') {
   };
   const assets = [...Object.keys(files), 'release-manifest.json', 'SHA256SUMS'].sort();
   files['release-manifest.json'] = JSON.stringify({
-    schemaVersion: 1, name: 'Antimatter', version, tag: `v${version}`, commit,
+    schemaVersion: 1, name: 'Antimatter', version, releaseVersion, tag: `v${version}`, commit,
     channel: version.includes('-alpha.') ? 'alpha' : 'stable',
     platform: { os: 'linux', architecture: 'x86_64' }, publishedAssets: assets,
   });
@@ -74,8 +76,43 @@ else console.log(JSON.stringify({ isDraft: false, isPrerelease: data.isPrereleas
     env: { ...process.env, PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH ?? ''}`, PUBLISH_TEST_LOG: log, PUBLISH_TEST_DATA: mockData },
   });
   const calls = (): string[][] => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [];
-  return { root, project, dist, sums, files, run, calls, mockData };
+  return { root, project, dist, sums, files, run, calls, mockData, git };
 }
+
+test('public v2 publishes under its compatibility tag while displaying its rolling release name', (t) => {
+  const release = fixture(t, '2.0.0', 'v2');
+  const result = release.run();
+  assert.equal(result.status, 0, result.stderr);
+  const create = release.calls()[0];
+  assert.deepEqual(create.slice(0, 3), ['release', 'create', 'v2.0.0']);
+  assert.equal(create[create.indexOf('--title') + 1], 'Antimatter v2');
+  assert.ok(create.includes(join(release.dist, 'Antimatter-2.0.0-linux-x86_64.tar.gz')));
+});
+
+test('rolling publication requires a public tag at the built commit before contacting GitHub', (t) => {
+  const release = fixture(t, '2.0.0', 'v2');
+  release.git(['tag', '-d', 'v2']);
+  const missing = release.run();
+  assert.notEqual(missing.status, 0);
+  assert.deepEqual(release.calls(), []);
+  // Build an unrelated commit solely inside this disposable fixture and tag it as v2.
+  release.git(['commit', '--allow-empty', '--quiet', '-m', 'unrelated']);
+  const unrelated = release.git(['rev-parse', 'HEAD']);
+  release.git(['checkout', '--quiet', 'HEAD~1']);
+  release.git(['tag', 'v2', unrelated]);
+  const mismatch = release.run();
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /v2 does not identify the assembled commit/);
+  assert.deepEqual(release.calls(), []);
+});
+
+test('rolling publication rejects inconsistent public and transport versions before GitHub', (t) => {
+  const release = fixture(t, '2.0.0', 'v3');
+  const result = release.run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /release manifest version, tag and stable\/alpha channel do not agree/);
+  assert.deepEqual(release.calls(), []);
+});
 
 test('GitHub publishing refuses missing or duplicate checksums before contacting gh', (t) => {
   const release = fixture(t);
