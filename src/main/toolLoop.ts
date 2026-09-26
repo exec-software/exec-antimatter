@@ -90,6 +90,37 @@ const BATCH_OVERRUN_LIMIT = 3;
 const REPEAT_LIMIT = 3;
 
 /**
+ * How many rounds one turn may lose to the output lid while deliberating.
+ *
+ * A reasoning model's thinking is billed as output, so a round can spend the whole reply budget
+ * and be cut off having written nothing — no answer, no tool call. That is not the model choosing
+ * to stop, and treating it as the end of the turn throws away everything the turn has done:
+ * carbon e2b3a672 lost 97 tool calls and an hour and a half to one such round, at the point where
+ * it had just said it was nearly ready to write.
+ *
+ * So it is worth another round. Unlike auto-continue, which guesses at whether a model that chose
+ * to stop meant it, there is nothing to guess here — the reply was cut mid-sentence — so this is
+ * not behind a setting and does not spend the person's continue allowance. It is bounded low
+ * because a model that is still deliberating its budget away two prompts later is not going to
+ * stop on a third, and each of those rounds costs a full prompt and a full reply.
+ */
+const RAN_OUT_THINKING_RETRIES = 2;
+
+/**
+ * What to say to a model whose round the lid cut off.
+ *
+ * It never sees its own thinking again — that is not carried in the transcript — so it will
+ * deliberate from the top unless told plainly not to. The instruction is to act, not to think
+ * further, and it names the budget so the model has a reason rather than a scolding.
+ */
+const RAN_OUT_THINKING =
+  'Your previous reply reached its output limit while you were still thinking, so none of it was ' +
+  'kept and nothing was written. This is Antimatter telling you, not the user. Do not deliberate ' +
+  'again from the beginning: every tool result from this turn is still in front of you. Take the ' +
+  'next concrete step now — make the tool calls you had settled on, or write the answer — and ' +
+  'keep this reply short enough to finish.';
+
+/**
  * A turn holding for background work looks up this often — a note from the person has no event of
  * its own — and says it is alive this often, because no stream is open to say it.
  */
@@ -798,6 +829,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   let batchOverruns = 0;
   let requiredSatisfied = false;
   let requiredRetries = 0;
+  /** Rounds this turn has lost to the output lid mid-deliberation; see RAN_OUT_THINKING. */
+  let thinkingRetries = 0;
   /** What one reply of this model's may ask for; see ChatRequest.maxToolCalls. */
   const maxCallsPerMessage = toolCallCap(options.request.maxToolCalls);
 
@@ -1176,6 +1209,28 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       // transcript to explain it. Whatever else is true, an empty reply must say why it is empty.
       const truncated = !result.content.trim() && (result.finishReason === 'length' || !!result.reasoning?.trim());
 
+      // Cut off mid-deliberation, with work behind it: ask for the step rather than ending the
+      // turn on it. Only when the lid is what stopped it — an empty reply the server called
+      // 'stop' is a model with nothing to say, and telling that one to try harder is a loop.
+      if (
+        truncated &&
+        result.finishReason === 'length' &&
+        executedToolCalls > 0 &&
+        thinkingRetries < RAN_OUT_THINKING_RETRIES
+      ) {
+        thinkingRetries += 1;
+        messages.push({ id: `ran_out_thinking_${round}`, role: 'user', content: RAN_OUT_THINKING });
+        checkpoint();
+        options.onAutoContinue?.({
+          round,
+          attempt: thinkingRetries,
+          of: RAN_OUT_THINKING_RETRIES,
+          reason: 'ran-out-thinking',
+        });
+        separate = true;
+        continue;
+      }
+
       // Or it stopped on the announcement of its next step, which is what a smaller model does
       // instead of finishing. Carry it on before the turn closes, up to the person's allowance.
       if (
@@ -1214,13 +1269,20 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         });
         checkpoint();
       } else if (truncated) {
+        // This one is durable: the model reads it back on a "continue", so it is an account of
+        // what happened rather than advice, and it says the retries were spent so a continued
+        // turn does not begin by deliberating its way into the same wall.
         const thinking = result.reasoning?.trim() ? ' Its output budget went to reasoning rather than an answer.' : '';
+        const tried = thinkingRetries
+          ? ` It was asked for the step instead, ${thinkingRetries} time${thinkingRetries === 1 ? '' : 's'}, and ran out again.`
+          : '';
         messages.push({
           id: options.request.responseMessageId ?? options.runId,
           role: 'assistant',
           content:
-            `(No answer: the model reached its output limit before writing one.${thinking} ` +
-            `Raise this model's maximum output in Settings, or ask for less in a single turn.)`,
+            `(No answer: the model reached its output limit before writing one.${thinking}${tried} ` +
+            `The work this turn did is still above. Carry on from it with a concrete step rather ` +
+            `than reconsidering it from the start.)`,
         });
         checkpoint();
       }

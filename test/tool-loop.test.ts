@@ -759,13 +759,46 @@ test('a tool server lost between rounds is removed from the next inference reque
   assert.equal(f.requests[1].tools, undefined);
 });
 
-test('a reply that spent its whole budget thinking is reported as truncated, not finished', async () => {
-  // What a reasoning model returns when max_tokens runs out mid-thought: nothing in content,
-  // everything in reasoning_content, finish_reason 'length'.
+/** What a reasoning model returns when max_tokens runs out mid-thought. */
+const ranOutThinking = {
+  content: '',
+  toolCalls: [],
+  reasoning: 'Let me consider the workspace...',
+  finishReason: 'length',
+};
+
+test('a round the output lid cut off mid-thought is asked for the step, not ended on', async () => {
+  // Carbon e2b3a672 lost 97 tool calls and an hour and a half to exactly this shape: a round
+  // that spent its whole reply budget deliberating, wrote nothing, and ended the turn.
   const f = fixture([
     { content: '', toolCalls: [call] },
-    { content: '', toolCalls: [], reasoning: 'Let me consider the workspace...', finishReason: 'length' },
+    ranOutThinking,
+    { content: 'The command exited successfully.', toolCalls: [] },
   ]);
+  const carriedOn: string[] = [];
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    onAutoContinue: ({ reason }) => carriedOn.push(reason),
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'finished', 'the work before the cut-off round is not lost with it');
+  assert.equal(result.content, 'The command exited successfully.');
+  assert.deepEqual(carriedOn, ['ran-out-thinking']);
+  // The nudge has to tell it not to deliberate again: it never sees its own thinking back.
+  const nudge = result.transcript.find((m) => m.id.startsWith('ran_out_thinking_'));
+  assert.equal(nudge?.role, 'user');
+  assert.match(nudge!.content, /Do not deliberate again/i);
+});
+
+test('a turn that cannot get out of its own deliberation is still reported as truncated', async () => {
+  const f = fixture([{ content: '', toolCalls: [call] }, ranOutThinking, ranOutThinking, ranOutThinking]);
   const result = await runToolLoop({
     provider: f.provider,
     toolRuntime: f.runtime,
@@ -779,11 +812,58 @@ test('a reply that spent its whole budget thinking is reported as truncated, not
 
   assert.equal(result.reason, 'truncated', 'an answer that never arrived is not a finished turn');
   assert.equal(result.toolCalls, 1);
-  // The transcript has to say why it is empty; silence here is the bug being fixed.
+  // The transcript has to say why it is empty; silence here is the bug being fixed. It also says
+  // the retries were spent, so a continued turn does not walk into the same wall.
   const last = result.transcript.at(-1)!;
   assert.equal(last.role, 'assistant');
   assert.match(last.content, /output limit/);
   assert.match(last.content, /reasoning/);
+  assert.match(last.content, /2 times/);
+});
+
+test('a cut-off first round is not carried on: there is no work to carry', async () => {
+  // The retry exists to save a turn's tool calls. A turn that has made none is a model that
+  // deliberated itself out of its budget before starting, and asking again just pays twice.
+  const f = fixture([ranOutThinking]);
+  const carriedOn: string[] = [];
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    onAutoContinue: ({ reason }) => carriedOn.push(reason),
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'truncated');
+  assert.deepEqual(carriedOn, []);
+});
+
+test('an empty reply the server called stop is not retried, however much it thought', async () => {
+  // Only the lid earns a retry. A model that thought and then chose to say nothing will choose
+  // it again, and the round costs a full prompt either way.
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: '', toolCalls: [], reasoning: 'Nothing to add.', finishReason: 'stop' },
+  ]);
+  const carriedOn: string[] = [];
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    onAutoContinue: ({ reason }) => carriedOn.push(reason),
+    requestApproval: async () => true,
+  });
+
+  assert.equal(result.reason, 'truncated');
+  assert.deepEqual(carriedOn, []);
 });
 
 test('an ordinary empty reply with no reasoning is still an ordinary finish', async () => {

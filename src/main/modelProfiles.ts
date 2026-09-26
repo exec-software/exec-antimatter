@@ -117,12 +117,22 @@ const KNOWN_TOOL_CALLS: [RegExp, number][] = [[/mimo/i, 16]];
  * fell out of the window faster than the model could read them — 73% of its reads were re-reads,
  * and `src/main/index.ts` was read twenty-eight times.
  *
- * 12,288 is above every healthy round observed and below the deliberations that ran away with the
- * turn. Giving back 20,480 tokens of reservation is exactly 18,432 more budget and 12,902 more
- * room before compaction, whatever the toolset costs, and that is the side of the trade that
- * stops the re-reading.
+ * Giving reservation back is exactly 0.9 tokens of budget per token, and 0.7 of that again in
+ * room before compaction. Cutting 32,768 to 12,288 did what it was meant to: on the next session
+ * re-reads fell from 73% to 35% and tool results from 195,000 tokens to 66,000.
+ *
+ * But 12,288 was set at the top of the observed range rather than above it, and carbon e2b3a672
+ * then spent 811 seconds thinking in one round, hit the lid with nothing written, and ended a
+ * turn that was 97 tool calls and an hour and a half deep. The range was never a ceiling: MiMo's
+ * per-round deliberation grows with the conversation — 600 tokens early, 10,439 at the fifty-
+ * minute mark — so a cap level with the peak is a cap that gets hit.
+ *
+ * 16,384 clears the largest round yet measured by about a third and still returns 16,384 tokens
+ * of reservation against the original. It is the second line of defence rather than the first:
+ * the loop now carries a turn on through a round the lid cut off (see RAN_OUT_THINKING), so
+ * reaching this costs a round rather than the turn.
  */
-const KNOWN_OUTPUT: [RegExp, number][] = [[/mimo/i, 12_288]];
+const KNOWN_OUTPUT: [RegExp, number][] = [[/mimo/i, 16_384]];
 
 /** Small enough to be safe on a server nobody has asked, large enough to hold a conversation. */
 const DEFAULT_CONTEXT = 8_192;
