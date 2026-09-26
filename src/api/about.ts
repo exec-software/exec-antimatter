@@ -2,6 +2,7 @@ export interface AboutInfo {
   name: string;
   description: string;
   version: string;
+  releaseVersion?: string;
   copyrightYear: number;
   electron: string;
   chrome: string;
@@ -15,6 +16,7 @@ interface PackageMetadata {
   desktopName?: string;
   description?: string;
   version: string;
+  releaseVersion?: string;
 }
 
 interface RuntimeMetadata {
@@ -32,6 +34,7 @@ export function createAboutInfo(pkg: PackageMetadata, runtime: RuntimeMetadata, 
     name: pkg.desktopName || pkg.name,
     description: pkg.description || '',
     version: pkg.version,
+    ...(pkg.releaseVersion ? { releaseVersion: pkg.releaseVersion } : {}),
     copyrightYear: now.getFullYear(),
     electron: runtime.versions.electron || 'unknown',
     chrome: runtime.versions.chrome || 'unknown',

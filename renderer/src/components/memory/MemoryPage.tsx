@@ -413,7 +413,7 @@ function NoteRow({
               <button
                 type="button"
                 onClick={() => void onRemove(note.id).catch(() => setConfirming(false))}
-                className="rounded bg-danger px-2 py-0.5 font-semibold text-surface-0"
+                className="rounded bg-danger px-2 py-0.5 font-semibold text-on-primary"
               >
                 Delete
               </button>
@@ -520,7 +520,7 @@ function NoteEditor({
         <button
           type="submit"
           disabled={!ready || saving}
-          className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong disabled:opacity-50"
+          className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-on-primary transition hover:bg-primary-strong disabled:opacity-50"
         >
           {saving ? 'Saving…' : 'Save'}
         </button>

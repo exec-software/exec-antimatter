@@ -203,7 +203,7 @@ function Editor({ agent, onBack }: { agent: AgentDefinition; onBack(): void }) {
           type="button"
           disabled={!draft.name.trim() || state.working}
           onClick={() => void save()}
-          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-surface-0 transition hover:bg-primary-strong disabled:opacity-40"
+          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:opacity-40"
         >
           <Save size={12} />
           Save

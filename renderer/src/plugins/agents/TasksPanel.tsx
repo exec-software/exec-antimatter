@@ -127,7 +127,7 @@ function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduled
           type="button"
           disabled={!text.trim() || state.working}
           onClick={() => void submit()}
-          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-surface-0 transition hover:bg-primary-strong disabled:opacity-40"
+          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:opacity-40"
         >
           {agentId ? <Send size={12} /> : <Wand2 size={12} />}
           {minutesLabel(everyMinutes, agentId)}

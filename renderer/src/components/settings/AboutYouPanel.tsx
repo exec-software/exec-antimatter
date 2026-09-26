@@ -148,7 +148,7 @@ export function AboutYouPanel({ onOpenMemory }: Props) {
           type="button"
           onClick={apply}
           disabled={!changed || busy}
-          className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong disabled:opacity-50"
+          className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-medium text-on-primary transition hover:bg-primary-strong disabled:opacity-50"
         >
           {busy ? 'Saving…' : 'Save'}
         </button>

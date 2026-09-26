@@ -1,10 +1,10 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import { applyDisplacerTokens } from './displacer';
+import { initializeAppearance } from './appearance';
 import './index.css';
 
-applyDisplacerTokens();
+initializeAppearance(window.electronAPI?.appearance);
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

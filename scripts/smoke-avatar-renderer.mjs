@@ -43,8 +43,24 @@ if (!process.versions.electron) {
     const emit = async (next) => { await run(`avatarSmoke.emit(${JSON.stringify(next)})`); await tick(); };
     const finish = async () => { await run('avatarSmoke.resolve()'); await tick(); };
     const focused = () => run('document.activeElement.dataset.command ?? document.activeElement.id');
+    const appearance = async (theme, secondaryAccent) => {
+      await run(`avatarSmoke.emitAppearance(${JSON.stringify({ theme, secondaryAccent })})`);
+      await tick();
+    };
+    const colors = () => run(`(() => {
+      const read = (selector, property) => getComputedStyle(document.querySelector(selector))[property];
+      return { scheme: read('html', 'colorScheme'), outer: read('html', 'backgroundColor'), body: read('body', 'backgroundColor'),
+        surface: read('#avatar-actions', 'backgroundColor'), ink: read('#status', 'color'),
+        face: document.querySelector('.face-surface') ? read('.face-surface', 'fill') : null,
+        voice: read('#voice-status', 'color'), accent: getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim() };
+    })()`);
     const screenshot = async (name) => fs.writeFile(path.join(output, name), (await window.webContents.capturePage()).toPNG());
     const layout = async () => {
+      assert.equal(await run('getComputedStyle(document.querySelector("main")).webkitAppRegion'), 'drag');
+      assert.equal(await run('getComputedStyle(document.querySelector("main")).userSelect'), 'none');
+      assert.equal(await run('getComputedStyle(document.querySelector("#avatar-actions")).webkitAppRegion'), 'no-drag');
+      assert.equal(await run('document.querySelector("#face").closest("button")'), null, 'grabbing the companion must not open the app');
+      assert.equal(await run('document.querySelector("#open").parentElement.id'), 'avatar-actions');
       const buttons = await run(`[...document.querySelectorAll('#avatar-actions button')].filter(b => b.checkVisibility()).map(b => { const r = b.getBoundingClientRect(); const icon = b.querySelector('svg'); return { x:r.x, y:r.y, right:r.right, bottom:r.bottom, width:r.width, height:r.height, text:b.textContent.trim(), label:b.getAttribute('aria-label'), title:b.title, iconWidth:icon.getBoundingClientRect().width, animation:getComputedStyle(icon).animationName, hidden:icon.getAttribute('aria-hidden'), drag:getComputedStyle(b).webkitAppRegion }; })`);
       for (const button of buttons) {
         assert.ok(button.x >= 0 && button.right <= 180 && button.y >= 0 && button.bottom <= 208);
@@ -62,7 +78,7 @@ if (!process.versions.electron) {
       await click('[data-command=open]'); await finish();
       assert.deepEqual(await run('avatarSmoke.actions'), ['open'], 'idle opens setup, never starts capture');
       await emit(state()); await layout();
-      assert.equal(await run('document.querySelectorAll("#avatar-actions button").length'), 4);
+      assert.equal(await run('document.querySelectorAll("#avatar-actions button").length'), 5);
       assert.equal(await run('document.querySelector("[data-command=interrupt]").disabled'), true);
       await run('document.querySelector("[data-command=toggleMute]").focus(); window.originalFocus = document.activeElement; avatarSmoke.emit()');
       assert.equal(await run('document.activeElement === originalFocus'), true, 'polling retains the focused node');
@@ -85,14 +101,55 @@ if (!process.versions.electron) {
       assert.equal(await run('document.querySelector("#voice-status").textContent'), 'Open app for voice');
       await click('#menu'); await click('#open');
       assert.deepEqual(await run('avatarSmoke.actions'), ['open', 'toggleMute', 'interrupt', 'stop', 'open', 'open', 'menu', 'openApp']);
+      await run('document.querySelector("#portrait").click()');
+      assert.equal(await run('avatarSmoke.actions.length'), 8, 'the old face-click action is gone');
+      await run('document.querySelector("#portrait").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }))');
+      assert.equal(await run('avatarSmoke.actions.length'), 8, 'no custom context menu on native drag regions');
+      await run('document.querySelector("#avatar-actions").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }))');
+      assert.equal(await run('avatarSmoke.actions.at(-1)'), 'menu');
       for (const kind of ['atom', 'robot', 'cat']) {
         await emit(state({ kind, approvals: 1 })); await layout();
         await screenshot(`avatar-${kind}-approval.png`);
       }
+      await click('[data-command=toggleMute]'); await finish(); // Clear the earlier simulated IPC error.
+      await emit(state({ kind: 'robot' }));
+      const darkColors = await colors();
+      assert.equal(darkColors.scheme, 'dark');
+      assert.equal(darkColors.outer, 'rgba(0, 0, 0, 0)');
+      assert.equal(darkColors.body, 'rgba(0, 0, 0, 0)');
+      assert.equal(await run('avatarSmoke.appearanceListeners()'), 1);
+      await run('document.querySelector("#menu").focus(); window.appearanceFocus = document.activeElement');
+      await appearance('light', '#7352b6');
+      const lightColors = await colors();
+      assert.equal(lightColors.scheme, 'light');
+      assert.equal(lightColors.outer, darkColors.outer, 'appearance must preserve transparent native-window exterior');
+      assert.equal(lightColors.body, darkColors.body);
+      assert.notEqual(lightColors.surface, darkColors.surface, 'controls adopt light surfaces');
+      assert.notEqual(lightColors.ink, darkColors.ink, 'labels adopt light-theme text');
+      assert.notEqual(lightColors.face, darkColors.face, 'robot face fill adopts light surface');
+      assert.equal(lightColors.accent, await run('avatarSmoke.expectedAccent()'), 'custom accent uses the shared contrast-adjusted tone');
+      assert.equal(await run('document.activeElement === appearanceFocus'), true, 'appearance changes preserve focus');
+      await layout(); await screenshot('avatar-light-robot.png');
+      await emit(state({ kind: 'cat' }));
+      assert.equal((await colors()).face, lightColors.face, 'cat shares the themed face surface');
+      await screenshot('avatar-light-cat.png');
+      await appearance('dark', '#d88a49');
+      const customDark = await colors();
+      assert.equal(customDark.scheme, 'dark');
+      assert.equal(customDark.surface, darkColors.surface);
+      assert.equal(customDark.accent, await run('avatarSmoke.expectedAccent()'));
+      assert.notEqual(customDark.voice, darkColors.voice, 'active voice follows the new secondary accent');
+      await screenshot('avatar-dark-custom-accent.png');
       await emit({ kind: 'atom', running: 0, approvals: 0 }); await layout();
       assert.equal(await run('document.querySelector("#voice-controls").checkVisibility()'), false);
+      await run('window.dispatchEvent(new Event("unload"))');
+      assert.equal(await run('avatarSmoke.appearanceListeners()'), 0, 'unload releases the read-only appearance subscription');
+      await window.loadFile(path.join(output, 'index.html'), { query: { appearance: 'missing' } }); await tick();
+      await layout();
+      assert.equal((await colors()).scheme, 'dark', 'older mocked bridges safely retain the default theme');
+      assert.equal(await run('avatarSmoke.appearanceListeners()'), 0);
       assert.deepEqual(failures, []);
-      console.log('Avatar renderer smoke passed: icon layout and labels, all companion styles, narrow command routing, pending controls, mute state, disabled interrupt, polling/fallback focus, error recovery. No real device/network/application access.');
+      console.log('Avatar renderer smoke passed: native drag region and no-drag toolbar, dedicated app-open icon, icon layout and labels, companion styles, voice controls/focus/error recovery, dark/light live appearance, secondary accents, transparent exterior, subscription cleanup, and missing-bridge fallback. No real device/network/application access.');
       window.destroy(); app.exit(0);
     } catch (error) { console.error(error); await screenshot('avatar-failure.png'); window.destroy(); app.exit(1); }
   }).catch((error) => { console.error(error); app.exit(1); });

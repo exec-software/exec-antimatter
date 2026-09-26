@@ -187,7 +187,7 @@ export function BeholddPanel({ onUseAsSource, active = true }: Props) {
             className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
               owned
                 ? 'border border-danger/40 text-danger hover:bg-danger/10'
-                : 'bg-primary text-surface-0 hover:bg-primary-strong'
+                : 'bg-primary text-on-primary hover:bg-primary-strong'
             }`}
           >
             {owned ? <CircleStop size={13} /> : <Play size={13} />}

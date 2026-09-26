@@ -6,6 +6,7 @@ import { useHubDownloads } from '../hub/presentation';
 import { sidebarNotice, useUpdateState } from '../../lib/updates';
 
 interface Props {
+  onImportChats?: (source: import('../../../../src/api/chatImports').ChatImportSource) => void;
   threads: Thread[];
   projects: Project[];
   pinned: PinnedConversation[];
@@ -82,10 +83,10 @@ export function LeftRail({
           }
         }}
         title={page === 'environment' ? 'Back to the agent view' : 'About Antimatter'}
-        className="group flex w-full cursor-pointer items-center gap-2 rounded-md bg-primary px-3 py-2 text-surface-0 ring-1 ring-primary ring-offset-2 ring-offset-surface-2 transition-all duration-300 hover:bg-black hover:text-orange-500 hover:ring-orange-500"
+        className="group flex w-full cursor-pointer items-center gap-2 rounded-md bg-primary px-3 py-2 text-on-primary ring-1 ring-primary ring-offset-2 ring-offset-surface-2 transition-all duration-300 hover:bg-surface-0 hover:text-primary-strong hover:ring-primary-strong"
       >
-        <Atom size={16} strokeWidth={2.5} className="transition-all duration-300 group-hover:text-orange-500" />
-        <span className="wordmark text-base transition-all duration-300 group-hover:text-orange-500">Antimatter</span>
+        <Atom size={16} strokeWidth={2.5} className="transition-all duration-300" />
+        <span className="wordmark text-base transition-all duration-300">Antimatter</span>
       </button>
     </div>
   );
@@ -225,7 +226,7 @@ export function LeftRail({
         </button>
         <button
           onClick={() => onChangePage('developer')}
-          title="How far a turn is allowed to go on its own"
+          title="Turn behavior and copyable model-testing project prompts"
           className={`${pageRow('developer')} w-full text-xs`}
         >
           <SlidersHorizontal size={14} className={pageIcon('developer')} />

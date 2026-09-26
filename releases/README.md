@@ -1,6 +1,8 @@
 # Antimatter Linux releases
 
-These files define the user-local Linux x86_64 release for Antimatter `1.0.0`. The target
+Current release: **v2** (compatibility package 2.0.0).
+
+These files define the user-local Linux x86_64 release for Antimatter. The target
 platforms are Ubuntu 22.04 or newer and Debian 12 or newer with GNU libc 2.34 or newer. The
 installer refuses root and does not use `sudo`, a package manager, or system directories.
 It uses Bash, Python 3, GNU tar/coreutils, and either `curl` or `wget` for the model transfer. The
@@ -28,11 +30,11 @@ inputs locally rather than piping a network response into a shell:
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
-gh release download v1.0.0 \
+gh release download v2.0.0 \
   --repo exec-software/exec-antimatter \
   --pattern install.sh \
   --pattern uninstall.sh \
-  --pattern Antimatter-1.0.0-linux-x86_64.tar.gz \
+  --pattern Antimatter-2.0.0-linux-x86_64.tar.gz \
   --pattern SHA256SUMS \
   --pattern beholdd.streaming.yaml \
   --pattern co.antimatter.app.svg \
@@ -41,7 +43,7 @@ chmod 755 "$antimatter_release_dir/install.sh"
 "$antimatter_release_dir/install.sh"
 ```
 
-If `Antimatter-1.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
+If `Antimatter-2.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
 local assets are used. Otherwise the installer downloads them from the same GitHub release. The
 tarball is the preferred Linux payload: it contains the unpacked application and does not require
 AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
@@ -51,9 +53,9 @@ session; the installer does not attempt an anonymous GitHub download.
 
 | Asset | Purpose |
 | --- | --- |
-| `Antimatter-1.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
-| `Antimatter-1.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
-| `beholdd-1.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
+| `Antimatter-2.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-2.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-2.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
 | `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
 | `beholdd.streaming.yaml`, `co.antimatter.app.svg` | Hash-pinned installer support files |
 | `model-manifest.json`, `release-manifest.json` | Exact model, source, build, dependency, ABI, and artifact provenance |
@@ -86,7 +88,7 @@ The release assembler places the installer, archive, and checksums together unde
 Run the sibling installer there, or name an archive explicitly:
 
 ```bash
-./install.sh --package ./Antimatter-1.0.0-linux-x86_64.tar.gz
+./install.sh --package ./Antimatter-2.0.0-linux-x86_64.tar.gz
 ```
 
 The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
@@ -99,7 +101,7 @@ XDG_DATA_HOME="$antimatter_qa_root/data" \
 XDG_CONFIG_HOME="$antimatter_qa_root/config" \
 XDG_STATE_HOME="$antimatter_qa_root/state" \
 XDG_BIN_HOME="$antimatter_qa_root/bin" \
-./install.sh --skip-model --package ./Antimatter-1.0.0-linux-x86_64.tar.gz
+./install.sh --skip-model --package ./Antimatter-2.0.0-linux-x86_64.tar.gz
 ```
 
 The installer validates the archive layout before extracting, rejects all archive links and special
@@ -114,7 +116,7 @@ All paths honor the XDG variables in effect while the installer runs:
 
 | Purpose | Default path |
 | --- | --- |
-| Versioned application | `~/.local/share/antimatter/releases/1.0.0` |
+| Versioned application | `~/.local/share/antimatter/releases/2.0.0` |
 | Active-version link | `~/.local/share/antimatter/current` |
 | Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
 | Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
@@ -271,7 +273,7 @@ payloads into it, runs a fresh `npm ci`, and publishes the result atomically to 
 `node_modules` remain untouched.
 
 The application archive has one top-level directory named
-`Antimatter-1.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
+`Antimatter-2.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
 named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
 the exact asset allowlist. The tracked inputs in this directory remain separate from generated
 binaries so the release contract is reviewable without committing an application or model
@@ -298,22 +300,30 @@ before publishing a stable GitHub release or an explicitly labeled alpha prerele
 
 ## Publish an update to exec-lich
 
-buildd will not publish a version twice, so every build meant for installed copies gets a new version:
+The public release follows Execute's rolling `v<N>` convention. Electron, the existing buildd
+feed, and old installed updaters require `N.0.0` compatibility identities; filenames and receipts
+retain that form. These are two names for one build, not separate release lines. The root
+`VERSION` file is authoritative, and `release-manifest.json` includes its `releaseVersion`.
+Every default-branch commit earns the next rolling number, committed together with its changes.
+buildd will not publish a version twice:
 
 ```bash
-npm run release:version   # next stable patch (or next numbered alpha, for an alpha version)
+npm run release:version   # next rolling release; calls scripts/bump-version.sh
 # describe the release in releases/RELEASE_NOTES.md, then commit
+git tag "$(tr -d '\n' < VERSION)"
 git tag "v$(node -p 'require("./package.json").version')"
 npm run release:linux
 npm run release:lich
 ```
 
-`release:version` updates `package.json`, `package-lock.json`, the installer's `VERSION`, the root
+`release:version` mechanically increments root `VERSION` and updates `package.json`, `package-lock.json`, the installer's compatibility `VERSION`, the root
 and release-guide versions, the release-notes heading, Android's `versionName` and monotonically
 increasing `versionCode`, and the Android guide. If any copy has drifted, it refuses the whole change
-before writing anything; otherwise it runs `release:verify`. Pass a version to choose one
-(`npm run release:version -- <version>`). Stable versions use the `stable` channel and numbered
-alphas use `alpha`; mismatched version/tag/channel combinations fail before staging.
+before writing anything; otherwise it runs `release:verify`. Do not hand-edit or skip release
+numbers. The public and compatibility tags must both point at the assembled commit. New rolling
+releases use the `stable` update channel; legacy alpha releases remain readable. The private
+GitHub release uses the compatibility tag so existing installer downloads keep working, with
+the rolling release name as its title.
 
 `release:lich` checks `releases/dist` the way `release:publish` does: the exact asset set,
 `SHA256SUMS`, a clean checkout at the manifest's commit, and the tag. It also refuses a version or

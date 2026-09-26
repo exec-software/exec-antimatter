@@ -9,6 +9,7 @@ import { json } from '@codemirror/lang-json';
 import { markdown } from '@codemirror/lang-markdown';
 import { python } from '@codemirror/lang-python';
 import { rust } from '@codemirror/lang-rust';
+import { paletteFor } from '../theme';
 
 /**
  * The editor in Clay.
@@ -17,27 +18,19 @@ import { rust } from '@codemirror/lang-rust';
  * package, because an editor that does not match the window it is in reads as an embedded
  * foreign thing — which is exactly what it must not feel like here.
  *
- * The colours are the literal values behind the CSS variables. CodeMirror builds real stylesheets
- * from these objects, so `rgb(var(--color-ink))` would arrive as an unresolvable string.
+ * The shared palette also configures CodeMirror's dark-mode facet and syntax colours. Replacing
+ * this extension in a Compartment updates open files without rebuilding their editor state.
  */
-
-const INK = '#ece9e5';
-const INK_2 = '#9c9893';
-const INK_3 = '#6e6a65';
-const SURFACE = '#141414';
-const SURFACE_2 = '#1a1a1a';
-const SURFACE_3 = '#222222';
-const LINE = '#2a2a2a';
-const PRIMARY = '#f2661a';
-const ACCENT = '#33b7a6';
-const ACCENT_STRONG = '#4fd1bf';
-const DANGER = '#e05252';
-const AMBER = '#e0a23c';
+type Appearance = Parameters<typeof paletteFor>[0];
 
 const MONO =
   'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
 
-export const clayEditorTheme = EditorView.theme(
+export function editorThemeFor(settings: Appearance) {
+  const { ink: INK, ink2: INK_2, ink3: INK_3, surface: SURFACE, surface2: SURFACE_2,
+    surface3: SURFACE_3, line: LINE, primary: PRIMARY, accent: ACCENT, danger: DANGER,
+    warning: AMBER } = paletteFor(settings);
+  return EditorView.theme(
   {
     '&': { color: INK, backgroundColor: SURFACE, height: '100%', fontSize: '13px' },
     '.cm-content': { fontFamily: MONO, padding: '8px 0', caretColor: PRIMARY },
@@ -46,10 +39,10 @@ export const clayEditorTheme = EditorView.theme(
 
     '.cm-cursor, .cm-dropCursor': { borderLeftColor: PRIMARY, borderLeftWidth: '2px' },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-      backgroundColor: 'rgba(242, 102, 26, 0.22)',
+      backgroundColor: `${PRIMARY}38`,
     },
-    '.cm-selectionMatch': { backgroundColor: 'rgba(51, 183, 166, 0.18)' },
-    '.cm-activeLine': { backgroundColor: 'rgba(255, 255, 255, 0.03)' },
+    '.cm-selectionMatch': { backgroundColor: `${ACCENT}2e` },
+    '.cm-activeLine': { backgroundColor: SURFACE_2 },
 
     '.cm-gutters': {
       backgroundColor: SURFACE_2,
@@ -65,14 +58,14 @@ export const clayEditorTheme = EditorView.theme(
     '.cm-breakpoint-gutter': { width: '16px', cursor: 'pointer' },
     '.cm-breakpoint-gutter .cm-gutterElement': { paddingLeft: '4px' },
     '.cm-breakpoint-dot': { color: DANGER, fontSize: '11px', lineHeight: '1.55' },
-    '.cm-breakpoint-hover': { color: 'rgba(224, 82, 82, 0.35)', fontSize: '11px', lineHeight: '1.55' },
+    '.cm-breakpoint-hover': { color: `${DANGER}59`, fontSize: '11px', lineHeight: '1.55' },
 
     // Where execution is stopped. Loud on purpose: it is the one line that matters.
-    '.cm-paused-line': { backgroundColor: 'rgba(242, 102, 26, 0.16)', boxShadow: `inset 3px 0 0 ${PRIMARY}` },
+    '.cm-paused-line': { backgroundColor: `${PRIMARY}29`, boxShadow: `inset 3px 0 0 ${PRIMARY}` },
     '.cm-revealed-line': { animation: 'cm-reveal-flash 1.2s ease-out' },
 
     '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': {
-      backgroundColor: 'rgba(51, 183, 166, 0.22)',
+      backgroundColor: `${ACCENT}38`,
       color: 'inherit',
       outline: 'none',
     },
@@ -84,24 +77,28 @@ export const clayEditorTheme = EditorView.theme(
       borderRadius: '6px',
       color: INK,
     },
-    '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: 'rgba(242, 102, 26, 0.18)', color: INK },
+    '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: `${PRIMARY}2e`, color: INK },
     '.cm-panels': { backgroundColor: SURFACE_2, color: INK, borderTop: `1px solid ${LINE}` },
-    '.cm-searchMatch': { backgroundColor: 'rgba(224, 162, 60, 0.28)' },
-    '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'rgba(242, 102, 26, 0.4)' },
+    '.cm-searchMatch': { backgroundColor: `${AMBER}47` },
+    '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: `${PRIMARY}66` },
     '.cm-foldPlaceholder': { backgroundColor: SURFACE_3, border: `1px solid ${LINE}`, color: INK_2 },
   },
-  { dark: true }
-);
+  { dark: settings.theme === 'dark' }
+  );
+}
 
 /**
- * Two hues and their neutrals, the same contract the rest of Clay keeps: orange carries
- * structure (keywords, definitions), teal carries values, and everything else recedes.
+ * Orange carries structure, the configurable secondary accent carries values, and neutral roles
+ * keep punctuation and comments in the background. Function names retain their distinct blue hue.
  */
-export const clayHighlight = HighlightStyle.define([
+export function editorHighlightFor(settings: Appearance) {
+  const { ink: INK, ink2: INK_2, ink3: INK_3, primary: PRIMARY,
+    accent: ACCENT, accentStrong: ACCENT_STRONG, danger: DANGER, warning: AMBER } = paletteFor(settings);
+  return HighlightStyle.define([
   { tag: [tags.keyword, tags.moduleKeyword, tags.controlKeyword], color: PRIMARY },
-  { tag: [tags.operatorKeyword, tags.modifier, tags.self, tags.null, tags.atom], color: '#ff8b4d' },
+  { tag: [tags.operatorKeyword, tags.modifier, tags.self, tags.null, tags.atom], color: settings.theme === 'dark' ? '#ff8b4d' : '#a34112' },
   { tag: [tags.definitionKeyword, tags.typeName, tags.namespace], color: ACCENT_STRONG },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#7ab8e8' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: settings.theme === 'dark' ? '#7ab8e8' : '#245a8a' },
   { tag: [tags.definition(tags.variableName), tags.definition(tags.propertyName)], color: INK },
   { tag: [tags.variableName, tags.propertyName, tags.attributeName], color: INK },
   { tag: [tags.string, tags.special(tags.string), tags.regexp], color: ACCENT },
@@ -117,9 +114,10 @@ export const clayHighlight = HighlightStyle.define([
   { tag: [tags.emphasis], fontStyle: 'italic' },
   { tag: [tags.strong], fontWeight: 'bold' },
   { tag: [tags.strikethrough], textDecoration: 'line-through' },
-]);
+  ]);
+}
 
-export const clayTheme = [clayEditorTheme, syntaxHighlighting(clayHighlight)];
+export const editorAppearanceFor = (settings: Appearance) => [editorThemeFor(settings), syntaxHighlighting(editorHighlightFor(settings))];
 
 /**
  * The parser for a file, by extension. A file we have no grammar for still opens — it is edited

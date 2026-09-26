@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { releaseChannel } from './lib/release-version.mjs';
+import { releaseChannel, rollingPackageVersion } from './lib/release-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASES = path.join(ROOT, 'releases');
@@ -37,6 +37,10 @@ const assertEqual = (actual, expected, label) => {
 };
 
 const packageJson = JSON.parse(read(path.join(ROOT, 'package.json')));
+const releaseVersion = read(path.join(ROOT, 'VERSION')).trim();
+assert(rollingPackageVersion(releaseVersion), 'VERSION must be an Execute rolling version such as v2');
+assertEqual(packageJson.releaseVersion, releaseVersion, 'package releaseVersion');
+assertEqual(packageJson.version, rollingPackageVersion(releaseVersion), 'package compatibility version');
 const model = JSON.parse(read(MODEL_MANIFEST_PATH));
 const installer = read(INSTALLER_PATH);
 const uninstaller = read(UNINSTALLER_PATH);
@@ -184,9 +188,12 @@ execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'generate-beholdd-lic
   stdio: 'inherit',
 });
 
-for (const name of ['README.md', 'RELEASE_NOTES.md']) {
-  const contents = read(path.join(RELEASES, name));
-  assert(contents.includes(packageJson.version), `${name} does not name package version ${packageJson.version}`);
+const releaseAnchor = `Current release: **${releaseVersion}** (compatibility package ${packageJson.version}).`;
+for (const name of ['README.md', 'releases/README.md', 'android/README.md']) {
+  assert(read(path.join(ROOT, name)).split('\n').filter((line) => line === releaseAnchor).length === 1,
+    `${name} must contain one current release anchor: ${releaseAnchor}`);
 }
+assert(read(path.join(RELEASES, 'RELEASE_NOTES.md')).split('\n')[0] === `# Antimatter ${releaseVersion}`,
+  `release notes must open with # Antimatter ${releaseVersion}`);
 
-console.log(`verified Linux and Android release inputs for Antimatter v${packageJson.version}`);
+console.log(`verified Linux and Android release inputs for Antimatter ${releaseVersion} (compatibility ${packageJson.version})`);

@@ -1,7 +1,9 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
 import { REMOTE_IPC } from '../api/remoteIpc';
 import packageMetadata from '../../package.json';
 import { createAboutInfo } from '../api/about';
+import { normalizeAppearance, type AppearanceSettings } from '../api/appearance';
+import { appearanceBootstrapCss } from './appearance';
 import type {
   ChatRequest,
   ModelDeclaration,
@@ -30,7 +32,21 @@ const aboutInfo = createAboutInfo(packageMetadata, {
   architecture: process.arch,
 });
 
+const initialAppearance = (() => {
+  try { return normalizeAppearance(ipcRenderer.sendSync('appearance:initial')); }
+  catch { return normalizeAppearance(null); }
+})();
+try {
+  webFrame.insertCSS(appearanceBootstrapCss(initialAppearance), { cssOrigin: 'author' });
+} catch (error) { console.warn('[appearance] first-paint styling unavailable:', error); }
+
 contextBridge.exposeInMainWorld('electronAPI', {
+  appearance: {
+    initial: initialAppearance,
+    get: (): Promise<AppearanceSettings> => ipcRenderer.invoke('appearance:get'),
+    update: (patch: Partial<AppearanceSettings>): Promise<AppearanceSettings> => ipcRenderer.invoke('appearance:update', patch),
+    onChanged: (callback: (settings: AppearanceSettings) => void) => subscribe('appearance:changed', callback),
+  },
   voice: {
     get: () => ipcRenderer.invoke('voice:get'),
     configure: (settings: import('../api/voice').VoiceSettings) => ipcRenderer.invoke('voice:configure', settings),
@@ -205,6 +221,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Conversations, kept between runs: threads, selection, pins and unsent drafts
+  chatImports: {
+    choose: (options: Parameters<import('../api/chatImports').ChatImportsAPI['choose']>[0]) => ipcRenderer.invoke('chat-import:choose', options),
+    commit: (options: Parameters<import('../api/chatImports').ChatImportsAPI['commit']>[0]) => ipcRenderer.invoke('chat-import:commit', options),
+    discard: (batchId: string) => ipcRenderer.invoke('chat-import:discard', batchId),
+  },
   conversations: {
     load: () => ipcRenderer.invoke('conversations:load'),
     removeTranscript: (threadId: string) => ipcRenderer.invoke('conversations:removeTranscript', threadId),

@@ -4,6 +4,22 @@ import type { TerminalSessionInfo } from '../../renderer/src/types';
 import { TerminalPanel } from '../../renderer/src/plugins/terminal/TerminalPanel';
 import { ShellProvider } from '../../renderer/src/plugins/shell';
 import * as terminal from '../../renderer/src/plugins/terminal/session';
+import { initializeAppearance, saveAppearance } from '../../renderer/src/appearance';
+import { DEFAULT_APPEARANCE, type AppearanceAPI, type AppearanceSettings } from '../../src/api/appearance';
+
+let appearance = { ...DEFAULT_APPEARANCE };
+const appearanceListeners = new Set<(settings: AppearanceSettings) => void>();
+const appearanceAPI: AppearanceAPI = {
+  initial: appearance,
+  get: async () => appearance,
+  update: async (patch) => {
+    appearance = { ...appearance, ...patch };
+    for (const listener of appearanceListeners) listener(appearance);
+    return appearance;
+  },
+  onChanged: (listener) => { appearanceListeners.add(listener); return () => { appearanceListeners.delete(listener); }; },
+};
+initializeAppearance(appearanceAPI);
 
 const entry = (id: string, patch: Partial<TerminalSessionInfo> = {}): TerminalSessionInfo => ({ id, kind: 'shell', shell: '/bin/bash', cwd: '/workspace/antimatter', cols: 80, rows: 24, startedAt: 1, exit: null, ...patch });
 const entries = [entry('manual'), entry('other', { cwd: '/workspace/other' }), entry('command', { kind: 'command', command: 'sudo example-command --verify', startedAt: 3 }), entry('done', { kind: 'command', command: 'npm test', exit: { code: 0 }, startedAt: 2 })];
@@ -58,7 +74,7 @@ function Fixture() {
   const [position, setPosition] = useState(0);
   show = setVisible; move = () => setPosition((value) => value + 1);
   return <ShellProvider value={{ workspace: '/workspace/antimatter', conversation: null, sources: { providers: [], activeProviderId: '', activeModelId: '' }, selectProvider: () => {}, openPage: () => {}, openModelLibrary: () => {} }}>
-    <div style={{ padding: 20, height: '100vh', background: '#191919', color: '#eee' }}>
+    <div style={{ padding: 20, height: '100vh', background: 'rgb(var(--color-surface))', color: 'rgb(var(--color-ink))' }}>
       <div style={{ height: 28, fontFamily: 'system-ui', fontSize: 12 }}>Terminal · isolated sample session</div>
       {visible && <div key={position} style={{ height: 'calc(100% - 28px)', border: '1px solid #333', borderRadius: 10, overflow: 'hidden' }}><TerminalPanel visible /></div>}
     </div>
@@ -80,4 +96,7 @@ Object.assign(window, { terminalSmoke: {
   text: () => { const buffer = terminal.current()?.term.buffer.active; return buffer ? Array.from({ length: buffer.length }, (_, index) => buffer.getLine(index)?.translateToString(true)).join('\n') : ''; },
   input: () => terminal.current()?.term.input('synthetic-input\r', true),
   emit, sameHost: () => terminal.current()?.host,
+  sameTerminal: () => terminal.current()?.term,
+  appearance: async (settings: AppearanceSettings) => { await saveAppearance(settings); return true; },
+  theme: () => terminal.current()?.term.options.theme,
 } });

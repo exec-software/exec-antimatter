@@ -8,7 +8,7 @@ The desktop app is built with Electron, Vite, and React. A native Jetpack Compos
 now lives in [`android/`](android/README.md); it is the mobile foundation for authenticated remote
 workspaces while inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux v1
+## Linux v2
 
 The packaged release targets x86_64 systems running Ubuntu 22.04+, Debian 12+, or another
 GNU/Linux distribution with glibc 2.34 or newer. Open the managed `releases/antimatter` share,
@@ -20,7 +20,7 @@ The repository is private. Alternatively, authenticated GitHub users can downloa
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
-gh release download v1.0.0 \
+gh release download v2.0.0 \
   --repo exec-software/exec-antimatter \
   --dir "$antimatter_release_dir"
 chmod 755 "$antimatter_release_dir/install.sh"
@@ -57,6 +57,20 @@ maintainer side.
 
 ## Features
 
+- Appearance: **Settings → General → Appearance** offers the default dark theme and a matching
+  warm-neutral light theme, plus preset or custom secondary accent colors. Orange remains the
+  primary action color; accent tones adapt for readability. Preferences are saved locally and
+  apply immediately to the workspace, editor, terminal, About window, and desktop avatar.
+- Desktop avatar: drag the companion, its name, or its status area to move it around the desktop.
+  Its position is remembered. The bottom icon bar keeps Open Antimatter, voice controls, and the
+  avatar menu separate from the drag surface.
+- Developer model tests: eight complete copyable project prompts, from small command-line tools
+  to integrated multi-agent workflows, with explicit acceptance checks and manual-copy fallback.
+- Chat imports: review and import Claude exports, Claude Code sessions, local Codex rollout
+  transcripts, and official OpenCode session JSON exports into foldable source sections in the sidebar.
+  OpenCode imports use exported JSON files, not its live database or share URLs. Original files stay untouched and
+  historical tools never replay. See [testing prompts and imports](docs/model-tests-and-chat-imports.md)
+  for supported formats, privacy notes, and limits.
 - Multi-provider LLM support (OpenAI Responses, Anthropic Messages, OpenCode Zen Responses,
   local engines, and custom OpenAI-compatible Chat Completions endpoints)
 - ChatGPT-style coding interface, with an MCP tool loop and per-tool permissions. A command that
@@ -385,5 +399,19 @@ npm run release:publish # publish the exact assembled asset allowlist after tagg
 
 ## Version
 
-Antimatter follows Execute's rolling version scheme: a single counter in `VERSION`, bumped every
-commit that changes code.
+Current release: **v2** (compatibility package 2.0.0).
+
+Antimatter follows Execute's rolling release scheme: **v2 → v3 → v4**, with no public minor or
+patch releases. `VERSION` is authoritative. Every change committed to the default branch earns
+the next number; `npm run release:version` calls the mechanical `scripts/bump-version.sh` and
+synchronizes release metadata. Commit the bump with the change, never by itself.
+
+The public rolling line started at **v2**, following the shipped
+`1.0.0` release. The old development counter (`v91`) remains in Git history; it is not the next
+public release number. The app and What's New display the authoritative `VERSION` value.
+
+Electron, the existing build server, and installed updaters retain the compatibility identifier
+`N.0.0` in packages, filenames, manifests, and receipts. Git tags `v<N>` and `v<N>.0.0` identify the
+same release commit; the latter is a compatibility alias, not a separate release. The release
+manifest records both `releaseVersion` and its compatibility `version`. This keeps the upgrade path
+from existing installs intact. Component and plugin API compatibility versions remain separate.

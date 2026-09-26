@@ -11,6 +11,26 @@ export function parseReleaseVersion(value) {
 
 export const releaseChannel = (version) => parseReleaseVersion(version)?.channel ?? null;
 
+/** Execute's public rolling version, independent of the legacy SemVer transport spelling. */
+export function parseRollingVersion(value) {
+  if (typeof value !== 'string' || !/^v[1-9]\d*$/.test(value)) return null;
+  const number = Number(value.slice(1));
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+/** Keep installed SemVer updaters working: public vN ships as package/feed version N.0.0. */
+export function rollingPackageVersion(value) {
+  const number = parseRollingVersion(value);
+  return number === null ? null : `${number}.0.0`;
+}
+
+/** Legacy manifests remain valid; new rolling manifests additionally bind their public name. */
+export function isReleaseIdentity(manifest) {
+  const channel = releaseChannel(manifest?.version);
+  return !!channel && manifest.channel === channel && manifest.tag === `v${manifest.version}` &&
+    (manifest.releaseVersion === undefined || (channel === 'stable' && rollingPackageVersion(manifest.releaseVersion) === manifest.version));
+}
+
 export function compareReleaseVersions(left, right) {
   const a = parseReleaseVersion(left);
   const b = parseReleaseVersion(right);

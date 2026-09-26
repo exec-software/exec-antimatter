@@ -48,6 +48,18 @@ if (!process.versions.electron) {
       assert.equal(text.match(/Before snapshot/g)?.length, 1); assert.equal(text.match(/password for tester/g)?.length, 1);
       assert.equal(await run(`document.querySelector('[aria-label="Restart this shell"]') === null`), true);
       await capture('terminal-command.png');
+      await run('window.savedTerminal = terminalSmoke.sameTerminal(); window.savedText = terminalSmoke.text()');
+      const darkTheme = await run('terminalSmoke.theme()');
+      await run('terminalSmoke.appearance({ theme: "light", secondaryAccent: "#aa8cf4" })'); await tick();
+      const lightTheme = await run('terminalSmoke.theme()');
+      assert.notEqual(lightTheme.background, darkTheme.background);
+      assert.notEqual(lightTheme.blue, darkTheme.blue);
+      assert.equal(await run('terminalSmoke.sameTerminal() === savedTerminal'), true, 'appearance must not replace xterm');
+      assert.equal(await run('terminalSmoke.text() === savedText'), true, 'appearance must preserve output and cursor buffer');
+      assert.deepEqual(await run('terminalSmoke.metrics.created'), [], 'appearance must not restart a shell');
+      await capture('terminal-light.png');
+      await run('terminalSmoke.appearance({ theme: "dark", secondaryAccent: "#33b7a6" })'); await tick();
+      assert.deepEqual(await run('terminalSmoke.theme()'), darkTheme);
       // User starts private typing while the incoming command's snapshot is still loading.
       await run('terminalSmoke.addCommand("delayed"); terminalSmoke.holdSnapshot("delayed"); window.delayedSelection = terminalSmoke.select("delayed", true); true'); await tick();
       await run('terminalSmoke.input(); terminalSmoke.releaseSnapshot("delayed")'); await run('delayedSelection'); await tick();

@@ -5,11 +5,12 @@ import { useUpdateState } from '../../lib/updates';
 import { MarkdownContent } from '../chat/MarkdownContent';
 import { AtomIndicator } from '../status/AtomIndicator';
 import { bytes, errorText, relativeDate } from '../hub/presentation';
+import { displayReleaseVersion } from '../../../../src/api/releaseVersion';
 
 const button =
   'flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40';
 const primary =
-  'flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-surface-0 transition hover:bg-primary-strong disabled:opacity-40';
+  'flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 text-[11px] font-medium text-on-primary transition hover:bg-primary-strong disabled:opacity-40';
 
 const KIND_LABEL: Record<UpdateState['install']['kind'], string> = {
   installer: 'installed with install.sh',
@@ -54,7 +55,7 @@ function StatusLine({ state }: { state: UpdateState }) {
     case 'available':
       return (
         <span className="text-ink">
-          <strong className="font-semibold">{state.available?.version}</strong> is available
+          <strong className="font-semibold">{displayReleaseVersion(state.available?.version)}</strong> is available
           {state.available?.publishedAt ? ` · published ${relativeDate(state.available.publishedAt)}` : ''}
           {state.available ? ` · ${bytes(state.available.bytes)}` : ''}
         </span>
@@ -65,7 +66,7 @@ function StatusLine({ state }: { state: UpdateState }) {
       return (
         <span className="flex w-full flex-col gap-1.5 text-ink-2">
           <span>
-            Copying {state.available?.version} from the releases share · {bytes(done)} / {bytes(total)}
+            Copying {displayReleaseVersion(state.available?.version)} from the releases share · {bytes(done)} / {bytes(total)}
           </span>
           <span className="h-1.5 overflow-hidden rounded-full bg-surface-3" role="progressbar" aria-valuenow={total ? Math.round((done / total) * 100) : 0}>
             <span className="block h-full rounded-full bg-primary transition-[width]" style={{ width: `${total ? (done / total) * 100 : 0}%` }} />
@@ -76,13 +77,13 @@ function StatusLine({ state }: { state: UpdateState }) {
     case 'installing':
       return (
         <span className="flex items-center gap-1.5 text-ink-2">
-          <AtomIndicator phase="streaming" size={13} /> Installing {state.available?.version}…
+          <AtomIndicator phase="streaming" size={13} /> Installing {displayReleaseVersion(state.available?.version)}…
         </span>
       );
     case 'ready':
       return (
         <span className="flex items-center gap-1.5 text-accent">
-          <CircleCheck size={13} /> {state.readyVersion} is installed.{' '}
+          <CircleCheck size={13} /> {displayReleaseVersion(state.readyVersion)} is installed.{' '}
           {state.restart.error
             ? 'Automatic restart needs attention.'
             : state.restart.pending
@@ -130,7 +131,7 @@ export function UpdatesPanel() {
   return (
     <div className="rounded-xl border border-line bg-surface-2 p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-semibold text-ink">Antimatter {state.version}</span>
+        <span className="text-sm font-semibold text-ink">Antimatter {displayReleaseVersion(state.version)}</span>
         <span className="text-[11px] text-ink-3">{KIND_LABEL[state.install.kind]}</span>
         <div className="ml-auto flex items-center gap-1">
           {state.status === 'ready' && (
@@ -177,7 +178,7 @@ export function UpdatesPanel() {
 
       {notes && (
         <details className="mt-3 rounded-lg border border-line-soft bg-surface px-3 py-2">
-          <summary className="cursor-pointer text-[11px] font-medium text-ink-2">What's in {state.available?.version}</summary>
+          <summary className="cursor-pointer text-[11px] font-medium text-ink-2">What's in {displayReleaseVersion(state.available?.version)}</summary>
           <div className="mt-2 max-h-72 overflow-y-auto text-xs">
             <MarkdownContent content={notes} />
           </div>

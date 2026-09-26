@@ -2,14 +2,11 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import type { TerminalSessionInfo } from '../../types';
 import { matchingShell, terminalTail, type TerminalChunk } from './replay';
+import { followTerminalAppearance, terminalThemeFor } from './theme';
+import { getAppearance } from '../../appearance';
 
 /** Detached xterms survive panel hides and moves; selecting a session never runs a command. */
 export const FONT_STACK = 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
-export const THEME = {
-  background: '#0f0f0f', foreground: '#ece9e5', cursor: '#f2661a', cursorAccent: '#0f0f0f', selectionBackground: '#f2661a40',
-  black: '#141414', red: '#e05252', green: '#33b7a6', yellow: '#e0a23c', blue: '#5a9fd4', magenta: '#c678dd', cyan: '#4fd1bf', white: '#9c9893',
-  brightBlack: '#6e6a65', brightRed: '#ff6b6b', brightGreen: '#4fd1bf', brightYellow: '#ffc857', brightBlue: '#7ab8e8', brightMagenta: '#d99ae8', brightCyan: '#7fe3d6', brightWhite: '#ece9e5',
-};
 
 export interface TerminalSession {
   id: string;
@@ -25,6 +22,7 @@ export interface TerminalSession {
   pending: TerminalChunk[] | null;
   pendingChars: number;
   overflow: boolean;
+  stopAppearance: () => void;
 }
 export interface TerminalSnapshot { selected: TerminalSession | null; entries: readonly TerminalSessionInfo[] }
 
@@ -103,7 +101,7 @@ function prune(): void {
   for (const live of [...screens.values()].sort((a, b) => a.used - b.used)) {
     if (screens.size <= MAX_SCREENS) break;
     if (live.id === selectedId || attaching.has(live.id)) continue;
-    live.term.dispose(); screens.delete(live.id);
+    live.stopAppearance(); live.term.dispose(); screens.delete(live.id);
   }
 }
 
@@ -113,12 +111,13 @@ async function attach(info: TerminalSessionInfo): Promise<TerminalSession> {
   const existing = screens.get(info.id);
   if (existing) { existing.used = Date.now(); return existing; }
   wire(); remember(info);
-  const term = new Terminal({ fontFamily: FONT_STACK, fontSize: 12, lineHeight: 1.25, theme: THEME,
+  const term = new Terminal({ fontFamily: FONT_STACK, fontSize: 12, lineHeight: 1.25, theme: terminalThemeFor(getAppearance()),
     cursorBlink: true, scrollback: 5000, allowProposedApi: true, allowTransparency: false });
   const fit = new FitAddon(); term.loadAddon(fit);
   const host = document.createElement('div'); host.style.width = '100%'; host.style.height = '100%'; term.open(host);
   const live: TerminalSession = { id: info.id, info: entries.find((entry) => entry.id === info.id)!, term, fit, host,
-    stopRequested: false, focusOnMount: false, error: '', offset: 0, used: Date.now(), pending: [], pendingChars: 0, overflow: false };
+    stopRequested: false, focusOnMount: false, error: '', offset: 0, used: Date.now(), pending: [], pendingChars: 0, overflow: false,
+    stopAppearance: followTerminalAppearance(term) };
   screens.set(info.id, live);
   const loading = (async () => {
     try {
@@ -146,7 +145,7 @@ async function attach(info: TerminalSessionInfo): Promise<TerminalSession> {
       });
       return live;
     } catch (failure) {
-      screens.delete(info.id); term.dispose(); throw failure;
+      screens.delete(info.id); live.stopAppearance(); term.dispose(); throw failure;
     } finally { attaching.delete(info.id); }
   })();
   attaching.set(info.id, loading);

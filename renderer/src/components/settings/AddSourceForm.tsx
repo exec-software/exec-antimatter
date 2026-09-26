@@ -253,7 +253,7 @@ export function AddSourceForm({ onAdded, prefill }: Props) {
           type="button"
           onClick={add}
           disabled={!result?.ok || saving}
-          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-surface-0 transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3"
+          className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-on-primary transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3"
         >
           <Plus size={13} strokeWidth={2.5} />
           Add source

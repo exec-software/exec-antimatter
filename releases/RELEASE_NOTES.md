@@ -1,4 +1,97 @@
-# Antimatter 1.0.0
+# Antimatter v2
+
+This Linux x86_64 tester release adds light and dark appearance controls, a more usable desktop
+companion, ready-to-copy model tests, and reviewed imports of existing coding conversations.
+The flat workspace, chronological transcript, integrated terminal, and Preview panel remain.
+
+## What changed since v1
+
+### Appearance that follows the workspace
+
+- Choose **Dark** or **Light** in Settings → General → Appearance. Dark remains the default.
+- Pick a secondary accent preset or a six-digit hex color. Orange remains the primary action
+  color, and the accent tone adapts for contrast. Restore the default dark and teal appearance
+  with one control.
+- Appearance is saved across restarts and updates the workspace, About window, and desktop
+  companion. Existing terminals change their palette without restarting the shell or losing
+  output; open code editors keep their documents, selections, scroll positions, and undo history.
+- Move the optional **Atom, Robot, or Cat desktop companion** by dragging its portrait, name,
+  or status area. Its compact icon controls remain separate from the drag surface, and its
+  position is saved when moved or hidden. Use the window icon to reopen the main app.
+
+### Repeatable model tests
+
+**Developer → Model test prompts** contains eight complete projects, ordered from small tools
+to integrated applications: a tasks CLI, folder audit report, recipe notebook, Kanban board,
+inventory API, Markdown search index, issue tracker, and CSV exploration studio.
+
+Each prompt asks for real implementation and verification in a disposable scratch workspace,
+preserves existing work, and bounds specialist delegation to useful independent tasks. Copy
+the complete prompt into a new chat after choosing its workspace and model. Manual text selection
+is available if clipboard access fails. Copying does not create a chat, start inference, execute
+tools, install dependencies, or deploy anything. These are test projects, not benchmark scores
+or a guarantee that a model will complete them.
+
+### Bring existing conversations with you
+
+New **Claude chats**, **Codex chats**, and **OpenCode chats** sidebar sections open a review-first
+import flow. Choose files or a folder, inspect the available conversations and import notes,
+then select the conversations and destination project yourself. Supported inputs are:
+
+- Extracted Claude `conversations.json` exports and Claude Code JSONL sessions.
+- Codex app/CLI rollout JSONL sessions, including archived sessions; `history.jsonl` alone is
+  not a complete conversation.
+- Official **OpenCode v1 session JSON exports**, such as the file produced by
+  `opencode export SESSION_ID > session.json`. Raw SQLite databases, internal storage folders,
+  share URLs, and unverified alternative export schemas are not supported.
+
+Import appends new Antimatter copies without modifying source files or replacing existing chats.
+Re-importing an existing source ID skips it rather than merging later messages. Source groups
+remember their open/closed state, temporarily expand for search, and keep pin, rename, and delete
+controls. Pinned imports appear in Pinned; imported chats are not duplicated in Recent.
+
+Supported text and tool activity retain their transcript positions, but imported tools are inert:
+they cannot execute, request approval, open a preview, or reconnect to a live agent. Source
+instructions, provider configuration, workspace paths, and permissions do not carry over.
+Imported chats start with Ask access and no workspace selected. Attachments use placeholders,
+and embedded Markdown images are not fetched automatically. Malformed, ambiguous, or unsupported
+records produce notes or a refusal rather than an invented complete history.
+
+**Review sensitive content before continuing an imported conversation.** Import reads the files
+locally, but continuing sends the conversation history to the provider you choose. This is a
+one-time import, not a connection to the source app or a live sync. See
+[`docs/model-tests-and-chat-imports.md`](../docs/model-tests-and-chat-imports.md) in the source tree
+for supported formats, limits, and privacy details.
+
+## Installation, updates, and scope
+
+- Public versions now follow Execute's rolling **v2 → v3 → v4** convention. This release is
+  **v2** in the app and **2.0.0** in artifact filenames, receipts, and the update feed so existing
+  installers remain compatible. Both Git tags identify the same source commit.
+- This release targets **Linux x86_64**. Android remains a separate companion testing and
+  signing track, not a signed public mobile release. No Windows or macOS installer is claimed.
+- The inference baseline is unchanged: **native Beholdd CPU** plus the bundled **llama.cpp
+  Vulkan compatibility runtime**. The host still needs a working Vulkan loader/ICD and GPU
+  driver, plus OpenSSL 3. Drivers are not bundled; this release does not add CUDA, ROCm, native
+  Beholdd GPU acceleration, or a new native model architecture.
+- The installer retains the pinned **Qwen3-Coder 30B A3B Instruct Q8_0** default download
+  (about 30.25 GiB), verifies it before activation, and preserves existing model/server settings.
+  Nemotron, Omni, and voice-output weights are not the installer default.
+- Managed updates still verify their payload and defer restart while active work, voice, or
+  unsaved edits need the current session. Closing the main window keeps the app in the tray.
+- Voice remains utterance-based and half-duplex. Doctor/conversation repair and Preview's 3D,
+  audio, and dedicated code viewers are not implemented in this release. Chat imports do not
+  add historical-message editing or repair.
+
+Use the accompanying installer README, manifests, asset checksums, and `backend-inventory.json`
+for the exact package and host prerequisites. A build-host GPU enumeration is not an inference
+benchmark or proof of compatibility with every GPU. The
+[`v2 readiness checklist`](../docs/v2-release-readiness.md) tracks validation separately; these
+notes do not assert that packaging, publication, or outstanding target-device checks have passed.
+
+---
+
+# Antimatter 1.0.0 — previous release
 
 Antimatter v1 brings the multi-provider coding workspace together: a flat desktop interface,
 chronological chat and tool activity, an integrated terminal, and a persistent Preview side panel.

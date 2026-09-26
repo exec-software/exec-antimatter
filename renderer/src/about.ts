@@ -6,6 +6,10 @@
  * and owns the two ways out of the window.
  */
 import buildCounter from '../../VERSION?raw';
+import { initializeAppearance } from './appearance';
+
+const disposeAppearance = initializeAppearance(window.electronAPI.appearance);
+window.addEventListener('unload', disposeAppearance, { once: true });
 
 const info = window.electronAPI.about.info;
 
@@ -17,10 +21,10 @@ const set = (id: string, value: string) => {
 document.title = `About ${info.name}`;
 set('product-name', info.name);
 set('description', info.description);
-// The repo's rolling counter (v83, v84, …) beside the semver release it ships as.
+// VERSION is the public release; the package identity remains compatible with older updaters.
 const build = buildCounter.trim();
 set('build', build.startsWith('v') ? build : `v${build}`);
-set('release', info.version);
+set('release', `Package ${info.version}`);
 set('electron', info.electron);
 set('chrome', info.chrome);
 set('node', info.node);

@@ -8,8 +8,9 @@
  *   node scripts/generate-beholdd-licenses.mjs --source /path/to/exec-beholdd
  *
  * Generation requires the clean sibling Beholdd checkout and an already populated Cargo cache.
- * A release worktree without that sibling can still run --check: the bundle is self-verified and
- * tied to the exact commit in vendor/beholdd/manifest.json.
+ * A release worktree without that sibling (or with a newer default sibling) can still run --check:
+ * the bundle is self-verified and tied to the exact commit in vendor/beholdd/manifest.json. An
+ * explicitly selected source must match that pin; it never silently falls back to the sealed check.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -68,6 +69,7 @@ const configuredBeholdd = () => {
   return {
     source: path.resolve(ROOT, configured),
     repository: dependency.repository?.replace(/\/+$/, '').replace(/\.git$/, ''),
+    explicitSource: Boolean(dependency.sourceEnv && process.env[dependency.sourceEnv]),
   };
 };
 
@@ -381,14 +383,25 @@ const main = () => {
   const source = options.source ?? configured.source;
   if (options.check) {
     const manifest = validateSealedBundle(options.output);
+    const explicitSource = options.source !== null || configured.explicitSource;
     if (fs.statSync(source, { throwIfNoEntry: false })?.isDirectory()) {
-      assertExactOutput(options.output, expectedArtifacts(source, configured.repository));
-      console.log(`verified Beholdd license graph (${manifest.packageCount} packages) against ${source}`);
-    } else {
-      console.log(
-        `verified sealed Beholdd license bundle (${manifest.packageCount} packages) for ${manifest.source.commit}`
-      );
+      const sourceCommit = run('git', ['rev-parse', 'HEAD'], source);
+      if (!/^[0-9a-f]{40,64}$/i.test(sourceCommit)) throw new Error('Beholdd source has an invalid Git commit');
+      if (sourceCommit === manifest.source.commit) {
+        assertExactOutput(options.output, expectedArtifacts(source, configured.repository));
+        console.log(`verified Beholdd license graph (${manifest.packageCount} packages) against ${source}`);
+        return;
+      }
+      if (explicitSource) {
+        throw new Error(`Explicit Beholdd source is at ${sourceCommit}, but the vendored license pin is ${manifest.source.commit}`);
+      }
+      console.log(`skipped default sibling source comparison: HEAD ${sourceCommit} differs from vendored pin ${manifest.source.commit}`);
+    } else if (explicitSource) {
+      throw new Error(`Explicit Beholdd source tree is missing: ${source}`);
     }
+    console.log(
+      `verified sealed Beholdd license bundle (${manifest.packageCount} packages) for ${manifest.source.commit}`
+    );
     return;
   }
 
