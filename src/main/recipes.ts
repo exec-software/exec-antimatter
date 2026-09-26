@@ -167,16 +167,25 @@ export function forModel(modelId: string, recipes: Recipe[] = list()): Recipe | 
 /**
  * Whether this machine is already talking to the peer.
  *
- * Asked before the probe below, because for the shard this exists to manage the two questions
- * have opposite answers. `ggml-rpc-server` serves one client: once our llama-server has attached,
- * a second connection to its port gets no response at all, so the probe times out and reports the
- * peer down at exactly the moment it is doing its job. Antimatter then tried to start a machine
- * that was already running, and said the model would fail to load while the model was loaded and
- * answering — on every turn, because the recipe runs before each one.
+ * Asked before the probe below, because probing the shard this exists to manage does not just
+ * give the wrong answer — it causes the wrong answer, permanently.
  *
- * An established socket from this box to that endpoint settles it. It is better evidence than a
- * fresh connection could be: not merely that something is listening, but that the thing we need
- * it for is already happening.
+ * `ggml-rpc-server` listens with a backlog of one. It accepts a single client into the program,
+ * and the kernel will hold exactly one more connection pending behind it. A probe that connects
+ * and hangs up does not give that slot back: an accepted-by-the-kernel connection stays in the
+ * queue until the program takes it, and the program cannot, because it is inside its serve loop
+ * for llama-server. From the second probe onwards every SYN to that port is dropped without a
+ * reply — which is why probing a working shard times out rather than being refused.
+ *
+ * So the old code poisoned the port it was checking, once per turn, and then read its own damage
+ * as the peer being down: it tried to start a machine that was already running, and told the
+ * person the model would fail to load while the model was loaded and answering. Reproduced here
+ * against a local shard — one abandoned probe, and every later connection timed out. (It clears
+ * when the real client disconnects and the program drains the queue, so a restart is the cure.)
+ *
+ * An established socket from this box to that endpoint settles it without touching the port. It
+ * is better evidence than a fresh connection could be: not merely that something is listening,
+ * but that the thing we need it for is already happening.
  *
  * Linux only, by reading the kernel's socket tables — there is no portable way to ask this, and
  * nowhere else runs the RPC split. Anything unexpected reads as false, which is the old
@@ -292,7 +301,7 @@ export async function ensurePeers(recipe: Recipe, options: EnsureOptions = {}): 
   for (const peer of recipe.peers) {
     const where = `${peer.name} (${peer.host}:${peer.port})`;
     // Already attached beats listening: a shard serving this machine is the state the recipe is
-    // trying to reach, and it is the one state a probe cannot see. See peerInUse.
+    // trying to reach, and it is the one state a probe cannot see — nor safely ask. See peerInUse.
     if (await inUse(peer.host, peer.port)) {
       outcomes.push({ peer, ready: true, started: false, detail: `${where} is already serving this machine.` });
       continue;
