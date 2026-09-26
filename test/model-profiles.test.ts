@@ -86,8 +86,8 @@ test('a model whose thinking is billed as output gets a shorter reply than the s
   assert.equal(mimo.maxOutputTokens, 16_384);
   assert.equal(mimo.outputSource, 'known');
 
-  // Everything else still gets the share, up to the lid.
-  const other = resolve({ providerId: 'beholdd', modelId: 'qwen3-coder-30b', serverContextTokens: 131_072 });
+  // A model with no entry still gets the share, up to the lid.
+  const other = resolve({ providerId: 'beholdd', modelId: 'openmythos-27b', serverContextTokens: 131_072 });
   assert.equal(other.maxOutputTokens, 32_768);
   assert.notEqual(other.outputSource, 'known');
 });
@@ -105,4 +105,20 @@ test('the per-model cap is a ceiling on the share, never a floor under it', (t) 
   const raised = resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash', serverContextTokens: 131_072 });
   assert.equal(raised.maxOutputTokens, 20_000);
   assert.equal(raised.outputSource, 'override');
+});
+
+test('a coder that does not think aloud keeps its window instead of reserving it', (t) => {
+  scratch(t);
+
+  // Across 319 rounds of qwen3-coder-30b on this box the largest reply was 5,473 tokens: it
+  // writes an answer and its tool arguments and nothing else. Reserving the full 32,768 share
+  // for output it never produces costs the conversation ~14,700 tokens of prompt budget.
+  const coder = resolve({ providerId: 'beholdd', modelId: 'qwen3-coder-30b', serverContextTokens: 131_072 });
+  assert.equal(coder.maxOutputTokens, 16_384);
+  assert.equal(coder.outputSource, 'known');
+
+  // Its batches are not MiMo's problem — 290 of 354 were a single call and the cap never fired —
+  // so it keeps the ordinary allowance.
+  assert.equal(coder.maxToolCallsPerMessage, 32);
+  assert.equal(coder.toolCallSource, 'default');
 });

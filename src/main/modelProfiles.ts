@@ -131,8 +131,18 @@ const KNOWN_TOOL_CALLS: [RegExp, number][] = [[/mimo/i, 16]];
  * of reservation against the original. It is the second line of defence rather than the first:
  * the loop now carries a turn on through a round the lid cut off (see RAN_OUT_THINKING), so
  * reaching this costs a round rather than the turn.
+ *
+ * Qwen3-Coder is here for the other reason. It does not think aloud, so its replies are answer
+ * and tool arguments and nothing else — across 319 rounds of `qwen3-coder-30b` on this box the
+ * largest was 5,473 tokens. Left at the share it would reserve 32,768 for output it never writes
+ * and hand the conversation a budget of 81,496 against MiMo's 96,242, which is the smaller window
+ * and the sooner compaction for no gain at all. 16,384 is three times the largest reply measured
+ * — clear of the peak rather than level with it, which is the mistake the line above records.
  */
-const KNOWN_OUTPUT: [RegExp, number][] = [[/mimo/i, 16_384]];
+const KNOWN_OUTPUT: [RegExp, number][] = [
+  [/mimo/i, 16_384],
+  [/qwen3-coder/i, 16_384],
+];
 
 /** Small enough to be safe on a server nobody has asked, large enough to hold a conversation. */
 const DEFAULT_CONTEXT = 8_192;
