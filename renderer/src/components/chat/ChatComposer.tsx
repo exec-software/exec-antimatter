@@ -287,6 +287,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
 
           <textarea
             ref={textareaRef}
+            aria-label="Message"
+            spellCheck={true}
             value={message}
             onChange={(event) => {
               const text = event.target.value;

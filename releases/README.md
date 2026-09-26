@@ -1,6 +1,9 @@
 # Antimatter Linux releases
 
-Current release: **v2** (compatibility package 2.0.0).
+Current release: **v3** (compatibility package 3.0.0).
+
+This is the artifact contract for the v3 source line, not a publication receipt. The latest
+published tester binaries remain v2; use their accompanying installer/README until v3 is built.
 
 These files define the user-local Linux x86_64 release for Antimatter. The target
 platforms are Ubuntu 22.04 or newer and Debian 12 or newer with GNU libc 2.34 or newer. The
@@ -30,11 +33,11 @@ inputs locally rather than piping a network response into a shell:
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
-gh release download v2.0.0 \
+gh release download v3.0.0 \
   --repo exec-software/exec-antimatter \
   --pattern install.sh \
   --pattern uninstall.sh \
-  --pattern Antimatter-2.0.0-linux-x86_64.tar.gz \
+  --pattern Antimatter-3.0.0-linux-x86_64.tar.gz \
   --pattern SHA256SUMS \
   --pattern beholdd.streaming.yaml \
   --pattern co.antimatter.app.svg \
@@ -43,7 +46,7 @@ chmod 755 "$antimatter_release_dir/install.sh"
 "$antimatter_release_dir/install.sh"
 ```
 
-If `Antimatter-2.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
+If `Antimatter-3.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
 local assets are used. Otherwise the installer downloads them from the same GitHub release. The
 tarball is the preferred Linux payload: it contains the unpacked application and does not require
 AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
@@ -53,9 +56,9 @@ session; the installer does not attempt an anonymous GitHub download.
 
 | Asset | Purpose |
 | --- | --- |
-| `Antimatter-2.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
-| `Antimatter-2.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
-| `beholdd-2.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
+| `Antimatter-3.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-3.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-3.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
 | `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
 | `beholdd.streaming.yaml`, `co.antimatter.app.svg` | Hash-pinned installer support files |
 | `model-manifest.json`, `release-manifest.json` | Exact model, source, build, dependency, ABI, and artifact provenance |
@@ -88,7 +91,7 @@ The release assembler places the installer, archive, and checksums together unde
 Run the sibling installer there, or name an archive explicitly:
 
 ```bash
-./install.sh --package ./Antimatter-2.0.0-linux-x86_64.tar.gz
+./install.sh --package ./Antimatter-3.0.0-linux-x86_64.tar.gz
 ```
 
 The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
@@ -101,7 +104,7 @@ XDG_DATA_HOME="$antimatter_qa_root/data" \
 XDG_CONFIG_HOME="$antimatter_qa_root/config" \
 XDG_STATE_HOME="$antimatter_qa_root/state" \
 XDG_BIN_HOME="$antimatter_qa_root/bin" \
-./install.sh --skip-model --package ./Antimatter-2.0.0-linux-x86_64.tar.gz
+./install.sh --skip-model --package ./Antimatter-3.0.0-linux-x86_64.tar.gz
 ```
 
 The installer validates the archive layout before extracting, rejects all archive links and special
@@ -116,7 +119,7 @@ All paths honor the XDG variables in effect while the installer runs:
 
 | Purpose | Default path |
 | --- | --- |
-| Versioned application | `~/.local/share/antimatter/releases/2.0.0` |
+| Versioned application | `~/.local/share/antimatter/releases/3.0.0` |
 | Active-version link | `~/.local/share/antimatter/current` |
 | Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
 | Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
@@ -273,7 +276,7 @@ payloads into it, runs a fresh `npm ci`, and publishes the result atomically to 
 `node_modules` remain untouched.
 
 The application archive has one top-level directory named
-`Antimatter-2.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
+`Antimatter-3.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
 named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
 the exact asset allowlist. The tracked inputs in this directory remain separate from generated
 binaries so the release contract is reviewable without committing an application or model
