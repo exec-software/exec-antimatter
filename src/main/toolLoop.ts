@@ -1,4 +1,4 @@
-import type { AccessMode, ChatRequest, LivenessNote, Message, StreamCallback, StreamResult, ToolDefinition, ToolTier } from '../api/types';
+import type { AccessMode, ChatRequest, LivenessNote, Message, StreamCallback, StreamResult, ToolCall, ToolDefinition, ToolTier } from '../api/types';
 import { DEFAULT_MAX_TOOL_CALLS, isToolArgumentObject, toolCallCap, toolCallForHistory } from '../api/toolArguments';
 import * as mcp from './mcp';
 import * as modelUse from './modelUse';
@@ -88,6 +88,43 @@ const BATCH_OVERRUN_LIMIT = 3;
  * calls with nothing in between is a loop, and no number of further rounds will break it.
  */
 const REPEAT_LIMIT = 3;
+
+/**
+ * Drops a read-only call a reply has already made, keeping the first of each.
+ *
+ * Every call in one reply is chosen before any of their results come back, so asking for the same
+ * read twice cannot tell the model anything the first one will not. It is not free, though: the
+ * second result is a second copy of the same file in the window. Measured on carbon 95bf32a1, a
+ * batch of sixteen read `src/main/index.ts` four times and `src/main/toolLoop.ts` three times, and
+ * 39% of that round's 16,110 tokens of results — about 6,250 — were byte-identical repeats.
+ *
+ * Only read tools. Two identical `run_command`s in one reply are two runs, and a model that meant
+ * to append twice has said so; collapsing that would change what the turn did.
+ */
+function withoutRepeatedReads(
+  calls: ToolCall[],
+  lookup: Map<string, ToolTarget>
+): { calls: ToolCall[]; dropped: number } {
+  const seen = new Set<string>();
+  const kept: ToolCall[] = [];
+  let dropped = 0;
+  for (const call of calls) {
+    const target = lookup.get(call.function.name);
+    const name = target?.toolName ?? call.function.name;
+    if (tierOf(name, target?.serverId) !== 'read') {
+      kept.push(call);
+      continue;
+    }
+    const signature = `${name}(${call.function.arguments})`;
+    if (seen.has(signature)) {
+      dropped += 1;
+      continue;
+    }
+    seen.add(signature);
+    kept.push(call);
+  }
+  return { calls: kept, dropped };
+}
 
 /**
  * How many rounds one turn may lose to the output lid while deliberating.
@@ -1302,7 +1339,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // a server that answered in one frame had nothing to stop. Trimming before the assistant
     // message is recorded is what keeps the transcript valid: a call that never runs must not be
     // in it at all, or it is a tool_call with no result on every later request.
-    const requested = result.toolCalls;
+    // Before the cap, so a reply that repeated itself spends its allowance on distinct work, and
+    // before the assistant message is recorded, for the same reason the trim below is.
+    const { calls: requested, dropped: repeatedReads } = withoutRepeatedReads(result.toolCalls, toolset.lookup);
     const overflowed = Math.max(0, requested.length - maxCallsPerMessage);
     const batch = overflowed ? requested.slice(0, maxCallsPerMessage) : requested;
     /** The reply asked for more than it is allowed, whether the stream was cut or the loop trimmed. */
@@ -1324,6 +1363,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         toolCallForHistory(call, index === cutOffAt ? 'output_limit' : 'invalid_json')
       ),
     });
+
+    /** Signatures this reply has already counted toward the repeat run; see below. */
+    const seenThisRound = new Set<string>();
 
     for (let callIndex = 0; callIndex < batch.length; callIndex += 1) {
       const call = batch[callIndex];
@@ -1417,8 +1459,22 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       // Same tool, same arguments, three times running: it is not going to get anywhere. Unless
       // the call waited on background work — asking again after a wait is how a model waits
       // longer, and the work it waits on moves on meanwhile.
-      if (waits !== waitsBefore) recent.length = 0;
-      else recent.push(`${call.function.name}(${call.function.arguments})`);
+      //
+      // "Running" means across replies. A reply chooses its whole batch before it sees any of the
+      // results, so the same call three times inside one of them is a single careless batch, not a
+      // model going round in circles — and ending the turn on it throws away everything the turn
+      // did. Carbon 95bf32a1 died that way on its first round, and what the person was told was
+      // that something it needed was not where it was looking, which was not true of anything.
+      if (waits !== waitsBefore) {
+        recent.length = 0;
+        seenThisRound.clear();
+      } else {
+        const signature = `${call.function.name}(${call.function.arguments})`;
+        if (!seenThisRound.has(signature)) {
+          seenThisRound.add(signature);
+          recent.push(signature);
+        }
+      }
       if (recent.length > REPEAT_LIMIT) recent.shift();
       if (recent.length === REPEAT_LIMIT && recent.every((entry) => entry === recent[0])) stalled = true;
     }
@@ -1433,7 +1489,14 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         `${maxCallsPerMessage} at once, because one assistant message and all of its results have to ` +
         'stay together in the context window. Only the calls above ran. Ask for what you still ' +
         'need in batches this size — and if you were about to read the same file at many offsets, ' +
-        'read it once and stop.';
+        'read it once and stop.' +
+        // Said only here, where the reply has already overreached and this is why: a batch that
+        // fits has nothing to learn from it, and the transcript above already shows one of each.
+        (repeatedReads
+          ? ` ${repeatedReads} of them asked again for something this same reply had already read, ` +
+            'and were dropped: every call in a reply is chosen before any of their results arrive, ' +
+            'so asking twice cannot tell you more than asking once.'
+          : '');
       messages.push({ id: `deferred_${round}`, role: 'user', content: note });
       options.onActivity({
         runId: options.runId,

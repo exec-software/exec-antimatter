@@ -1657,3 +1657,127 @@ test('a loop given no reasoning handler still runs a thinking model', async () =
   assert.deepEqual(content, ['Done.']);
   assert.equal(result.content, 'Done.');
 });
+
+/** A fixture whose server also offers a read tool, so the read/write distinction is testable. */
+function readFixture(results: StreamResult[]) {
+  const ran: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const provider: StreamingProvider = {
+    async stream(_next, callback) {
+      const result = results.shift();
+      if (!result) throw new Error('provider script exhausted');
+      if (result.content) callback({ id: 'chunk', content: result.content });
+      return result;
+    },
+  };
+  const runtime: ToolRuntime = {
+    enabledTools: () => [
+      {
+        serverId: 'antimatter',
+        serverName: 'Antimatter tools',
+        tool: { name: 'read_file', description: 'Read.', inputSchema: { type: 'object' }, enabled: true },
+      },
+      {
+        serverId: 'antimatter',
+        serverName: 'Antimatter tools',
+        tool: { name: 'run_command', description: 'Run.', inputSchema: { type: 'object' }, enabled: true },
+      },
+    ],
+    async callTool(_server, name, args) {
+      ran.push({ name, args });
+      return { ok: true, text: 'contents' };
+    },
+  };
+  return { provider, runtime, ran };
+}
+
+const reads = (path: string, id: string) => ({
+  id,
+  type: 'function' as const,
+  function: { name: 'antimatter__read_file', arguments: JSON.stringify({ path }) },
+});
+
+test('a reply that asks for the same read twice only makes it once', async () => {
+  // Carbon 95bf32a1: one batch of sixteen read src/main/index.ts four times and toolLoop.ts three
+  // times. 39% of that round's results were byte-identical repeats — the window paid for each.
+  const f = readFixture([
+    {
+      content: '',
+      toolCalls: [reads('a.ts', 'c1'), reads('b.ts', 'c2'), reads('a.ts', 'c3'), reads('a.ts', 'c4')],
+    },
+    { content: 'Read them.', toolCalls: [] },
+  ]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.deepEqual(f.ran, [
+    { name: 'read_file', args: { path: 'a.ts' } },
+    { name: 'read_file', args: { path: 'b.ts' } },
+  ]);
+  // A call that never ran must not be in the transcript, or it is a tool_call with no result on
+  // every later request.
+  const assistant = result.transcript.find((m) => m.id === 'assistant_0');
+  assert.equal(assistant?.toolCalls?.length, 2);
+  assert.equal(result.transcript.filter((m) => m.role === 'tool').length, 2);
+});
+
+test('two identical commands in one reply are two runs, not one', async () => {
+  // Read twice cannot differ. Append twice means append twice, and collapsing it would change
+  // what the turn did.
+  const twice = {
+    id: 'x',
+    type: 'function' as const,
+    function: { name: 'antimatter__run_command', arguments: JSON.stringify({ command: 'echo hi >> log' }) },
+  };
+  const f = readFixture([
+    { content: '', toolCalls: [twice, { ...twice, id: 'y' }] },
+    { content: 'Done.', toolCalls: [] },
+  ]);
+  await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+  assert.equal(f.ran.length, 2);
+});
+
+test('the same call three times inside one reply is a careless batch, not a stalled turn', async () => {
+  // What killed carbon 95bf32a1 on its first round. A reply picks its whole batch before any
+  // result arrives, so three identical calls in it are one decision — and the turn was ended with
+  // "something it needs is not where it is looking", which was true of nothing.
+  const same = {
+    id: 'r1',
+    type: 'function' as const,
+    function: { name: 'antimatter__run_command', arguments: JSON.stringify({ command: 'pwd' }) },
+  };
+  const f = readFixture([
+    { content: '', toolCalls: [same, { ...same, id: 'r2' }, { ...same, id: 'r3' }] },
+    { content: 'Carried on.', toolCalls: [] },
+  ]);
+  const result = await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request,
+    runId: 'run',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.notEqual(result.reason, 'stalled');
+  assert.equal(result.content, 'Carried on.');
+  assert.equal(f.ran.length, 3, 'the calls still run; only the verdict on them changed');
+});
