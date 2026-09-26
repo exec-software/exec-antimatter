@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Assemble the Linux alpha from one clean, tested source revision.
+ * Assemble a Linux release from one clean, tested source revision.
  *
  * Generated binaries live under releases/dist and are intentionally not committed. The
  * source-controlled installer, model identity, defaults, and release notes live beside them.
@@ -14,6 +14,8 @@ import path from 'node:path';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { releaseChannel } from './lib/release-version.mjs';
+import { createBackendInventory } from './lib/backend-inventory.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASES = path.join(ROOT, 'releases');
@@ -21,6 +23,7 @@ const DIST = path.join(RELEASES, 'dist');
 const LINUX_INPUTS = path.join(RELEASES, 'linux-x86_64');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const version = pkg.version;
+const channel = releaseChannel(version);
 const releaseTag = `v${version}`;
 const platformName = 'linux-x86_64';
 const appImageName = `Antimatter-${version}-${platformName}.AppImage`;
@@ -39,6 +42,7 @@ const expectedPublishedAssets = [
   'SHA256SUMS',
   'THIRD_PARTY_NOTICES.md',
   'beholdd.streaming.yaml',
+  'backend-inventory.json',
   'co.antimatter.app.svg',
   'install.sh',
   'model-manifest.json',
@@ -195,8 +199,8 @@ if (!supportedNode) {
       `found ${process.versions.node}`
   );
 }
-if (!/^0\.\d+\.\d+-alpha\.\d+$/.test(version)) {
-  throw new Error(`Refusing to label a non-alpha package version as this alpha release: ${version}`);
+if (!channel) {
+  throw new Error(`Unsupported release version: ${version}`);
 }
 if (
   process.env.ANTIMATTER_ISOLATED_RELEASE !== '1' &&
@@ -269,12 +273,13 @@ if (
 console.log('\n=== Smoke-testing packaged runtimes');
 // Re-run the complete manifest, file inventory, tree hash, clean-environment version, and all-ELF
 // dependency checks against what Electron Builder actually copied, not merely the source payload.
-run(process.execPath, [
-  'scripts/sync-llama-vulkan.mjs',
-  '--verify',
-  '--payload',
-  embeddedLlamaVulkanRoot,
-]);
+const backendInventory = createBackendInventory({
+  repositoryRoot: ROOT,
+  packagedVendorRoot: path.join(unpacked, 'resources', 'vendor'),
+});
+const backendInventoryPath = path.join(DIST, 'backend-inventory.json');
+fs.writeFileSync(backendInventoryPath, `${JSON.stringify(backendInventory, null, 2)}\n`);
+console.log(`  GPU device enumeration: ${backendInventory.buildHostDeviceProbe.status} (no model loaded)`);
 const packagedEnvironment = { ...buildEnvironment, ELECTRON_RUN_AS_NODE: '1' };
 const packagedMcp = path.join(
   unpacked,
@@ -386,6 +391,7 @@ copyFile(path.join(RELEASES, 'README.md'), path.join(appRoot, 'INSTALL.md'));
 copyFile(path.join(RELEASES, 'RELEASE_NOTES.md'), path.join(appRoot, 'RELEASE_NOTES.md'));
 copyFile(path.join(RELEASES, 'THIRD_PARTY_NOTICES.md'), path.join(appRoot, 'THIRD_PARTY_NOTICES.md'));
 copyFile(path.join(RELEASES, 'licenses', 'Apache-2.0.txt'), path.join(appRoot, 'LICENSE-APACHE-2.0.txt'));
+copyFile(backendInventoryPath, path.join(appRoot, 'backend-inventory.json'));
 createNormalizedArchive(appRoot, appRootName, path.join(DIST, appArchiveName));
 
 console.log('=== Creating standalone Beholdd archive');
@@ -454,7 +460,7 @@ const manifest = {
   name: 'Antimatter',
   version,
   tag: releaseTag,
-  channel: 'alpha',
+  channel,
   commit,
   builtAt,
   platform: { os: 'linux', architecture: 'x86_64', minimumGlibc: '2.34' },
@@ -470,6 +476,7 @@ const manifest = {
   },
   model: JSON.parse(fs.readFileSync(path.join(RELEASES, 'model-manifest.json'), 'utf8')),
   dependencies: dependencyManifests,
+  backendInventory: { name: 'backend-inventory.json', sha256: sha256(backendInventoryPath) },
   artifacts: primaryArtifacts,
   publishedAssets: expectedPublishedAssets,
   packageLockSha256: sha256(path.join(ROOT, 'package-lock.json')),

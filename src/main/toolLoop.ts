@@ -316,6 +316,10 @@ export interface ToolLoopOptions {
    * is fixed by configuration for the length of the run.
    */
   currentMode?: () => AccessMode;
+  /** Wakes an approval already waiting when the owner changes the run's permissions. */
+  onAccessChange?: (listener: () => void) => () => void;
+  /** Rebuilds grounding at inference boundaries without adding synthetic conversation turns. */
+  systemPromptForMode?: (mode: AccessMode) => string;
   maxRounds?: number;
   signal?: AbortSignal;
   steer?: Steering;
@@ -635,7 +639,6 @@ async function runOne(
 
   // Read per call, not per turn: a permission changed while this turn is running applies to the
   // next thing it tries, rather than to the next turn.
-  const liveMode = options.currentMode?.() ?? mode;
   const caution = machineWide(target.toolName, args);
   const base: ToolActivity = {
     runId,
@@ -650,50 +653,98 @@ async function runOne(
     ...(caution ? { caution } : {}),
   };
   const confirmed = options.workspaceConfirmed ?? true;
-  const decision = decide(target.toolName, { mode: liveMode, workspaceConfirmed: confirmed, serverId: target.serverId }, args);
+  const decisionNow = () => decide(target.toolName, {
+    mode: options.currentMode?.() ?? mode,
+    workspaceConfirmed: confirmed,
+    serverId: target.serverId,
+  }, args);
   const maxTokens = options.request.maxTokens;
   // Whatever stops a salvaged write, the model still has to hear that its call was cut off.
   const unwritten = (text: string) => (salvaged ? `${text} ${notKeptReason(salvaged, maxTokens)}` : text);
 
-  if (decision === 'deny') {
+  const denied = () => {
     const text = unwritten(denialReason(target.toolName, confirmed, options.workspace, args));
-    onActivity({ ...base, status: 'denied', result: text });
+    onActivity({ ...base, status: 'denied', awaitingApproval: false, result: text });
     return { text, executed: false };
-  }
+  };
 
-  if (decision === 'ask') {
-    const approval = { ...base, approvalId: `${runId}:${activityId}`, status: 'pending' as const, awaitingApproval: true };
-    onActivity(approval);
-    let cancel: () => void = () => {};
-    let interruptedWhileWaiting = options.signal?.aborted ?? false;
-    const cancelled = new Promise<'interrupted'>((resolve) => {
-      if (!options.signal) return;
-      const stop = () => {
-        interruptedWhileWaiting = true;
-        resolve('interrupted');
-      };
-      cancel = () => options.signal?.removeEventListener('abort', stop);
-      if (options.signal.aborted) stop();
-      else options.signal.addEventListener('abort', stop, { once: true });
-    });
-    let outcome: 'approved' | 'declined' | 'interrupted';
-    try {
-      outcome = await Promise.race([
-        options.requestApproval(approval, options.signal).then((approved) =>
-          approved ? ('approved' as const) : ('declined' as const)
-        ),
-        cancelled,
-      ]);
-    } catch (error) {
-      if (!options.signal?.aborted) throw error;
-      outcome = 'interrupted';
-    } finally {
-      cancel();
+  let approved = false;
+  let approvalAttempt = 0;
+  const running: ToolActivity = { ...base, status: 'running', awaitingApproval: false };
+  for (;;) {
+    if (decisionNow() === 'deny') return denied();
+    if (decisionNow() !== 'ask' || approved) {
+      onActivity(running);
+      // Activity delivery is synchronous but can itself cause a permission change. Nothing has
+      // executed yet: check at the actual handoff, not only when the approval was first shown.
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      if (decisionNow() === 'deny') return denied();
+      if (decisionNow() !== 'ask' || approved) break;
     }
+    const approvalId = `${runId}:${activityId}${approvalAttempt ? `:retry-${approvalAttempt}` : ''}`;
+    approvalAttempt += 1;
+    const approval = { ...base, approvalId, status: 'pending' as const, awaitingApproval: true };
+    onActivity(approval);
+    const outcome = await new Promise<'approved' | 'declined' | 'interrupted' | 'changed'>((resolve, reject) => {
+      // Cancelling only this prompt removes stale renderer/remote approval ids without stopping
+      // the turn. The adapter must not be allowed to turn that cancellation into a late grant.
+      const prompt = new AbortController();
+      let settled = false;
+      let unsubscribe = () => {};
+      const cleanup = () => {
+        options.signal?.removeEventListener('abort', interrupted);
+        unsubscribe();
+      };
+      const finish = (result: 'approved' | 'declined' | 'interrupted' | 'changed') => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(result);
+        if (result === 'changed' || result === 'interrupted') prompt.abort();
+      };
+      const interrupted = () => finish('interrupted');
+      const reconsider = () => {
+        if (options.signal?.aborted) interrupted();
+        // Full access is not blanket approval: machine-wide and always-confirm operations,
+        // and tools from untrusted servers, remain pending whenever policy still says ask.
+        else if (decisionNow() !== 'ask') finish('changed');
+      };
+      options.signal?.addEventListener('abort', interrupted, { once: true });
+      unsubscribe = options.onAccessChange?.(reconsider) ?? (() => {});
+      // A subscription may notify synchronously, and the pending activity above may already
+      // have changed the mode. Cover both without leaking listeners or showing a stale prompt.
+      if (settled) unsubscribe();
+      reconsider();
+      if (settled) return;
+      try {
+        Promise.resolve(options.requestApproval(approval, prompt.signal)).then(
+          (allowed) => {
+            if (options.signal?.aborted) interrupted();
+            else finish(allowed ? 'approved' : 'declined');
+          },
+          (error) => {
+            if (settled) return;
+            if (options.signal?.aborted) interrupted();
+            else {
+              settled = true;
+              cleanup();
+              prompt.abort();
+              reject(error);
+            }
+          }
+        );
+      } catch (error) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        prompt.abort();
+        reject(error);
+      }
+    });
 
     // Some approval adapters resolve false when their signal fires. Keep the signal as the
     // authority: closing/reloading the renderer or stopping the turn is not a human decision.
-    if (interruptedWhileWaiting || options.signal?.aborted || outcome === 'interrupted') {
+    if (options.signal?.aborted || outcome === 'interrupted') {
       const text = unwritten(`Interrupted while waiting for approval to run ${target.toolName}; nothing ran.`);
       onActivity({ ...approval, status: 'failed', awaitingApproval: false, result: text });
       return { text, executed: false };
@@ -705,10 +756,9 @@ async function runOne(
       onActivity({ ...approval, status: 'denied', awaitingApproval: false, result: text });
       return { text, executed: false };
     }
+    approved = outcome === 'approved';
   }
 
-  const running: ToolActivity = { ...base, status: 'running', awaitingApproval: false };
-  onActivity(running);
   // This is the exact recovery boundary: validation and any required approval completed, and
   // the runtime is about to receive the call. From here its side effect may happen even if the
   // transport never returns a settled result.
@@ -801,6 +851,19 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   /** Whichever model the source first named as the one answering; see ToolLoopResult. */
   let servedModel: string | undefined;
   const checkpoint = () => options.onTranscript?.([...messages]);
+  let groundedMode: AccessMode | undefined;
+  const refreshGrounding = (): AccessMode => {
+    const mode = options.currentMode?.() ?? options.mode;
+    if (options.systemPromptForMode && mode !== groundedMode) {
+      const content = options.systemPromptForMode(mode);
+      const index = messages.findIndex((message) => message.role === 'system');
+      if (index === -1) messages.unshift({ id: 'system', role: 'system', content });
+      else if (messages[index].content !== content) messages[index] = { ...messages[index], content };
+      groundedMode = mode;
+      checkpoint();
+    }
+    return mode;
+  };
   const checkpointToolBatch = (pending: StreamResult['toolCalls'], firstStarted = false): void => {
     if (!pending.length) return checkpoint();
     // A provider requires one result for every call in an assistant batch. Persist placeholders
@@ -898,8 +961,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     const lead = content.trim() ? '\n\n' : '';
     let started = false;
     try {
+      const liveMode = refreshGrounding();
       const result = await options.provider.stream(
-        { ...options.request, messages, tools: undefined },
+        { ...options.request, messages, accessMode: liveMode, tools: undefined },
         (data) => {
           if (data.reasoning) options.onReasoning?.(data.reasoning);
           if (!data.content) return;
@@ -1013,6 +1077,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     const noted = absorbSteer();
     if (reportedNow || noted) separate = true;
     options.steer?.rearm();
+    // Execution gates and the model's instructions must describe the same current mode. Replace
+    // grounding rather than appending conflicting system notes after tool-call/result batches.
+    const liveMode = refreshGrounding();
 
     // MCP processes can disappear while a long turn is running. Rebuild the offered set at each
     // inference boundary so a closed server is neither advertised nor mistaken for a real call.
@@ -1144,7 +1211,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       result = await options.provider.stream(
         // The cap goes down with the request so the provider can stop the stream at it, rather
         // than the loop trimming a batch the engine has already been paid to finish.
-        { ...options.request, messages, tools, maxToolCalls: maxCallsPerMessage },
+        { ...options.request, messages, accessMode: liveMode, tools, maxToolCalls: maxCallsPerMessage },
         (data) => {
           // Thinking arrives on its own frames and is not part of the answer being assembled.
           if (data.reasoning) options.onReasoning?.(data.reasoning);

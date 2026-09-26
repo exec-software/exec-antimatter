@@ -13,6 +13,7 @@ import type {
 } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { AtomIndicator } from '../status/AtomIndicator';
+import type { SettingsTarget } from '../settings/navigation';
 import { DownloadCard } from './DownloadCard';
 import { ModelDetailPanel } from './ModelDetailPanel';
 import { ModelLibrary } from './ModelLibrary';
@@ -33,7 +34,7 @@ interface Props {
   providerId: string;
   modelId: string;
   onClose(): void;
-  onOpenSettings(): void;
+  onOpenSettings(target?: SettingsTarget): void;
   /** Selects a model in the chat picker and goes back to the conversation. */
   onUseModel(providerId: string, modelId: string): void;
   selection?: {
@@ -252,7 +253,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
         <PackageSearch size={16} className="text-primary" />
         <h1 className="text-sm font-semibold text-ink">Models</h1>
         {tab === 'browse' && state && !state.token.configured ? (
-          <button type="button" onClick={onOpenSettings} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
+          <button type="button" onClick={() => onOpenSettings({ section: 'models', detail: 'downloads' })} className="flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink">
             <KeyRound size={11} />
             No Hugging Face token — gated models need one
           </button>
@@ -262,7 +263,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
             {account.tokenRole ? ` · ${account.tokenRole} token` : ''}
           </span>
         ) : tab === 'browse' && accountError ? (
-          <button type="button" onClick={onOpenSettings} className="flex items-center gap-1 text-[11px] text-danger">
+          <button type="button" onClick={() => onOpenSettings({ section: 'models', detail: 'downloads' })} className="flex items-center gap-1 text-[11px] text-danger">
             <TriangleAlert size={11} />
             {accountError}
           </button>
@@ -282,7 +283,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
                 : value === 'browse'
                   ? 'Discover'
                   : value === 'connections'
-                    ? 'Connections'
+                    ? 'Sources'
                     : `Downloads${inProgress.length ? ` · ${inProgress.length}` : downloads.length ? ` · ${downloads.length}` : ''}`}
             </button>
           ))}
@@ -299,7 +300,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
           providerId={providerId}
           modelId={modelId}
           onUseModel={onUseModel}
-          onOpenSettings={onOpenSettings}
+          onOpenSettings={() => onOpenSettings({ section: 'models' })}
           title={selection?.title}
           description={selection?.description}
           actionLabel={selection?.actionLabel}
@@ -397,7 +398,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
                 onPause={pause}
                 onResume={resume}
                 onUse={onUseModel}
-                onOpenSettings={onOpenSettings}
+                onOpenSettings={() => onOpenSettings({ section: 'models', detail: 'downloads' })}
               />
             </div>
           </div>
@@ -431,14 +432,14 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
             <div className="flex flex-wrap items-start gap-3">
               <div className="min-w-[240px] flex-1">
                 <h2 className="flex items-center gap-2 text-sm font-medium text-ink">
-                  <Cable size={14} className="text-primary" /> Connections
+                  <Cable size={14} className="text-primary" /> Sources
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed text-ink-3">
                   Backends that contribute models to the library. Credentials stay in the main process and are encrypted when the operating-system keyring is available.
                 </p>
               </div>
-              <button type="button" onClick={onOpenSettings} className={button}>
-                Manage connections
+              <button type="button" onClick={() => onOpenSettings({ section: 'models' })} className={button}>
+                Manage sources
               </button>
             </div>
             <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
@@ -467,7 +468,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
               ))}
               {providers.length === 0 && (
                 <div className="rounded-xl border border-dashed border-line px-4 py-8 text-center text-xs text-ink-3 md:col-span-2">
-                  No inference connections are configured.
+                  No inference sources are configured.
                 </div>
               )}
             </div>
@@ -484,7 +485,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
               <p className="mt-1 text-[11px] text-ink-3">
                 Saving to <code className="font-mono">{state.root.path}</code>
                 {state.root.freeBytes !== null && ` · ${bytes(state.root.freeBytes)} free`} ·{' '}
-                <button type="button" onClick={onOpenSettings} className="text-primary underline-offset-2 hover:underline">
+                <button type="button" onClick={() => onOpenSettings({ section: 'models', detail: 'downloads' })} className="text-primary underline-offset-2 hover:underline">
                   change
                 </button>
               </p>

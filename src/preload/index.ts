@@ -31,6 +31,35 @@ const aboutInfo = createAboutInfo(packageMetadata, {
 });
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  voice: {
+    get: () => ipcRenderer.invoke('voice:get'),
+    configure: (settings: import('../api/voice').VoiceSettings) => ipcRenderer.invoke('voice:configure', settings),
+    probe: () => ipcRenderer.invoke('voice:probe'),
+    begin: (threadId: string) => ipcRenderer.invoke('voice:begin', threadId),
+    end: (sessionId: string) => ipcRenderer.invoke('voice:end', sessionId),
+    update: (sessionId: string, state: Partial<import('../api/voice').VoiceState>) => ipcRenderer.invoke('voice:update', sessionId, state),
+    cancel: (sessionId: string, requestId: string) => ipcRenderer.invoke('voice:cancel', sessionId, requestId),
+    transcribe: (sessionId: string, requestId: string, payload: { wavBase64: string; sampleRate: number }) => ipcRenderer.invoke('voice:transcribe', sessionId, requestId, payload),
+    synthesize: (sessionId: string, requestId: string, text: string) => ipcRenderer.invoke('voice:synthesize', sessionId, requestId, text),
+    guide: (sessionId: string, runId: string, utteranceId: string, text: string) => ipcRenderer.invoke('voice:guide', sessionId, runId, utteranceId, text),
+    onCommand: (callback: (command: import('../api/voice').VoiceCommand) => void) => subscribe('voice:command', callback),
+    onState: (callback: (state: import('../api/voice').VoiceState) => void) => subscribe('voice:state', callback),
+    onGuidance: (callback: (event: { threadId: string; runId: string; guidance: import('../api/voice').VoiceGuidance[] }) => void) => subscribe('voice:guidance', callback),
+  },
+  pullRequests: {
+    list: (workspace: string | null) => ipcRenderer.invoke('pull-requests:list', workspace),
+    read: (workspace: string | null, number: number) => ipcRenderer.invoke('pull-requests:read', workspace, number),
+  },
+  extensions: {
+    catalog: (workspace: string | null) => ipcRenderer.invoke('extensions:catalog', workspace),
+    importPlugin: () => ipcRenderer.invoke('extensions:importPlugin'),
+    setPluginEnabled: (id: string, enabled: boolean, fingerprint?: string) => ipcRenderer.invoke('extensions:setPluginEnabled', id, enabled, fingerprint),
+    readSkill: (workspace: string | null, id: string, resource?: string) => ipcRenderer.invoke('extensions:readSkill', workspace, id, resource),
+  },
+  avatar: {
+    get: () => ipcRenderer.invoke('avatar:get'),
+    update: (patch: { enabled?: boolean; kind?: 'atom' | 'robot' | 'cat' }) => ipcRenderer.invoke('avatar:update', patch),
+  },
   // Inference sources
   providers: {
     list: (): Promise<PublicProviderConfig[]> => ipcRenderer.invoke('providers:list'),
@@ -222,6 +251,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** Lets the main model choose the agent, then queues the work for it. */
     route: (text: string, workspace?: string | null) => ipcRenderer.invoke('agents:route', text, workspace),
     cancelTask: (taskId: string) => ipcRenderer.invoke('agents:cancelTask', taskId),
+    setSchedulePaused: (taskId: string, paused: boolean) => ipcRenderer.invoke('agents:setSchedulePaused', taskId, paused),
+    sendMessage: (taskId: string, message: string, interrupt?: boolean) => ipcRenderer.invoke('agents:sendMessage', taskId, message, interrupt),
     removeTask: (taskId: string) => ipcRenderer.invoke('agents:removeTask', taskId),
     /** The carbon behind a run, which is how you open a session after the fact. */
     session: (taskId: string) => ipcRenderer.invoke('agents:session', taskId),
@@ -298,11 +329,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Terminal sessions. The pty lives in the main process; this is just the wire to it.
   terminal: {
+    openExternal: (directory: string) => ipcRenderer.invoke('terminal:openExternal', directory),
     create: (options: { cwd?: string | null; cols?: number; rows?: number }) =>
       ipcRenderer.invoke('terminal:create', options),
     list: () => ipcRenderer.invoke('terminal:list'),
     /** Everything the session has printed, for a panel attaching to a shell already running. */
     history: (id: string) => ipcRenderer.invoke('terminal:history', id),
+    snapshot: (id: string) => ipcRenderer.invoke('terminal:snapshot', id),
     write: (id: string, data: string) => ipcRenderer.invoke('terminal:write', id, data),
     resize: (id: string, cols: number, rows: number) => ipcRenderer.invoke('terminal:resize', id, cols, rows),
     kill: (id: string) => ipcRenderer.invoke('terminal:kill', id),
@@ -439,7 +472,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   profilesLocation: () => ipcRenderer.invoke('profiles:location'),
   onAgentsChanged: (callback: (change: { at: number }) => void) => subscribe('agents:changed', callback),
   onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
-  onAgentContent: (callback: (chunk: { taskId: string; content: string }) => void) =>
+  onAgentContent: (callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void) =>
     subscribe('agents:content', callback),
 
   // Console output from a run or a debug session, and how it ended.
@@ -471,7 +504,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onProvidersChanged: (callback: (change: { at: number }) => void) => subscribe('providers:changed', callback),
 
   // Terminal output, and the shell going away.
-  onTerminalData: (callback: (chunk: { id: string; data: string }) => void) => subscribe('terminal:data', callback),
+  onTerminalData: (callback: (chunk: { id: string; data: string; offset?: number }) => void) => subscribe('terminal:data', callback),
+  onTerminalCommand: (callback: (session: import('../main/terminal').SessionInfo) => void) => subscribe('terminal:command', callback),
   onTerminalExit: (callback: (exit: { id: string; code: number; signal?: number }) => void) =>
     subscribe('terminal:exit', callback),
 

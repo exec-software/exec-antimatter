@@ -152,7 +152,7 @@ export function AccessMenu({ settings, onChange, workspace, confirmed, onConfirm
               );
             })}
           </div>
-          <p className="mt-3 text-[11px] text-ink-3">Takes effect once Antimatter can use tools.</p>
+          <p className="mt-3 text-[11px] text-ink-3">Permission changes apply to pending and future tool calls in this conversation. They do not undo tools already running.</p>
         </div>
       )}
     </div>

@@ -17,9 +17,9 @@ import co.antimatter.app.domain.ToolTier
 import co.antimatter.app.domain.WorkspaceCapability
 
 /**
- * Debug-only state for inspecting the complete shell before the host transport exists. Every
- * surface names itself as a preview; release builds start disconnected and never imply a server
- * or model is available when one is not.
+ * Explicit test/UI fixture for inspecting the complete shell without a paired host. Every
+ * surface names itself as a preview; installed debug and release builds start disconnected
+ * and never select this fixture automatically.
  */
 object PreviewData {
     private const val workspaceId = "preview-workspace"

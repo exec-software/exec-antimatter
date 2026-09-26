@@ -202,7 +202,25 @@ test('llama.cpp Vulkan pins, manifest, license, and release wiring stay exact', 
   const buildRelease = readFileSync(join(root, 'scripts', 'build-release.mjs'), 'utf8');
   assert.match(buildRelease, /embeddedLlamaVulkanRoot = path\.join\([^;]+?'llama-vulkan'\)/s);
   assert.match(buildRelease, /embeddedLlamaVulkanRoot,[\s\S]*?'runtime',[\s\S]*?'llama-server'/);
-  assert.match(buildRelease, /sync-llama-vulkan\.mjs',[\s\S]*?'--verify',[\s\S]*?'--payload'/);
+  assert.match(buildRelease, /import \{ createBackendInventory \} from '\.\/lib\/backend-inventory\.mjs'/);
+  assert.match(
+    buildRelease,
+    /const backendInventory = createBackendInventory\(\{\s*repositoryRoot: ROOT,\s*packagedVendorRoot: path\.join\(unpacked, 'resources', 'vendor'\),\s*\}\)/,
+    'the release checks Electron Builder output, not just the source vendor directory'
+  );
+  const backendInventory = readFileSync(join(root, 'scripts', 'lib', 'backend-inventory.mjs'), 'utf8');
+  assert.match(
+    backendInventory,
+    /path\.join\(repositoryRoot, 'scripts', 'sync-llama-vulkan\.mjs'\), '--verify', '--payload', llamaRoot/,
+    'the inventory must retain the complete canonical Vulkan payload verification'
+  );
+  assert.match(backendInventory, /const llamaRoot = path\.join\(packagedVendorRoot, 'llama-vulkan'\)/);
+  assert.match(backendInventory, /const gpuLibrary = path\.join\(runtime, 'libggml-vulkan\.so'\);\s*regularFile\(gpuLibrary\)/);
+  assert.match(buildRelease, /const expectedPublishedAssets = \[[\s\S]*?'backend-inventory\.json'[\s\S]*?\]\.sort\(\)/);
+  assert.match(buildRelease, /const backendInventoryPath = path\.join\(DIST, 'backend-inventory\.json'\)/);
+  assert.match(buildRelease, /fs\.writeFileSync\(backendInventoryPath, [^;]*JSON\.stringify\(backendInventory, null, 2\)/);
+  assert.match(buildRelease, /copyFile\(backendInventoryPath, path\.join\(appRoot, 'backend-inventory\.json'\)\)/);
+  assert.match(buildRelease, /backendInventory: \{ name: 'backend-inventory\.json', sha256: sha256\(backendInventoryPath\) \}/);
   assert.match(buildRelease, /LLAMA_CPP_LICENSE\.txt/);
   assert.match(buildRelease, /\['beholdd', 'displacer', 'llama-vulkan'\]/);
 

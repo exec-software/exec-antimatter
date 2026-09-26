@@ -8,7 +8,8 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ArrowUp, Mic, Plus, Square } from 'lucide-react';
+import { ArrowUp, Mic, Plus, Sparkles, Square, X } from 'lucide-react';
+import { canAcceptSuggestion, type FollowUpSuggestion } from '../../lib/followUpSuggestion';
 import type { AccessSettings, Attachment, Draft, ProviderConfig } from '../../types';
 import { submitComposerDraft } from '../../lib/composerSubmission';
 import { AccessMenu } from './AccessMenu';
@@ -31,6 +32,7 @@ interface Props {
   /** Opens the central Model Library, where selection and configuration live together. */
   onOpenModels: () => void;
   access: AccessSettings;
+  accessError?: string;
   onChangeAccess: (settings: AccessSettings) => void;
   /** The directory the tool servers are actually pointed at, chosen here or inherited. */
   workspace: string | null;
@@ -48,6 +50,9 @@ interface Props {
   draft?: Draft;
   /** Reports it back as it changes, so switching away does not throw it out. */
   onDraftChange?: (threadId: string, draft: Draft) => void;
+  suggestion?: FollowUpSuggestion | null;
+  onVoice?: () => void;
+  voiceActive?: boolean;
 }
 
 const MAX_ATTACHMENT_BYTES = 256 * 1024;
@@ -82,6 +87,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     modelId,
     onOpenModels,
     access,
+    accessError,
     onChangeAccess,
     workspace,
     workspaceConfirmed,
@@ -90,6 +96,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     threadId,
     draft,
     onDraftChange,
+    suggestion = null,
+    onVoice,
+    voiceActive = false,
   },
   ref
 ) {
@@ -98,6 +107,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   const [message, setMessage] = useState(() => draft?.text ?? '');
   const [attachments, setAttachments] = useState<Attachment[]>(() => draft?.attachments ?? []);
   const [skippedNote, setSkippedNote] = useState('');
+  const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingFileReads = useRef(0);
@@ -186,8 +196,22 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     onDraftChange?.(threadId, { text: '', attachments: [] });
   };
 
+  const offerSuggestion = !disabled && dismissedSuggestion !== suggestion?.messageId &&
+    canAcceptSuggestion({ text: message, attachments }, suggestion, streaming);
+  const acceptSuggestion = () => {
+    if (!offerSuggestion || !suggestion || !canAcceptSuggestion(latest.current, suggestion, streaming)) return;
+    latest.current = { ...latest.current, text: suggestion.text };
+    setMessage(suggestion.text);
+    onDraftChange?.(threadId, latest.current);
+    textareaRef.current?.focus();
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Tab' && !event.shiftKey && offerSuggestion) {
+      event.preventDefault();
+      acceptSuggestion();
+    } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       submit();
     }
@@ -231,7 +255,20 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   return (
     <form className="border-t border-line bg-surface-2 px-4 pb-3 pt-3" onSubmit={submit}>
       <div className="mx-auto w-full max-w-3xl">
+        {accessError && <p role="alert" className="mb-2 text-xs text-danger">{accessError}</p>}
         <div className="rounded-xl border border-line bg-surface-3 transition focus-within:border-primary/60">
+          {offerSuggestion && suggestion && (
+            <div className="flex items-center gap-2 px-3.5 pt-3 text-xs text-ink-3">
+              <button type="button" onClick={acceptSuggestion} title="Use suggestion in draft (Tab)"
+                className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-ink focus-visible:outline-primary">
+                <Sparkles size={13} className="shrink-0 text-primary" />
+                <span className="truncate">{suggestion.text}</span>
+                <kbd className="ml-auto shrink-0 rounded border border-line px-1 text-[10px]">Tab</kbd>
+              </button>
+              <button type="button" aria-label="Dismiss suggestion" onClick={() => setDismissedSuggestion(suggestion.messageId)}
+                className="rounded p-1 hover:bg-surface-2"><X size={12} /></button>
+            </div>
+          )}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 px-3 pt-3">
               {attachments.map((attachment) => (
@@ -291,15 +328,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 disabled={streaming}
                 onOpen={onOpenModels}
               />
-              <button
-                type="button"
-                disabled
-                aria-label="Voice chat (coming soon)"
-                title="Voice chat — coming soon"
-                className={iconButtonClass}
-              >
-                <Mic size={16} />
-              </button>
+              {onVoice && <button type="button" onClick={onVoice} aria-label={voiceActive ? 'Open active voice controls' : 'Open live voice'}
+                aria-pressed={voiceActive} title={voiceActive ? 'Voice active' : 'Live voice'}
+                className={`${iconButtonClass} ${voiceActive ? 'bg-primary/15 text-primary' : ''}`}><Mic size={17} /></button>}
               <button
                 type={steering && canSend ? 'submit' : streaming ? 'button' : 'submit'}
                 onClick={streaming && !(steering && canSend) ? onStop : undefined}

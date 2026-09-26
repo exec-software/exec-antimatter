@@ -100,6 +100,8 @@ export interface Task {
   carbonId: string | null;
   /** A cron-ish spec when the task repeats; null for one-shot work. */
   schedule: string | null;
+  /** A paused schedule keeps its configuration and history but cannot be claimed again. */
+  paused: boolean;
   /** When a scheduled task is next due. */
   dueAt: number | null;
   error: string | null;

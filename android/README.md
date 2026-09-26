@@ -3,24 +3,30 @@
 The Android client is a native Jetpack Compose application inside the Antimatter repository. It
 uses the same flat Clay roles as the desktop renderer and treats a paired desktop host as the
 authority for inference, tools, files, credentials, orchestration, and active turns.
-The current Android package version is `0.1.0-alpha.2`, synchronized with the desktop release.
+The current Android package version is `1.0.0`, synchronized with the desktop release.
 
-The current alpha provides the mobile application shell and its first real remote-host path:
+The current companion preview provides the mobile application shell and its real remote-host path:
 
 - conversation drawer with Pinned, Projects, and Recent sections;
 - chronological transcript with tool activity anchored beside the assistant text that caused it;
 - explicit allow-once/decline controls for approval-gated tool activity;
 - one unified composer with access and model controls;
+- local suggested follow-ups that insert editable text only, never send automatically or replace
+  an existing draft; suggestions make no additional inference requests;
+- unsent text drafts encrypted with a separate Android Keystore key, scoped to host and thread,
+  restored for paired hosts after process death, and removed after accepted sends or local forgetting;
 - the shared card-based Model Library interaction;
-- remote-workspace and settings surfaces;
+- remote-workspace and settings surfaces with real desktop projects, project chat creation,
+  saved computers, visible connection errors, retry, and local forgetting;
 - a dedicated preview surface for opaque host assets and sandboxed public HTTPS pages;
 - in-app QR pairing with a manual paste fallback, no browser/deep-link handoff, pinned HTTPS,
   Android Keystore credential storage, reconnect, and
   cursor-based event replay;
 - remote host/project/model/conversation bootstrap plus host-issued create, select, model-change,
-  and pin operations (the typed wire contract also carries revision-safe rename and delete);
+  rename, pin, and confirmed delete operations, with revision checks and authoritative updates;
 - live remote turns with text, liveness, tools, approvals, stop, and steering/follow-up;
-- debug-only preview data for visual development. Release builds start disconnected.
+- disconnected onboarding in both debug and release builds. Preview data is an explicit test/UI
+  fixture, never an automatically selected temporary workspace in the installed app.
 
 It does **not** expose Electron IPC, host filesystem paths, provider credentials, or direct model
 endpoints to the phone. The current transport connects to one explicitly enabled LAN or VPN
@@ -29,6 +35,37 @@ Attachment/preview asset transfer, direct terminal/orchestrator control, and dur
 after Android kills the application process also remain disabled. The host advertises only the
 capabilities that are complete. The cross-platform boundary and reconnect rules are documented in
 [`docs/remote-workspaces.md`](../docs/remote-workspaces.md).
+
+Mobile deliberately omits nonfunctional attachment/voice buttons and empty model-management tabs.
+Model downloads, API keys, skills, plugins, schedules, pull requests, and subagent management remain
+desktop controls. Conversation archive is not yet part of the mobile protocol. Only publicly
+reachable HTTPS pages can currently load on the phone; desktop localhost pages and authenticated
+host assets need a future advertised preview transport, not the phone's own localhost.
+
+### Mobile release checks
+
+Before publishing a signed APK, verify on a physical device: fresh QR pairing; reconnection after
+Wi-Fi loss; host revocation and re-pairing; selecting each real project; a streamed turn and approval;
+rename/pin/delete synchronization; a suggested follow-up remaining a draft; and draft recovery after
+closing the process. Keystore-backed encryption is device-tested separately from JVM cipher and
+lifecycle tests. Notifications while the app is closed are not supported yet. The build gate does
+not replace these network, camera, lifecycle, and signing checks.
+
+## Connect to your computer
+
+1. Keep Antimatter running on the computer and put the phone on the same LAN or reachable VPN.
+2. In desktop Settings → Connections, enable remote access on that network interface and choose
+   **Add device** to display a fresh, short-lived QR code.
+3. On Android, open **Remote workspaces → Pair a computer** and scan the code. Manual paste is
+   available if the camera cannot scan it.
+4. Choose a project under the paired computer, then open its chats or start a new one. The desktop
+   shares its current workspace and available directories associated with its existing tasks.
+
+Saved computers stay visible when offline. **Retry connection** reuses the encrypted credential;
+**Pair again** requests a fresh desktop QR when the credential is revoked or its certificate has
+changed. If pairing succeeds but loading projects fails, retry the connection rather than reusing
+the now-consumed code. **Forget computer** removes local connection data and tries to revoke the
+device remotely; when the computer is unreachable, revoke the device in desktop Settings too.
 
 ## Build
 

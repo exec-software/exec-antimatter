@@ -49,7 +49,7 @@ const read = (): StoreFile => {
     // in so the rest of the code can read `task.reply` without asking which build wrote it.
     cache =
       parsed?.version === 1 && Array.isArray(parsed.tasks)
-        ? { version: 1, tasks: parsed.tasks.map((task) => ({ ...task, reply: task.reply ?? null, parent: task.parent ?? null })) }
+        ? { version: 1, tasks: parsed.tasks.map((task) => ({ ...task, reply: task.reply ?? null, parent: task.parent ?? null, paused: task.paused === true })) }
         : { version: 1, tasks: [] };
   } catch (error) {
     console.error('[tasks] unreadable store, starting empty:', error);
@@ -99,6 +99,10 @@ export interface NewTask {
 
 export function add(input: NewTask): Task {
   const now = Date.now();
+  if (input.everyMinutes !== null && input.everyMinutes !== undefined &&
+      (!Number.isSafeInteger(input.everyMinutes) || input.everyMinutes < 1 || input.everyMinutes > 525_600)) {
+    throw new Error('A repeat interval must be a whole number from 1 to 525,600 minutes.');
+  }
   const repeats = input.everyMinutes && input.everyMinutes > 0 ? Math.trunc(input.everyMinutes) : null;
 
   const task: Task = {
@@ -116,6 +120,7 @@ export function add(input: NewTask): Task {
     finishedAt: null,
     carbonId: null,
     schedule: repeats ? `every ${repeats}m` : null,
+    paused: false,
     dueAt: repeats ? now : null,
     error: null,
     summary: null,
@@ -145,7 +150,7 @@ export function remove(id: string): void {
 export function claim(): Task | null {
   const now = Date.now();
   const ready = read()
-    .tasks.filter((task) => task.state === 'queued' && (task.dueAt === null || task.dueAt <= now))
+    .tasks.filter((task) => task.state === 'queued' && !task.paused && (task.dueAt === null || task.dueAt <= now))
     .sort((a, b) => (a.dueAt ?? a.createdAt) - (b.dueAt ?? b.createdAt) || a.createdAt - b.createdAt)[0];
   if (!ready) return null;
   return update(ready.id, { state: 'running', startedAt: now, error: null });
@@ -192,6 +197,16 @@ export function cancel(id: string): void {
   update(id, { state: 'cancelled', finishedAt: Date.now(), schedule: null, dueAt: null });
 }
 
+/** Pausing affects future runs, leaving a run already in progress to finish safely. */
+export function setSchedulePaused(id: string, paused: boolean): Task {
+  const task = find(id);
+  const repeats = /^every (\d+)m$/.exec(task?.schedule ?? '');
+  if (!task || !repeats) throw new Error('This task does not have a recurring schedule.');
+  return update(id, { paused, ...(!paused && task.state === 'queued'
+    ? { dueAt: Date.now() + Number(repeats[1]) * 60_000 }
+    : {}) })!;
+}
+
 /**
  * Put work interrupted by an app exit back at the front of the queue.
  *
@@ -222,7 +237,7 @@ export const counts = (): Record<TaskState, number> => {
 
 export const activity = (names: Map<string, string>): AgentActivity[] =>
   list()
-    .filter((task) => task.state === 'running' || task.state === 'queued')
+    .filter((task) => task.state === 'running' || (task.state === 'queued' && !task.paused))
     .map((task) => ({
       taskId: task.id,
       agentId: task.agentId,

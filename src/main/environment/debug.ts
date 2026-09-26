@@ -14,7 +14,7 @@ import type { IPty } from 'node-pty';
  *
  * It is JavaScript only, and says so. Python would want debugpy and the DAP, which is a
  * different protocol and a second implementation; a Step button that silently does nothing for
- * a .py file would be worse than one that explains why it is off.
+ * a .py file is worse than one that explains why it is off.
  */
 
 const DEBUGGABLE = new Set(['.js', '.mjs', '.cjs']);
@@ -64,13 +64,13 @@ interface Session {
   pty: IPty;
   root: string;
   nextId: number;
-  pending: Map<number, { resolve(value: any): void; reject(error: Error): void }>;
+  pending: Map<number, { resolve(value: any): void; reject(error: Error): void }>
   state: DebugState;
   /**
    * scriptId → url, built from Debugger.scriptParsed.
    *
    * A call frame carries a url field, and for a CommonJS module it comes back empty — which is
-   * how a stack ends up reading ":9" with no file. The scriptParsed events always have it, so
+   * how a stack ends up reading ':9' with no file. The scriptParsed events always have it, so
    * the map is the reliable answer and the frame's own url is only a fallback.
    */
   scripts: Map<string, string>;

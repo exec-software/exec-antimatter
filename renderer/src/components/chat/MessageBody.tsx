@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AGENT_REPORT, splitWork, startsAgent, unfinishedSubagents } from '../../lib/conversation';
-import { buildTranscriptParts, type TranscriptPart } from '../../lib/transcript';
+import { buildVoiceTranscriptParts, voiceGuidanceStatusLabel, type VoiceTranscriptPart } from '../../lib/conversationVoice';
+import { buildTranscriptParts } from '../../lib/transcript';
 import type { Message } from '../../types';
 import { AttachmentChip } from './AttachmentChip';
 import { useConversationUi } from './conversationUi';
@@ -27,6 +28,9 @@ export function MessageBody({ message, isActive = false }: Props) {
   const attachments = message.attachments ?? [];
   const tools = message.meta?.tools ?? [];
   const parts = message.role === 'assistant' ? buildTranscriptParts(message.content, tools) : [];
+  const voiceParts = message.role === 'assistant' && message.meta?.voiceGuidance?.length
+    ? buildVoiceTranscriptParts(message.content, tools, message.meta.voiceGuidance) : [];
+  const hasGuidance = voiceParts.some((part) => part.kind === 'voice');
   const { work, answer } = splitWork(parts);
   const hasActiveTool = tools.some(
     (activity) => activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running'
@@ -39,9 +43,20 @@ export function MessageBody({ message, isActive = false }: Props) {
   const waitingOnPerson = isActive && tools.some((activity) => activity.awaitingApproval);
   const hasAnswer = answer.some((part) => part.kind === 'text' && part.text.trim());
   const open = waitingOnPerson || (chosenOpen ?? (isActive || !hasAnswer));
-  const hasVisibleTurn = Boolean(message.content || tools.length);
+  const hasVisibleTurn = Boolean(message.content || tools.length || hasGuidance);
 
-  const renderPart = (part: TranscriptPart, tone: 'default' | 'muted') => {
+  const renderPart = (part: VoiceTranscriptPart, tone: 'default' | 'muted') => {
+    if (part.kind === 'voice') {
+      return (
+        <aside key={part.key} aria-label="Your spoken guidance" className="my-3 border-l-2 border-primary/40 pl-3">
+          <div className="flex flex-wrap items-baseline gap-x-2 text-[11px] text-ink-2">
+            <span className="font-medium text-ink">You · voice</span>
+            <span>{voiceGuidanceStatusLabel(part.guidance.status, isActive)}</span>
+          </div>
+          <div className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink">{part.guidance.text}</div>
+        </aside>
+      );
+    }
     if (part.kind === 'text') {
       return (
         <MarkdownContent
@@ -88,6 +103,10 @@ export function MessageBody({ message, isActive = false }: Props) {
     <>
       {message.role === 'user' ? (
         message.content && <div className="whitespace-pre-wrap text-sm leading-relaxed text-ink">{message.content}</div>
+      ) : hasGuidance ? (
+        // Human interjections should never disappear inside the collapsed work summary. Keep
+        // their exact place alongside prose/actions; ordinary turns retain the compact fold.
+        voiceParts.map((part) => renderPart(part, 'default'))
       ) : work.length ? (
         <>
           <WorkedFor

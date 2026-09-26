@@ -269,14 +269,14 @@ export class RemoteHostRouter {
       }
 
       if (method === 'GET') {
-        const commandMatch = /^\/v1\/commands\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/.exec(request.pathname);
+        const commandMatch = /^\/v1\/commands\/([A-Za-z0-9_-][A-Za-z0-9._:-]{0,127})$/.exec(request.pathname);
         if (commandMatch) {
           const record = this.options.ledger.lookupRecord(authorized.device.id, commandMatch[1]);
           if (!record) throw new RemoteProtocolError('NOT_FOUND', 'Command outcome not found.', 404);
           this.requireCapability(authorized.device, requiredCapability(record));
           return response(200, outcome(record));
         }
-        const match = /^\/v1\/threads\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/.exec(request.pathname);
+        const match = /^\/v1\/threads\/([A-Za-z0-9_-][A-Za-z0-9._:-]{0,127})$/.exec(request.pathname);
         if (match) {
           this.requireCapability(authorized.device, 'chat');
           const thread = await this.options.thread(authorized.device, match[1]);

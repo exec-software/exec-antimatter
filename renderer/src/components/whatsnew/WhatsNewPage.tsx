@@ -7,7 +7,23 @@ interface ChangeLogEntry {
   changes: string[];
 }
 
-const changeLog: ChangeLogEntry[] = [
+export const changeLog: ChangeLogEntry[] = [
+  {
+    version: 'v1.0.0',
+    date: '2026-09-26',
+    changes: [
+      'A unified Model Library for local engines, OpenAI, Anthropic, OpenCode Zen, and compatible sources, with source-scoped models and prompts',
+      'Live permissions: changes apply to pending and future chat and child-agent tool calls; privileged actions still require confirmation',
+      'One inline or floating terminal for manual shells and approved built-in commands, with private interactive input for sudo',
+      'A dockable Preview panel with embedded Web and Images browsers, navigation, reload, and agent-selected content beside the chat',
+      'Chronological child-agent transcripts, restored history, live guidance, stop controls, and parent permission limits',
+      'Local skills and reviewed plugins, persistent schedules, read-only GitHub pull request browsing, and editable follow-up suggestions',
+      'Optional desktop avatars and explicit microphone sessions for voice pair programming; this first voice version is utterance-based and half-duplex',
+      'Settings grouped into General, Models & providers, Voice, Remote devices, and Updates & about',
+      'Android companion improvements: QR pairing, real host projects and conversations, approvals, reconnect, and encrypted unsent drafts; mobile distribution remains a separate testing/signing track',
+      'Verified managed updates install in the background and restart only when active work, voice, and unsaved edits are clear',
+    ],
+  },
   {
     version: 'v0.1.0-alpha.2',
     date: '2026-09-19',
@@ -44,6 +60,7 @@ export function WhatsNewPage({ onClose }: { onClose: () => void }) {
 
   const handleVersionChange = (newVersion: string) => {
     localStorage.setItem('antimatter.lastSeenVersion', newVersion);
+    setCurrentVersion(newVersion);
   };
 
   const packagedVersion = `v${window.electronAPI.about.info.version}`;
@@ -111,8 +128,9 @@ export function WhatsNewPage({ onClose }: { onClose: () => void }) {
         <div className="mt-8 rounded-lg border border-line bg-surface-2 p-4">
           <h3 className="font-medium text-ink">Stay Updated</h3>
           <p className="mt-2 text-sm text-ink-2">
-            Antimatter checks the configured release share automatically. It installs verified updates in the
-            background but waits for you to choose when to restart.
+            With automatic updates enabled, an installed Antimatter checks the configured release share,
+            installs verified updates in the background, and restarts when active work, voice, and unsaved
+            edits are clear. You can also choose Restart now or disable automatic updates in Settings.
           </p>
           <div className="mt-3 flex items-center gap-2">
             <button 

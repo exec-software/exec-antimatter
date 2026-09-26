@@ -17,8 +17,8 @@ android {
         applicationId = "co.antimatter.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10002
-        versionName = "0.1.0-alpha.2"
+        versionCode = 10003
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -68,4 +68,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    // Exercise the actual wire codec on the JVM; Android's bundled org.json is a stub in unit tests.
+    testImplementation(libs.json)
 }

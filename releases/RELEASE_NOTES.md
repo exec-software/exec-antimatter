@@ -1,119 +1,138 @@
-# Antimatter 0.1.0-alpha.2
+# Antimatter 1.0.0
 
-Alpha 2 is the first tester-oriented reliability release of Antimatter. It keeps the flat,
-Codex-style desktop shell from alpha 1 and hardens the complete path from a submitted message to
-inference, tool execution, recovery, and a durable transcript.
+Antimatter v1 brings the multi-provider coding workspace together: a flat desktop interface,
+chronological chat and tool activity, an integrated terminal, and a persistent Preview side panel.
+This release targets **Linux x86_64**. Android companion development is included in the source
+tree, but a signed public mobile release is a separate distribution and validation milestone.
 
-## Highlights
+## What changed since alpha 2
 
-- The transcript now reads in execution order: assistant text, each tool call, its result, and the
-  next text span stay together instead of being split into a tool stack above a wall of prose.
-- Context accounting includes the actual tool definitions sent to the model. Rolling compaction
-  preserves complete tool-call/result groups, the current request, and the newest useful context.
-- Tool execution is checkpointed at the call boundary. After an interruption Antimatter can tell a
-  completed result from a call that never started, and marks an in-flight call whose outcome must be
-  verified before retrying.
-- Self-development is safer: file writes are durable and atomic across dev reloads, a cut-off tool
-  call cannot replace a file that already exists, and a source rewrite that removes most of a file
-  while introducing an “implementation omitted” placeholder is refused without changing the file.
-- Conversations, partial assistant output, Carbons, and orchestrator runs are persisted throughout
-  a turn rather than only after it finishes.
-- Preview now renders validated workspace images and isolated live web applications, can capture
-  desktop and Electron windows into the conversation, and includes browser history, reload,
-  failure recovery, workspace-bound image loading, and guarded image dimensions.
-- The bundled Beholdd server starts with Antimatter, while closing the window leaves active work and
-  the server behind the tray icon until the user explicitly quits.
-- Linux packages include a temporary source labeled **llama.cpp compatibility (Vulkan)** for
-  interactive GPU inference while native Beholdd v2 acceleration is completed. The compatibility
-  model remains unloaded until that source is selected.
-- Installed builds can discover, verify, stage, and install newer releases from exec-lich's
-  read-only release share without restarting active work.
+### Conversations and control
 
-## Inference and orchestration
+- **Live permissions.** Change access without starting a new conversation. Pending and future
+  tool calls, including child-agent calls, use the current mode. Ask → Full releases only calls
+  the policy now permits; sudo, screenshots, and other always-confirm operations still ask.
+  Downgrades are checked before execution. Changes do not undo or stop an action already running.
+- **Integrated terminal.** Approved built-in `run_command` calls in interactive chats and their
+  child agents run once in dedicated sessions in the existing inline/floating terminal. A session
+  picker keeps manual workspace shells and command output together. Sudo input is entered there,
+  not in chat. Any user input withholds that command's entire output from model context and Carbon;
+  only its exit status and a private-interaction notice return. Hiding the panel does not stop work.
+- **Preview as a workspace panel.** Web and Images views sit beside the conversation and can dock
+  or float. Agents can show a workspace image or a live HTTP(S)/localhost application there; users
+  can navigate, reload, retry failures, and browse the conversation's images. Preview pages cannot
+  access Antimatter's desktop bridge. Downloads, permission requests, and unsolicited popups stay
+  blocked. Locally served Electron renderer pages are supported, not arbitrary native windows.
+- **Clearer child-agent activity.** Text and tool calls remain in chronological order, histories
+  can be reopened, and active child tasks accept guidance or cancellation. Children inherit the
+  calling chat's model unless explicitly pinned and cannot exceed its current permissions.
+- **Suggested follow-ups.** After a successful response, an empty composer can offer an editable
+  next message. Click it or press Tab to fill the draft; nothing is sent automatically and no extra
+  inference request is made.
 
-- OpenAI-compatible streaming now rejects malformed, content-free streams instead of treating a
-  role-only frame followed by `[DONE]` as a successful answer.
-- Persisted malformed tool arguments are repaired before being replayed to a provider.
-- The orchestrator has durable transcripts and Carbons, bounded failure retries, correct
-  cancellation and stall accounting, stale-generation rejection, stable issue identity, and exact
-  provider/model pinning.
-- Snitch protects active fix and QA runs from deletion and removes their transcript sidecars once a
-  completed item or project is deleted.
-- Vision capability reported by a source is retained when the source is added, refreshed, or
-  adopted. The existing OpenAI/llama.cpp vision path remains available while native Beholdd
-  vision is developed. Loopback analysis is automatic and preferred; every non-loopback look asks
-  for approval naming the image and redacted destination before reading or sending the pixels,
-  and pixel-bearing requests are never allowed to redirect.
+### Models, workspace tools, and settings
 
-## Beholdd vision boundary
+- **Bring your own provider.** Native OpenAI Responses, Anthropic Messages, OpenCode Zen Responses,
+  local engines, and OpenAI-compatible Chat Completions endpoints share a source-scoped Model
+  Library. Model cards collect prompts, runtime limits, and routing configuration; model availability
+  and capabilities still depend on the selected source.
+- **Memory and project instructions.** The About you profile, project instructions, and editable
+  personal/project notes carry useful context across conversations. Memory tools follow the live
+  conversation permissions.
+- **Local skills and plugins.** Discover project and personal skills, inspect complete instructions
+  and linked text resources, and insert a skill into a draft. Local plugins import disabled and
+  require review before skills or declared stdio MCP servers are enabled. This is not a marketplace
+  or automatic dependency installer. Plugin processes run as the user's OS account and must be trusted.
+- **Scheduled work.** The persistent task queue exposes workspace, agent, model, access, timing,
+  and outcomes. Antimatter must remain running, including in the tray; schedules do not wake a
+  powered-off or suspended host.
+- **Pull requests.** Browse and inspect the selected workspace's GitHub.com pull requests through
+  an authenticated GitHub CLI. Review opens an unsent read-only chat draft. Browsing does not check
+  out branches, comment, merge, or otherwise change a pull request.
+- **Grouped settings.** General, Models & providers, Voice, Remote devices, and Updates & about
+  replace the long mixed settings page. Advanced infrastructure controls expand on demand, and
+  unsaved forms survive category changes.
 
-Beholdd v2 now advertises binding-derived per-model compatibility and recognizes OpenAI multimodal
-content shapes. A cold configured path is `unverified` with no claimed capabilities; after the
-bundled text-only model binds successfully it reports `completion`. Image input receives a precise
-unsupported-content error rather than being accepted or discarded. Beholdd does **not** yet claim
-native vision: the Qwen3.6 text architecture, vision tower, merger, image preprocessing, and M-RoPE
-path still need parity-checked native implementations before Antimatter can remove its configured
-vision compatibility path.
+### Voice and desktop companion
 
-## Platform
+- Choose an opt-in **Atom, Robot, or Cat avatar**. It shows work and approval state and has compact
+  voice controls; visibility, choice, and position are saved.
+- Explicit microphone sessions use the main conversation and its coding model. Speech starts a
+  turn when idle or queues ordered guidance while the agent works; spoken words never approve tools.
+- This first voice mode is **utterance-based and half-duplex**, not realtime speech-to-speech or
+  automatic spoken barge-in. A compatible transcription/audio-input source and an optional speech
+  output source must be configured separately. The Linux installer does not download Omni or Kokoro
+  weights. Audio clips stay in bounded memory, while recognized text follows normal chat history.
+- Voice can continue with the main window hidden only while the avatar remains visible. Automatic
+  updates wait for voice to stop. See the source documentation in `docs/live-voice.md` for setup,
+  latency, privacy, and recovery details.
 
-- Ubuntu 22.04 or newer, or Debian 12 or newer
-- x86_64 CPU
-- X11 or Wayland desktop session
-- A user-local installation; root access is neither needed nor requested
-- Bash, Python 3, GNU tar/coreutils, and `curl` or `wget`; authenticated GitHub CLI access when
-  downloading from the private release
+### Android companion progress
 
-The release archive contains an unpacked Electron application and does not depend on AppImage
-FUSE support. An AppImage is also published for users who prefer it.
+The phone uses a paired desktop's real projects, models, and conversations rather than a temporary
+workspace. QR pairing uses a short-lived offer and pinned HTTPS on an explicitly enabled LAN/VPN
+interface. Host-authorized operations include chat creation, rename, pin, confirmed deletion,
+streaming turns, approvals, guidance, and stop. Reconnection uses cursor-based event replay, and
+unsent drafts are encrypted with Android Keystore and scoped to the host and conversation.
 
-## Default local model
+Android does not run inference or receive provider keys. Mobile attachment/host-preview transfer,
+terminal access, desktop agent/extension management, background completion notifications, public
+Internet relay, and wake-on-demand are not included. Only public HTTPS pages can load directly on
+the phone; desktop localhost is not the phone's localhost. Debug APKs are sideload test artifacts,
+not production installers. Physical-device/network validation and a protected signing/upgrade path
+remain required for mobile distribution; see `android/README.md` in the source tree.
 
-Unless `--skip-model` is supplied, the installer downloads the pinned Q8_0 checkpoint for
-Qwen3-Coder 30B A3B Instruct. It is exactly 32,483,934,528 bytes (about 30.25 GiB). Interrupted
-downloads remain as a `.part` file and resume on the next installer run. The file is accepted only
-after its exact size and SHA-256 match `model-manifest.json`.
+## Linux installation and inference backends
 
-The installed Beholdd configuration is the validated streaming profile: a 14 GB execution budget,
-4 GiB runtime headroom, 4 GB pinned cache, 6 GB demand cache, and 1 GiB prefetch allocation. The
-installer never replaces an existing `config.v2.yaml` or `config.yaml`. The profile keeps unsafe
-storage disabled, so Beholdd can refuse rotational, network, mixed, or unidentified model storage.
+- Ubuntu 22.04+, Debian 12+, or a compatible x86_64 Linux desktop with glibc 2.34+.
+- The user-local installer requires Bash, Python 3, GNU tar/coreutils, and `curl` or `wget`.
+  It does not request root or install system GPU drivers. The unpacked archive does not need
+  AppImage/FUSE support; an AppImage is an alternative.
+- **Native Beholdd CPU** and the **llama.cpp compatibility (Vulkan)** runtime are separate bundled
+  execution paths. The Vulkan bridge is not native Beholdd acceleration and is loaded only when
+  selected. It uses adaptive GPU offload with CPU spill when a model does not fit in VRAM.
+- Vulkan requires the host's `libvulkan.so.1`, a usable vendor or Mesa Vulkan ICD/driver, and
+  OpenSSL 3 (`libssl.so.3` and `libcrypto.so.3`). GPU drivers, firmware, kernel modules, and ICD
+  setup are not bundled. This package does not claim a CUDA or ROCm runtime.
+- Unless `--skip-model` is supplied, the installer downloads the pinned **Qwen3-Coder 30B A3B
+  Instruct Q8_0** checkpoint, exactly 32,483,934,528 bytes (about 30.25 GiB). Downloads resume and
+  require the expected size and SHA-256 before activation. Existing model/server configurations
+  are preserved. Nemotron and voice-model experiments are not the installer's default model.
+- The default coder is text-only. Image analysis requires a separately configured source that
+  advertises vision. Native Beholdd vision and Nemotron architecture parity are not claimed by this
+  desktop release. Compatibility depends on the selected model and runtime, not a model-card label.
 
-The launcher exports the checkpoint's absolute installed path as
-`ANTIMATTER_LLAMA_VULKAN_MODEL`. The temporary source labeled **llama.cpp compatibility (Vulkan)**
-uses that path only when selected, so launching Antimatter does not load a second copy of the model.
+The installer, model manifest, runtime provenance, `backend-inventory.json`, and exact asset
+checksums accompany the build. The backend inventory identifies the packaged runtimes and their
+host-driver requirements; a build-host device probe is not a compatibility claim for every GPU.
+Checksums detect corrupt or incomplete files; they are not a signed release attestation. Use the
+managed project release share or the project's authenticated GitHub release, not an untrusted copy.
+See the accompanying `README.md` for install commands, supported host libraries, and troubleshooting.
 
-Native Beholdd v2 currently executes this checkpoint on the CPU and remains the fallback. First
-load reads model metadata and weight ranges from disk, and generation can be slow. The Vulkan
-compatibility runtime requires the host's `libvulkan.so.1`, a working hardware-vendor or Mesa Vulkan
-ICD/driver, and OpenSSL 3 (`libssl.so.3` and `libcrypto.so.3`). Antimatter does not bundle GPU
-drivers, kernel modules, firmware, or ICD configuration. Layer placement remains adaptive, so
-16/24 GB devices may partially offload with CPU spill; throughput depends on the hardware and
-memory layout. The release gate verifies the binary and unloaded router path, not full 30B
-generation on every Vulkan device. Native Beholdd v2 on CPU remains the fallback.
+## Updates and data
 
-## Alpha limitations
+Installed builds check the configured managed release share, verify and stage new payloads, then
+install alongside the running version. With automatic updates enabled, Antimatter restarts only
+when chats, agents, commands, voice, orchestration, edits, and unsaved buffers are clear. The live
+composer draft is saved before restart. Settings shows blockers, offers **Restart now**, and lets
+you disable automatic installation/restart. A source checkout is notified of a release but is not
+replaced by the updater.
 
-- Beholdd's native path currently accepts dense `qwen3` and routed `qwen3moe` GGUF models; later
-  Qwen families such as `qwen3next` and `qwen35moe` remain separate, unsupported architectures.
-- The bundled Qwen3-Coder model is text-only. `look_at_image` requires a separately configured
-  source that advertises a vision-capable model.
-- **llama.cpp compatibility (Vulkan)** is an explicitly temporary bridge rather than native
-  Beholdd v2 GPU support. Its model is lazy and remains unloaded until the source is selected.
-- Closing the main window backgrounds Antimatter. Quit it from the tray before uninstalling.
-- Release `SHA256SUMS` detects corrupt or incomplete assets but is not yet a signed release
-  attestation. Download release files only from the project's GitHub Releases page.
-- The model is downloaded from Hugging Face. A network interruption is recoverable, but the initial
-  installation can take a long time and needs at least 30.25 GiB of model storage.
+Closing the main window leaves work and the server running in the tray; explicitly **Quit** before
+uninstalling. The uninstaller removes verified installer-owned application files and preserves
+models, configuration, conversations, workspaces, and user projects.
 
-## Data and removal
+## Scope and known limitations
 
-Application versions are installed under `${XDG_DATA_HOME:-~/.local/share}/antimatter/releases`.
-The model lives under the adjacent `models` directory. The launcher, desktop entry, icon, install
-receipt, model, Beholdd configuration, conversations, and projects are outside the versioned
-application payload.
-
-`uninstall.sh` removes only installer-owned application files: the launcher, desktop entry, icon,
-active-version link, versioned payload, install receipt, installed uninstaller, and installer lock.
-It deliberately preserves the model, Beholdd configuration, Antimatter settings, conversations,
-workspaces, and any unknown release directory it cannot prove belongs to this installer.
+- Doctor/conversation-repair mode is a design proposal, not a shipped feature. It does not yet edit
+  or repair retained tool history.
+- Preview's 3D, audio, and dedicated code viewers are extension points, not implemented viewers.
+- Arbitrary recursive agent trees, an editable desktop project catalog, plugin marketplaces/hooks,
+  GitHub Enterprise/write-side pull request management, and OS-level scheduling are not included.
+- Interactive terminals apply to bundled chat command tools. Unattended scheduled/orchestrator work
+  and third-party command tools retain their own noninteractive execution paths; long-lived servers
+  continue to use `launch_program`.
+- Voice latency and GPU memory contention depend on the configured audio/coding models. Automated
+  tests and synthetic smoke checks do not establish compatibility with every microphone, GPU,
+  window manager, phone, or network. Target-device and clean-machine checks remain release gates;
+  this changelog does not declare those checks complete.

@@ -1,0 +1,33 @@
+/** The publishing contract supports stable SemVer and numbered alpha releases. */
+export function parseReleaseVersion(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-alpha\.(0|[1-9]\d*))?$/.exec(value);
+  if (!match) return null;
+  const numbers = match.slice(1, 4).map(Number);
+  const alpha = match[4] === undefined ? null : Number(match[4]);
+  if (!numbers.every(Number.isSafeInteger) || (alpha !== null && !Number.isSafeInteger(alpha))) return null;
+  return { numbers, alpha, channel: alpha === null ? 'stable' : 'alpha' };
+}
+
+export const releaseChannel = (version) => parseReleaseVersion(version)?.channel ?? null;
+
+export function compareReleaseVersions(left, right) {
+  const a = parseReleaseVersion(left);
+  const b = parseReleaseVersion(right);
+  if (!a || !b) throw new Error('Expected stable or numbered-alpha release versions.');
+  for (let index = 0; index < 3; index++) {
+    if (a.numbers[index] !== b.numbers[index]) return a.numbers[index] - b.numbers[index];
+  }
+  if (a.alpha === b.alpha) return 0;
+  if (a.alpha === null) return 1;
+  if (b.alpha === null) return -1;
+  return a.alpha - b.alpha;
+}
+
+export function nextReleaseVersion(version) {
+  const current = parseReleaseVersion(version);
+  if (!current) throw new Error('Expected a stable or numbered-alpha release version.');
+  if (current.alpha !== null) return `${current.numbers.join('.')}-alpha.${current.alpha + 1}`;
+  const [major, minor, patch] = current.numbers;
+  return `${major}.${minor}.${patch + 1}`;
+}

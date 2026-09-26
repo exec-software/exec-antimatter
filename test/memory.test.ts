@@ -599,6 +599,77 @@ test('the conversation is offered every memory tool, and a read-only one only re
   assert.deepEqual(MEMORY_TOOLS, ['remember', 'recall', 'forget', 'about_user']);
 });
 
+test('live memory access upgrades offer and execute writes without rebuilding the runtime', async () => {
+  const workspace = repository(join(scratch, 'repo'));
+  let access: 'read' | 'write' = 'read';
+  let changes = 0;
+  const runtime = withMemory(baseRuntime(), {
+    workspace,
+    access,
+    currentAccess: () => access,
+    changed: () => (changes += 1),
+  });
+  const names = () => runtime.enabledTools().filter((entry) => entry.serverId === SERVER_ID).map((entry) => entry.tool.name);
+  assert.deepEqual(names(), ['recall']);
+  assert.equal((await call(runtime, 'remember', { name: 'Before upgrade', content: 'Blocked.' })).attempted, false);
+
+  access = 'write';
+  assert.deepEqual(names(), ['remember', 'recall', 'about_user', 'forget']);
+  assert.equal((await call(runtime, 'remember', { name: 'After upgrade', content: 'Allowed.' })).ok, true);
+  assert.equal((await call(runtime, 'about_user', { name: 'Alex' })).ok, true);
+  assert.equal((await call(runtime, 'forget', { name: 'After upgrade' })).ok, true);
+  assert.equal(person.read().name, 'Alex');
+  assert.equal(store.notesFor('project', workspace).length, 0);
+  assert.equal(changes, 3);
+});
+
+test('live memory access downgrades reject previously offered writes before touching state', async () => {
+  const workspace = repository(join(scratch, 'repo'));
+  let access: 'read' | 'write' = 'write';
+  let changes = 0;
+  const runtime = withMemory(baseRuntime(), {
+    workspace,
+    access,
+    currentAccess: () => access,
+    changed: () => (changes += 1),
+  });
+  assert.ok(runtime.enabledTools().some((entry) => entry.tool.name === 'remember'));
+  await call(runtime, 'remember', { name: 'Keep me', content: 'Original.' });
+  await call(runtime, 'about_user', { name: 'Alex' });
+
+  access = 'read';
+  // No intervening enabledTools() refresh: execution must check the live mode independently.
+  for (const [name, args] of [
+    ['remember', { name: 'Keep me', content: 'Overwritten.' }],
+    ['forget', { name: 'Keep me' }],
+    ['about_user', { name: 'Someone else' }],
+  ] as const) {
+    const result = await call(runtime, name, args);
+    assert.equal(result.ok, false, name);
+    assert.equal(result.attempted, false, name);
+    assert.match(result.text, /not available/, name);
+  }
+  assert.deepEqual(runtime.enabledTools().map((entry) => entry.tool.name), ['read_file', 'recall']);
+  assert.match((await call(runtime, 'recall', { name: 'Keep me' })).text, /Original\.$/);
+  assert.equal(person.read().name, 'Alex');
+  assert.equal(store.notesFor('project', workspace).length, 1);
+  assert.equal(changes, 2, 'denied writes and allowed recall do not announce changes');
+});
+
+test('memory access remains a construction-time snapshot without a live resolver', async () => {
+  const workspace = repository(join(scratch, 'repo'));
+  const context: { workspace: string; access: 'read' | 'write' } = { workspace, access: 'read' };
+  const reading = withMemory(baseRuntime(), context);
+  context.access = 'write';
+  assert.deepEqual(reading.enabledTools().map((entry) => entry.tool.name), ['read_file', 'recall']);
+  assert.equal((await call(reading, 'remember', { name: 'Still blocked', content: 'No.' })).attempted, false);
+
+  const writing = withMemory(baseRuntime(), context);
+  context.access = 'read';
+  assert.ok(writing.enabledTools().some((entry) => entry.tool.name === 'remember'));
+  assert.equal((await call(writing, 'remember', { name: 'Snapshot write', content: 'Yes.' })).ok, true);
+});
+
 test("remember's schema asks for which note before what it says", () => {
   const remember = definitions('write').find((tool) => tool.name === 'remember')!;
   const properties = Object.keys((remember.inputSchema as { properties: Record<string, unknown> }).properties);

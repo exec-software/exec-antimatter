@@ -1,11 +1,11 @@
 import { createServer, type Server as HttpsServer } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { CommandLedger } from './commandLedger';
 import { EventJournal } from './eventJournal';
 import { PairingStore, type PublicDeviceRecord, type SecretProtector } from './pairingStore';
-import { RemoteProjectCatalog, type RemoteProjectSummary } from './projects';
+import { RemoteProjectCatalog, RemoteProjectUnavailableError, type RemoteProjectSummary } from './projects';
 import {
   REMOTE_LIMITS,
   type JsonValue,
@@ -63,6 +63,8 @@ export interface RemoteBootstrapContext {
 
 export interface RemoteHostCallbacks {
   currentProject(): { root: string; name?: string } | null;
+  /** Explicit task directories already chosen on this desktop; never inferred parent folders. */
+  knownProjects?(): Array<{ root: string; name?: string }>;
   bootstrap(context: RemoteBootstrapContext): JsonValue | Promise<JsonValue>;
   thread(device: PublicDeviceRecord, threadId: string): JsonValue | null | Promise<JsonValue | null>;
   validateCommand?(device: PublicDeviceRecord, command: RemoteCommand): void | Promise<void>;
@@ -225,7 +227,7 @@ export class RemoteWorkspaceHost {
   }
 
   listProjects(): RemoteProjectSummary[] {
-    this.enrollCurrentProject();
+    this.enrollKnownProjects();
     const projects = this.projects.list();
     const current = this.callbacks.currentProject();
     if (!current) return projects;
@@ -238,7 +240,7 @@ export class RemoteWorkspaceHost {
   }
 
   resolveProject(projectId: string): { id: string; name: string; root: string } | null {
-    this.enrollCurrentProject();
+    this.enrollKnownProjects();
     return this.projects.resolve(projectId);
   }
 
@@ -408,7 +410,7 @@ export class RemoteWorkspaceHost {
         tls: true,
         certificatePin: this.identity.certificatePin,
       });
-      this.enrollCurrentProject();
+      this.enrollKnownProjects();
       const workspace = this.workspace();
       const router = new RemoteHostRouter({
         pairing: this.pairing,
@@ -556,9 +558,22 @@ export class RemoteWorkspaceHost {
     return journal;
   }
 
-  private enrollCurrentProject(): void {
-    const project = this.callbacks.currentProject();
-    if (project) this.projects.ensure(project.root, project.name);
+  private enrollKnownProjects(): void {
+    const current = this.callbacks.currentProject();
+    const known = this.callbacks.knownProjects?.() ?? [];
+    const seen = new Set<string>();
+    for (const project of [...(current ? [current] : []), ...known]) {
+      const root = resolve(project.root);
+      if (seen.has(root)) continue;
+      seen.add(root);
+      try {
+        this.projects.ensure(project.root, project.name);
+      } catch (error) {
+        // A stale task directory must not prevent pairing or hide every other
+        // project. Failures persisting the catalog still surface to the desktop.
+        if (!(error instanceof RemoteProjectUnavailableError)) throw error;
+      }
+    }
   }
 
   private dropExpiredCodes(): void {

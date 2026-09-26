@@ -16,6 +16,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -46,7 +47,13 @@ class HttpsRemoteWorkspaceGateway(
     private val socketFactories = ConcurrentHashMap<String, SSLSocketFactory>()
 
     override suspend fun pair(offer: PairingOffer, request: PairingRequest): Result<PairingResult> = remoteResult {
-        require(!offer.isExpired()) { "This pairing code has expired." }
+        if (offer.isExpired()) {
+            throw RemoteWorkspaceException(
+                RemoteFailureCode.AUTHENTICATION,
+                "This pairing code expired. Generate a new QR code on the computer.",
+                false,
+            )
+        }
         val body = RemoteJsonCodec.pairingRequest(offer, request)
         val response = request(
             endpoint = offer.endpoint,
@@ -59,9 +66,23 @@ class HttpsRemoteWorkspaceGateway(
             maximumResponseBytes = MAX_JSON_BYTES,
         )
         val result = RemoteJsonCodec.pairingResult(response.body.toString(StandardCharsets.UTF_8), offer)
-        val stored = StoredHostCredential(result.host.id, offer.endpoint, result.credential)
-        credentialStore.save(stored).getOrThrow()
-        sessions[result.host.id] = Session(offer.endpoint, result.credential, result.workspaceId)
+        currentCoroutineContext().ensureActive()
+        val endpoint = namedEndpoint(result.host.name, offer.endpoint)
+        val stored = StoredHostCredential(result.host.id, endpoint, result.credential)
+        credentialStore.save(stored).getOrElse { error ->
+            if (error is CancellationException) throw error
+            // The one-time offer has already been consumed. Tell the user which stage failed;
+            // retrying the same code cannot repair a credential that never reached durable storage.
+            throw RemoteWorkspaceException(
+                RemoteFailureCode.INTERNAL,
+                "The computer accepted pairing, but this phone could not save its connection. " +
+                    "Check available storage, then remove this device on the computer and generate a new QR code.",
+                false,
+                cause = error,
+            )
+        }
+        currentCoroutineContext().ensureActive()
+        sessions[result.host.id] = Session(endpoint, result.credential, result.workspaceId)
         result
     }
 
@@ -69,8 +90,14 @@ class HttpsRemoteWorkspaceGateway(
         endpoint: WorkspaceEndpoint,
         credential: WorkspaceCredential,
     ): Result<co.antimatter.app.domain.RemoteHost> = remoteResult {
-        val pin = requireNotNull(credential.certificatePin) { "This host must be paired again before connecting." }
-        credential.expiresAtMillis?.let { require(it > System.currentTimeMillis()) { "The device credential has expired." } }
+        val pin = credential.certificatePin ?: throw RemoteWorkspaceException(
+            RemoteFailureCode.AUTHENTICATION, "This host must be paired again before connecting.", false,
+        )
+        if (credential.expiresAtMillis?.let { it <= System.currentTimeMillis() } == true) {
+            throw RemoteWorkspaceException(
+                RemoteFailureCode.AUTHENTICATION, "The device credential has expired. Pair this computer again.", false,
+            )
+        }
         val response = request(
             endpoint = endpoint,
             pin = pin,
@@ -81,23 +108,35 @@ class HttpsRemoteWorkspaceGateway(
         )
         val snapshot = RemoteJsonCodec.snapshot(response.body.toString(StandardCharsets.UTF_8), endpoint)
         credential.workspaceId?.let { require(it == snapshot.workspaceId) { "The connected workspace changed identity." } }
-        credentialStore.save(StoredHostCredential(snapshot.host.id, endpoint, credential)).getOrThrow()
-        sessions[snapshot.host.id] = Session(endpoint, credential, snapshot.workspaceId)
+        currentCoroutineContext().ensureActive()
+        val namedEndpoint = namedEndpoint(snapshot.host.name, endpoint)
+        if (namedEndpoint.name != endpoint.name) {
+            // The credential is already saved; refreshing a display name must not turn a healthy
+            // connection into a failure when storage is temporarily full or unavailable.
+            credentialStore.save(StoredHostCredential(snapshot.host.id, namedEndpoint, credential)).onFailure {
+                if (it is CancellationException) throw it
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        sessions[snapshot.host.id] = Session(namedEndpoint, credential, snapshot.workspaceId)
         snapshot.host
     }
 
     override suspend fun disconnect(hostId: String): Result<Unit> = remoteResult {
-        val session = requireSession(hostId)
-        request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
-            method = "DELETE",
-            path = "/v1/session",
-            maximumResponseBytes = MAX_ERROR_BYTES,
-        )
-        sessions.remove(hostId, session)
+        // Forget locally even when the computer is offline. Revoking the host credential remains
+        // best effort, but an unreachable listener cannot keep an in-memory session usable.
+        val session = sessions.remove(hostId)
         credentialStore.remove(hostId).getOrThrow()
+        if (session != null) {
+            request(
+                endpoint = session.endpoint,
+                pin = requirePin(session),
+                authorization = bearer(session),
+                method = "DELETE",
+                path = "/v1/session",
+                maximumResponseBytes = MAX_ERROR_BYTES,
+            )
+        }
     }
 
     override suspend fun snapshot(hostId: String, selectedThreadId: String?): Result<WorkspaceSnapshot> = remoteResult {
@@ -266,9 +305,11 @@ class HttpsRemoteWorkspaceGateway(
         )
     }
 
-    private suspend fun <T> remoteResult(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
+    private suspend fun <T> remoteResult(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
         try {
             Result.success(block())
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             Result.failure(mapFailure(error))
         }
@@ -324,7 +365,7 @@ class HttpsRemoteWorkspaceGateway(
             val limit = if (status in 200..299) maximumResponseBytes else MAX_ERROR_BYTES
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val responseBody = stream?.use { readBounded(it, limit) } ?: ByteArray(0)
-            if (status !in 200..299) throw httpFailure(status, responseBody)
+            if (status !in 200..299) throw httpFailure(status, responseBody, pairing = path == "/v1/pair")
             val headers = buildMap {
                 for ((name, values) in connection.headerFields) {
                     if (name != null && !values.isNullOrEmpty()) put(name, values.first())
@@ -352,7 +393,15 @@ class HttpsRemoteWorkspaceGateway(
         return output.toByteArray()
     }
 
-    private fun httpFailure(status: Int, body: ByteArray): RemoteWorkspaceException {
+    private fun httpFailure(status: Int, body: ByteArray, pairing: Boolean): RemoteWorkspaceException {
+        if (pairing && (status == 401 || status == 410)) {
+            return RemoteWorkspaceException(
+                RemoteFailureCode.AUTHENTICATION,
+                "This pairing code expired or was already used. Generate a new QR code on the computer.",
+                false,
+                status,
+            )
+        }
         val parsedRoot = runCatching { JSONObject(body.toString(StandardCharsets.UTF_8)) }.getOrNull()
         val parsed = parsedRoot?.optJSONObject("error") ?: parsedRoot
         val wireCode = parsed?.optString("code").orEmpty()
@@ -395,6 +444,7 @@ class HttpsRemoteWorkspaceGateway(
     }
 
     private fun mapFailure(error: Throwable): Throwable {
+        if (error is CancellationException) return error
         if (error is RemoteWorkspaceException) return error
         if (error is SSLHandshakeException || error.hasCause<CertificateException>()) {
             return RemoteWorkspaceException(
@@ -405,10 +455,14 @@ class HttpsRemoteWorkspaceGateway(
             )
         }
         if (error is SocketTimeoutException) {
-            return RemoteWorkspaceException(RemoteFailureCode.NETWORK, "The remote host did not respond in time.", true, cause = error)
+            return RemoteWorkspaceException(RemoteFailureCode.NETWORK,
+                "The computer did not respond in time. Keep Antimatter running with Remote connections enabled, " +
+                    "and connect the phone to the same network or VPN.", true, cause = error)
         }
         if (error is java.io.IOException) {
-            return RemoteWorkspaceException(RemoteFailureCode.NETWORK, "The remote host is unreachable.", true, cause = error)
+            return RemoteWorkspaceException(RemoteFailureCode.NETWORK,
+                "Cannot reach the computer. Check that both devices are on the same network or VPN, " +
+                    "and that Remote connections uses the computer's reachable network address.", true, cause = error)
         }
         if (error is IllegalArgumentException || error is org.json.JSONException) {
             return RemoteWorkspaceException(RemoteFailureCode.MALFORMED_RESPONSE, "The host returned an invalid response.", false, cause = error)
@@ -449,6 +503,8 @@ class HttpsRemoteWorkspaceGateway(
     }
 
     private fun queryComponent(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+    private fun namedEndpoint(name: String, endpoint: WorkspaceEndpoint): WorkspaceEndpoint =
+        WorkspaceEndpoint.parse(name.trim().take(80).ifEmpty { endpoint.name }, endpoint.baseUrl).getOrThrow()
     private fun pathSegment(value: String): String = queryComponent(value).replace("+", "%20")
 
     private fun requireIdentifier(value: String, label: String) {

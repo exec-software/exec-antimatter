@@ -26,6 +26,7 @@ export function ToolsPage({ onClose }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [storePath, setStorePath] = useState('');
+  const [error, setError] = useState('');
 
   const refreshAll = useCallback(() => {
     window.electronAPI.mcp.list().then(setServers).catch(console.error);
@@ -44,8 +45,11 @@ export function ToolsPage({ onClose }: Props) {
 
   const run = async (id: string, action: () => Promise<unknown>) => {
     setBusyId(id);
+    setError('');
     try {
       await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'The tool server could not be updated.');
     } finally {
       setBusyId(null);
       refreshAll();
@@ -82,6 +86,7 @@ export function ToolsPage({ onClose }: Props) {
       </header>
 
       <div className="mx-auto w-full max-w-3xl px-4 py-5">
+        {error && <p role="alert" className="mb-3 text-xs text-danger">{error}</p>}
         <p className="text-xs text-ink-2">
           MCP servers Antimatter can call. Tools you leave enabled are offered to models that support tool calls;
           the permission mode in the composer decides what may run.
@@ -96,6 +101,7 @@ export function ToolsPage({ onClose }: Props) {
             {servers.map((server) => {
               const open = expanded === server.id;
               const busy = busyId === server.id;
+              const managed = server.id.startsWith('plugin.');
               return (
                 <div key={server.id} className="rounded-xl border border-line bg-surface-2 p-3">
                   <div className="flex flex-wrap items-center gap-2">
@@ -142,11 +148,13 @@ export function ToolsPage({ onClose }: Props) {
                         <input
                           type="checkbox"
                           checked={server.enabled}
+                          disabled={managed || busy}
+                          title={managed ? 'Manage this server’s reviewed configuration in Plugins' : undefined}
                           onChange={(event) =>
                             run(server.id, () => window.electronAPI.mcp.setEnabled(server.id, event.target.checked))
                           }
                         />
-                        Enabled
+                        {managed ? 'Managed in Plugins' : 'Enabled'}
                       </label>
                     </div>
                   </div>
@@ -173,6 +181,8 @@ export function ToolsPage({ onClose }: Props) {
                             <input
                               type="checkbox"
                               checked={tool.enabled}
+                              disabled={managed || busy}
+                              title={managed ? 'Use the conversation access mode, or disable this plugin in Plugins' : undefined}
                               onChange={(event) =>
                                 run(server.id, () =>
                                   window.electronAPI.mcp.setToolEnabled(server.id, tool.name, event.target.checked)

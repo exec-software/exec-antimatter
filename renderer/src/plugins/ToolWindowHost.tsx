@@ -216,6 +216,7 @@ export function DropConsole({ layout }: { layout: ToolWindowLayout }) {
       }`}
       style={{ height, transitionDuration: `${DROP_MS}ms` }}
       aria-hidden={!open}
+      data-preview-occluder={open ? 'true' : undefined}
     >
       <div className="pointer-events-auto relative flex h-full flex-col border-b border-line bg-surface-0/95 shadow-2xl shadow-black/60 backdrop-blur-sm">
         <ToolWindowFrame
@@ -288,6 +289,7 @@ export function FloatingLayer({ layout }: { layout: ToolWindowLayout }) {
         return (
           <div
             key={id}
+            data-floating-tool={id}
             onPointerDown={() => layout.focus(id)}
             style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: 40 + index }}
             className="pointer-events-auto absolute flex flex-col overflow-hidden rounded-lg border border-line bg-surface-2 shadow-2xl shadow-black/50 ring-1 ring-black/20"

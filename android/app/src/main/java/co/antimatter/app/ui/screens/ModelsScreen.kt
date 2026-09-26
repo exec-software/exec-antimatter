@@ -25,9 +25,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -35,7 +33,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import co.antimatter.app.domain.AntimatterUiState
 import co.antimatter.app.domain.InferenceModel
 import co.antimatter.app.domain.ModelKey
+import co.antimatter.app.domain.ConnectionPhase
+import co.antimatter.app.domain.WorkspaceCapability
 import co.antimatter.app.ui.components.AtomMark
 import co.antimatter.app.ui.theme.ClayAccent
 import co.antimatter.app.ui.theme.ClayBorder
@@ -60,8 +59,6 @@ import co.antimatter.app.ui.theme.ClayText
 import co.antimatter.app.ui.theme.ClayTextMuted
 import co.antimatter.app.ui.theme.ClayTextSubtle
 
-private val modelTabs = listOf("Library", "Discover", "Downloads", "Connections")
-
 @androidx.compose.material3.ExperimentalMaterial3Api
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,11 +68,13 @@ fun ModelsScreen(
     onOpenDrawer: () -> Unit,
     onBack: () -> Unit,
     onSelectModel: (ModelKey) -> Unit,
+    onWorkspaces: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var query by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val catalogWorkspaceId = if (selectionMode) state.activeConversation?.workspaceId else state.activeWorkspaceId
+    val catalogWorkspaceId = if (selectionMode) {
+        state.activeConversation?.hostId ?: state.activeConversation?.workspaceId ?: state.activeWorkspaceId
+    } else state.activeWorkspaceId
     val catalogWorkspace = state.workspaces.firstOrNull { it.id == catalogWorkspaceId }
     val models = remember(state.models, catalogWorkspaceId, query) {
         state.models.filter { model ->
@@ -108,25 +107,16 @@ fun ModelsScreen(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = ClaySurface),
         )
 
-        PrimaryScrollableTabRow(
-            selectedTabIndex = selectedTab,
-            containerColor = ClaySurface,
-            contentColor = ClayPrimary,
-            edgePadding = 8.dp,
-            divider = {},
-        ) {
-            modelTabs.forEachIndexed { index, label ->
-                Tab(
-                    selected = selectedTab == index,
-                    onClick = { selectedTab = index },
-                    text = { Text(label) },
-                    selectedContentColor = ClayText,
-                    unselectedContentColor = ClayTextSubtle,
-                )
+        Text(
+            "Models are provided by your computer. Add providers, API keys, and downloads in desktop Models.",
+            color = ClayTextMuted, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+        if (catalogWorkspace?.phase != ConnectionPhase.ONLINE) {
+            Button(onClick = onWorkspaces, modifier = Modifier.padding(horizontal = 16.dp)) {
+                Text(if (catalogWorkspace == null) "Pair a computer" else "Reconnect to ${catalogWorkspace.name}")
             }
         }
-
-        if (selectedTab == 0) {
             TextField(
                 value = query,
                 onValueChange = { query = it },
@@ -165,19 +155,15 @@ fun ModelsScreen(
                         ModelCard(
                             model = model,
                             selected = selected,
-                            enabled = !state.isStreaming && !selected,
+                            enabled = !state.isStreaming && !selected &&
+                                catalogWorkspace?.phase == ConnectionPhase.ONLINE &&
+                                WorkspaceCapability.CHAT in catalogWorkspace.capabilities &&
+                                state.activeConversationKey !in state.pendingThreadChanges,
                             onSelect = { onSelectModel(model.key) },
                         )
                     }
                 }
             }
-        } else {
-            EmptyModels(
-                title = modelTabs[selectedTab],
-                detail = "This view will be supplied by the connected Antimatter host.",
-                modifier = Modifier.weight(1f),
-            )
-        }
     }
 }
 

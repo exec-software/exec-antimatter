@@ -11,6 +11,7 @@ import { allowedUnattended, isTrustedTool } from '../toolPolicy';
 import * as profiles from './profiles';
 import * as registry from './registry';
 import * as tasks from './tasks';
+import * as transcripts from './transcripts';
 import type { AgentDefinition, Task } from './types';
 
 /**
@@ -73,8 +74,12 @@ export interface TaskResult {
  * person is there to answer approval prompts, and stopping the turn stops the agent too.
  */
 export interface RunOverrides {
+  /** Exact calling conversation choice; never inherit another window's last-used model. */
+  parentModel?: { providerId: string; model: string };
   /** Replaces the agent's own access for this run. The caller is responsible for never raising it. */
   mode?: AccessMode;
+  currentMode?: () => AccessMode;
+  onAccessChange?: (listener: () => void) => () => void;
   workspaceConfirmed?: boolean;
   /** Aborting it stops the run, as the Stop button does. */
   signal?: AbortSignal;
@@ -91,9 +96,9 @@ export interface RunnerDeps {
   defaultWorkspace(): string;
   /** Whether that inherited workspace is one a person actually nominated. */
   defaultWorkspaceConfirmed(): boolean;
-  onActivity(activity: ToolActivity): void;
+  onActivity(activity: ToolActivity & { sessionId: string; revision: number }): void;
   /** Streamed text, so a session can be watched live rather than only read afterwards. */
-  onContent(taskId: string, chunk: string): void;
+  onContent(taskId: string, chunk: string, sessionId: string, revision: number, contentOffset: number): void;
   /** Something in the queue changed: a claim, a result, a new due time. */
   onChange(): void;
   /**
@@ -104,6 +109,9 @@ export interface RunnerDeps {
   onResult(task: Task, result: TaskResult): void;
   /** Where a run gets its tools. Tests supply their own; the app uses the MCP servers. */
   createRuntime?(workspace: string, signal: AbortSignal): Promise<RunRuntime>;
+  /** App-owned progressive skill reader, without broadening this agent's permissions. */
+  augmentRuntime?(runtime: ToolRuntime, workspace: string, context?: { interactive: boolean; threadId?: string }): ToolRuntime;
+  additionalInstructions?(workspace: string): string;
 }
 
 /** The tools one run owns for its lifetime. */
@@ -113,11 +121,27 @@ let deps: RunnerDeps | null = null;
 let pumping = false;
 let shuttingDown = false;
 const cancels = new Map<string, AbortController>();
+const guidance = new Map<string, { queued: string[]; interrupt: AbortController }>();
+
+/** Guide a live agent at a tool boundary, optionally interrupting only its current generation. */
+export function sendMessage(taskId: string, message: string, immediately = false): void {
+  const text = message.trim();
+  if (!text || text.length > 12_000) throw new Error('Agent guidance must contain 1–12,000 characters.');
+  if (tasks.find(taskId)?.state !== 'running') throw new Error('This agent is not running. Start a new task for follow-up work.');
+  // A parent may guide the task in the same batch that started it, before its deferred launch.
+  const mailbox = guidance.get(taskId) ?? { queued: [], interrupt: new AbortController() };
+  guidance.set(taskId, mailbox);
+  mailbox.queued.push(text);
+  if (immediately) mailbox.interrupt.abort();
+}
 
 export function configure(next: RunnerDeps): void {
   deps = next;
   shuttingDown = false;
-  tasks.onChange(() => next.onChange());
+  tasks.onChange(() => {
+    for (const taskId of guidance.keys()) if (tasks.find(taskId)?.state !== 'running') guidance.delete(taskId);
+    next.onChange();
+  });
 }
 
 /** True while a task is being worked, which is what the Agents view counts. */
@@ -162,6 +186,12 @@ function compose(agent: AgentDefinition, task: Task, workspace: string): string 
 async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskResult> {
   if (!deps) throw new Error('the agent runner has no dependencies yet');
 
+  // start_agent returns before launching. A stop in that interval must not start inference or tools.
+  if (overrides.signal?.aborted || tasks.find(task.id)?.state !== 'running') {
+    tasks.cancel(task.id);
+    return { agentName: task.agentId, content: '', answer: '', ending: 'the task was stopped', summary: null, carbonId: null };
+  }
+
   const agent = registry.find(task.agentId);
   if (!agent) {
     const missing = `no agent named ${task.agentId} is installed`;
@@ -175,11 +205,13 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   // patch and a generalist does the rest inside one run. An agent that pins its own model keeps
   // it: naming a model in the agent's file is a more specific statement than naming a role, and
   // the more specific one should win.
-  const profile = agent.model ? null : profiles.selected();
+  const profile = agent.provider || agent.model ? null : profiles.selected();
   const binding = profile ? profiles.bindingFor(agent, profile) : null;
   let choice: ProviderChoice | null;
   try {
-    choice = deps.resolveProvider(binding?.provider ?? agent.provider, binding?.model ?? agent.model);
+    const inherits = !binding && !agent.provider && !agent.model ? overrides.parentModel : undefined;
+    choice = deps.resolveProvider(binding?.provider ?? agent.provider ?? inherits?.providerId ?? null,
+      binding?.model ?? agent.model ?? inherits?.model ?? null);
   } catch (error) {
     const unavailable = (error as Error).message || String(error);
     tasks.settle(task.id, { ok: false, error: unavailable });
@@ -207,7 +239,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   // agent must not be the way a turn gets to write somewhere nobody chose.
   const workspace = task.workspace || deps.defaultWorkspace();
   const chosen = overrides.workspaceConfirmed ?? (!!task.workspace || deps.defaultWorkspaceConfirmed());
-  const mode: AccessMode = overrides.mode ?? agent.access;
+  const mode: AccessMode = overrides.currentMode?.() ?? overrides.mode ?? agent.access;
 
   // A carbon per run, keyed by its own id: two runs of a scheduled task are two sessions.
   const sessionId = randomUUID();
@@ -218,6 +250,9 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     workspace,
     accessMode: mode,
   });
+  transcripts.retain(new Set(tasks.list().map((entry) => entry.id)));
+  transcripts.begin(task.id, record.id);
+  tasks.update(task.id, { carbonId: record.id });
   // A run done for a conversation — routed there, or handed out by its own model — is part of
   // that conversation, so its record goes into the conversation's carbon as well as its own.
   // Exporting the chat then gives the whole exchange, every tool call included.
@@ -232,6 +267,8 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
 
   const controller = new AbortController();
   cancels.set(task.id, controller);
+  const mailbox = guidance.get(task.id) ?? { queued: [] as string[], interrupt: new AbortController() };
+  guidance.set(task.id, mailbox);
   const stopWithCaller = () => controller.abort();
   if (overrides.signal?.aborted) controller.abort();
   else overrides.signal?.addEventListener('abort', stopWithCaller, { once: true });
@@ -247,7 +284,11 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
 
   try {
     runtime = await (deps.createRuntime ?? mcp.createWorkspaceRuntime)(workspace, controller.signal);
-    const offeredToolNames = runtime
+    const tooling = deps.augmentRuntime?.(runtime, workspace, {
+      interactive: !!overrides.requestApproval,
+      threadId: task.parent?.threadId ?? task.reply?.threadId,
+    }) ?? runtime;
+    const offeredToolNames = tooling
       .enabledTools()
       .filter((entry) => toolFilter(entry.tool.name, entry.serverId))
       .map((entry) => entry.tool.name);
@@ -257,18 +298,18 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     // The repository's own rules bind an agent working in it as much as the conversation. The
     // conversation's notes stay with the conversation, which writes what the task needs into the brief.
     const rules = projectInstructions(workspace, instructionAllowance(choice.budgetTokens));
-    const system = withSituation(mergeInstructions(choice.instructions, rules), {
+    const extra = offeredToolNames.includes('read_skill') ? deps.additionalInstructions?.(workspace) : '';
+    const systemPromptForMode = (effectiveMode: AccessMode) => withSituation(mergeInstructions(choice.instructions, rules, extra), {
       workspace,
       workspaceConfirmed: chosen,
-      mode,
+      mode: effectiveMode,
       tools: offeredToolNames,
       maxOutputTokens: choice.maxOutputTokens,
     });
+    const system = systemPromptForMode(overrides.currentMode?.() ?? mode);
 
     keep({ kind: 'system', body: system });
     keep({ kind: 'user', body: prompt });
-    tasks.update(task.id, { carbonId: record.id });
-
     const result = await runToolLoop({
       provider: choice.provider,
       request: {
@@ -287,6 +328,9 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       },
       runId: task.id,
       mode,
+      currentMode: overrides.currentMode,
+      onAccessChange: overrides.onAccessChange,
+      systemPromptForMode,
       maxRounds: agent.maxRounds,
       signal: controller.signal,
       workspaceConfirmed: chosen,
@@ -295,13 +339,22 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       fit: (conversation, tools) =>
         fitToBudget(conversation, choice.budgetForTools?.(tools) ?? choice.budgetTokens),
       toolFilter,
-      toolRuntime: runtime,
+      toolRuntime: tooling,
       requireToolCall: true,
       // Nobody can say "continue" to a background run, so one that is stopped still reports.
       reportWhenStopped: true,
+      steer: {
+        take: () => mailbox.queued.length ? mailbox.queued.splice(0).join('\n\n') : null,
+        pending: () => mailbox.queued.length > 0,
+        get interrupt() { return mailbox.interrupt.signal; },
+        rearm: () => { if (mailbox.interrupt.signal.aborted) mailbox.interrupt = new AbortController(); },
+      },
+      onSteer: (text) => keep({ kind: 'user', label: 'Guidance', body: text }),
       onContent: (chunk) => {
+        const offset = written;
         written += chunk.length;
-        deps!.onContent(task.id, chunk);
+        const snapshot = transcripts.append(task.id, chunk);
+        deps!.onContent(task.id, chunk, snapshot.sessionId, snapshot.revision, offset);
       },
       onActivity: (activity) => {
         const key = activity.activityId ?? activity.callId;
@@ -314,7 +367,11 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
             body: `args: ${activity.args}\n\n${activity.result ?? ''}`,
           });
         }
-        deps!.onActivity(positioned);
+        const snapshot = transcripts.activity(task.id, positioned);
+        if (activity.status === 'done' || activity.status === 'failed' || activity.status === 'denied') {
+          transcripts.persist(task.id);
+        }
+        deps!.onActivity({ ...positioned, sessionId: snapshot.sessionId, revision: snapshot.revision });
         overrides.onActivity?.(positioned);
       },
       onCompaction: (event) =>
@@ -374,9 +431,16 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     deps!.onResult(task, outcome);
     return outcome;
   } finally {
+    transcripts.persist(task.id);
     overrides.signal?.removeEventListener('abort', stopWithCaller);
-    await runtime?.shutdown();
-    cancels.delete(task.id);
+    try {
+      await runtime?.shutdown();
+    } catch (error) {
+      console.error('[agents] tool-runtime cleanup failed:', error);
+    } finally {
+      cancels.delete(task.id);
+      guidance.delete(task.id);
+    }
   }
 }
 

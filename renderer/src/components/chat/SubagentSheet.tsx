@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ChevronRight, CircleStop } from 'lucide-react';
+import { ArrowLeft, ChevronRight, CircleStop, Send } from 'lucide-react';
 import { formatElapsedMilliseconds } from '../../lib/duration';
 import { useFollowScroll } from '../../lib/useFollowScroll';
 import { useNow } from '../../lib/useNow';
@@ -12,7 +12,7 @@ import { MarkdownContent } from './MarkdownContent';
 import { MessageBody } from './MessageBody';
 
 interface Props {
-  width: number;
+  width: number | string;
   taskId: string;
   /** What the conversation knows about the run: who, what, and the report it returned. */
   subagent: ConversationSubagent | null;
@@ -32,8 +32,10 @@ export function SubagentSheet({ width, taskId, subagent, turnIsActive, onClose }
   const task = useAgentTask(taskId);
   const run = useAgentRun(taskId);
   const definitions = useAgentDefinitions();
-  const [record, setRecord] = useState<string | null>(null);
   const [briefOpen, setBriefOpen] = useState(false);
+  const [guidance, setGuidance] = useState('');
+  const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState('');
 
   const agentId = task?.agentId ?? subagent?.agentId ?? 'agent';
   const definition = definitions.find((agent) => agent.id === agentId);
@@ -42,27 +44,30 @@ export function SubagentSheet({ width, taskId, subagent, turnIsActive, onClose }
     task,
     turnIsActive
   );
-  const running = phase === 'running' || phase === 'starting';
+  const queued = task?.state === 'queued';
+  const running = !queued && (phase === 'running' || phase === 'starting');
   const now = useNow(running);
   const live = run.content.length > 0 || run.tools.length > 0;
 
-  // A run this window did not watch is read back from its own record once it has ended. One still
-  // running is shown live, from its next event on, rather than as a record that stops mid-way.
   useEffect(() => {
-    if (live || running) return;
-    let cancelled = false;
-    window.electronAPI.agents
-      .session(taskId)
-      .then((session) => {
-        if (!cancelled) setRecord(session?.markdown ?? null);
-      })
-      .catch(() => {
-        if (!cancelled) setRecord(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [taskId, live, running, task?.state]);
+    setBriefOpen(false);
+    setGuidance('');
+    setNotice('');
+  }, [taskId]);
+
+  const sendGuidance = async () => {
+    if (!guidance.trim() || sending) return;
+    setSending(true);
+    try {
+      await window.electronAPI.agents.sendMessage(taskId, guidance.trim());
+      setGuidance('');
+      setNotice('Guidance sent. The agent will apply it at its next step.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSending(false);
+    }
+  };
 
   const pseudo = useMemo<Message>(
     () => ({
@@ -112,10 +117,10 @@ export function SubagentSheet({ width, taskId, subagent, turnIsActive, onClose }
         <span
           className={`shrink-0 text-[11px] tabular-nums ${trouble ? 'text-danger' : running ? 'shimmer-text font-medium' : 'text-ink-3'}`}
         >
-          {PHASE_LABEL[phase]}
+          {queued ? task?.paused ? 'Paused' : task?.schedule ? 'Scheduled' : 'Queued' : PHASE_LABEL[phase]}
           {took ? ` · ${took}` : ''}
         </span>
-        {running && (
+        {(running || queued) && (
           <button
             type="button"
             onClick={() => void actions.cancelTask(taskId)}
@@ -151,13 +156,15 @@ export function SubagentSheet({ width, taskId, subagent, turnIsActive, onClose }
 
           {live ? (
             <MessageBody message={pseudo} isActive={running} />
+          ) : queued ? (
+            <p className="text-[13px] text-ink-3">{task?.paused ? 'This schedule is paused. Resume it from Scheduled to run again.' : task?.dueAt ? `Scheduled for ${new Date(task.dueAt).toLocaleString()}.` : 'Waiting to start.'}</p>
           ) : running ? (
             <div role="status" className="flex items-center gap-2 py-0.5">
               <AtomIndicator phase="thinking" size={16} />
               <span className="shimmer-text text-xs font-medium">Working…</span>
             </div>
-          ) : record ? (
-            <MarkdownContent content={carbonActions(record)} tone="muted" />
+          ) : run.record ? (
+            <MarkdownContent content={carbonActions(run.record)} tone="muted" />
           ) : subagent?.report ? (
             <MarkdownContent content={subagent.report} />
           ) : (
@@ -167,6 +174,19 @@ export function SubagentSheet({ width, taskId, subagent, turnIsActive, onClose }
           {task?.error && !running && <p className="mt-3 text-[12px] text-danger">{task.error}</p>}
         </div>
       </div>
+      {running && (
+        <form className="shrink-0 border-t border-line p-3" onSubmit={(event) => { event.preventDefault(); void sendGuidance(); }}>
+          <label htmlFor={`agent-guidance-${taskId}`} className="mb-1 block text-[11px] text-ink-3">Guide this agent</label>
+          <div className="flex gap-2">
+            <input id={`agent-guidance-${taskId}`} value={guidance} onChange={(event) => setGuidance(event.target.value)}
+              maxLength={12000} placeholder="Add context or correct its direction…"
+              className="min-w-0 flex-1 rounded-md border border-line bg-surface-3 px-2 py-1.5 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-primary" />
+            <button type="submit" disabled={!guidance.trim() || sending} aria-label="Send guidance to agent"
+              className="rounded-md p-2 text-ink-2 hover:bg-surface-3 disabled:opacity-40"><Send size={14} /></button>
+          </div>
+          {notice && <p role="status" className="mt-1.5 text-[11px] text-ink-3">{notice}</p>}
+        </form>
+      )}
     </aside>
   );
 }

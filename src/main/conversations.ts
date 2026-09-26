@@ -85,6 +85,8 @@ export interface ConversationToolActivity {
 }
 
 export interface ConversationMessageMeta {
+  voiceGuidance?: import('../api/voice').VoiceGuidance[];
+  inputSource?: 'voice';
   createdAt: number;
   modelId?: string;
   sourceName?: string;
@@ -426,6 +428,14 @@ function normalizeMeta(value: unknown, fallbackCreatedAt: number): ConversationM
     if (value !== undefined) meta[key] = value;
   }
   if (typeof item.failed === 'boolean') meta.failed = item.failed;
+  if (item.inputSource === 'voice') meta.inputSource = 'voice';
+  if (Array.isArray(item.voiceGuidance)) meta.voiceGuidance = item.voiceGuidance.slice(0, 256).flatMap((raw) => {
+    const entry = record(raw);
+    if (!entry || typeof entry.id !== 'string' || !/^[a-zA-Z\d_-]{1,100}$/.test(entry.id) || typeof entry.text !== 'string' || !entry.text.trim() || entry.text.length > 4000 ||
+        !['queued', 'delivered', 'undelivered'].includes(String(entry.status))) return [];
+    return [{ id: entry.id, text: entry.text, at: finite(entry.at), contentOffset: Math.max(0, Math.floor(finite(entry.contentOffset))),
+      status: entry.status as import('../api/voice').VoiceGuidance['status'] }];
+  });
   if (Array.isArray(item.tools)) meta.tools = item.tools.map(normalizeTool).filter((tool): tool is ConversationToolActivity => !!tool);
   return meta;
 }

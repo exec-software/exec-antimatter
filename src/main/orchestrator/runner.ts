@@ -93,6 +93,9 @@ export interface RunnerDeps {
   resolveProvider(config: ServiceConfig): ProviderChoice;
   /** Test seam for the MCP runtime; production uses the globally leased runtime. */
   toolRuntime?: ToolRuntime;
+  createRuntime?(workspace: string, signal?: AbortSignal): Promise<mcp.WorkspaceRuntime>;
+  augmentRuntime?(runtime: ToolRuntime, workspace: string): ToolRuntime;
+  additionalInstructions?(workspace: string): string;
   onActivity(activity: ToolActivity): void;
   onContent(runId: string, chunk: string): void;
   log(event: LogEvent): void;
@@ -148,14 +151,15 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
     const toolAllowed = (toolName: string, serverId: string): boolean =>
       allowedUnattended(toolName, serverId) && (!qa || tierOf(toolName, serverId) === 'read');
     const threadId = `${issue.id}-${attempt ?? 0}-${Date.now().toString(36)}`;
-    const ownedRuntime = deps.toolRuntime ? null : await mcp.createWorkspaceRuntime(workspace.path, job.signal);
-    const runtime = deps.toolRuntime ?? ownedRuntime!;
+    const ownedRuntime = deps.toolRuntime ? null : await (deps.createRuntime ?? mcp.createWorkspaceRuntime)(workspace.path, job.signal);
+    const baseRuntime = deps.toolRuntime ?? ownedRuntime!;
 
     try {
+      const runtime = deps.augmentRuntime?.(baseRuntime, workspace.path) ?? baseRuntime;
       // A Snitch fix runs in the project's own checkout, and that checkout's AGENTS.md is written for
       // exactly this: someone arriving to change the code without having been told how it is done.
       const rules = projectInstructions(workspace.path, instructionAllowance(choice.budgetTokens));
-      const system = withSituation(mergeInstructions(choice.instructions, rules), {
+      const system = withSituation(mergeInstructions(choice.instructions, rules, deps.additionalInstructions?.(workspace.path)), {
         workspace: workspace.path,
         workspaceConfirmed: true,
         mode,

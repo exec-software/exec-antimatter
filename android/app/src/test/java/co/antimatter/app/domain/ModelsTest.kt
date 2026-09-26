@@ -54,12 +54,13 @@ class ModelsTest {
             capabilities = setOf(WorkspaceCapability.CHAT),
         )
         val laptop = studio.copy(id = "laptop", name = "Laptop")
-        val activeConversation = conversation("thread", workspaceId = "studio", model = ModelKey("provider", "model"))
+        val activeConversation = conversation("thread", workspaceId = "studio", model = ModelKey("provider", "model")).copy(projectId = "project")
         val state = AntimatterUiState(
             conversations = listOf(activeConversation, conversation("other", "laptop", null)),
             activeConversationKey = ThreadKey("studio", "thread"),
             workspaces = listOf(studio, laptop),
             activeWorkspaceId = "laptop",
+            projects = listOf(WorkspaceProject("project", "studio", "Project", revision = "1", capabilities = setOf(WorkspaceCapability.CHAT))),
             models = listOf(InferenceModel("studio", activeConversation.model!!, "Model", "Provider")),
             drafts = mapOf(
                 ThreadKey("studio", "thread") to ComposerDraft("studio draft"),
@@ -70,6 +71,8 @@ class ModelsTest {
         assertEquals("studio", state.activeWorkspace?.id)
         assertEquals("studio draft", state.draft.text)
         assertTrue(state.canSend)
+        assertFalse(state.copy(projects = emptyList()).canSend)
+        assertFalse(state.copy(pendingThreadChanges = setOf(activeConversation.threadKey)).canSend)
         assertEquals("laptop draft", state.copy(activeConversationKey = ThreadKey("laptop", "other")).draft.text)
     }
 

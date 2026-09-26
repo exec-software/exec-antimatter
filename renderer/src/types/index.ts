@@ -1,4 +1,5 @@
 export type Role = 'user' | 'assistant' | 'system';
+export type { VoiceGuidance } from '../../../src/api/voice';
 
 export interface Attachment {
   id: string;
@@ -87,6 +88,8 @@ export interface PreviewPageState {
 
 /** Per-turn telemetry, recorded as a message is sent or streamed (read by the Research view). */
 export interface MessageMeta {
+  voiceGuidance?: import('../../../src/api/voice').VoiceGuidance[];
+  inputSource?: 'voice';
   createdAt: number;
   modelId?: string;
   sourceName?: string;
@@ -125,7 +128,11 @@ export type AppPage =
   | 'environment'
   | 'whatsnew'
   | 'hub'
-  | 'memory';
+  | 'memory'
+  | 'pull-requests'
+  | 'skills'
+  | 'plugins'
+  | 'scheduled';
 
 /**
  * How Antimatter runs a turn, as against which model answers it. Kept by the main process, one
@@ -769,6 +776,7 @@ export interface AgentTask {
   /** The carbon for this run: how a finished session is opened and read. */
   carbonId: string | null;
   schedule: string | null;
+  paused?: boolean;
   dueAt: number | null;
   error: string | null;
   summary: string | null;
@@ -815,6 +823,12 @@ export interface TerminalSessionInfo {
   rows: number;
   startedAt: number;
   exit: { code: number; signal?: number } | null;
+  kind?: 'shell' | 'command';
+  command?: string;
+  runId?: string;
+  threadId?: string;
+  activityId?: string;
+  privateInput?: boolean;
 }
 
 export interface BeholddManifest {
@@ -1351,8 +1365,11 @@ declare global {
         dispatch(task: NewAgentTask): Promise<AgentTask>;
         route(text: string, workspace?: string | null): Promise<{ routed: RoutedTask | null; task: AgentTask | null }>;
         cancelTask(taskId: string): Promise<AgentTask[]>;
+        setSchedulePaused(taskId: string, paused: boolean): Promise<AgentTask>;
+        sendMessage(taskId: string, message: string, interrupt?: boolean): Promise<void>;
         removeTask(taskId: string): Promise<AgentTask[]>;
-        session(taskId: string): Promise<{ task: AgentTask; path: string | null; markdown: string | null } | null>;
+        session(taskId: string): Promise<{ task: AgentTask; path: string | null; markdown: string | null;
+          transcript?: { sessionId: string; revision: number; content: string; tools: ToolActivity[] } | null } | null>;
       };
       outputs: {
         /** Opens a text file the conversation wrote, or shows anything else in its folder. */
@@ -1396,12 +1413,43 @@ declare global {
         storeInfo(): Promise<{ path: string }>;
       };
       terminal: {
+        openExternal(directory: string): Promise<void>;
         create(options: { cwd?: string | null; cols?: number; rows?: number }): Promise<TerminalSessionInfo>;
         list(): Promise<TerminalSessionInfo[]>;
         history(id: string): Promise<string>;
+        snapshot(id: string): Promise<{ data: string; offset: number }>;
         write(id: string, data: string): Promise<void>;
         resize(id: string, cols: number, rows: number): Promise<void>;
         kill(id: string): Promise<void>;
+      };
+      pullRequests: {
+        list(workspace: string | null): Promise<import('../../../src/main/pullRequests').PullRequestListState>;
+        read(workspace: string | null, number: number): Promise<import('../../../src/main/pullRequests').PullRequestDetail>;
+      };
+      voice: {
+        get(): Promise<import('../../../src/api/voice').VoiceConfiguration>;
+        configure(settings: import('../../../src/api/voice').VoiceSettings): Promise<import('../../../src/api/voice').VoiceConfiguration>;
+        probe(): Promise<import('../../../src/main/voice/backend').VoiceBackendCapabilities>;
+        begin(threadId: string): Promise<import('../../../src/api/voice').VoiceState>;
+        end(sessionId: string): Promise<void>;
+        update(sessionId: string, state: Partial<import('../../../src/api/voice').VoiceState>): Promise<void>;
+        cancel(sessionId: string, requestId: string): Promise<void>;
+        transcribe(sessionId: string, requestId: string, payload: { wavBase64: string; sampleRate: number }): Promise<string>;
+        synthesize(sessionId: string, requestId: string, text: string): Promise<{ audioBase64: string; mimeType: string }>;
+        guide(sessionId: string, runId: string, utteranceId: string, text: string): Promise<import('../../../src/api/voice').VoiceGuidance | null>;
+        onCommand(callback: (command: import('../../../src/api/voice').VoiceCommand) => void): () => void;
+        onState(callback: (state: import('../../../src/api/voice').VoiceState) => void): () => void;
+        onGuidance(callback: (event: { threadId: string; runId: string; guidance: import('../../../src/api/voice').VoiceGuidance[] }) => void): () => void;
+      };
+      extensions: {
+        catalog(workspace: string | null): Promise<import('../../../src/main/extensions/types').ExtensionCatalog>;
+        importPlugin(): Promise<import('../../../src/main/extensions/types').PluginInfo | null>;
+        setPluginEnabled(id: string, enabled: boolean, fingerprint?: string): Promise<import('../../../src/main/extensions/types').PluginInfo>;
+        readSkill(workspace: string | null, id: string, resource?: string): Promise<import('../../../src/main/extensions/types').SkillDocument>;
+      };
+      avatar: {
+        get(): Promise<{ enabled: boolean; kind: 'atom' | 'robot' | 'cat'; running: number; approvals: number }>;
+        update(patch: { enabled?: boolean; kind?: 'atom' | 'robot' | 'cat' }): Promise<{ enabled: boolean; kind: 'atom' | 'robot' | 'cat'; running: number; approvals: number }>;
       };
       vitals: {
         sample(): Promise<VitalsSnapshot>;
@@ -1495,7 +1543,7 @@ declare global {
         stored: StoredConversations;
       }) => void): () => void;
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
-      onAgentContent(callback: (chunk: { taskId: string; content: string }) => void): () => void;
+      onAgentContent(callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;
       onMemoryChanged(callback: (change: { at: number }) => void): () => void;
       onHubDownloads(callback: (records: HubDownload[]) => void): () => void;
@@ -1503,7 +1551,8 @@ declare global {
       onUpdateRestartRequested(callback: (request: UpdateRestartRequest) => void): () => void;
       onUpdateRestartReleased(callback: (release: UpdateRestartRelease) => void): () => void;
       onProvidersChanged(callback: (change: { at: number }) => void): () => void;
-      onTerminalData(callback: (chunk: { id: string; data: string }) => void): () => void;
+      onTerminalData(callback: (chunk: { id: string; data: string; offset?: number }) => void): () => void;
+      onTerminalCommand(callback: (session: TerminalSessionInfo) => void): () => void;
       onTerminalExit(callback: (exit: { id: string; code: number; signal?: number }) => void): () => void;
       onRecoveryState(callback: (state: RecoveryState) => void): () => void;
     };

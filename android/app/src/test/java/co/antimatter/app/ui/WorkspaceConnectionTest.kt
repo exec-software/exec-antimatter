@@ -1,0 +1,618 @@
+package co.antimatter.app.ui
+
+import androidx.lifecycle.ViewModelStore
+import co.antimatter.app.data.DraftStore
+import co.antimatter.app.domain.*
+import co.antimatter.app.remote.*
+import java.net.URLEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class WorkspaceConnectionTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val owner = ViewModelStore()
+    private val model = ModelKey("provider", "coder")
+    private val endpoint = WorkspaceEndpoint.parse("My workstation", "https://127.0.0.1:43128").getOrThrow()
+    private val credential = WorkspaceCredential.create("a".repeat(43), "device", "workspace").getOrThrow()
+    private val saved = StoredHostCredential("host", endpoint, credential)
+
+    @Before fun setUp() { Dispatchers.setMain(dispatcher) }
+    @After fun tearDown() { owner.clear(); Dispatchers.resetMain() }
+
+    private fun vm(store: MemoryStore, gateway: FakeGateway, drafts: DraftStore? = null): AntimatterViewModel = AntimatterViewModel(
+        gateway = gateway, credentialStore = store, storageDispatcher = dispatcher,
+        draftStore = drafts,
+    ).also { owner.put("app", it) }
+
+    @Test fun `a fresh debug install opens pairing without a demo workspace`() = runTest(dispatcher) {
+        val viewModel = vm(MemoryStore(), FakeGateway())
+        runCurrent()
+        assertEquals(AppDestination.WORKSPACES, viewModel.state.value.destination)
+        assertTrue(viewModel.state.value.workspaces.isEmpty())
+        assertTrue(viewModel.state.value.conversations.isEmpty())
+        viewModel.newChat()
+        assertTrue(viewModel.state.value.workspaceEditorOpen)
+        assertTrue(viewModel.state.value.conversations.isEmpty())
+    }
+
+    @Test fun `restoring a saved computer selects real projects and its conversation`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        assertEquals("host", viewModel.state.value.activeWorkspaceId)
+        assertEquals("project", viewModel.state.value.activeProjectId)
+        assertEquals(ThreadKey("host", "thread"), viewModel.state.value.activeConversationKey)
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+        assertFalse(viewModel.state.value.isRestoringHosts)
+        assertFalse(viewModel.state.value.workspaces.any { it.isPreview })
+    }
+
+    @Test fun `offline saved computer remains visible and retry loads its workspace`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { connectError = networkFailure() }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        assertEquals("My workstation", viewModel.state.value.workspaces.single().name)
+        assertEquals(ConnectionPhase.ERROR, viewModel.state.value.workspaces.single().phase)
+        assertFalse(viewModel.state.value.workspaces.single().requiresPairing)
+        gateway.connectError = null
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+        assertEquals(2, gateway.connectCount)
+    }
+
+    @Test fun `failed bootstrap after successful pairing retries the saved credential`() = runTest(dispatcher) {
+        val store = MemoryStore()
+        val gateway = FakeGateway().apply {
+            snapshotError = networkFailure()
+            onPair = { store.save(saved).getOrThrow() }
+        }
+        val viewModel = vm(store, gateway)
+        runCurrent()
+        assertTrue(viewModel.pairWorkspace(pairingCode()))
+        runCurrent()
+        assertEquals(AppDestination.WORKSPACES, viewModel.state.value.destination)
+        assertEquals(ConnectionPhase.ERROR, viewModel.state.value.workspaces.single().phase)
+        assertFalse(viewModel.state.value.workspaces.single().requiresPairing)
+        assertNull(viewModel.state.value.pairingHostId)
+        gateway.snapshotError = null
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+        assertEquals(1, gateway.pairCount)
+    }
+
+    @Test fun `rejected pairing is visible and asks for a new code`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { pairError = networkFailure() }
+        val viewModel = vm(MemoryStore(), gateway)
+        runCurrent()
+        viewModel.pairWorkspace(pairingCode())
+        runCurrent()
+        assertTrue(viewModel.state.value.workspaces.single().requiresPairing)
+        assertEquals(AppDestination.WORKSPACES, viewModel.state.value.destination)
+        assertNull(viewModel.state.value.activeConversationKey)
+    }
+
+    @Test fun `revoked connection asks for pairing instead of retrying forever`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply {
+            connectError = RemoteWorkspaceException(RemoteFailureCode.AUTHENTICATION, "Device revoked.", false, 401)
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        assertTrue(viewModel.state.value.workspaces.single().requiresPairing)
+        assertEquals(1, gateway.connectCount)
+    }
+
+    @Test fun `empty project uses host issued creation and never a temporary local thread`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { emptyProject = true }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        assertTrue(viewModel.state.value.conversations.isEmpty())
+        viewModel.selectProject("host", "project")
+        assertNull(viewModel.state.value.activeConversationKey)
+        viewModel.newChat()
+        runCurrent()
+        assertEquals("project", gateway.lastCommand?.projectId)
+        assertTrue(gateway.lastCommand is WorkspaceCommand.CreateThread)
+        assertEquals(ThreadKey("host", "thread"), viewModel.state.value.activeConversationKey)
+    }
+
+    @Test fun `forget removes credentials catalogs drafts and host selection`() = runTest(dispatcher) {
+        val store = MemoryStore(saved)
+        val gateway = FakeGateway()
+        val viewModel = vm(store, gateway)
+        runCurrent()
+        viewModel.updateDraft("private draft")
+        viewModel.forgetWorkspace("host")
+        runCurrent()
+        assertTrue(store.list().getOrThrow().isEmpty())
+        assertTrue(viewModel.state.value.workspaces.isEmpty())
+        assertTrue(viewModel.state.value.projects.isEmpty())
+        assertTrue(viewModel.state.value.conversations.isEmpty())
+        assertTrue(viewModel.state.value.drafts.isEmpty())
+        assertNull(viewModel.state.value.activeWorkspaceId)
+        assertEquals(AppDestination.WORKSPACES, viewModel.state.value.destination)
+    }
+
+    @Test fun `startup credential enumeration cannot overwrite a new pairing`() = runTest(dispatcher) {
+        val store = MemoryStore(saved)
+        val gateway = FakeGateway()
+        val viewModel = vm(store, gateway)
+        store.onList = { viewModel.pairWorkspace(pairingCode()) }
+        runCurrent()
+        assertEquals(1, gateway.pairCount)
+        assertEquals(0, gateway.connectCount)
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+    }
+
+    @Test fun `a late transcript response cannot restore a forgotten workspace`() = runTest(dispatcher) {
+        val store = MemoryStore(saved)
+        val gateway = FakeGateway()
+        val viewModel = vm(store, gateway)
+        runCurrent()
+        val response = CompletableDeferred<Unit>()
+        gateway.snapshotWait = response
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        viewModel.forgetWorkspace("host")
+        runCurrent()
+        response.complete(Unit)
+        runCurrent()
+        assertTrue(viewModel.state.value.workspaces.isEmpty())
+        assertTrue(viewModel.state.value.conversations.isEmpty())
+        assertTrue(viewModel.state.value.projects.isEmpty())
+    }
+
+    @Test fun `reconnect completion respects a project selected while loading`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val response = CompletableDeferred<Unit>()
+        gateway.snapshotWait = response
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        viewModel.selectProject("host", "other")
+        response.complete(Unit)
+        runCurrent()
+        assertEquals("other", viewModel.state.value.activeProjectId)
+        assertNull(viewModel.state.value.activeConversationKey)
+    }
+
+    @Test fun `retry preserves the mobile chat rather than the desktop active chat`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply {
+            additionalConversation = Conversation("mobile-chat", "Mobile chat", "Other project", "host", model,
+                AccessMode.ASK, false, 2, emptyList(), projectId = "other", revision = "1")
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.selectConversation(ThreadKey("host", "mobile-chat"))
+        runCurrent()
+        viewModel.navigate(AppDestination.WORKSPACES)
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals("mobile-chat", gateway.snapshotRequests.last())
+        assertEquals(ThreadKey("host", "mobile-chat"), viewModel.state.value.activeConversationKey)
+        assertEquals("other", viewModel.state.value.activeProjectId)
+        assertEquals(AppDestination.WORKSPACES, viewModel.state.value.destination)
+    }
+
+    @Test fun `retry preserves an empty project selected before reconnecting`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.selectProject("host", "other")
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals("other", viewModel.state.value.activeProjectId)
+        assertNull(viewModel.state.value.activeConversationKey)
+        assertEquals(AppDestination.CHAT, viewModel.state.value.destination)
+    }
+
+    @Test fun `choosing a model starts the chat in the selected empty project`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { emptyProject = true }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.selectProject("host", "other")
+        viewModel.navigate(AppDestination.MODELS)
+        viewModel.selectModel(model)
+        runCurrent()
+        val command = gateway.lastCommand as WorkspaceCommand.CreateThread
+        assertEquals("other", command.projectId)
+        assertEquals(model, command.model)
+        assertEquals("other", viewModel.state.value.activeProjectId)
+    }
+
+    @Test fun `failed forgetting leaves a recoverable connection and retry restarts polling`() = runTest(dispatcher) {
+        val store = MemoryStore(saved).apply { removeError = IllegalStateException("Storage unavailable.") }
+        val gateway = FakeGateway()
+        val viewModel = vm(store, gateway)
+        runCurrent()
+        viewModel.forgetWorkspace("host")
+        runCurrent()
+        assertEquals(ConnectionPhase.ERROR, viewModel.state.value.activeWorkspace?.phase)
+        assertFalse(viewModel.state.value.activeWorkspace!!.requiresPairing)
+        assertFalse(store.list().getOrThrow().isEmpty())
+        assertEquals(0, gateway.activeEventCollectors)
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+        assertEquals(1, gateway.activeEventCollectors)
+    }
+
+    @Test fun `conversation rename pin and delete use authoritative host state`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val key = ThreadKey("host", "thread")
+        viewModel.renameConversation(key, "  Release planning  ")
+        runCurrent()
+        assertEquals("Release planning", (gateway.lastCommand as WorkspaceCommand.RenameThread).title)
+        assertEquals("Release planning", viewModel.state.value.activeConversation?.title)
+        viewModel.togglePinned(key)
+        runCurrent()
+        assertTrue(viewModel.state.value.activeConversation!!.pinned)
+        viewModel.updateDraft("private draft")
+        viewModel.deleteConversation(key)
+        runCurrent()
+        assertTrue(gateway.lastCommand is WorkspaceCommand.DeleteThread)
+        assertTrue(viewModel.state.value.conversations.isEmpty())
+        assertNull(viewModel.state.value.activeConversationKey)
+        assertFalse(viewModel.state.value.drafts.containsKey(key))
+        assertTrue(viewModel.state.value.pendingThreadChanges.isEmpty())
+    }
+
+    @Test fun `failed rename is not optimistically displayed and keeps the draft`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { commandError = IllegalStateException("Revision changed. Refresh and retry.") }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("keep me")
+        viewModel.renameConversation(ThreadKey("host", "thread"), "Rejected title")
+        runCurrent()
+        assertEquals("Real chat", viewModel.state.value.activeConversation?.title)
+        assertEquals("keep me", viewModel.state.value.draft.text)
+        assertTrue(viewModel.state.value.notice!!.contains("Revision changed"))
+        assertTrue(viewModel.state.value.pendingThreadChanges.isEmpty())
+    }
+
+    @Test fun `accepted but unapplied deletion stays visible`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { applyMetadataCommands = false }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.deleteConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        assertEquals("Real chat", viewModel.state.value.activeConversation?.title)
+    }
+
+    @Test fun `duplicate metadata taps are serialized and sending is disabled while pending`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { commandWait = CompletableDeferred() }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("next message")
+        val key = ThreadKey("host", "thread")
+        viewModel.renameConversation(key, "Renamed")
+        viewModel.deleteConversation(key)
+        runCurrent()
+        assertEquals(1, gateway.sendCount)
+        assertFalse(viewModel.state.value.canSend)
+        gateway.commandWait!!.complete(Unit)
+        runCurrent()
+        assertTrue(viewModel.state.value.canSend)
+    }
+
+    @Test fun `project chat capability gates creation sending models and metadata`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { projectCapabilities = emptySet() }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.newChat()
+        viewModel.updateDraft("hello")
+        assertFalse(viewModel.state.value.canSend)
+        viewModel.send()
+        viewModel.selectModel(model)
+        viewModel.deleteConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        assertEquals(0, gateway.sendCount)
+    }
+
+    @Test fun `offline model selection never sends a command`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        gateway.connectError = networkFailure()
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        viewModel.selectModel(model)
+        runCurrent()
+        assertEquals(0, gateway.sendCount)
+    }
+
+    @Test fun `failed send restores its draft but never overwrites newer typing`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { commandError = IllegalStateException("Model unavailable") }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("first message")
+        viewModel.send()
+        runCurrent()
+        assertEquals("first message", viewModel.state.value.draft.text)
+        gateway.commandWait = CompletableDeferred()
+        viewModel.send()
+        runCurrent()
+        viewModel.updateDraft("newer message")
+        gateway.commandWait!!.complete(Unit)
+        runCurrent()
+        assertEquals("newer message", viewModel.state.value.draft.text)
+    }
+
+    @Test fun `unsent drafts survive recreation and only paired hosts are restored`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val credentials = MemoryStore(saved)
+        val viewModel = vm(credentials, FakeGateway(), drafts)
+        runCurrent()
+        viewModel.updateDraft("Please preserve this offline draft 🔒")
+        runCurrent()
+        val key = ThreadKey("host", "thread")
+        assertEquals("Please preserve this offline draft 🔒", drafts.values[key])
+        drafts.values[ThreadKey("unpaired", "thread")] = "not authorized"
+        owner.clear()
+        val restarted = vm(credentials, FakeGateway(), drafts)
+        runCurrent()
+        assertEquals("Please preserve this offline draft 🔒", restarted.state.value.draft.text)
+        assertFalse(restarted.state.value.drafts.keys.any { it.hostId == "unpaired" })
+        assertEquals(setOf("host"), drafts.loadedHosts.toSet())
+    }
+
+    @Test fun `sending only clears saved draft after receipt and preserves newer typing`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val gateway = FakeGateway().apply { commandWait = CompletableDeferred() }
+        val viewModel = vm(MemoryStore(saved), gateway, drafts)
+        runCurrent()
+        val key = ThreadKey("host", "thread")
+        viewModel.updateDraft("first message")
+        runCurrent()
+        viewModel.send()
+        runCurrent()
+        assertEquals("first message", drafts.values[key])
+        viewModel.updateDraft("next message")
+        runCurrent()
+        gateway.commandWait!!.complete(Unit)
+        runCurrent()
+        assertEquals("next message", drafts.values[key])
+        owner.clear()
+        val restarted = vm(MemoryStore(saved), FakeGateway(), drafts)
+        runCurrent()
+        restarted.send()
+        runCurrent()
+        assertFalse(drafts.values.containsKey(key))
+    }
+
+    @Test fun `rejected send and newer draft remain recoverable after restart`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val gateway = FakeGateway().apply { commandError = IllegalStateException("Model offline") }
+        val credentials = MemoryStore(saved)
+        val viewModel = vm(credentials, gateway, drafts)
+        runCurrent()
+        viewModel.updateDraft("retry this")
+        runCurrent()
+        viewModel.send()
+        runCurrent()
+        owner.clear()
+        val restarted = vm(credentials, FakeGateway(), drafts)
+        runCurrent()
+        assertEquals("retry this", restarted.state.value.draft.text)
+    }
+
+    @Test fun `forget removes persisted drafts and stale queued writes cannot recreate them`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val viewModel = vm(MemoryStore(saved), FakeGateway(), drafts)
+        runCurrent()
+        viewModel.updateDraft("saved")
+        runCurrent()
+        viewModel.updateDraft("queued")
+        viewModel.forgetWorkspace("host")
+        runCurrent()
+        assertTrue(drafts.values.isEmpty())
+        assertTrue(viewModel.state.value.drafts.isEmpty())
+    }
+
+    @Test fun `deleting a thread clears its saved draft only after host confirms removal`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val gateway = FakeGateway().apply { applyMetadataCommands = false }
+        val viewModel = vm(MemoryStore(saved), gateway, drafts)
+        runCurrent()
+        val key = ThreadKey("host", "thread")
+        viewModel.updateDraft("unsent")
+        runCurrent()
+        viewModel.deleteConversation(key)
+        runCurrent()
+        assertEquals("unsent", drafts.values[key])
+        gateway.applyMetadataCommands = true
+        viewModel.deleteConversation(key)
+        runCurrent()
+        assertTrue(drafts.values.isEmpty())
+    }
+
+    @Test fun `draft persistence errors are visible and do not erase in memory text`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore().apply { saveError = IllegalStateException("Draft storage unavailable") }
+        val viewModel = vm(MemoryStore(saved), FakeGateway(), drafts)
+        runCurrent()
+        viewModel.updateDraft("keep in memory")
+        runCurrent()
+        assertEquals("keep in memory", viewModel.state.value.draft.text)
+        assertEquals("Draft storage unavailable", viewModel.state.value.notice)
+    }
+
+    @Test fun `queued text is still persisted when the computer reconnects`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val viewModel = vm(MemoryStore(saved), FakeGateway(), drafts)
+        runCurrent()
+        viewModel.updateDraft("keep through reconnect")
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals("keep through reconnect", drafts.values[ThreadKey("host", "thread")])
+    }
+
+    @Test fun `failed credential removal retains recoverable encrypted drafts`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val credentials = MemoryStore(saved).apply { removeError = IllegalStateException("Credential storage unavailable") }
+        val viewModel = vm(credentials, FakeGateway(), drafts)
+        runCurrent()
+        viewModel.updateDraft("do not lose on failed forget")
+        runCurrent()
+        viewModel.forgetWorkspace("host")
+        runCurrent()
+        assertEquals("do not lose on failed forget", drafts.values[ThreadKey("host", "thread")])
+        assertEquals(ConnectionPhase.ERROR, viewModel.state.value.activeWorkspace?.phase)
+    }
+
+    @Test fun `steering is deduplicated and never clears newer persisted draft text`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway, drafts)
+        runCurrent()
+        viewModel.updateDraft("start")
+        runCurrent()
+        viewModel.send()
+        runCurrent()
+        gateway.commandWait = CompletableDeferred()
+        viewModel.updateDraft("steer")
+        runCurrent()
+        viewModel.submitSteer()
+        viewModel.submitSteer()
+        runCurrent()
+        assertEquals(2, gateway.sendCount)
+        viewModel.updateDraft("follow-up draft")
+        runCurrent()
+        gateway.commandWait!!.complete(Unit)
+        runCurrent()
+        assertEquals("follow-up draft", viewModel.state.value.draft.text)
+        assertEquals("follow-up draft", drafts.values[ThreadKey("host", "thread")])
+        viewModel.submitSteer()
+        runCurrent()
+        assertEquals("", viewModel.state.value.draft.text)
+        assertTrue(drafts.values.isEmpty())
+    }
+
+    private fun networkFailure() = RemoteWorkspaceException(RemoteFailureCode.NETWORK, "Computer unreachable.", true)
+
+    private fun pairingCode(): String = "ANTIMATTER-PAIRING-V1?" + mapOf(
+        "endpoint" to endpoint.baseUrl, "host" to "host", "offer" to "offer", "secret" to "a".repeat(43),
+        "pin" to "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "expires" to (System.currentTimeMillis() + 120_000).toString(),
+    ).entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
+
+    private class MemoryStore(vararg stored: StoredHostCredential) : WorkspaceCredentialStore {
+        private val values = stored.associateBy { it.hostId }.toMutableMap()
+        var onList: () -> Unit = {}
+        var removeError: Throwable? = null
+        override fun save(value: StoredHostCredential) = Result.success(Unit).also { values[value.hostId] = value }
+        override fun load(hostId: String) = Result.success(values[hostId])
+        override fun list() = Result.success(values.values.toList()).also { onList() }
+        override fun remove(hostId: String): Result<Unit> = removeError?.let { Result.failure(it) }
+            ?: Result.success(Unit).also { values.remove(hostId) }
+    }
+
+    private class MemoryDraftStore : DraftStore {
+        val values = mutableMapOf<ThreadKey, String>()
+        val loadedHosts = mutableListOf<String>()
+        var saveError: Throwable? = null
+        override fun loadHost(hostId: String): Result<Map<ThreadKey, String>> {
+            loadedHosts += hostId
+            return Result.success(values.filterKeys { it.hostId == hostId })
+        }
+        override fun saveText(key: ThreadKey, text: String): Result<Unit> {
+            saveError?.let { return Result.failure(it) }
+            if (text.isEmpty()) values.remove(key) else values[key] = text
+            return Result.success(Unit)
+        }
+        override fun remove(key: ThreadKey) = Result.success(Unit).also { values.remove(key) }
+        override fun removeHost(hostId: String) = Result.success(Unit).also { values.keys.removeAll { it.hostId == hostId } }
+    }
+
+    private inner class FakeGateway : RemoteWorkspaceGateway {
+        var connectError: Throwable? = null
+        var snapshotError: Throwable? = null
+        var pairError: Throwable? = null
+        var pairCount = 0
+        var connectCount = 0
+        var emptyProject = false
+        var onPair: () -> Unit = {}
+        var snapshotWait: CompletableDeferred<Unit>? = null
+        var lastCommand: WorkspaceCommand? = null
+        var additionalConversation: Conversation? = null
+        var createdProjectId = "project"
+        val snapshotRequests = mutableListOf<String?>()
+        var activeEventCollectors = 0
+        var sendCount = 0
+        var commandError: Throwable? = null
+        var commandWait: CompletableDeferred<Unit>? = null
+        var applyMetadataCommands = true
+        var projectCapabilities = setOf(WorkspaceCapability.CHAT)
+        var threadTitle = "Real chat"
+        var threadPinned = false
+        private fun host() = RemoteHost("host", "My workstation", endpoint.baseUrl, ConnectionPhase.ONLINE,
+            "Connected", setOf(WorkspaceCapability.CHAT))
+        private fun conversation() = Conversation("thread", threadTitle, "Antimatter", "host", model,
+            AccessMode.ASK, threadPinned, 1, emptyList(), projectId = createdProjectId, revision = "1")
+        override suspend fun pair(offer: PairingOffer, request: PairingRequest): Result<PairingResult> {
+            pairCount++
+            pairError?.let { return Result.failure(it) }
+            onPair()
+            return Result.success(PairingResult(host(), "workspace", emptyList(), credential,
+                setOf(WorkspaceCapability.CHAT), 1, "alpha"))
+        }
+        override suspend fun connect(endpoint: WorkspaceEndpoint, credential: WorkspaceCredential): Result<RemoteHost> {
+            connectCount++
+            return connectError?.let { Result.failure(it) } ?: Result.success(host())
+        }
+        override suspend fun disconnect(hostId: String) = Result.success(Unit)
+        override suspend fun snapshot(hostId: String, selectedThreadId: String?): Result<WorkspaceSnapshot> {
+            snapshotRequests += selectedThreadId
+            snapshotWait?.await()
+            snapshotError?.let { return Result.failure(it) }
+            val selected = additionalConversation?.takeIf { it.id == selectedThreadId } ?: conversation()
+            val additionalSummary = additionalConversation?.let {
+                ConversationSummary(it.id, "host", requireNotNull(it.projectId), it.title, it.pinned, it.archived,
+                    it.updatedAtMillis, requireNotNull(it.revision), model = it.model)
+            }
+            return Result.success(WorkspaceSnapshot(host(), "workspace", 1, "alpha", "1",
+                listOf(WorkspaceProject("project", "host", "Antimatter", revision = "1", isDefault = true, capabilities = projectCapabilities),
+                    WorkspaceProject("other", "host", "Other project", revision = "1", capabilities = projectCapabilities)),
+                listOf(InferenceModel("host", model, "Coder", "Provider")), listOfNotNull(additionalSummary),
+                if (emptyProject) null else ThreadSnapshot("host", requireNotNull(selected.projectId), selected, "1"),
+                emptyList(), EventCursor("epoch", 0)))
+        }
+        override suspend fun thread(hostId: String, projectId: String, threadId: String) =
+            Result.success(ThreadSnapshot(hostId, projectId, conversation(), "1"))
+        override suspend fun send(command: WorkspaceCommand): Result<CommandReceipt> {
+            sendCount++
+            lastCommand = command
+            commandWait?.await()
+            commandError?.let { return Result.failure(it) }
+            if (command is WorkspaceCommand.CreateThread) { createdProjectId = command.projectId; emptyProject = false }
+            if (applyMetadataCommands) when (command) {
+                is WorkspaceCommand.RenameThread -> threadTitle = command.title
+                is WorkspaceCommand.SetThreadPinned -> threadPinned = command.pinned
+                is WorkspaceCommand.DeleteThread -> emptyProject = true
+                else -> Unit
+            }
+            return Result.success(CommandReceipt(command.commandId, null, CommandDisposition.ACCEPTED,
+                "thread", (command as? WorkspaceCommand.CreateThread)?.clientThreadId, "1"))
+        }
+        override fun events(hostId: String, after: EventCursor?): Flow<WorkspaceStreamFrame> = flow {
+            activeEventCollectors++
+            try { awaitCancellation() } finally { activeEventCollectors-- }
+        }
+        override suspend fun createAttachment(hostId: String, projectId: String, request: AttachmentUploadRequest): Result<AttachmentUpload> = error("unused")
+        override suspend fun uploadAttachment(hostId: String, upload: AttachmentUpload, content: ByteArray): Result<RemoteAsset> = error("unused")
+        override suspend fun fetchAsset(hostId: String, assetId: String): Result<AssetPayload> = error("unused")
+    }
+}

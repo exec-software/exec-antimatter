@@ -659,6 +659,8 @@ test('the preview pane loads web pages and nothing else', () => {
   assert.throws(() => previewableUrl('javascript:alert(1)'), /only opens http and https/);
   assert.throws(() => previewableUrl('localhost:5173'), /not a URL|only opens/);
   assert.throws(() => previewableUrl(''), /is not a URL/);
+  assert.throws(() => previewableUrl('https://person:secret@example.com'), /usernames or passwords/);
+  assert.throws(() => previewableUrl(`https://example.com/${'x'.repeat(4096)}`), /too long/);
 });
 
 test('the native preview surface is finite and clipped to the renderer viewport', () => {

@@ -26,6 +26,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseChannel } from './lib/release-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHARE_INCOMING = '/mnt/builds/antimatter/.incoming';
@@ -77,8 +78,8 @@ try {
 }
 const { version, tag, commit, channel } = manifest;
 if (manifest.schemaVersion !== 1 || manifest.name !== 'Antimatter') fail('release-manifest.json is not an Antimatter release manifest');
-if (!/^0\.\d+\.\d+-alpha\.\d+$/.test(version ?? '') || tag !== `v${version}` || channel !== 'alpha') {
-  fail(`release-manifest.json names ${JSON.stringify({ version, tag, channel })}; buildd accepts alpha releases tagged v<version>`);
+if (!releaseChannel(version) || tag !== `v${version}` || channel !== releaseChannel(version)) {
+  fail(`release-manifest.json names ${JSON.stringify({ version, tag, channel })}; expected matching stable/alpha version, channel and v<version> tag`);
 }
 if (manifest.platform?.os !== 'linux' || manifest.platform?.architecture !== 'x86_64') fail('release is not linux/x86_64');
 if (!/^[0-9a-f]{40}$/.test(commit ?? '')) fail('release-manifest.json has no full commit hash');

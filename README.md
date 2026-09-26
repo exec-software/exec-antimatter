@@ -8,17 +8,19 @@ The desktop app is built with Electron, Vite, and React. A native Jetpack Compos
 now lives in [`android/`](android/README.md); it is the mobile foundation for authenticated remote
 workspaces while inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux alpha
+## Linux v1
 
-The first packaged release targets x86_64 systems running Ubuntu 22.04+, Debian 12+, or another
-GNU/Linux distribution with glibc 2.34 or newer. This alpha lives in a private repository, so an
-invited tester downloads its authenticated release assets with the GitHub CLI, inspects the
-installer, and runs it as their normal desktop user:
+The packaged release targets x86_64 systems running Ubuntu 22.04+, Debian 12+, or another
+GNU/Linux distribution with glibc 2.34 or newer. Open the managed `releases/antimatter` share,
+copy the latest build's entire `artifacts` folder to your computer, read its README, and run
+`./install.sh` locally as your normal desktop user. Do not run the installer from the network share.
+
+The repository is private. Alternatively, authenticated GitHub users can download the release:
 
 ```bash
 gh auth login
-antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
-gh release download v0.1.0-alpha.2 \
+antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
+gh release download v1.0.0 \
   --repo exec-software/exec-antimatter \
   --dir "$antimatter_release_dir"
 chmod 755 "$antimatter_release_dir/install.sh"
@@ -40,9 +42,13 @@ model only when selected; native Beholdd v2 remains the CPU fallback. The host m
 32.48 GB Q8 checkpoint does not fit; throughput therefore depends heavily on the device and memory
 layout. Antimatter does not bundle GPU drivers, kernel modules, firmware, or ICD setup. Release
 verification covers the binary and unloaded router path, not a full 30B generation on every GPU.
+Each release includes `backend-inventory.json`, generated from the actual packaged binaries.
+For GPU inference, select **llama.cpp compatibility (Vulkan)** in the Model Library; native
+Beholdd is the CPU path. An absent Vulkan GPU library fails packaging rather than falling back
+to a silently CPU-only release. Drivers are still supplied by the operating system.
 
 Once installed, Antimatter keeps itself current from exec-lich's read-only releases share: when buildd publishes a
-newer alpha, it copies and verifies the build, installs it with that release's own installer, and
+newer version, it copies and verifies the build, installs it with that release's own installer, and
 restarts into it once chats, agents, terminals, runs, debugging, orchestration, edits, and unsaved
 buffers are clear. It captures any text still in the composer before closing. **Restart now** remains
 available for an explicit restart. See [Updates](releases/README.md#updates),
@@ -76,15 +82,16 @@ maintainer side.
 - Plugins that extend the shell with JetBrains-style tool windows
 - Snitch: multi-project issue and request tracking, with one-click fixes
 - Vitals: a live health readout of the machine underneath
-- Terminal: a Quake-style drop-down console with a real shell
+- Terminal: inline/floating manual shells and approved built-in agent commands, including direct
+  private input for sudo. Permission changes affect pending and future calls without a new chat
 - Models: source-scoped model cards, prompts and runtime limits, agent routing, connections, plus
   resumable verified Hugging Face discovery and downloads
 - Remote workspaces: pair the native Android client to one explicit LAN or VPN interface with
   pinned HTTPS, keep the host's models/tools/credentials on the desktop, and create or continue
   chats with live tool activity, approvals, steering, and cancellation. The public relay and
-  background mobile notifications are not part of this alpha; see
+  background mobile notifications are not included; Android remains a separately validated and signed companion preview. See
   [the remote boundary](docs/remote-workspaces.md)
-- Updates: installed copies install new alphas from exec-lich's read-only releases share in the background
+- Updates: installed copies install new releases from exec-lich's read-only releases share in the background
 
 ## Getting Started
 
@@ -100,8 +107,8 @@ The native Android shell has its own checked wrapper and build gate. With a JDK 
 36.1 configured, run `npm run android:verify`; see [the Android guide](android/README.md) for the
 SDK variables and artifact/signing boundary.
 
-To use the current remote-workspace alpha, confirm the desktop project, open **Settings →
-Connections**, choose the exact LAN or VPN address the phone can reach, and enable Remote. Use the
+To use the remote-workspace companion preview, confirm the desktop project, open **Settings →
+Remote devices**, choose the exact LAN or VPN address the phone can reach, and enable Remote. Use the
 desktop's **Add device** action, then choose **Workspaces → Add → Scan QR** inside Antimatter on
 Android. The short-lived, single-use offer is decoded by Antimatter's in-app scanner and exchanged
 directly with the pinned HTTPS host. Manual copy/paste remains available as a fallback. Pairing does
@@ -372,7 +379,7 @@ Revisions, hashes, the served-window caveat and what this model is *not* are rec
 ```bash
 npm run build     # typecheck, bundle, package
 npm run package
-npm run release:linux  # verified Linux x86_64 alpha assets under releases/dist
+npm run release:linux  # verified Linux x86_64 release assets under releases/dist
 npm run release:publish # publish the exact assembled asset allowlist after tagging
 ```
 

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
@@ -68,6 +69,7 @@ fun AppDrawer(
     onNewChat: () -> Unit,
     onNavigate: (AppDestination) -> Unit,
     onSelectConversation: (ThreadKey) -> Unit,
+    onSelectProject: (String, String) -> Unit,
     onSearch: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -157,10 +159,10 @@ fun AppDrawer(
 
             val query = state.search.trim()
             val matches = remember(state.conversations, query) {
-                state.conversations.filter { query.isEmpty() || it.title.contains(query, ignoreCase = true) }
+                state.conversations.filter { !it.archived && (query.isEmpty() || it.title.contains(query, ignoreCase = true)) }
             }
             val pinned = matches.filter { it.pinned }
-            val projects = matches.groupBy { it.project }
+            val projects = state.projects.filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -175,17 +177,54 @@ fun AppDrawer(
 
                 if (projects.isNotEmpty()) {
                     item { DrawerSectionLabel("Projects") }
-                    items(projects.keys.sorted(), key = { "project:$it" }) { project ->
-                        Text(
-                            text = project,
-                            color = ClayTextMuted,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                    items(projects.sortedBy { it.name }, key = { "project:${it.hostId}:${it.id}" }) { project ->
+                        NavigationDrawerItem(
+                            label = {
+                                Column {
+                                    Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (state.workspaces.size > 1) {
+                                        Text(
+                                            state.workspaces.firstOrNull { it.id == project.hostId }?.name ?: "Computer",
+                                            color = ClayTextSubtle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            },
+                            icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            selected = state.activeWorkspaceId == project.hostId && state.activeProjectId == project.id,
+                            onClick = { onSelectProject(project.hostId, project.id) },
+                            shape = MaterialTheme.shapes.small,
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = ClaySurfaceAlt,
+                                selectedIconColor = ClayPrimary,
+                                selectedTextColor = ClayText,
+                                unselectedContainerColor = Color.Transparent,
+                                unselectedIconColor = ClayTextSubtle,
+                                unselectedTextColor = ClayTextMuted,
+                            ),
+                            modifier = Modifier.padding(horizontal = 8.dp),
                         )
                     }
                 }
 
                 item { DrawerSectionLabel("Recent") }
+                if (matches.isEmpty()) {
+                    item {
+                        Text(
+                            when {
+                                query.isNotEmpty() -> "No conversations found"
+                                state.workspaces.isEmpty() -> "Pair a computer to see your chats"
+                                else -> "Your conversations will appear here"
+                            },
+                            color = ClayTextSubtle,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        )
+                    }
+                }
                 items(
                     matches.filterNot { it.pinned }.sortedByDescending { it.updatedAtMillis },
                     key = { "recent:${it.threadKey.hostId}:${it.threadKey.threadId}" },
