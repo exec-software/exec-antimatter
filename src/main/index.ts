@@ -1451,7 +1451,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           `Auto-continue ${attempt} of ${of}: the turn ${
             reason === 'round-limit'
               ? 'reached its tool-call ceiling and was given another allowance of rounds'
-              : 'stopped on the next step it had announced and was told to carry on'
+              : reason === 'ran-out-thinking'
+                ? 'spent a whole reply budget thinking and was cut off before writing anything, and was asked for the step rather than ended on it'
+                : 'stopped on the next step it had announced and was told to carry on'
           }. This nudge is Antimatter's, not the user's.`
         );
       },
@@ -1600,9 +1602,11 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       send('chat:stream-data', {
         id: runId,
         content:
-          `\n\n_Stopped at this model's output limit before it wrote an answer. Reasoning models spend ` +
-          `that budget thinking, so raise the maximum output for this model in Settings, or ask for less ` +
-          `in one turn._`,
+          `\n\n_Stopped: this model spent whole replies thinking and reached its output limit before ` +
+          `writing anything, ${result.rounds} rounds in, and asking it for the step instead did not get ` +
+          `one either. Everything it found is still here — say what to do with it, or narrow the job. ` +
+          `Raising this model's maximum output in Settings buys longer deliberation, at the cost of the ` +
+          `prompt budget it comes out of._`,
       });
     } else if (result.reason === 'stalled') {
       send('chat:stream-data', {

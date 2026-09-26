@@ -86,10 +86,17 @@ export function stoppedMidWork(text: string): boolean {
   return ANNOUNCES_NEXT_STEP.some((pattern) => pattern.test(candidate));
 }
 
-/** Why a turn is being carried on, which is what the transcript and the carbon record. */
-export type AutoContinueReason = 'stopped-mid-work' | 'round-limit';
+/**
+ * Why a turn is being carried on, which is what the transcript and the carbon record.
+ *
+ * `ran-out-thinking` is not decided here and is not subject to these settings: a reply the output
+ * lid cut off mid-deliberation was not a model choosing to stop, so there is nothing to guess at.
+ * The loop owns it — see RAN_OUT_THINKING there — and reports it through the same channel so one
+ * reader covers every reason a turn went round again.
+ */
+export type AutoContinueReason = 'stopped-mid-work' | 'round-limit' | 'ran-out-thinking';
 
-export const AUTO_CONTINUE_NUDGE: Record<AutoContinueReason, string> = {
+export const AUTO_CONTINUE_NUDGE: Record<Exclude<AutoContinueReason, 'ran-out-thinking'>, string> = {
   'stopped-mid-work':
     'You stopped in the middle of the work rather than finishing it, and this is Antimatter ' +
     'continuing you automatically — not the user. Carry straight on with the next step you just ' +
@@ -119,6 +126,9 @@ export function shouldAutoContinue(
     content: string;
   }
 ): boolean {
+  // The loop decides this one on the finish reason and does not ask; answering here would put an
+  // opt-in setting between a cut-off reply and its retry.
+  if (input.reason === 'ran-out-thinking') return false;
   if (!settings.enabled || input.used >= settings.maxContinues) return false;
   if (input.executedToolCalls === 0) return false;
   if (input.reason === 'round-limit') return settings.onRoundLimit;

@@ -79,8 +79,11 @@ test('a model whose thinking is billed as output gets a shorter reply than the s
   // Reserving a quarter of a 131,072 window hits the 32,768 lid, and MiMo spends it: measured at
   // 16 tok/s, one turn ran thirty-four minutes. The reservation is taken out of the same window
   // the prompt lives in, so it also decided how soon the conversation started compacting.
+  //
+  // 16,384 rather than the 12,288 tried first, which sat level with the largest round measured
+  // instead of above it and was duly hit — see KNOWN_OUTPUT.
   const mimo = resolve({ providerId: 'beholdd', modelId: 'mimo-v26-flash', serverContextTokens: 131_072 });
-  assert.equal(mimo.maxOutputTokens, 12_288);
+  assert.equal(mimo.maxOutputTokens, 16_384);
   assert.equal(mimo.outputSource, 'known');
 
   // Everything else still gets the share, up to the lid.
