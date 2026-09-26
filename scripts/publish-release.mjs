@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseChannel } from './lib/release-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'releases', 'dist');
@@ -21,8 +22,9 @@ if (!fs.statSync(manifestPath, { throwIfNoEntry: false })?.isFile()) {
   throw new Error('No assembled release manifest; run npm run release:linux first');
 }
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-if (!/^v0\.\d+\.\d+-alpha\.\d+$/.test(manifest.tag ?? '') || manifest.channel !== 'alpha') {
-  throw new Error('release manifest is not an alpha release');
+const channel = releaseChannel(manifest.version);
+if (!channel || manifest.tag !== `v${manifest.version}` || manifest.channel !== channel) {
+  throw new Error('release manifest version, tag and stable/alpha channel do not agree');
 }
 if (!Array.isArray(manifest.publishedAssets) || !manifest.publishedAssets.length) {
   throw new Error('release manifest has no authoritative published asset list');
@@ -40,6 +42,25 @@ if (JSON.stringify(actual) !== JSON.stringify(assets)) {
   throw new Error(`release assets drifted; expected ${assets.join(', ')}, found ${actual.join(', ')}`);
 }
 
+// sha256sum --check validates only the lines it receives. Require exact coverage first so an
+// omitted backend inventory, archive, or installer cannot reach GitHub without verification.
+for (const required of ['release-manifest.json', 'model-manifest.json', 'SHA256SUMS']) {
+  if (!assets.includes(required)) throw new Error(`publishedAssets is missing ${required}`);
+}
+const sums = new Map();
+for (const line of fs.readFileSync(path.join(DIST, 'SHA256SUMS'), 'utf8').split('\n').filter(Boolean)) {
+  const match = /^([0-9a-f]{64})  ([^/\\]+)$/.exec(line);
+  if (!match || sums.has(match[2])) throw new Error(`SHA256SUMS has an unusable or repeated line: ${line}`);
+  sums.set(match[2], match[1]);
+}
+const covered = assets.filter((name) => name !== 'SHA256SUMS');
+if (JSON.stringify([...sums.keys()].sort(compareText)) !== JSON.stringify(covered)) {
+  throw new Error('SHA256SUMS does not cover exactly the other assets');
+}
+for (const name of covered) {
+  if (sha256(path.join(DIST, name)) !== sums.get(name)) throw new Error(`${name} does not match SHA256SUMS`);
+}
+
 const dirty = capture('git', ['status', '--porcelain', '--untracked-files=all']);
 if (dirty) throw new Error('refusing to publish from a dirty worktree');
 const head = capture('git', ['rev-parse', 'HEAD']);
@@ -47,7 +68,6 @@ if (manifest.commit !== head) throw new Error(`release was built from ${manifest
 const tagCommit = capture('git', ['rev-list', '-n', '1', manifest.tag]);
 if (tagCommit !== head) throw new Error(`${manifest.tag} does not identify the assembled commit`);
 
-run('sha256sum', ['--check', '--strict', 'SHA256SUMS'], { cwd: DIST });
 const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const repository = new URL(packageJson.repository.url).pathname.replace(/^\//, '').replace(/\.git$/, '');
 run('gh', [
@@ -60,7 +80,7 @@ run('gh', [
   '--verify-tag',
   '--draft',
   '--title',
-  `Antimatter ${manifest.version} (alpha)`,
+  `Antimatter ${manifest.version}${channel === 'alpha' ? ' (alpha)' : ''}`,
   '--notes-file',
   path.join(ROOT, 'releases', 'RELEASE_NOTES.md'),
 ]);
@@ -101,7 +121,8 @@ run('gh', [
   repository,
   '--verify-tag',
   '--draft=false',
-  '--prerelease',
+  `--prerelease=${channel === 'alpha'}`,
+  ...(channel === 'stable' ? ['--latest'] : []),
 ]);
 const published = JSON.parse(
   capture('gh', [
@@ -114,7 +135,7 @@ const published = JSON.parse(
     'isDraft,isPrerelease,url',
   ])
 );
-if (published.isDraft || !published.isPrerelease) {
-  throw new Error('GitHub release did not enter the published prerelease state');
+if (published.isDraft || published.isPrerelease !== (channel === 'alpha')) {
+  throw new Error('GitHub release did not enter the expected published stable/prerelease state');
 }
 console.log(`Published ${published.url}`);

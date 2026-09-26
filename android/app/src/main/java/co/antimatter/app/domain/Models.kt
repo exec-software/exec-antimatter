@@ -85,6 +85,8 @@ data class RemoteHost(
     val detail: String,
     val capabilities: Set<WorkspaceCapability> = emptySet(),
     val isPreview: Boolean = false,
+    /** Pairing never completed, or the desktop revoked this device's credential. */
+    val requiresPairing: Boolean = false,
 )
 
 /**
@@ -250,6 +252,9 @@ data class AntimatterUiState(
     val modelPickerOpen: Boolean = false,
     val accessPickerOpen: Boolean = false,
     val workspaceEditorOpen: Boolean = false,
+    val isRestoringHosts: Boolean = false,
+    val pairingHostId: String? = null,
+    val pendingThreadChanges: Set<ThreadKey> = emptySet(),
     val openPreview: PreviewRef? = null,
     val notice: String? = null,
 ) {
@@ -281,15 +286,28 @@ data class AntimatterUiState(
     val canSend: Boolean
         get() = activeWorkspace?.phase == ConnectionPhase.ONLINE &&
             WorkspaceCapability.CHAT in activeWorkspace.orEmptyCapabilities() &&
+            canChatInActiveProject &&
             activeModel != null &&
             draft.text.isNotBlank() &&
-            activeTurn == null
+            activeTurn == null && activeConversationKey !in pendingThreadChanges
 
     val canSteer: Boolean
         get() = activeWorkspace?.phase == ConnectionPhase.ONLINE &&
             WorkspaceCapability.CHAT in activeWorkspace.orEmptyCapabilities() &&
+            canChatInActiveProject &&
             draft.text.isNotBlank() &&
             activeTurn != null
+
+    val canChatInActiveProject: Boolean
+        get() = activeWorkspace?.isPreview == true || projects.any {
+            it.hostId == activeWorkspace?.id && it.id == activeConversation?.projectId &&
+                WorkspaceCapability.CHAT in it.capabilities
+        }
+
+    val canManageActiveConversation: Boolean
+        get() = activeConversation != null && activeWorkspace?.phase == ConnectionPhase.ONLINE &&
+            WorkspaceCapability.CHAT in activeWorkspace.orEmptyCapabilities() && canChatInActiveProject &&
+            !isStreaming && activeConversationKey !in pendingThreadChanges
 
     private fun RemoteWorkspace?.orEmptyCapabilities(): Set<WorkspaceCapability> =
         this?.capabilities.orEmpty()

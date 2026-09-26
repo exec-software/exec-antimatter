@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { mergeToolActivity } from '../../lib/transcript';
+import { appendAgentContent } from './transcript';
 import type {
   AgentActivity,
   AgentDefinition,
@@ -33,6 +34,8 @@ export interface AgentsState {
   streaming: Record<string, string>;
   /** The same run's tool calls, anchored in that text, so it can be drawn as a transcript. */
   runs: Record<string, ToolActivity[]>;
+  runSessions: Record<string, string>;
+  records: Record<string, { path: string | null; markdown: string | null }>;
   lastRoute: RoutedTask | null;
   working: boolean;
   error: string;
@@ -48,6 +51,8 @@ const EMPTY: AgentsState = {
   session: null,
   streaming: {},
   runs: {},
+  runSessions: {},
+  records: {},
   lastRoute: null,
   working: false,
   error: '',
@@ -55,6 +60,7 @@ const EMPTY: AgentsState = {
 
 let state = EMPTY;
 let started = false;
+let reloadRevision = 0;
 const listeners = new Set<() => void>();
 
 const emit = () => listeners.forEach((listener) => listener());
@@ -72,14 +78,86 @@ const subscribe = (listener: () => void) => {
 
 const api = () => window.electronAPI.agents;
 
+/** Imperative snapshot for shell commands and non-React consumers of the shared store. */
+export const agentState = (): Readonly<AgentsState> => state;
+
 /** IPC errors arrive wrapped in Electron's own prefix; nobody wants to read that. */
 const readable = (error: unknown): string =>
-  (error as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+  (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
+
+type RunEvent =
+  | { kind: 'content'; taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }
+  | { kind: 'activity'; taskId: string; activity: ToolActivity; sessionId?: string; revision?: number };
+const pending = new Map<string, RunEvent[]>();
+const hydration = new Map<string, Promise<void>>();
+
+function applyEvent(event: RunEvent): void {
+  const { taskId, sessionId } = event;
+  const changedSession = sessionId && state.runSessions[taskId] !== sessionId;
+  const content = changedSession ? '' : state.streaming[taskId] ?? '';
+  const tools = changedSession ? [] : state.runs[taskId] ?? [];
+  if (event.kind === 'content') {
+    const next = appendAgentContent(content, event.content, event.contentOffset);
+    if (next === null) {
+      // A newly opened window missed a prefix; don't present a truncated run as the whole thing.
+      void hydrateRun(taskId);
+      pending.get(taskId)?.push(event);
+      return;
+    }
+    set({ streaming: { ...state.streaming, [taskId]: next },
+      ...(changedSession ? { runs: { ...state.runs, [taskId]: [] } } : {}),
+      ...(sessionId ? { runSessions: { ...state.runSessions, [taskId]: sessionId } } : {}) });
+  } else {
+    set({ runs: { ...state.runs, [taskId]: mergeToolActivity(tools, event.activity, content.length) },
+      ...(changedSession ? { streaming: { ...state.streaming, [taskId]: '' } } : {}),
+      ...(sessionId ? { runSessions: { ...state.runSessions, [taskId]: sessionId } } : {}) });
+  }
+}
+
+function receive(event: RunEvent): void {
+  const buffered = pending.get(event.taskId);
+  if (buffered) buffered.push(event);
+  else applyEvent(event);
+}
+
+/** Subscribe first, then snapshot and replay only newer events, including when switching panes. */
+function hydrateRun(taskId: string): Promise<void> {
+  const existing = hydration.get(taskId);
+  if (existing) return existing;
+  pending.set(taskId, []);
+  const work = api().session(taskId).then((session) => {
+    const snapshot = session?.transcript;
+    if (session) {
+      set({ records: { ...state.records, [taskId]: { path: session.path, markdown: session.markdown } },
+        ...(snapshot ? {
+          streaming: { ...state.streaming, [taskId]: snapshot.content },
+          runs: { ...state.runs, [taskId]: snapshot.tools.map((tool) => ({ ...tool, requestId: taskId })) },
+          runSessions: { ...state.runSessions, [taskId]: snapshot.sessionId },
+        } : {}) });
+    }
+    const events = pending.get(taskId) ?? [];
+    pending.delete(taskId);
+    for (const event of events) {
+      if (!snapshot || event.sessionId !== snapshot.sessionId || (event.revision ?? Infinity) > snapshot.revision) {
+        applyEvent(event);
+      }
+    }
+  }).catch((error) => {
+    pending.delete(taskId);
+    set({ error: readable(error) });
+  }).finally(() => hydration.delete(taskId));
+  hydration.set(taskId, work);
+  return work;
+}
 
 async function reload(): Promise<void> {
+  const revision = ++reloadRevision;
   try {
     const [agents, tasks, activity] = await Promise.all([api().list(), api().tasks(), api().activity()]);
-    set({ agents, tasks, active: activity.active, counts: activity.counts, busy: activity.busy, error: '' });
+    if (revision !== reloadRevision) return;
+    set({ agents, tasks, active: activity.active, counts: activity.counts, busy: activity.busy });
+    // Recover active work after a renderer reload; finished runs hydrate when opened.
+    await Promise.all(tasks.filter((task) => task.state === 'running').map((task) => hydrateRun(task.id)));
   } catch (error) {
     set({ error: readable(error) });
   }
@@ -103,28 +181,29 @@ export const actions = {
   async start(): Promise<void> {
     if (started) return;
     started = true;
-    await reload();
     window.electronAPI.onAgentsChanged(() => void reload());
     // Live output goes to whichever session is open; the rest is kept so switching to it shows
     // what has happened so far rather than an empty pane until the next token.
-    window.electronAPI.onAgentContent(({ taskId, content }) => {
-      set({ streaming: { ...state.streaming, [taskId]: (state.streaming[taskId] ?? '') + content } });
+    window.electronAPI.onAgentContent((event) => {
+      receive({ ...event, kind: 'content' });
     });
     window.electronAPI.onAgentActivity((raw) => {
-      const event = raw as Omit<ToolActivity, 'requestId'> & { runId?: string };
+      const event = raw as Omit<ToolActivity, 'requestId'> & { runId?: string; sessionId?: string; revision?: number };
       const taskId = event.runId;
       if (!taskId) return;
       const activity: ToolActivity = { ...event, requestId: taskId };
-      const merged = mergeToolActivity(state.runs[taskId] ?? [], activity, state.streaming[taskId]?.length ?? 0);
-      set({ runs: { ...state.runs, [taskId]: merged } });
+      receive({ kind: 'activity', taskId, activity, sessionId: event.sessionId, revision: event.revision });
     });
+    await reload();
   },
 
   reload,
+  hydrateRun,
 
   clearError(): void {
     set({ error: '' });
   },
+  reportError(error: unknown): void { set({ error: readable(error) }); },
 
   dispatch: (task: NewAgentTask) => act(() => api().dispatch(task)),
 
@@ -135,6 +214,7 @@ export const actions = {
   },
 
   cancelTask: (taskId: string) => act(() => api().cancelTask(taskId)),
+  setSchedulePaused: (taskId: string, paused: boolean) => act(() => api().setSchedulePaused(taskId, paused)),
   removeTask: (taskId: string) => act(() => api().removeTask(taskId)),
   saveAgent: (definition: AgentDefinition) => act(() => api().save(definition)),
   removeAgent: (id: string) => act(() => api().remove(id)),
@@ -144,7 +224,8 @@ export const actions = {
     set({ openTaskId: taskId, session: null });
     if (!taskId) return;
     try {
-      const session = await api().session(taskId);
+      await hydrateRun(taskId);
+      const session = state.records[taskId];
       if (state.openTaskId !== taskId) return;
       set({ session: session ? { taskId, path: session.path, markdown: session.markdown } : null });
     } catch (error) {
@@ -188,13 +269,17 @@ export function useAgentTask(taskId: string | null): AgentTask | null {
 }
 
 /** What a run has written and done so far, while this window has been watching it. */
-export function useAgentRun(taskId: string | null): { content: string; tools: ToolActivity[] } {
+export function useAgentRun(taskId: string | null): { content: string; tools: ToolActivity[]; record: string | null } {
   const content = useSyncExternalStore(subscribe, () => (taskId ? state.streaming[taskId] ?? '' : ''));
   const tools = useSyncExternalStore(subscribe, () => (taskId ? state.runs[taskId] ?? NO_TOOLS : NO_TOOLS));
+  const record = useSyncExternalStore(subscribe, () => (taskId ? state.records[taskId]?.markdown ?? null : null));
   useEffect(() => {
     void actions.start();
   }, []);
-  return { content, tools };
+  useEffect(() => {
+    if (taskId) void hydrateRun(taskId);
+  }, [taskId]);
+  return { content, tools, record };
 }
 
 /** The installed agents, for the tags that pick an agent's symbol. */

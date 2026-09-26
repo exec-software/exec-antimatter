@@ -8,7 +8,7 @@ import { createContext, useContext } from 'react';
  */
 export interface ConversationUi {
   openSubagent(taskId: string): void;
-  /** Opens an image or page the conversation showed, full size over the transcript. */
+  /** Shows an image or page in the dockable Preview tool panel. */
   openPreview(preview: { kind: 'image' | 'page'; target: string; title: string; workspace?: string }): void;
   /** Main process workspace, used only to retry a bound image after a conversation switch. */
   activeWorkspace: string | null;

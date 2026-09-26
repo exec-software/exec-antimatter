@@ -87,3 +87,39 @@ test('a subagent is running from the moment it exists, and is not resumed after 
   assert.equal(tasks.find(queued.id)?.state, 'queued');
   assert.equal(tasks.find(queued.id)?.parent, null);
 });
+
+test('pausing a schedule persists without losing its next run or history', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-schedule-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'tasks.json');
+  tasks.useConfigPath(path);
+  const task = tasks.add({ agentId: 'a', title: 'Daily check', prompt: 'Review', everyMinutes: 60 });
+  tasks.setSchedulePaused(task.id, true);
+  tasks.useConfigPath(path);
+  assert.equal(tasks.find(task.id)?.paused, true);
+  assert.equal(tasks.find(task.id)?.schedule, 'every 60m');
+  assert.equal(tasks.claim(), null);
+  assert.deepEqual(tasks.activity(new Map()), []);
+  const resumed = tasks.setSchedulePaused(task.id, false);
+  assert.ok(resumed.dueAt! > Date.now() + 59 * 60_000);
+  tasks.update(task.id, { dueAt: 0 });
+  assert.equal(tasks.claim()?.id, task.id);
+  tasks.setSchedulePaused(task.id, true);
+  tasks.settle(task.id, { ok: true, summary: 'Completed first check.' });
+  assert.equal(tasks.find(task.id)?.state, 'queued');
+  assert.equal(tasks.find(task.id)?.paused, true);
+  assert.equal(tasks.find(task.id)?.summary, 'Completed first check.');
+  tasks.update(task.id, { dueAt: 0 });
+  assert.equal(tasks.claim(), null, 'pausing in flight prevents a later run');
+});
+
+test('invalid repeat intervals are rejected instead of becoming one-shot or unclaimable work', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-schedule-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  tasks.useConfigPath(join(root, 'tasks.json'));
+  for (const everyMinutes of [0, -1, 0.5, Infinity, NaN, 525_601]) {
+    assert.throws(() => tasks.add({ agentId: 'a', title: 'test', prompt: 'test', everyMinutes }), /repeat interval/);
+  }
+  const once = tasks.add({ agentId: 'a', title: 'one-off', prompt: 'test' });
+  assert.throws(() => tasks.setSchedulePaused(once.id, true), /does not have a recurring schedule/);
+});

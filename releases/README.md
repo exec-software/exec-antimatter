@@ -1,10 +1,23 @@
-# Antimatter Linux alpha releases
+# Antimatter Linux releases
 
-These files define the user-local Linux x86_64 release for Antimatter `0.1.0-alpha.2`. The target
+These files define the user-local Linux x86_64 release for Antimatter `1.0.0`. The target
 platforms are Ubuntu 22.04 or newer and Debian 12 or newer with GNU libc 2.34 or newer. The
 installer refuses root and does not use `sudo`, a package manager, or system directories.
 It uses Bash, Python 3, GNU tar/coreutils, and either `curl` or `wget` for the model transfer. The
 GitHub CLI is required only when a release asset is not already beside the installer.
+
+## Install from the managed build share (recommended)
+
+Open `smb://executesoftware.com/releases/antimatter` in the file manager while connected to the
+team LAN/VPN. Open the latest build and copy its **entire artifacts folder** to a local directory.
+Read that folder's release notes, then run `chmod +x install.sh` and `./install.sh` from that local
+folder as your normal user. Do not run installers directly from the share. The managed index
+retains the last ten builds; installed copies use the same feed for verified automatic updates.
+
+Allow about 30.25 GiB for the default model download, plus the app and temporary files. Use
+`./install.sh --skip-model` if you will configure your own model or API provider instead.
+For GPU inference, select **llama.cpp compatibility (Vulkan)** in the Model Library. Native
+Beholdd is the CPU source; the bundled Vulkan runtime still needs a working system GPU driver.
 
 ## Install from the private GitHub release
 
@@ -14,12 +27,12 @@ inputs locally rather than piping a network response into a shell:
 
 ```bash
 gh auth login
-antimatter_release_dir=$(mktemp -d /tmp/antimatter-alpha.XXXXXX)
-gh release download v0.1.0-alpha.2 \
+antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
+gh release download v1.0.0 \
   --repo exec-software/exec-antimatter \
   --pattern install.sh \
   --pattern uninstall.sh \
-  --pattern Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz \
+  --pattern Antimatter-1.0.0-linux-x86_64.tar.gz \
   --pattern SHA256SUMS \
   --pattern beholdd.streaming.yaml \
   --pattern co.antimatter.app.svg \
@@ -28,7 +41,7 @@ chmod 755 "$antimatter_release_dir/install.sh"
 "$antimatter_release_dir/install.sh"
 ```
 
-If `Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
+If `Antimatter-1.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
 local assets are used. Otherwise the installer downloads them from the same GitHub release. The
 tarball is the preferred Linux payload: it contains the unpacked application and does not require
 AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
@@ -38,12 +51,13 @@ session; the installer does not attempt an anonymous GitHub download.
 
 | Asset | Purpose |
 | --- | --- |
-| `Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
-| `Antimatter-0.1.0-alpha.2-linux-x86_64.AppImage` | Standalone desktop application alternative |
-| `beholdd-0.1.0-alpha.2-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
+| `Antimatter-1.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-1.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-1.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
 | `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
 | `beholdd.streaming.yaml`, `co.antimatter.app.svg` | Hash-pinned installer support files |
 | `model-manifest.json`, `release-manifest.json` | Exact model, source, build, dependency, ABI, and artifact provenance |
+| `backend-inventory.json` | Verified packaged CPU/Vulkan runtime identities, library hashes, host requirements, and build-host device enumeration |
 | `SHA256SUMS` | Digest inventory covering every other published asset |
 | `LICENSE-APACHE-2.0.txt` | Full Apache License 2.0 text used by Beholdd and the default model |
 | `LLAMA_CPP_LICENSE.txt` | MIT license for the pinned llama.cpp Vulkan compatibility runtime |
@@ -72,7 +86,7 @@ The release assembler places the installer, archive, and checksums together unde
 Run the sibling installer there, or name an archive explicitly:
 
 ```bash
-./install.sh --package ./Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz
+./install.sh --package ./Antimatter-1.0.0-linux-x86_64.tar.gz
 ```
 
 The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
@@ -85,7 +99,7 @@ XDG_DATA_HOME="$antimatter_qa_root/data" \
 XDG_CONFIG_HOME="$antimatter_qa_root/config" \
 XDG_STATE_HOME="$antimatter_qa_root/state" \
 XDG_BIN_HOME="$antimatter_qa_root/bin" \
-./install.sh --skip-model --package ./Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz
+./install.sh --skip-model --package ./Antimatter-1.0.0-linux-x86_64.tar.gz
 ```
 
 The installer validates the archive layout before extracting, rejects all archive links and special
@@ -100,7 +114,7 @@ All paths honor the XDG variables in effect while the installer runs:
 
 | Purpose | Default path |
 | --- | --- |
-| Versioned application | `~/.local/share/antimatter/releases/0.1.0-alpha.2` |
+| Versioned application | `~/.local/share/antimatter/releases/1.0.0` |
 | Active-version link | `~/.local/share/antimatter/current` |
 | Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
 | Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
@@ -235,7 +249,7 @@ uninstaller inputs are also pinned by SHA-256 inside the installer. The model is
 Face revision `e9eb3e611bdcd5842e021c014b392c70746da574`, exact size `32483934528`, and SHA-256
 `a4a0207f4653bfece73d9818c83acf714f5593525fe3aab7026347fd73090fcc`.
 
-For this alpha, `SHA256SUMS` is not a cryptographic publisher signature: a checksum downloaded from
+`SHA256SUMS` is not a cryptographic publisher signature: a checksum downloaded from
 the same compromised origin as an artifact cannot establish provenance. Obtain assets only from the
 project's GitHub Releases page and compare release metadata before running them.
 
@@ -257,7 +271,7 @@ payloads into it, runs a fresh `npm ci`, and publishes the result atomically to 
 `node_modules` remain untouched.
 
 The application archive has one top-level directory named
-`Antimatter-0.1.0-alpha.2-linux-x86_64` containing the unpacked Electron payload and an executable
+`Antimatter-1.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
 named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
 the exact asset allowlist. The tracked inputs in this directory remain separate from generated
 binaries so the release contract is reviewable without committing an application or model
@@ -278,16 +292,16 @@ configuration preservation, and receipt-scoped uninstall. Android release assemb
 is deliberately unsigned; signing and publication remain a separate protected step.
 
 After reviewing the generated manifest and checksums, tag and push the assembled commit, then run
-`npm run release:publish`. The publisher refuses dirt, mismatched tags/commits, missing or extra
-assets, and failed checksums before creating the private GitHub prerelease.
+`npm run release:publish` when publishing to GitHub as well. The publisher refuses dirt, mismatched
+tags/commits, missing or extra assets, and failed checksums. It verifies a draft's uploaded assets
+before publishing a stable GitHub release or an explicitly labeled alpha prerelease.
 
 ## Publish an update to exec-lich
 
-buildd will not publish a version twice, so every build meant for installed copies gets the next
-alpha number:
+buildd will not publish a version twice, so every build meant for installed copies gets a new version:
 
 ```bash
-npm run release:version   # every pinned copy moves to the next alpha
+npm run release:version   # next stable patch (or next numbered alpha, for an alpha version)
 # describe the release in releases/RELEASE_NOTES.md, then commit
 git tag "v$(node -p 'require("./package.json").version')"
 npm run release:linux
@@ -298,7 +312,8 @@ npm run release:lich
 and release-guide versions, the release-notes heading, Android's `versionName` and monotonically
 increasing `versionCode`, and the Android guide. If any copy has drifted, it refuses the whole change
 before writing anything; otherwise it runs `release:verify`. Pass a version to choose one
-(`npm run release:version -- <version>`).
+(`npm run release:version -- <version>`). Stable versions use the `stable` channel and numbered
+alphas use `alpha`; mismatched version/tag/channel combinations fail before staging.
 
 `release:lich` checks `releases/dist` the way `release:publish` does: the exact asset set,
 `SHA256SUMS`, a clean checkout at the manifest's commit, and the tag. It also refuses a version or

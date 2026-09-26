@@ -28,6 +28,8 @@ const READ_TOOLS = new Set([
   // exceeds.
   'start_agent',
   'wait_for_agents',
+  'send_agent_message',
+  'stop_agent',
   // Showing the user a file they already have and opening a page in a panel change nothing.
   // Image analysis is also a read; the non-loopback egress case is separately gated below.
   'preview_image',
@@ -35,6 +37,8 @@ const READ_TOOLS = new Set([
   'look_at_image',
   // Reading one of the model's own notes.
   'recall',
+  'read_skill',
+  'read_pull_request',
 
   // Beholder servers, when they are enabled.
   'audio_list_voices',
@@ -134,7 +138,7 @@ const OWN_TOOLS = new Set([
   'recovery_use',
 ]);
 const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot']);
-const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents']);
+const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent']);
 const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
 /**
  * Changing the notes later conversations are given. That is not the project, so it does not wait
@@ -178,6 +182,8 @@ const expectedServer = (toolName: string): string | null => {
   if (PREVIEW_TOOLS.has(toolName)) return 'antimatter.preview';
   if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
   if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
+  if (toolName === 'read_skill') return 'antimatter.skills';
+  if (toolName === 'read_pull_request') return 'antimatter.pull-requests';
   const prefix = toolName.split('_', 1)[0];
   if (
     BEHOLDER_PREFIXES.has(prefix) &&

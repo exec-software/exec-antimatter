@@ -1,4 +1,4 @@
-import { Atom, Bot, Brain, CircleArrowUp, MessagesSquare, PackageSearch, Plus, Search, Settings, SlidersHorizontal, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
+import { Atom, BookOpen, Bot, Brain, CircleArrowUp, Clock, GitPullRequest, MessagesSquare, PackageSearch, Plus, Puzzle, Search, Settings, SlidersHorizontal, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
 import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 import { FileTree } from '../../environment/FileTree';
@@ -23,6 +23,8 @@ interface Props {
   onPinThread: (id: string, pinned: boolean) => void;
   onNewThread: () => void;
   onChangePage: (page: AppPage) => void;
+  /** Opens the update details without restarting or installing from the sidebar. */
+  onOpenUpdates?: () => void;
   /** Opens a tool window by id, so a nav row can reveal a panel rather than change the page. */
   onOpenToolWindow: (id: string) => void;
   isToolWindowOpen: (id: string) => boolean;
@@ -41,6 +43,7 @@ export function LeftRail({
   onSearchChange,
   onNewThread,
   onChangePage,
+  onOpenUpdates,
   onOpenToolWindow,
   isToolWindowOpen,
   ...sidebarProps
@@ -154,6 +157,12 @@ export function LeftRail({
               <Wrench size={14} className={pageIcon('tools')} />
               Tools
             </button>
+            <button onClick={() => onChangePage('skills')} className={pageRow('skills')}>
+              <BookOpen size={14} className={pageIcon('skills')} />Skills
+            </button>
+            <button onClick={() => onChangePage('plugins')} className={pageRow('plugins')}>
+              <Puzzle size={14} className={pageIcon('plugins')} />Plugins
+            </button>
             <button
               onClick={() => onChangePage('hub')}
               title="Choose and configure models, manage connections, and discover downloads"
@@ -168,6 +177,12 @@ export function LeftRail({
             <button onClick={() => onChangePage('orchestrator')} className={pageRow('orchestrator')}>
               <Waypoints size={14} className={pageIcon('orchestrator')} />
               Orchestrator
+            </button>
+            <button onClick={() => onChangePage('scheduled')} className={pageRow('scheduled')}>
+              <Clock size={14} className={pageIcon('scheduled')} />Scheduled
+            </button>
+            <button onClick={() => onChangePage('pull-requests')} className={pageRow('pull-requests')}>
+              <GitPullRequest size={14} className={pageIcon('pull-requests')} />Pull requests
             </button>
           </div>
 
@@ -190,7 +205,7 @@ export function LeftRail({
         {update && (
           // Opens Settings rather than acting: restarting from a sidebar row is too easy to do by accident.
           <button
-            onClick={() => onChangePage('settings')}
+            onClick={() => onOpenUpdates ? onOpenUpdates() : onChangePage('settings')}
             data-update-notice
             className={`${rowClass} mb-1 w-full text-xs ${
               update.tone === 'primary'

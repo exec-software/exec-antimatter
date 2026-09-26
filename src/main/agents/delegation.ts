@@ -30,6 +30,8 @@ export const SERVER_ID = 'antimatter.agents';
 export const SERVER_NAME = 'Agents';
 export const START_AGENT = 'start_agent';
 export const WAIT_FOR_AGENTS = 'wait_for_agents';
+export const SEND_AGENT_MESSAGE = 'send_agent_message';
+export const STOP_AGENT = 'stop_agent';
 /** The transcript's mark for the point where a report reached the model. Never offered as a tool. */
 export const AGENT_REPORT = 'agent_report';
 
@@ -54,6 +56,10 @@ export interface DelegationContext {
   workspaceConfirmed: boolean;
   /** The conversation's permissions. An agent never runs with more than these. */
   mode: AccessMode;
+  currentMode?: () => AccessMode;
+  onAccessChange?: (listener: () => void) => () => void;
+  /** The model of this conversation, not a process-global recently selected model. */
+  parentModel?: { providerId: string; model: string };
   /** The conversation's approval prompt, so a subagent's question reaches the person watching. */
   requestApproval(activity: ToolActivity, signal?: AbortSignal): Promise<boolean>;
   /** A tool event for the conversation's transcript. */
@@ -86,6 +92,7 @@ export function startDefinition(agents: AgentDefinition[]): McpTool {
       'When an agent finishes, its report is given to you as a message. If you cannot go on without a',
       'report, call wait_for_agents. Your turn cannot end while an agent you started is still working:',
       'Antimatter waits for it and gives you the report first. You answer the user yourself.',
+      'Use send_agent_message to guide a running agent and stop_agent to cancel work that is no longer needed.',
       '',
       'Use an agent for a job its description names, or to get independent pieces done at once. Do small',
       'steps yourself; an agent costs a whole run. Hand off only what you do not need for your own next step,',
@@ -136,6 +143,27 @@ export function waitDefinition(): McpTool {
   };
 }
 
+function controlDefinition(stop: boolean): McpTool {
+  return {
+    name: stop ? STOP_AGENT : SEND_AGENT_MESSAGE,
+    description: stop
+      ? 'Stop one agent started by this turn when its work is no longer needed. Its final status is still delivered to you.'
+      : 'Send a correction or additional context to one running agent started by this turn. Use its task id when several runs use the same agent. This is not a new task or a message to the user.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', description: 'The task id returned by start_agent, or an unambiguous agent id.' },
+        ...(!stop ? {
+          message: { type: 'string', description: 'A concise correction or follow-up for this agent.' },
+          interrupt: { type: 'boolean', description: 'Interrupt its current generation to apply the message now. Tools in flight finish safely.' },
+        } : {}),
+      },
+      required: stop ? ['agent'] : ['agent', 'message'],
+    },
+    enabled: true,
+  };
+}
+
 /** The first clause of the brief, when the model did not name the task. */
 function label(brief: string): string {
   const first = brief.split(/[.\n!?]/)[0]?.trim() ?? '';
@@ -146,6 +174,15 @@ const text = (value: unknown): string => (typeof value === 'string' ? value.trim
 
 /** Enough of a task id to name it; the model is given this form. */
 const shortId = (taskId: string) => taskId.slice(0, 8);
+
+/** Reports are context for the parent, not a replay of the child's entire transcript. */
+export const MAX_REPORT_CHARS = 12_000;
+export function boundedReport(result: Pick<runner.TaskResult, 'answer' | 'content' | 'carbonId'>): string {
+  const report = (result.answer || result.content).trim() || '(It wrote nothing.)';
+  if (report.length <= MAX_REPORT_CHARS) return report;
+  const tail = result.carbonId ? ` Open the task transcript (carbon ${result.carbonId}) for the full output.` : '';
+  return `${report.slice(0, MAX_REPORT_CHARS)}\n\n[Report shortened to protect the parent conversation's context.${tail}]`;
+}
 
 /** For a caller with no turn around it: the runs finish, or the time runs out. */
 const settledOrTimedOut = (runs: Promise<unknown>[], timeoutMs?: number): Promise<IdleOutcome> =>
@@ -201,7 +238,7 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
       ok: result.ending === null,
       text:
         `${headline} (task ${shortId(task.id)}${result.summary ? `; ${result.summary}` : ''}).\n\n` +
-        (result.answer || result.content.trim() || '(It wrote nothing.)'),
+        boundedReport(result),
     };
     unread.push(finished);
     // The row that started it now carries what it came back with.
@@ -267,7 +304,10 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
     const launch = () =>
       runner
         .runNow(task, {
-          mode: narrower(agent.access, context.mode),
+          parentModel: context.parentModel,
+          mode: narrower(agent.access, context.currentMode?.() ?? context.mode),
+          currentMode: () => narrower(agent.access, context.currentMode?.() ?? context.mode),
+          onAccessChange: context.onAccessChange,
           workspaceConfirmed: context.workspaceConfirmed,
           signal: controller.signal,
           requestApproval: (activity, signal) => {
@@ -390,6 +430,24 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
     },
   };
 
+  const control = (args: Record<string, unknown>, stop: boolean): ToolCallResult => {
+    const target = text(args.agent).toLowerCase();
+    const matches = [...running.values()].filter(({ ref }) =>
+      target === ref.agentId || target === ref.agentName.toLowerCase() || (target.length >= 6 && ref.taskId.startsWith(target)));
+    if (matches.length !== 1) return { ok: false, attempted: false,
+      text: matches.length ? 'More than one agent matches. Use the exact task id returned by start_agent.' : 'No running agent in this turn matches that id.' };
+    const entry = matches[0];
+    try {
+      if (stop) {
+        entry.controller.abort();
+        runner.stop(entry.task.id);
+      } else runner.sendMessage(entry.task.id, text(args.message), args.interrupt === true);
+      return { ok: true, attempted: true, text: stop ? `Stopping task ${shortId(entry.task.id)}.` : `Guidance queued for task ${shortId(entry.task.id)}.` };
+    } catch (error) {
+      return { ok: false, attempted: false, text: error instanceof Error ? error.message : String(error) };
+    }
+  };
+
   return {
     runtime: {
       enabledTools: () => {
@@ -400,6 +458,8 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
           ...own,
           { serverId: SERVER_ID, serverName: SERVER_NAME, tool: startDefinition(agents) },
           { serverId: SERVER_ID, serverName: SERVER_NAME, tool: waitDefinition() },
+          { serverId: SERVER_ID, serverName: SERVER_NAME, tool: controlDefinition(false) },
+          { serverId: SERVER_ID, serverName: SERVER_NAME, tool: controlDefinition(true) },
         ];
       },
       prepareTool: async (serverId, toolName, args, options) => {
@@ -410,6 +470,8 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
         if (serverId !== SERVER_ID) return runtime.callTool(serverId, toolName, args, options);
         if (toolName === START_AGENT) return start(args, options);
         if (toolName === WAIT_FOR_AGENTS) return wait(args, options);
+        if (toolName === SEND_AGENT_MESSAGE) return Promise.resolve(control(args, false));
+        if (toolName === STOP_AGENT) return Promise.resolve(control(args, true));
         return Promise.resolve({ ok: false, text: `Antimatter has no agent tool named ${toolName}.`, attempted: false });
       },
       connectionErrors: () => runtime.connectionErrors?.() ?? [],

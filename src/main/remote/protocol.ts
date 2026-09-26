@@ -145,7 +145,10 @@ const CAPABILITIES = new Set<RemoteCapability>([
   'approvals',
 ]);
 const ACCESS_MODES = new Set<RemoteAccessMode>(['read', 'ask', 'full']);
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+// PairingStore uses base64url entropy for host, offer and device IDs. Both '_' and
+// '-' can be the first character; rejecting those made otherwise valid QR codes
+// fail at random and made affected host identities unusable for commands.
+const ID_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._:-]*$/;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
 const fail = (code: string, message: string, status = 400): never => {

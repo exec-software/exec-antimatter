@@ -1,6 +1,6 @@
 {
   "name": "antimatter",
-  "version": "0.1.0-alpha.2",
+  "version": "1.0.0",
   "description": "Multi-model AI coding assistant with local tools and orchestration",
   "desktopName": "Antimatter",
   "author": "Execute",

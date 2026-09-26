@@ -10,6 +10,9 @@ import * as registry from '../src/main/agents/registry';
 import * as runner from '../src/main/agents/runner';
 import * as tasks from '../src/main/agents/tasks';
 import * as carbon from '../src/main/carbon';
+import * as transcripts from '../src/main/agents/transcripts';
+import { LiveAccess } from '../src/main/liveAccess';
+import { isTrustedTool, tierOf } from '../src/main/toolPolicy';
 import {
   runToolLoop,
   type Steering,
@@ -50,6 +53,7 @@ interface Setup {
   ran: string[];
   /** What the subagents' model was sent, request by request. */
   requests: ChatRequest[];
+  choices: Array<[string | null, string | null]>;
   /** Lets every subagent that is holding on the gate finish. */
   release(): void;
 }
@@ -74,7 +78,7 @@ function world(
 
   let open!: () => void;
   const gate = new Promise<void>((resolve) => (open = resolve));
-  const setup: Setup = { workspace: join(root, 'work'), ran: [], requests: [], release: () => open() };
+  const setup: Setup = { workspace: join(root, 'work'), ran: [], requests: [], choices: [], release: () => open() };
   const provider: StreamingProvider = {
     async stream(request, callback, _alive, signal) {
       setup.requests.push(request);
@@ -84,7 +88,10 @@ function world(
     },
   };
   runner.configure({
-    resolveProvider: () => ({ provider, providerId: 'sub', model: 'sub-model', maxOutputTokens: 1000, budgetTokens: 100_000, sourceName: 'Sub' }),
+    resolveProvider: (source, model) => {
+      setup.choices.push([source, model]);
+      return { provider, providerId: 'sub', model: 'sub-model', maxOutputTokens: 1000, budgetTokens: 100_000, sourceName: 'Sub' };
+    },
     defaultWorkspace: () => setup.workspace,
     defaultWorkspaceConfirmed: () => true,
     onActivity: () => undefined,
@@ -127,7 +134,7 @@ const heldUntilReleased = (report: string) =>
   };
 
 /** The chat side: whatever the conversation would do with approvals and transcript events. */
-function conversation(setup: Setup, mode: AccessMode, approve = true) {
+function conversation(setup: Setup, mode: AccessMode, approve = true, overrides: Partial<delegation.DelegationContext> = {}) {
   const asked: ToolActivity[] = [];
   const reported: ToolActivity[] = [];
   const chatCalls: string[] = [];
@@ -142,6 +149,7 @@ function conversation(setup: Setup, mode: AccessMode, approve = true) {
       return approve;
     },
     report: (activity) => reported.push(activity),
+    ...overrides,
   };
   const chatTools: ToolRuntime = {
     enabledTools: () => [tool('read_file'), tool('write_file')],
@@ -218,7 +226,7 @@ test('the conversation is offered start_agent and wait_for_agents, listing the a
   const { agents } = conversation(setup, 'full');
   const offered = agents.runtime.enabledTools();
   const names = offered.map((candidate) => candidate.tool.name);
-  assert.deepEqual(names, ['read_file', 'write_file', 'start_agent', 'wait_for_agents']);
+  assert.deepEqual(names, ['read_file', 'write_file', 'start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent']);
 
   const entry = offered.find((candidate) => candidate.tool.name === 'start_agent')!;
   assert.equal(entry.serverId, delegation.SERVER_ID);
@@ -363,6 +371,183 @@ test('a read-only conversation lends its agents nothing more', async (t) => {
   assert.equal(delegation.narrower('full', 'read'), 'read');
   assert.equal(delegation.narrower('read', 'full'), 'read');
   assert.equal(delegation.narrower('full', 'ask'), 'ask');
+});
+
+test('a child inherits its own parent model, while explicit agent pins still win', async (t) => {
+  const setup = world(t, writesThenReports);
+  const chat = conversation(setup, 'full', true, { parentModel: { providerId: 'this-chat', model: 'this-model' } });
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.deepEqual(setup.choices, [['this-chat', 'this-model']]);
+  registry.save({ ...registry.find('test-writer')!, provider: 'pinned-source', model: 'pinned-model' });
+  await start(chat.agents, { agent: 'test-writer', task: 'Write more notes.' });
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.deepEqual(setup.choices[1], ['pinned-source', 'pinned-model']);
+});
+
+test('a child respects a live parent permission downgrade before its next tool call', async (t) => {
+  const setup = world(t, async (request, _signal, gate) => {
+    await gate;
+    return writesThenReports(request);
+  });
+  let access: AccessMode = 'full';
+  const chat = conversation(setup, 'full', true, { currentMode: () => access });
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+  await until(() => setup.requests.length === 1, 'initial generation');
+  access = 'read';
+  setup.release();
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.deepEqual(setup.ran, []);
+  assert.deepEqual(chat.asked, []);
+});
+
+test('new agents start with the current parent permissions, not dispatch-time permissions', async (t) => {
+  const setup = world(t, writesThenReports);
+  const chat = conversation(setup, 'read', true, { currentMode: () => 'full' });
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+  await settled;
+  assert.equal(setup.requests[0].accessMode, 'full');
+  assert.match(setup.requests[0].messages[0].content, /Permissions are set to full access/i);
+  assert.equal(setup.ran.length, 1);
+  assert.deepEqual(chat.asked, []);
+});
+
+for (const nextMode of ['full', 'read'] as const) {
+  test(`a pending child approval re-evaluates when its parent changes ask to ${nextMode}`, { timeout: 5000 }, async (t) => {
+    const setup = world(t, writesThenReports);
+    const access = new LiveAccess(); access.begin('parent', 'ask');
+    let pending: { signal?: AbortSignal; approve: (allowed: boolean) => void } | undefined;
+    const chat = conversation(setup, 'ask', true, {
+      currentMode: () => access.get('parent')!,
+      onAccessChange: (listener) => access.subscribe('parent', listener),
+      requestApproval: (_activity, signal) => new Promise<boolean>((resolve) => {
+        pending = { signal, approve: resolve };
+        signal?.addEventListener('abort', () => resolve(false), { once: true });
+      }),
+    });
+    t.after(() => chat.agents.stop());
+    const settled = nextSettle(chat.agents);
+    await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+    await until(() => !!pending, 'child approval');
+    access.update('parent', nextMode);
+    pending!.approve(true); // A stale UI approval cannot beat the new read-only policy.
+    await settled;
+    assert.equal(pending!.signal?.aborted, true, 'the old approval is removed');
+    assert.equal(setup.ran.length, nextMode === 'full' ? 1 : 0);
+    assert.equal(setup.requests.at(-1)?.accessMode, nextMode);
+  });
+}
+
+test('upgrading the parent cannot raise a child above its own ask-first limit', { timeout: 5000 }, async (t) => {
+  const setup = world(t, writesThenReports);
+  registry.save({ ...registry.find('test-writer')!, access: 'ask' });
+  const access = new LiveAccess(); access.begin('parent', 'ask');
+  let pending: { signal?: AbortSignal; approve: (allowed: boolean) => void } | undefined;
+  const chat = conversation(setup, 'ask', true, {
+    currentMode: () => access.get('parent')!,
+    onAccessChange: (listener) => access.subscribe('parent', listener),
+    requestApproval: (_activity, signal) => new Promise<boolean>((resolve) => { pending = { signal, approve: resolve }; }),
+  });
+  t.after(() => chat.agents.stop());
+  const settled = nextSettle(chat.agents);
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+  await until(() => !!pending, 'bounded child approval');
+  access.update('parent', 'full');
+  await pause(5);
+  assert.equal(pending!.signal?.aborted, false);
+  assert.deepEqual(setup.ran, []);
+  pending!.approve(true);
+  await settled;
+  assert.equal(setup.ran.length, 1);
+  assert.equal(setup.requests.at(-1)?.accessMode, 'ask');
+});
+
+test('stopping between start_agent returning and launch prevents inference entirely', async (t) => {
+  const setup = world(t, writesThenReports);
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+  runner.stop(tasks.list()[0].id);
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.deepEqual(setup.requests, []);
+  assert.deepEqual(setup.choices, []);
+  assert.equal(tasks.list()[0].state, 'cancelled');
+});
+
+test('guidance sent immediately after start_agent is retained before its deferred launch', async (t) => {
+  const setup = world(t, writesThenReports);
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+  const sent = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.SEND_AGENT_MESSAGE,
+    { agent: tasks.list()[0].id, message: 'Include a regression test.' });
+  assert.equal(sent.ok, true);
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.ok(setup.requests[0].messages.some((message) => message.role === 'user' && message.content === 'Include a regression test.'));
+});
+
+test('agent guidance reaches the same run at a safe boundary and cannot target another parent', async (t) => {
+  const setup = world(t, async (request, signal, gate) => {
+    if (request.messages.some((message) => message.role === 'user' && message.content === 'Focus on cancellation.')) {
+      return { content: 'Cancellation checked.', toolCalls: [] };
+    }
+    return heldUntilReleased('Initial report.')(request, signal, gate);
+  });
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'researcher', task: 'Review the code.' });
+  await until(() => setup.requests.length === 2, 'agent reading');
+  const task = tasks.list()[0];
+  const other = conversation(setup, 'full');
+  const refused = await other.agents.runtime.callTool(delegation.SERVER_ID, delegation.SEND_AGENT_MESSAGE,
+    { agent: task.id, message: 'Not your agent.' });
+  assert.equal(refused.ok, false);
+  const sent = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.SEND_AGENT_MESSAGE,
+    { agent: task.id, message: 'Focus on cancellation.' });
+  assert.equal(sent.ok, true);
+  setup.release();
+  const waited = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.match(waited.text, /Cancellation checked/);
+  assert.equal(tasks.list().length, 1);
+});
+
+test('the parent can stop one owned task without stopping its other agent', async (t) => {
+  const setup = world(t, heldUntilReleased('Done.'));
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'researcher', task: 'Review.' });
+  await start(chat.agents, { agent: 'explorer', task: 'Explore.' });
+  await until(() => setup.requests.length === 4, 'both agents reading');
+  const researcher = tasks.list().find((task) => task.agentId === 'researcher')!;
+  assert.equal((await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.STOP_AGENT, { agent: researcher.id })).ok, true);
+  await until(() => chat.agents.background.running() === 1, 'one cancellation');
+  assert.equal(tasks.list().find((task) => task.agentId === 'explorer')?.state, 'running');
+  setup.release();
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.equal(tasks.find(researcher.id)?.state, 'cancelled');
+});
+
+test('agent control names are read-tier only on the app-owned server', () => {
+  for (const name of [delegation.SEND_AGENT_MESSAGE, delegation.STOP_AGENT]) {
+    assert.equal(tierOf(name, delegation.SERVER_ID), 'read');
+    assert.equal(tierOf(name, 'untrusted'), 'danger');
+    assert.equal(isTrustedTool(name, 'untrusted'), false);
+  }
+});
+
+test('reports are bounded independently from complete child transcripts', async (t) => {
+  const report = 'x'.repeat(delegation.MAX_REPORT_CHARS + 1000);
+  const setup = world(t, async (request) => oneStep(request, call('r1', 'read_file', { path: 'README.md' }), report));
+  const chat = conversation(setup, 'full');
+  await start(chat.agents, { agent: 'researcher', task: 'Read it.' });
+  const waited = await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.ok(waited.text.length < delegation.MAX_REPORT_CHARS + 500);
+  assert.match(waited.text, /Report shortened/);
+  const task = tasks.list()[0];
+  const snapshot = transcripts.read(task.id, task.carbonId)!;
+  assert.ok(snapshot.content.includes(report));
+  assert.equal(snapshot.tools.length, 1);
+  assert.equal(snapshot.tools[0].status, 'done');
+  assert.equal(snapshot.tools[0].contentOffset, 0);
+  transcripts.retain(new Set());
+  assert.deepEqual(transcripts.read(task.id, task.carbonId), snapshot, 'structured history survives discarding live memory');
 });
 
 test('an agent that does not exist, or a missing brief, starts nothing', async (t) => {

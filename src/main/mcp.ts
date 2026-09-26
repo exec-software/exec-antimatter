@@ -1,4 +1,5 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { createHash } from 'node:crypto';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { CREATE_ONLY_TOOL_ARGUMENT } from '../api/toolArguments';
 import type { McpServerConfig } from './mcpStore';
@@ -36,12 +37,78 @@ interface Session {
   tools: McpTool[];
   workspace: string;
   closed: boolean;
+  /** Captured at launch; a changed reviewed plugin definition cannot reuse this process. */
+  managedIdentity: string | null;
   close(): Promise<void>;
 }
 
 const sessions = new Map<string, Session>();
+/** Every managed process, including isolated runs and handshakes not yet in the global map. */
+const managedTransports = new Map<Session, string>();
 const connecting = new Set<string>();
 const errors = new Map<string, string>();
+
+export interface ManagedMcpServerConfig extends McpServerConfig { fingerprint?: string }
+export const MANAGED_SERVER_PREFIX = 'plugin.';
+let managedServers: () => readonly ManagedMcpServerConfig[] = () => [];
+
+/** Derived from the explicitly reviewed extension registry, never persisted in mcpStore. */
+export function configureManagedServers(provider: () => readonly ManagedMcpServerConfig[]): void {
+  managedServers = provider;
+}
+
+const isManaged = (id: string): boolean => id.startsWith(MANAGED_SERVER_PREFIX);
+const managedIdentity = (config: ManagedMcpServerConfig): string => createHash('sha256').update(JSON.stringify({
+  command: config.command, args: config.args, env: Object.entries(config.env ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+  fingerprint: config.fingerprint ?? null,
+})).digest('hex');
+
+/** Re-read on every boundary. A corrupt/unreadable registry revokes access rather than using cache. */
+function managedConfigurations(): ManagedMcpServerConfig[] {
+  try {
+    const result: ManagedMcpServerConfig[] = [];
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const config of managedServers()) {
+      if (!config || typeof config.id !== 'string' || !/^plugin\.[A-Za-z0-9._-]+$/.test(config.id) ||
+          typeof config.command !== 'string' || !config.command || config.command.includes('\0') ||
+          typeof config.name !== 'string' || typeof config.enabled !== 'boolean' ||
+          !Array.isArray(config.args) || config.args.some((arg) => typeof arg !== 'string' || arg.includes('\0')) ||
+          (config.disabledTools !== undefined && (!Array.isArray(config.disabledTools) || config.disabledTools.some((name) => typeof name !== 'string'))) ||
+          (config.env !== undefined && (!config.env || typeof config.env !== 'object' || Array.isArray(config.env) ||
+            Object.entries(config.env).some(([key, value]) => !key || /[=\0]/.test(key) || typeof value !== 'string' || value.includes('\0')))) ||
+          (config.fingerprint !== undefined && typeof config.fingerprint !== 'string')) continue;
+      if (seen.has(config.id)) { duplicates.add(config.id); continue; }
+      seen.add(config.id);
+      // A manifest can never claim the bundled-server environment or trust tier.
+      result.push({ ...config, args: [...config.args], env: { ...config.env }, builtin: false });
+    }
+    return result.filter((config) => !duplicates.has(config.id));
+  } catch (error) {
+    console.error('[mcp] managed extension configuration unavailable:', error);
+    return [];
+  }
+}
+
+function configurations(): ManagedMcpServerConfig[] {
+  // Reserve this namespace even when a legacy/user-authored store entry tries to claim it.
+  return [...store.list().filter((config) => !isManaged(config.id)), ...managedConfigurations()];
+}
+
+function managedSessionAllowed(id: string, session: Session | undefined, toolName?: string): boolean {
+  if (!isManaged(id)) return true;
+  const current = managedConfigurations().find((config) => config.id === id && config.enabled);
+  return !!current && !!session && !session.closed && session.managedIdentity === managedIdentity(current) &&
+    !(toolName && current.disabledTools?.includes(toolName));
+}
+
+function assertManagedLaunch(config: ManagedMcpServerConfig): void {
+  if (!isManaged(config.id)) return;
+  const current = managedConfigurations().find((entry) => entry.id === config.id && entry.enabled);
+  if (!current || managedIdentity(current) !== managedIdentity(config)) {
+    throw new Error(`${config.name} was disabled or changed after review. Enable the reviewed plugin again before using it.`);
+  }
+}
 
 const toolsOf = (config: McpServerConfig, session: Session | undefined): McpTool[] => {
   const disabled = new Set(config.disabledTools ?? []);
@@ -49,7 +116,8 @@ const toolsOf = (config: McpServerConfig, session: Session | undefined): McpTool
 };
 
 const statusFor = (config: McpServerConfig): McpServerStatus => {
-  const session = sessions.get(config.id);
+  const candidate = sessions.get(config.id);
+  const session = !candidate?.closed && managedSessionAllowed(config.id, candidate) ? candidate : undefined;
   return {
     id: config.id,
     name: config.name,
@@ -62,7 +130,7 @@ const statusFor = (config: McpServerConfig): McpServerStatus => {
   };
 };
 
-export const statuses = (): McpServerStatus[] => store.list().map(statusFor);
+export const statuses = (): McpServerStatus[] => configurations().map(statusFor);
 
 export async function readTools(client: Pick<Client, 'listTools'>): Promise<McpTool[]> {
   const listedTools: Array<{
@@ -146,6 +214,8 @@ async function openSession(
   signal?: AbortSignal,
   onUnexpectedClose?: (session: Session) => void
 ): Promise<Session> {
+  assertManagedLaunch(config);
+  if (signal?.aborted) throw new Error('the run was cancelled while connecting tools');
   const transport = transportFor(config, workspace);
   const client = new Client({ name: 'antimatter', version: '1.0.0' }, { capabilities: {} });
   let intentionalClose = false;
@@ -157,30 +227,34 @@ async function openSession(
     tools: [],
     workspace,
     closed: false,
+    managedIdentity: isManaged(config.id) ? managedIdentity(config) : null,
     async close() {
       if (closeInFlight) return closeInFlight;
       intentionalClose = true;
       session.closed = true;
-      closeInFlight = client.close().catch(() => {});
+      closeInFlight = client.close().catch(() => {}).finally(() => managedTransports.delete(session));
       await closeInFlight;
     },
   };
+  if (isManaged(config.id)) managedTransports.set(session, config.id);
   client.onclose = () => {
     session.closed = true;
+    managedTransports.delete(session);
     if (!intentionalClose) onUnexpectedClose?.(session);
   };
 
   const cancel = () => void session.close();
-  if (signal?.aborted) throw new Error('the run was cancelled while connecting tools');
   signal?.addEventListener('abort', cancel, { once: true });
 
   try {
     await client.connect(transport);
     if (signal?.aborted) throw new Error('the run was cancelled while connecting tools');
     if (session.closed) throw new Error(`${config.name} closed while connecting.`);
+    assertManagedLaunch(config);
     const tools = await readTools(client);
     if (signal?.aborted) throw new Error('the run was cancelled while connecting tools');
     if (session.closed) throw new Error(`${config.name} closed while listing tools.`);
+    assertManagedLaunch(config);
     session.serverInfo = (client.getServerVersion() as { name?: string; version?: string } | undefined) ?? null;
     session.tools = tools;
     return session;
@@ -193,11 +267,11 @@ async function openSession(
 }
 
 export async function connect(id: string, workspaceOverride?: string): Promise<McpServerStatus> {
-  const config = store.list().find((entry) => entry.id === id);
+  const config = configurations().find((entry) => entry.id === id);
   if (!config) throw new Error(`No MCP server named ${id}`);
   const workspace = workspaceOverride ?? store.workspace();
   const existing = sessions.get(id);
-  if (existing?.workspace === workspace && !existing.closed) return statusFor(config);
+  if (existing?.workspace === workspace && !existing.closed && managedSessionAllowed(id, existing)) return statusFor(config);
   if (existing) await disconnect(id);
 
   connecting.add(id);
@@ -225,7 +299,7 @@ export async function disconnect(id: string): Promise<McpServerStatus | null> {
     sessions.delete(id);
     await session.close();
   }
-  const config = store.list().find((entry) => entry.id === id);
+  const config = configurations().find((entry) => entry.id === id);
   return config ? statusFor(config) : null;
 }
 
@@ -250,15 +324,34 @@ export async function connectEnabledServers(
 
 /** Connects every enabled server, in parallel; failures land in each server's status. */
 export async function connectEnabled(workspaceOverride?: string): Promise<McpServerStatus[]> {
-  await connectEnabledServers(store.list(), workspaceOverride, connect);
+  await reconcileManagedServers();
+  await connectEnabledServers(configurations(), workspaceOverride, connect);
   return statuses();
 }
 
 export async function refresh(id: string): Promise<McpServerStatus | null> {
   const session = sessions.get(id);
-  if (session) session.tools = await readTools(session.client);
-  const config = store.list().find((entry) => entry.id === id);
+  if (session && !managedSessionAllowed(id, session)) await disconnect(id);
+  else if (session) session.tools = await readTools(session.client);
+  const config = configurations().find((entry) => entry.id === id);
   return config ? statusFor(config) : null;
+}
+
+/** Called under the app's MCP-control lease after enabling, disabling, or reviewing plugins. */
+export async function reconcileManagedServers(): Promise<void> {
+  const revoked = new Set<Session>();
+  for (const [session, id] of managedTransports) {
+    if (!managedSessionAllowed(id, session)) revoked.add(session);
+  }
+  for (const [id, session] of sessions) {
+    if (isManaged(id) && (revoked.has(session) || !managedSessionAllowed(id, session))) {
+      sessions.delete(id);
+      revoked.add(session);
+    }
+  }
+  // Closing the transport also rejects a call already in flight. Revocation never waits for
+  // the parent model to issue another request, and does not affect any bundled/user server.
+  await Promise.all([...revoked].map((session) => session.close()));
 }
 
 export interface ToolCallResult {
@@ -328,6 +421,10 @@ async function callSessionTool(
   args: Record<string, unknown>,
   options?: ToolTransportOptions
 ): Promise<ToolCallResult> {
+  if (!managedSessionAllowed(serverId, session, toolName)) {
+    await session?.close();
+    return { ok: false, text: `${serverId} was disabled or its reviewed configuration changed. Re-enable the reviewed plugin and start a new run.`, attempted: false };
+  }
   const builtin = serverId === store.BUILTIN_ID ? builtinToolHandlers.get(toolName) : undefined;
   if (builtin) {
     try {
@@ -383,7 +480,7 @@ export async function callTool(
 
 /** Every tool the model may use right now: enabled tools on connected, enabled servers. */
 export function enabledTools(): { serverId: string; serverName: string; tool: McpTool }[] {
-  return enabledToolsFrom(store.list(), sessions);
+  return enabledToolsFrom(configurations(), sessions);
 }
 
 function enabledToolsFrom(
@@ -391,7 +488,7 @@ function enabledToolsFrom(
   source: Map<string, Session>
 ): { serverId: string; serverName: string; tool: McpTool }[] {
   return configs
-    .filter((config) => config.enabled)
+    .filter((config) => config.enabled && managedSessionAllowed(config.id, source.get(config.id)))
     .flatMap((config) =>
       toolsOf(config, source.get(config.id)?.closed ? undefined : source.get(config.id))
         .filter((tool) => tool.enabled)
@@ -417,7 +514,7 @@ export interface WorkspaceRuntime {
 }
 
 export async function createWorkspaceRuntime(workspace: string, signal?: AbortSignal): Promise<WorkspaceRuntime> {
-  const configs = store.list().filter((config) => config.enabled);
+  const configs = configurations().filter((config) => config.enabled);
   const local = new Map<string, Session>();
   const connectionErrors = new Map<string, McpConnectionError>();
 
@@ -450,7 +547,9 @@ export async function createWorkspaceRuntime(workspace: string, signal?: AbortSi
 
   let closed = false;
   return {
-    enabledTools: () => (closed ? [] : enabledToolsFrom(configs, local)),
+    enabledTools: () => (closed ? [] : enabledToolsFrom([
+      ...configs.filter((config) => !isManaged(config.id)), ...managedConfigurations(),
+    ], local)),
     connectionErrors: () => [...connectionErrors.values()],
     callTool: (serverId, toolName, args, options) =>
       closed
@@ -467,7 +566,7 @@ export async function createWorkspaceRuntime(workspace: string, signal?: AbortSi
 }
 
 export async function shutdown(): Promise<void> {
-  const open = [...sessions.values()];
+  const open = new Set([...sessions.values(), ...managedTransports.keys()]);
   sessions.clear();
-  await Promise.all(open.map((session) => session.close()));
+  await Promise.all([...open].map((session) => session.close()));
 }

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { KeyRound, Settings as SettingsIcon, Sparkles, UserRound, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, AudioLines, Cpu, Info, KeyRound, Plus, RefreshCw, Settings as SettingsIcon, Smartphone, Sparkles, UserRound, X } from 'lucide-react';
 import type { ProviderConfig, SourceKind, SourceStoreInfo } from '../../types';
+import type { VoiceConfiguration } from '../../../../src/api/voice';
 import { AboutYouPanel } from './AboutYouPanel';
 import { AddSourceForm } from './AddSourceForm';
 import { BeholddPanel } from './BeholddPanel';
@@ -9,145 +10,136 @@ import { UpdatesPanel } from './UpdatesPanel';
 import { WhatsNewPage } from '../whatsnew/WhatsNewPage';
 import { SourceList } from './SourceList';
 import { RemoteConnectionsPanel } from './RemoteConnectionsPanel';
+import { AvatarPanel } from './AvatarPanel';
+import { VoicePreferencesPanel } from './VoicePreferencesPanel';
+import { SettingsDisclosure } from './SettingsDisclosure';
+import { matchingSource, SETTINGS_SECTIONS, type SettingsSection, type SettingsTarget } from './navigation';
 
 interface Props {
   sources: ProviderConfig[];
-  onSourcesChanged: () => void;
-  onClose: () => void;
-  /** Where the notes live, which is the other half of what a conversation is told about you. */
-  onOpenMemory: () => void;
+  target: SettingsTarget;
+  onNavigate(target: SettingsTarget): void;
+  onSourcesChanged(): void;
+  onClose(): void;
+  onOpenMemory(): void;
+  onOpenModels(): void;
+  onVoiceConfigurationChanged(config: VoiceConfiguration): void;
 }
 
-export function SettingsPage({ sources, onSourcesChanged, onClose, onOpenMemory }: Props) {
+const ICONS = { general: UserRound, models: Cpu, voice: AudioLines, devices: Smartphone, application: RefreshCw };
+const link = 'inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-ink-2 transition hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60';
+
+export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, onClose, onOpenMemory, onOpenModels, onVoiceConfigurationChanged }: Props) {
+  const section = target.section;
+  const [visited, setVisited] = useState<Set<SettingsSection>>(() => new Set([section]));
   const [store, setStore] = useState<SourceStoreInfo | null>(null);
+  const [storeError, setStoreError] = useState('');
+  const [aboutError, setAboutError] = useState('');
   const [prefill, setPrefill] = useState<{ kind: SourceKind; baseUrl: string } | null>(null);
+  const [adding, setAdding] = useState(target.detail === 'add-source' || sources.length === 0);
+  const [engineOpen, setEngineOpen] = useState(target.detail === 'engine');
+  const [downloadsOpen, setDownloadsOpen] = useState(target.detail === 'downloads');
+  const [sourceNotice, setSourceNotice] = useState('');
   const [showWhatsNew, setShowWhatsNew] = useState(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const info = SETTINGS_SECTIONS.find((entry) => entry.id === section)!;
+  const shown = (id: SettingsSection) => section === id || visited.has(id);
 
   useEffect(() => {
-    window.electronAPI.providers.storeInfo().then(setStore).catch(console.error);
-  }, [sources]);
+    setVisited((current) => new Set([...current, section]));
+    scroll.current?.scrollTo(0, 0);
+    if (target.detail === 'engine') setEngineOpen(true);
+    if (target.detail === 'downloads') setDownloadsOpen(true);
+    if (target.detail === 'add-source') setAdding(true);
+    if (target.detail) {
+      const frame = requestAnimationFrame(() => document.getElementById(`settings-detail-${target.detail}`)?.scrollIntoView({ block: 'nearest' }));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [target, section]);
+  useEffect(() => {
+    if (section !== 'models') return;
+    let alive = true;
+    setStoreError('');
+    void window.electronAPI.providers.storeInfo().then((value) => { if (alive) setStore(value); })
+      .catch(() => { if (alive) setStoreError('Could not read credential-storage status.'); });
+    return () => { alive = false; };
+  }, [sources, section]);
 
-  if (showWhatsNew) {
-    return <WhatsNewPage onClose={() => setShowWhatsNew(false)} />;
-  }
+  const useLocalSource = (next: { kind: SourceKind; baseUrl: string }) => {
+    const existing = matchingSource(sources, next.baseUrl);
+    if (existing) { setSourceNotice(`${existing.name} already uses this endpoint. Test or refresh it in Sources above.`); return; }
+    setSourceNotice(''); setPrefill(next); setAdding(true);
+    onNavigate({ section: 'models', detail: 'add-source' });
+  };
 
-  return (
-    <div className="absolute inset-0 overflow-y-auto bg-surface">
-      <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-line bg-surface-2 px-4 py-2.5">
-        <SettingsIcon size={16} className="text-primary" />
-        <h1 className="text-sm font-semibold text-ink">Settings</h1>
-        <button
-          type="button"
-          onClick={onClose}
-          className="ml-auto flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink"
-        >
-          <X size={12} />
-          Done
-        </button>
-      </header>
-
-      <div className="mx-auto w-full max-w-3xl px-4 py-5">
-        <section className="mb-5" id="about-you">
-          <h2 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-ink-3">
-            <UserRound size={12} aria-hidden="true" />
-            About you
-          </h2>
-          <p className="mt-1 text-xs text-ink-2">
-            Who Antimatter is talking to. Every conversation is told this before your first message, so it can use your
-            name and work the way you want without being told again.
-          </p>
-          <div className="mt-3">
-            <AboutYouPanel onOpenMemory={onOpenMemory} />
+  return <div className="absolute inset-0 bg-surface">
+    <div hidden={showWhatsNew} className="h-full">
+      <div className="flex h-full min-h-0 flex-col">
+        <header className="flex shrink-0 items-center gap-2 border-b border-line px-5 py-3">
+          <SettingsIcon size={16} className="text-ink-3" /><h1 className="text-sm font-semibold text-ink">Settings</h1>
+          <button type="button" onClick={onClose} className={`${link} ml-auto`}><X size={13} />Done</button>
+        </header>
+        <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col md:flex-row">
+          <nav aria-label="Settings categories" className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-3 py-3 md:w-52 md:flex-col md:gap-1 md:border-b-0 md:border-r md:px-3 md:py-5">
+            {SETTINGS_SECTIONS.map((entry) => {
+              const Icon = ICONS[entry.id];
+              return <button key={entry.id} type="button" aria-current={section === entry.id ? 'page' : undefined}
+                onClick={() => onNavigate({ section: entry.id })}
+                className={`flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-md px-3 py-2.5 text-left text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 ${section === entry.id ? 'bg-surface-3 text-ink' : 'text-ink-2 hover:bg-surface-2 hover:text-ink'}`}>
+                <Icon size={15} className={section === entry.id ? 'text-ink' : 'text-ink-3'} />{entry.label}
+              </button>;
+            })}
+          </nav>
+          <div ref={scroll} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-6 md:px-8">
+            <div className="mx-auto max-w-3xl">
+              <header className="mb-7"><h2 className="text-lg font-semibold text-ink">{info.label}</h2><p className="mt-1 text-xs leading-5 text-ink-3">{info.description}</p></header>
+              <div hidden={section !== 'general'}>{shown('general') && <>
+                <section className="mb-6"><h3 className="text-sm font-medium text-ink">About you</h3>
+                  <p className="mb-3 mt-1 text-xs leading-5 text-ink-3">What every conversation should know. Your saved memories are managed separately.</p>
+                  <AboutYouPanel onOpenMemory={onOpenMemory} />
+                </section>
+                <AvatarPanel active={section === 'general' && !showWhatsNew} />
+              </>}</div>
+              <div hidden={section !== 'models'}>{shown('models') && <>
+                <div className="mb-4 flex flex-wrap items-center gap-2">
+                  <p className="min-w-48 flex-1 text-xs leading-5 text-ink-2">Choose models, prompts, and generation settings in the Model Library.</p>
+                  <button type="button" onClick={onOpenModels} className={link}>Model Library<ArrowUpRight size={13} /></button>
+                </div>
+                <section aria-label="Inference sources" className="pb-6">
+                  <div className="mb-2 flex items-center gap-2"><h3 className="flex-1 text-sm font-medium text-ink">Sources <span className="ml-1 text-xs font-normal text-ink-3">{sources.length}</span></h3>
+                    <button type="button" aria-expanded={adding} aria-controls="settings-add-source" onClick={() => setAdding((open) => !open)} className={link}><Plus size={13} />{adding ? 'Close add source' : 'Add source'}</button>
+                  </div>
+                  <SourceList sources={sources} onChanged={onSourcesChanged} onManageEngine={() => onNavigate({ section: 'models', detail: 'engine' })} />
+                  <div id="settings-detail-add-source"><div id="settings-add-source" hidden={!adding} className="mt-4">
+                    <AddSourceForm key={prefill?.baseUrl ?? 'blank'} prefill={prefill} onAdded={() => { setPrefill(null); setAdding(false); onSourcesChanged(); }} />
+                  </div></div>
+                </section>
+                <SettingsDisclosure id="downloads" title="Model downloads" description="Hugging Face account, access token, and download folder." open={downloadsOpen} onToggle={() => setDownloadsOpen((open) => !open)}><HuggingFacePanel /></SettingsDisclosure>
+                <SettingsDisclosure id="engine" title="Local engine" description="Start, stop, or configure the bundled beholdd server. Inspect its logs here." open={engineOpen} onToggle={() => setEngineOpen((open) => !open)}>
+                  <BeholddPanel active={section === 'models' && engineOpen && !showWhatsNew} onUseAsSource={useLocalSource} />
+                  {sourceNotice && <p role="status" className="mt-3 text-xs text-ink-2">{sourceNotice}</p>}
+                </SettingsDisclosure>
+                <details className="border-t border-line py-4"><summary className="cursor-pointer text-xs text-ink-3">Credential storage{store && !store.encrypted && <span className="text-danger"> · API keys stored without encryption</span>}</summary>
+                  <p className="mt-3 flex items-start gap-2 text-xs leading-5 text-ink-3"><KeyRound size={14} className="mt-0.5 shrink-0" /><span>{storeError || (!store ? 'Reading credential-storage status…' : store.encrypted ? 'API keys are encrypted with the OS keyring.' : 'No OS keyring is available. API keys are stored in plain text.')}
+                    {store && <code className="mt-1 block break-all text-[11px]">{store.path}</code>}</span></p>
+                </details>
+              </>}</div>
+              <div hidden={section !== 'voice'}>{shown('voice') && <VoicePreferencesPanel active={section === 'voice' && !showWhatsNew} onSaved={onVoiceConfigurationChanged} />}</div>
+              {/* A hidden QR must not remain a live pairing offer. This category intentionally unmounts. */}
+              {section === 'devices' && !showWhatsNew && <><p className="mb-4 text-xs leading-5 text-ink-2">Chats and tools run on this computer. A pairing code closes when you leave this section.</p><RemoteConnectionsPanel /></>}
+              <div hidden={section !== 'application'}>{shown('application') && <>
+                <UpdatesPanel />
+                <div className="mt-6 divide-y divide-line border-y border-line">
+                  <button type="button" onClick={() => setShowWhatsNew(true)} className="flex w-full items-center gap-3 py-4 text-left text-sm text-ink-2 hover:text-ink"><Sparkles size={16} className="text-ink-3" /><span className="flex-1">What’s new</span><ArrowUpRight size={14} /></button>
+                  <button type="button" onClick={() => { setAboutError(''); void window.electronAPI.about.open().catch(() => setAboutError('Could not open About Antimatter.')); }} className="flex w-full items-center gap-3 py-4 text-left text-sm text-ink-2 hover:text-ink"><Info size={16} className="text-ink-3" /><span className="flex-1">About Antimatter</span><ArrowUpRight size={14} /></button>
+                </div>
+                {aboutError && <p role="alert" className="mt-3 text-xs text-danger">{aboutError}</p>}
+              </>}</div>
+            </div>
           </div>
-        </section>
-
-        <section>
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Inference</h2>
-          <p className="mt-1 text-xs text-ink-2">
-            Sources Antimatter can send a conversation to: native OpenAI Responses, Anthropic Messages, OpenCode Zen,
-            local engines, and compatible Chat Completions endpoints.
-          </p>
-          <div className="mt-3">
-            <SourceList sources={sources} onChanged={onSourcesChanged} />
-          </div>
-        </section>
-
-        <section className="mt-4">
-          {/* Remount when a prefill arrives (e.g. "Use as source") so the form picks it up,
-              and again once the source is added so the next entry starts clean. */}
-          <AddSourceForm
-            key={prefill?.baseUrl ?? 'blank'}
-            prefill={prefill}
-            onAdded={() => {
-              setPrefill(null);
-              onSourcesChanged();
-            }}
-          />
-        </section>
-
-        <section className="mt-4">
-          <BeholddPanel onUseAsSource={setPrefill} />
-        </section>
-
-        <section className="mt-5" id="connections">
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Connections</h2>
-          <p className="mt-1 text-xs text-ink-2">
-            Continue Antimatter chats from a paired phone while all work and authority stay on this computer.
-          </p>
-          <div className="mt-3">
-            <RemoteConnectionsPanel />
-          </div>
-        </section>
-
-        <section className="mt-5" id="updates">
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Updates</h2>
-          <p className="mt-1 text-xs text-ink-2">
-            New Antimatter releases, published by buildd to exec-lich's read-only releases share and checked every few hours.
-          </p>
-          <div className="mt-3">
-            <UpdatesPanel />
-          </div>
-        </section>
-
-        <section className="mt-5">
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Hugging Face</h2>
-          <p className="mt-1 text-xs text-ink-2">
-            What the Model Library's Discover tab downloads with. Public models need no token; gated and private ones do.
-          </p>
-          <div className="mt-3">
-            <HuggingFacePanel />
-          </div>
-        </section>
-
-        <section className="mt-4">
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Application</h2>
-          <div className="mt-3 rounded-lg border border-line bg-surface-2 p-3">
-            <button
-              onClick={() => setShowWhatsNew(true)}
-              className="flex w-full items-center gap-2 rounded-md p-2 text-left transition hover:bg-surface-3"
-            >
-              <Sparkles size={16} className="text-primary" />
-              <div>
-                <h3 className="font-medium text-ink">What's New</h3>
-                <p className="text-xs text-ink-2">View the latest updates and changes</p>
-              </div>
-            </button>
-          </div>
-        </section>
-
-        <section className="mt-4">
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Storage</h2>
-          <p className="mt-1 flex items-start gap-2 text-xs text-ink-2">
-            <KeyRound size={14} className="mt-0.5 shrink-0 text-ink-3" />
-            <span>
-              Sources live in <code className="font-mono text-[11px]">{store?.path ?? '…'}</code>.{' '}
-              {store?.encrypted
-                ? 'API keys are encrypted with the OS keyring.'
-                : 'No OS keyring is available, so API keys are stored in plain text.'}
-            </span>
-          </p>
-        </section>
+        </div>
       </div>
     </div>
-  );
+    {showWhatsNew && <WhatsNewPage onClose={() => setShowWhatsNew(false)} />}
+  </div>;
 }

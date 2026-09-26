@@ -132,15 +132,20 @@ export function PreviewGrid({
   onOpenPreview,
   openPreviewIdentity,
 }: Props) {
-  if (previews.length === 0) {
-    return <p className="text-[13px] leading-5 text-ink-3">Images and pages the conversation shows you appear here.</p>;
-  }
-
   const visible = expanded ? previews : previews.slice(0, limit);
   const hidden = previews.length - limit;
 
   return (
     <>
+      <button
+        type="button"
+        onClick={() => onOpenPreview({ id: crypto.randomUUID(), at: Date.now(), kind: 'page', target: '', title: 'Web preview' })}
+        className="mb-2 flex w-full items-center justify-center gap-2 rounded-md border border-line px-2 py-1.5 text-xs text-ink-2 transition hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+      >
+        <Globe size={13} aria-hidden="true" />
+        Open website
+      </button>
+      {previews.length === 0 && <p className="text-xs leading-5 text-ink-3">Open a website or local development server above. Images and pages from this conversation also appear here.</p>}
       <ul className="grid grid-cols-2 gap-1.5">
         {visible.map((preview) => (
           <PreviewTile

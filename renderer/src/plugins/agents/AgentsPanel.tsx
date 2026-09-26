@@ -182,7 +182,8 @@ function Editor({ agent, onBack }: { agent: AgentDefinition; onBack(): void }) {
           />
           <p className="mt-1 text-[10px] text-ink-3">
             Empty means everything the permission mode already allows. Listing tools here only ever
-            narrows that — an agent cannot grant itself anything.
+            narrows that — an agent cannot grant itself anything. Include read_skill to allow this
+            agent to load local skills; existing explicit tool lists are not expanded automatically.
           </p>
         </div>
         <div>

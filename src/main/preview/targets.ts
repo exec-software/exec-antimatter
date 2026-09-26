@@ -106,6 +106,7 @@ export function boundedPreviewRectangle(
  * `data:` URL would run whatever script was written into it.
  */
 export function previewableUrl(value: string): string {
+  if (value.length > 4096) throw new Error('The preview address is too long.');
   let parsed: URL;
   try {
     parsed = new URL(value);
@@ -116,6 +117,9 @@ export function previewableUrl(value: string): string {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Preview only opens http and https pages, not ${parsed.protocol.replace(':', '')}.`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Preview does not accept usernames or passwords embedded in an address.');
   }
   return parsed.toString();
 }

@@ -17,9 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,11 +54,11 @@ fun ChatComposer(
     isStreaming: Boolean,
     canSend: Boolean,
     canSteer: Boolean,
+    suggestion: String?,
     onTextChange: (String) -> Unit,
-    onAttach: () -> Unit,
     onAccess: () -> Unit,
     onModel: () -> Unit,
-    onVoice: () -> Unit,
+    onAcceptSuggestion: () -> Unit,
     onSend: () -> Unit,
     onSteer: () -> Unit,
     onStop: () -> Unit,
@@ -75,6 +73,14 @@ fun ChatComposer(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (suggestion != null) {
+            TextButton(onClick = onAcceptSuggestion, modifier = Modifier.fillMaxWidth().widthIn(max = 768.dp)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text("Suggested follow-up · Tap to edit", color = ClayTextSubtle, style = MaterialTheme.typography.labelSmall)
+                    Text(suggestion, color = ClayTextMuted, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
         Surface(
             color = ClaySurface,
             contentColor = ClayText,
@@ -113,9 +119,6 @@ fun ChatComposer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    IconButton(onClick = onAttach, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.Add, contentDescription = "Attach a file", tint = ClayTextMuted)
-                    }
                     TextButton(onClick = onAccess) {
                         Text(accessMode.label, color = ClayTextMuted, style = MaterialTheme.typography.labelMedium)
                         Spacer(Modifier.width(2.dp))
@@ -130,9 +133,6 @@ fun ChatComposer(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    IconButton(onClick = onVoice, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Outlined.MicNone, contentDescription = "Voice input", tint = ClayTextMuted)
                     }
                     if (isStreaming) {
                         Surface(
@@ -165,6 +165,7 @@ fun ChatComposer(
                     ) {
                         IconButton(
                             onClick = if (isStreaming) onStop else onSend,
+                            enabled = if (isStreaming) workspace?.phase == ConnectionPhase.ONLINE else canSend,
                             modifier = Modifier.size(48.dp),
                         ) {
                             Icon(

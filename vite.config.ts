@@ -55,7 +55,7 @@ export default defineConfig({
         },
       },
       {
-        entry: '../../src/preload/index.ts',
+        entry: ['../../src/preload/index.ts', '../../src/preload/avatar.ts'],
         onstart() {
           // Preload is part of the Electron IPC ABI. Reloading only the renderer can expose a
           // new bridge against an old main-process handler table, so replace the whole Electron
@@ -114,6 +114,7 @@ export default defineConfig({
         main: resolve(__dirname, 'renderer/src/index.html'),
         recovery: resolve(__dirname, 'renderer/src/recovery.html'),
         about: resolve(__dirname, 'renderer/src/about.html'),
+        avatar: resolve(__dirname, 'renderer/src/avatar.html'),
       },
     },
   },

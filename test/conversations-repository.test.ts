@@ -405,3 +405,38 @@ test('a stale renderer checkpoint cannot erase a thread created by another clien
     change.threadId === undefined && change.expectedRevision === rendererBase.revision
   ));
 });
+
+test('voice input provenance and normalized bounded guidance survive durable renderer checkpoints', (t) => {
+  const path = fixture(t);
+  const guidance = (id: string, extra: Record<string, unknown> = {}) => ({ id, text: `Spoken ${id}.`, at: 5, contentOffset: 3, status: 'delivered', ...extra });
+  conversations.save({
+    threads: [{ id: 'voice-thread', title: 'Voice', projectId: 'inbox', createdAt: 1, messages: [
+      { id: 'spoken-request', role: 'user', content: 'Please code.', meta: { createdAt: 2, inputSource: 'voice' } },
+      { id: 'voice-answer', role: 'assistant', content: 'Working.Done.', meta: { createdAt: 3, inputSource: 'unknown', voiceGuidance: [
+        guidance('delivered', { contentOffset: 3.8 }), guidance('queued', { status: 'queued' }), guidance('undelivered', { status: 'undelivered' }),
+        guidance('normalized', { at: NaN, contentOffset: -10 }),
+        guidance('bad id'), guidance('bad-status', { status: 'approved' }), guidance('empty', { text: '' }), guidance('too-long', { text: 'x'.repeat(4001) }),
+      ] } },
+      { id: 'bounded-answer', role: 'assistant', content: 'Done.', meta: { createdAt: 4,
+        voiceGuidance: Array.from({ length: 300 }, (_, index) => guidance(`bounded-${index}`)) } },
+    ] }],
+    activeThreadId: 'voice-thread', pinned: [], drafts: {},
+  });
+  const persisted = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(persisted.threads[0].messages[0].meta.inputSource, 'voice');
+  conversations.useStorePath(path); // Drop the in-process cache and exercise actual disk restoration.
+  const thread = conversations.snapshot().threads.find((entry) => entry.id === 'voice-thread')!;
+  assert.equal(thread.messages[0].meta.inputSource, 'voice');
+  assert.equal(thread.messages[1].meta.inputSource, undefined);
+  assert.deepEqual(thread.messages[1].meta.voiceGuidance?.map(({ id, status }) => [id, status]), [
+    ['delivered', 'delivered'], ['queued', 'queued'], ['undelivered', 'undelivered'], ['normalized', 'delivered'],
+  ]);
+  assert.equal(thread.messages[1].meta.voiceGuidance?.[0].contentOffset, 3);
+  assert.equal(thread.messages[1].meta.voiceGuidance?.[3].contentOffset, 0);
+  assert.equal(thread.messages[1].meta.voiceGuidance?.[3].at, 0);
+  assert.equal(thread.messages[2].meta.voiceGuidance?.length, 256);
+  assert.equal(thread.messages[2].meta.voiceGuidance?.[255].id, 'bounded-255');
+  const metadata = new Map(thread.messages.map((message) => [message.id, message.meta.voiceGuidance ?? []]));
+  assert.equal(metadata.get('voice-answer')?.filter((entry) => entry.status === 'delivered').length, 2,
+    'main history fallback can read acknowledged notes without treating queued speech as delivered');
+});

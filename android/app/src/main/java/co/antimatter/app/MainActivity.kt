@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.ViewModelProvider
 import co.antimatter.app.remote.HttpsRemoteWorkspaceGateway
 import co.antimatter.app.remote.KeystoreCredentialStore
+import co.antimatter.app.data.KeystoreDraftStore
 import co.antimatter.app.ui.AntimatterApp
 import co.antimatter.app.ui.AntimatterViewModel
 import co.antimatter.app.ui.theme.AntimatterTheme
@@ -27,6 +28,7 @@ class MainActivity : ComponentActivity() {
                 credentialStore = credentialStore,
                 deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
                 clientVersion = BuildConfig.VERSION_NAME,
+                draftStore = KeystoreDraftStore(applicationContext),
             ),
         )[AntimatterViewModel::class.java]
         setContent {

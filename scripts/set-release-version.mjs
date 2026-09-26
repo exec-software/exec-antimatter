@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 /**
- * Move every pinned copy of the release version to the next alpha, in one reviewable change.
+ * Move every pinned copy of the release version in one reviewable change.
  *
  *   npm run release:version                 0.1.0-alpha.1 → 0.1.0-alpha.2
  *   npm run release:version -- 0.1.0-alpha.7
+ *   npm run release:version -- 1.0.0
  *
  * The version is written down in several places on purpose — the installer must not trust the
  * archive it installs to say what it is — and verify-release-inputs.mjs fails a release whose
@@ -16,9 +17,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compareReleaseVersions, nextReleaseVersion, parseReleaseVersion } from './lib/release-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ALPHA = /^0\.(\d+)\.(\d+)-alpha\.(\d+)$/;
 
 const fail = (message) => {
   console.error(`release:version: ${message}`);
@@ -30,21 +31,16 @@ const unknown = args.filter((arg) => arg.startsWith('--') && arg !== '--no-verif
 if (unknown.length) fail(`unknown option ${unknown[0]}; usage: npm run release:version [-- VERSION] [--no-verify]`);
 const verify = !args.includes('--no-verify');
 const requested = args.find((arg) => !arg.startsWith('--'));
+if (args.filter((arg) => !arg.startsWith('--')).length > 1) fail('only one release version may be supplied');
 
 const read = (relative) => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 const escape = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const current = JSON.parse(read('package.json')).version;
-const currentParts = ALPHA.exec(current);
-if (!currentParts) fail(`package.json version ${current} is not an alpha version`);
-const next = requested ?? `0.${currentParts[1]}.${currentParts[2]}-alpha.${Number(currentParts[3]) + 1}`;
-const nextParts = ALPHA.exec(next);
-if (!nextParts) fail(`${next} is not an alpha version like 0.1.0-alpha.2`);
-
-const order = (parts) => [Number(parts[1]), Number(parts[2]), Number(parts[3])];
-const [a, b] = [order(nextParts), order(currentParts)];
-const newer = a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2];
-if (!newer) fail(`${next} is not newer than the current ${current}`);
+if (!parseReleaseVersion(current)) fail(`package.json version ${current} is not a supported release version`);
+const next = requested ?? nextReleaseVersion(current);
+if (!parseReleaseVersion(next)) fail(`${next} is not a stable or numbered-alpha version like 1.0.0 or 0.1.0-alpha.2`);
+if (compareReleaseVersions(next, current) <= 0) fail(`${next} is not newer than the current ${current}`);
 
 /** Each edit must change exactly what it says, or the whole bump is refused before anything is written. */
 const edits = [];

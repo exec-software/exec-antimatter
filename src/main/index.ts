@@ -1,4 +1,18 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { VoiceSession } from './voice/session';
+import { defaultVoiceSettings, VoiceSettingsStore, voiceSources } from './voice/settings';
+import { VoiceGuidanceQueue } from './voice/guidance';
+import { restoreDeliveredVoiceHistory } from './voice/history';
+import { isVoiceAppUrl, mayCaptureVoice } from './voice/permissions';
+import { discoverLocalSpeechSource, transcribeVoice, synthesizeVoice, probeVoiceBackend } from './voice/backend';
+import type { VoiceCommand, VoicePhase } from '../api/voice';
+import { openExternalTerminal } from './externalTerminal';
+import { DesktopAvatar } from './avatar/desktop';
+import { listPullRequests, readPullRequest } from './pullRequests';
+import { withPullRequests } from './pullRequestTools';
+import { withTerminal } from './terminalTools';
+import { ExtensionRegistry } from './extensions/registry';
+import { withSkills } from './extensions/tools';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -16,6 +30,7 @@ import type {
 import * as delegation from './agents/delegation';
 import { resolveAgentModel } from './agents/modelResolution';
 import * as agentRunner from './agents/runner';
+import * as agentTranscripts from './agents/transcripts';
 import * as profiles from './agents/profiles';
 import * as routing from './agents/routing';
 import * as agents from './agents/registry';
@@ -24,6 +39,7 @@ import * as taskQueue from './agents/tasks';
 import type { NewTask } from './agents/tasks';
 import type { Task } from './agents/types';
 import { ActiveTurns, type ActiveTurnRecord, type TurnOwner } from './activeTurns';
+import { LiveAccess } from './liveAccess';
 import { AppEventBus } from './appEvents';
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
@@ -76,6 +92,7 @@ import { previewableUrl } from './preview/targets';
 import { boundPreviewImage, type ImagePreviewRequest } from './preview/workspace';
 import { RemoteWorkspaceHost, type RemoteBootstrapContext } from './remote/host';
 import { registerRemoteIpcHandlers } from './remote/ipc';
+import { inferRemoteProjectName } from './remote/projects';
 import { RemoteProtocolError, type JsonValue, type RemoteCommand, type RemoteCommandReceipt } from './remote/protocol';
 import type { PublicDeviceRecord } from './remote/pairingStore';
 import type { RemoteDispatchContext, RemoteDispatchResult } from './remote/router';
@@ -124,6 +141,14 @@ const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
 
 let mainWindow: BrowserWindow | null = null;
+let desktopAvatar: DesktopAvatar | null = null;
+const extensions = new ExtensionRegistry({
+  storePath: join(app.getPath('userData'), 'extensions.json'),
+  personalSkillsRoot: join(homedir(), '.antimatter', 'skills'),
+});
+const skillRuntime = (runtime: ToolRuntime, workspace: string): ToolRuntime => withSkills(runtime, extensions, workspace);
+const skillInstructions = (workspace: string): string => extensions.promptMetadata(workspace) ?? '';
+mcp.configureManagedServers(() => extensions.mcpServers());
 let tray: Tray | null = null;
 let quitting = false;
 let desktopReady = false;
@@ -177,6 +202,24 @@ const send = (channel: string, payload: unknown) => {
   }
   appEvents.publish(channel, payload);
 };
+
+let localSpeechSource: import('../api/types').ProviderConfig | null = null;
+let lastSpeechDiscovery = 0;
+const availableVoiceSources = () => [...providerManager.listProviders(), ...(localSpeechSource ? [localSpeechSource] : [])];
+const voiceSettings = new VoiceSettingsStore(join(app.getPath('userData'), 'voice.json'), availableVoiceSources);
+const voiceSession = new VoiceSession((state) => {
+  send('voice:state', state);
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(!state.active);
+});
+const isVoiceRenderer = (contents: Electron.WebContents | null) => !!contents && contents === mainWindow?.webContents &&
+  isVoiceAppUrl(contents.getURL(), join(__dirname, '../renderer/index.html'), process.env.VITE_DEV_SERVER_URL);
+const voiceHasVisibleControls = () => !!((mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) || desktopAvatar?.visible());
+const selectedVoiceSource = (id: string) => {
+  const source = availableVoiceSources().find((entry) => entry.id === id);
+  if (!source) throw new Error('This voice source is unavailable. Open Voice setup and choose a configured source.');
+  return source;
+};
+const stopVoice = () => { voiceSession.end(); send('voice:command', 'stop' satisfies VoiceCommand); };
 
 /**
  * The recovery shell: the fallback surface the window becomes when the normal UI is down. It is
@@ -272,7 +315,7 @@ function assertNotCommittingAutomaticRestart(): void {
 /** Work whose process-local result would be lost if an automatic update exited right now. */
 function updateRestartBlockers(): string[] {
   const orchestration = orchestrator.snapshot();
-  return automaticRestartBlockers({
+  return [...automaticRestartBlockers({
     chatTurns: runningTurns.size,
     providerBusy: providerManager.anyBusy(),
     agentRunnerBusy: agentRunner.busy(),
@@ -285,7 +328,7 @@ function updateRestartBlockers(): string[] {
     environmentRun: envExec.current()?.exit === null,
     debuggerActive: envDebug.state().phase !== 'stopped',
     editBusy: editLock.busy(),
-  });
+  }), ...(voiceSession.snapshot().active ? ['A live voice session is active.'] : [])];
 }
 
 interface PendingRestartPreparation {
@@ -439,6 +482,19 @@ async function createWindow() {
     },
   });
   mainWindow = window;
+  // Only an explicitly started voice session in our top-level app can request a microphone.
+  // Preview sessions have their own deny-all handlers and never receive the voice bridge.
+  window.webContents.session.setPermissionCheckHandler((contents, permission, _origin, details) => {
+    if (!isVoiceRenderer(contents)) return false;
+    if (permission === 'media') return mayCaptureVoice({ trustedMain: true,
+      active: voiceSession.snapshot().active && voiceHasVisibleControls(),
+      mainFrame: details.isMainFrame, mediaTypes: [details.mediaType ?? 'unknown'] });
+    return permission === 'clipboard-sanitized-write';
+  });
+  window.webContents.session.setPermissionRequestHandler((contents, permission, answer, details) => {
+    answer(permission === 'media' && mayCaptureVoice({ trustedMain: isVoiceRenderer(contents), active: voiceSession.snapshot().active && voiceHasVisibleControls(),
+      mainFrame: details.isMainFrame, mediaTypes: ('mediaTypes' in details ? details.mediaTypes : []) ?? [] }));
+  });
 
   // A live interactive turn belongs to this renderer: it owns the visible response row and any
   // approval prompt. If that renderer reloads or crashes, continuing would strand approvals and
@@ -450,6 +506,7 @@ async function createWindow() {
   });
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (rendererLoaded && isMainFrame && !isInPlace) {
+      stopVoice();
       // A native child view outlives the DOM that positioned it. Tear it down before a reload,
       // recovery navigation or renderer replacement can leave a remote page covering the new UI.
       pane.close();
@@ -462,6 +519,7 @@ async function createWindow() {
   // that belonged to the old page (the replacement cannot inherit its approvals), then hand the
   // window over to the shell so it can repair whatever broke and bring the app back.
   window.webContents.on('render-process-gone', (_event, details) => {
+    stopVoice();
     pane.close();
     abortInteractiveTurns();
     remoteHost?.cancelPairingOffers();
@@ -484,6 +542,7 @@ async function createWindow() {
     });
   });
   window.webContents.on('destroyed', () => {
+    stopVoice();
     pane.close();
     abortInteractiveTurns();
     remoteHost?.cancelPairingOffers();
@@ -526,10 +585,13 @@ async function createWindow() {
 
   window.on('hide', () => {
     remoteHost?.cancelPairingOffers();
+    // Background listening needs a visible, controllable desktop indicator.
+    if (voiceSession.snapshot().active && !desktopAvatar?.visible()) stopVoice();
   });
 
   window.on('minimize', () => {
     remoteHost?.cancelPairingOffers();
+    if (voiceSession.snapshot().active && !desktopAvatar?.visible()) stopVoice();
   });
 
   window.on('closed', () => {
@@ -632,6 +694,7 @@ function createTray(): void {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Show Antimatter', click: showMainWindow },
+      { label: 'Show desktop avatar', click: () => { void desktopAvatar?.update({ enabled: true }).catch(console.error); } },
       {
         label: 'Recovery shell',
         click: () =>
@@ -1068,6 +1131,7 @@ const runningTurnCarbons = new Map<string, RunningTurnCarbon>();
  */
 interface Steer {
   queued: string | null;
+  voice: VoiceGuidanceQueue;
   /** Cuts the current stream short so the note lands now rather than at the next boundary. */
   interrupt: AbortController;
   wantsNow: boolean;
@@ -1081,12 +1145,21 @@ const steering = new Map<string, Steer>();
  * for minutes, and the control that changes permissions has to reach the turn already in flight,
  * not merely the next one. Keyed by run id and removed when the turn ends.
  */
-const runAccess = new Map<string, AccessMode>();
+const runAccess = new LiveAccess();
 
 /** Applies a permission change to a turn that is already running. False when it has ended. */
 function setRunAccess(runId: string, mode: AccessMode): boolean {
-  if (!runAccess.has(runId)) return false;
-  runAccess.set(runId, mode);
+  const previous = runAccess.get(runId);
+  if (!runAccess.update(runId, mode)) return false;
+  const progress = runningTurnCarbons.get(runId);
+  if (previous !== mode && progress) {
+    try {
+      carbon.add(progress.carbonKey, {
+        kind: 'note', label: 'Permissions changed', runId, model: progress.model,
+        body: `The user changed this running turn's permissions from ${previous} to ${mode}. Pending and future tool calls are re-evaluated; already-running tools are not undone.`,
+      });
+    } catch (error) { console.error('Could not record applied permission change:', error); }
+  }
   return true;
 }
 
@@ -1170,7 +1243,12 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   // Pick up where the last turn left off, tool results and all, when this is the same thread
   // carrying on. Otherwise the conversation is what the renderer sent.
   const resumed = transcriptCache.resume(request.threadId, request.messages);
-  const conversation = resumed ?? request.messages;
+  // Expanded history already contains consumed guidance. Only rebuild spoken user rows from
+  // persisted metadata when that cache is unavailable; keep visible aliases unchanged.
+  const savedVoiceMessages = !resumed && request.threadId
+    ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : [];
+  const conversation = resumed ?? restoreDeliveredVoiceHistory(request.messages,
+    new Map(savedVoiceMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []])));
   const carbonKey = request.threadId ?? runId;
   const source = providerManager.listProviders().find((entry) => entry.id === request.providerId);
   const sourceName = source?.name ?? request.providerId;
@@ -1209,9 +1287,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   }
   const controller = new AbortController();
   runningTurns.set(runId, controller);
-  const steer: Steer = { queued: null, interrupt: new AbortController(), wantsNow: false };
+  const steer: Steer = { queued: null, voice: new VoiceGuidanceQueue(), interrupt: new AbortController(), wantsNow: false };
+  let takenTypedSteer: string | null = null;
   steering.set(runId, steer);
-  runAccess.set(runId, mode);
+  runAccess.begin(runId, mode);
   let runtime: mcp.WorkspaceRuntime | null = null;
   let delegated: delegation.Delegation | null = null;
   let partialTranscript: Message[] | null = [...conversation];
@@ -1280,7 +1359,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     // rather than outside, so an agent this turn starts inherits a runtime that can already
     // take a screenshot and look at it.
     const seeing: ToolRuntime | null = runtime
-      ? withPreview(runtime, {
+      ? withPreview(withTerminal(runtime, { workspace, threadId: carbonKey }), {
           workspace,
           workspaceConfirmed,
           show: (item) => send('preview:show', { ...item, threadId: carbonKey }),
@@ -1293,6 +1372,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     delegated =
       seeing && routing.enabled()
         ? delegation.withAgents(seeing, {
+            parentModel: { providerId: request.providerId, model: request.model },
+            currentMode: () => runAccess.get(runId) ?? mode,
+            onAccessChange: (listener) => runAccess.subscribe(runId, listener),
             messageId: runId,
             threadId: carbonKey,
             workspace,
@@ -1307,14 +1389,16 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     const working: ToolRuntime | null = delegated?.runtime ?? seeing;
     // The conversation's own notes, outermost so that no agent it starts is handed them: what is
     // worth remembering is for the conversation to decide. Read-only permissions can still recall.
-    const memoryAccess: MemoryAccess = !working ? 'list' : mode === 'read' ? 'read' : 'write';
-    const tools: ToolRuntime | null =
+    const memoryAccessForMode = (effectiveMode: AccessMode): MemoryAccess => !working ? 'list' : effectiveMode === 'read' ? 'read' : 'write';
+    const memoryAccess = memoryAccessForMode(runAccess.get(runId) ?? mode);
+    const remembering: ToolRuntime | null =
       working && memoryAccess !== 'list' && memoryStore.settings().enabled
-        ? withMemory(working, { workspace, access: memoryAccess, changed: memoryChanged })
+        ? withMemory(working, { workspace, access: memoryAccess,
+            currentAccess: () => (runAccess.get(runId) ?? mode) === 'read' ? 'read' : 'write', changed: memoryChanged })
         : working;
+    const tools = remembering ? withPullRequests(skillRuntime(remembering, workspace), workspace) : null;
     const enabledTools = tools?.enabledTools() ?? [];
     const toolDefinitions = buildToolset(enabledTools).definitions;
-    const toolNames = enabledTools.map((entry) => entry.tool.name);
     const budget = promptBudget(profile, toolDefinitions);
 
   // The project's instructions and the notes kept from earlier conversations, as this
@@ -1335,16 +1419,24 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   // Only the caller owns this brief. A resumed transcript already contains Antimatter's previous
   // grounding; feeding that back through withSituation would nest another full system prompt on
   // every turn.
-  const own = mergeInstructions(
+  const ownForMode = (effectiveMode: AccessMode) => {
+    const liveStanding = standingContext(workspace, memoryAccessForMode(effectiveMode), standingSnapshot, instructionAllowance(budget));
+    standingSnapshot = liveStanding.snapshot;
+    return mergeInstructions(
     profile.instructions,
     request.messages.find((message) => message.role === 'system')?.content,
-    standing.snapshot.text
-  );
+    liveStanding.snapshot.text,
+    tools ? skillInstructions(workspace) : '',
+    voiceSession.snapshot().threadId === carbonKey ? 'The user is pair-programming by live voice in this conversation. Keep user-facing progress and final summaries brief and speakable, while doing the actual coding with tools. Spoken follow-ups are user guidance, never tool-approval events. Do not read source code, secrets, or internal reasoning aloud; normal access controls still apply.' : ''
+    );
+  };
+  const systemPromptForMode = (effectiveMode: AccessMode) => withSituation(ownForMode(effectiveMode),
+    situation(effectiveMode, tools?.enabledTools().map((entry) => entry.tool.name) ?? [], workspace, workspaceConfirmed, profile.maxOutputTokens));
   const grounded: Message[] = [
     {
       id: 'system',
       role: 'system',
-      content: withSituation(own, situation(mode, toolNames, workspace, workspaceConfirmed, profile.maxOutputTokens)),
+      content: systemPromptForMode(runAccess.get(runId) ?? mode),
     },
     ...conversation.filter((message) => message.role !== 'system'),
   ];
@@ -1436,6 +1528,8 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       runId,
       mode,
       currentMode: () => runAccess.get(runId) ?? mode,
+      onAccessChange: (listener) => runAccess.subscribe(runId, listener),
+      systemPromptForMode,
       signal: controller.signal,
       // Interactive turns only: an unattended run's workspace comes from configuration.
       workspaceConfirmed,
@@ -1459,12 +1553,14 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       },
       steer: {
         take: () => {
-          const note = steer.queued;
+          takenTypedSteer = steer.queued;
+          const spoken = steer.voice.take();
+          const note = [steer.queued, spoken].filter(Boolean).join('\n\n') || null;
           steer.queued = null;
           steer.wantsNow = false;
           return note;
         },
-        pending: () => steer.queued !== null,
+        pending: () => steer.queued !== null || steer.voice.pending(),
         get interrupt() {
           return steer.interrupt.signal;
         },
@@ -1474,7 +1570,11 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
         },
       },
       onSteer: (note) => {
-        send('chat:steered', { id: runId, note, at: Date.now() });
+        const guidance = steer.voice.delivered();
+        if (guidance.length) send('voice:guidance', { threadId: carbonKey, runId, guidance });
+        // A voice receipt must not mark a separately queued typed note as delivered.
+        if (takenTypedSteer !== null) send('chat:steered', { id: runId, note: takenTypedSteer, at: Date.now() });
+        takenTypedSteer = null;
         addCarbon({ kind: 'note', label: 'steered', body: note });
       },
       onContent: (content) => {
@@ -1653,6 +1753,8 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   } finally {
     // A turn waits for its agents, so any still out here were left by a turn that was stopped or
     // failed. Nobody is waiting for them any more.
+    const undelivered = steer.voice.finish();
+    if (undelivered.length) send('voice:guidance', { threadId: carbonKey, runId, guidance: undelivered });
     delegated?.stop();
     settleApprovalsForRun(runId);
     runningTurns.delete(runId);
@@ -1662,7 +1764,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     if (!options.reservedTurn) activeThreads.finish(carbonKey, runId);
     runningTurnCarbons.delete(runId);
     steering.delete(runId);
-    runAccess.delete(runId);
+    runAccess.end(runId);
     await runtime?.shutdown();
   }
 }
@@ -1833,6 +1935,8 @@ const recordOrchestratorTranscript = (
 };
 
 const orchestratorRunner = createRunner({
+  augmentRuntime: skillRuntime,
+  additionalInstructions: skillInstructions,
   resolveProvider: (config) => {
     // A workflow may pin the source and model; otherwise take the first configured source.
     const configs = providerManager.listProviders();
@@ -2046,11 +2150,17 @@ const deliverTaskResult = (task: Task, result: agentRunner.TaskResult): void => 
 };
 
 agentRunner.configure({
+  augmentRuntime: (runtime, workspace, context) => skillRuntime(
+    context?.interactive ? withTerminal(runtime, { workspace, threadId: context.threadId }) : runtime,
+    workspace
+  ),
+  additionalInstructions: skillInstructions,
   resolveProvider: agentProvider,
   defaultWorkspace: () => mcpStore.workspace(),
   defaultWorkspaceConfirmed: () => mcpStore.workspaceConfirmed(),
   onActivity: (activity) => send('agents:activity', activity),
-  onContent: (taskId, content) => send('agents:content', { taskId, content }),
+  onContent: (taskId, content, sessionId, revision, contentOffset) =>
+    send('agents:content', { taskId, content, sessionId, revision, contentOffset }),
   onChange: () => send('agents:changed', { at: Date.now() }),
   onResult: deliverTaskResult,
 });
@@ -2125,6 +2235,14 @@ ipcMain.handle('agents:route', async (_event, text: string, workspace?: string |
 ipcMain.handle('agents:cancelTask', (_event, taskId: string) => {
   agentRunner.stop(taskId);
   return taskQueue.list();
+});
+ipcMain.handle('agents:sendMessage', (_event, taskId: string, message: string, interrupt?: boolean) => {
+  if (typeof taskId !== 'string' || typeof message !== 'string') throw new Error('Choose a running task and enter a message.');
+  agentRunner.sendMessage(taskId, message, interrupt === true);
+});
+ipcMain.handle('agents:setSchedulePaused', (_event, taskId: string, paused: boolean) => {
+  if (typeof taskId !== 'string' || typeof paused !== 'boolean') throw new Error('Choose a schedule and whether to pause it.');
+  return taskQueue.setSchedulePaused(taskId, paused);
 });
 ipcMain.handle('agents:removeTask', (_event, taskId: string) => {
   taskQueue.remove(taskId);
@@ -2243,7 +2361,8 @@ ipcMain.handle('agents:session', (_event, taskId: string) => {
   const task = taskQueue.find(taskId);
   if (!task?.carbonId) return null;
   const path = carbon.pathFor(task.carbonId);
-  return { task, path, markdown: carbon.contents(task.carbonId) ?? (path ? carbon.read(path) : null) };
+  return { task, path, markdown: carbon.contents(task.carbonId) ?? (path ? carbon.read(path) : null),
+    transcript: agentTranscripts.read(taskId, task.carbonId) };
 });
 
 /**
@@ -3188,8 +3307,11 @@ function createRemoteWorkspaceHost(): RemoteWorkspaceHost {
     protector: createRemoteSafeStorageProtector(safeStorage),
     callbacks: {
       currentProject: () => mcpStore.workspaceConfirmed()
-        ? { root: mcpStore.workspace(), name: basename(mcpStore.workspace()) }
+        ? { root: mcpStore.workspace(), name: inferRemoteProjectName(mcpStore.workspace()) }
         : null,
+      knownProjects: () => conversations.snapshot().threads.flatMap((thread) =>
+        thread.directory ? [{ root: thread.directory, name: inferRemoteProjectName(thread.directory) }] : []
+      ),
       bootstrap: remoteBootstrap,
       thread: (_device, threadId) => remoteThreadSnapshot(threadId),
       validateCommand: validateRemoteCommand,
@@ -3339,6 +3461,7 @@ ipcMain.handle('mcp:connectEnabled', () => withMcpControl(() => mcp.connectEnabl
 ipcMain.handle('mcp:refresh', (_event, id: string) => withMcpControl(() => mcp.refresh(id)));
 
 ipcMain.handle('mcp:setEnabled', async (_event, id: string, enabled: boolean) => {
+  if (id.startsWith(mcp.MANAGED_SERVER_PREFIX)) throw new Error('Enable or disable this plugin from Plugins so its reviewed configuration stays authoritative.');
   return withMcpControl(async () => {
     mcpStore.update(id, { enabled });
     return enabled ? mcp.connect(id) : mcp.disconnect(id);
@@ -3346,6 +3469,7 @@ ipcMain.handle('mcp:setEnabled', async (_event, id: string, enabled: boolean) =>
 });
 
 ipcMain.handle('mcp:setToolEnabled', (_event, id: string, toolName: string, enabled: boolean) => {
+  if (id.startsWith(mcp.MANAGED_SERVER_PREFIX)) throw new Error('Plugin tool permissions follow the conversation access mode. Disable the whole plugin from Plugins.');
   const server = mcpStore.list().find((entry) => entry.id === id);
   if (!server) return null;
   const disabled = new Set(server.disabledTools ?? []);
@@ -3530,21 +3654,161 @@ ipcMain.handle('beholdd:stop', () => beholdd.stop());
 // Terminal IPC handlers. Sessions live in the main process and outlive the panel, so hiding the
 // tool window detaches from a running shell rather than killing it.
 terminal.connect({
-  onData: (id, data) => send('terminal:data', { id, data }),
+  onData: (id, data, offset) => send('terminal:data', { id, data, offset }),
   onExit: (id, exit) => send('terminal:exit', { id, ...exit }),
+  onCommand: (info) => {
+    // The tool's normal approval has already completed. Reveal the local input surface for
+    // privilege prompts, but never send keystrokes or passwords through the conversation.
+    if (/(?:^|[\s;&|])sudo(?:\s|$)/.test(info.command ?? '')) showMainWindow();
+    send('terminal:command', info);
+  },
 });
 
-ipcMain.handle('terminal:create', (_event, options: { cwd?: string | null; cols?: number; rows?: number }) => {
+ipcMain.handle('terminal:create', (event, options: { cwd?: string | null; cols?: number; rows?: number }) => {
+  requireMainFrame(event);
   assertNotCommittingAutomaticRestart();
   return terminal.create(options ?? {});
 });
-ipcMain.handle('terminal:list', () => terminal.list());
-ipcMain.handle('terminal:history', (_event, id: string) => terminal.history(id));
-ipcMain.handle('terminal:write', (_event, id: string, data: string) => terminal.write(id, data));
-ipcMain.handle('terminal:resize', (_event, id: string, cols: number, rows: number) =>
-  terminal.resize(id, cols, rows)
-);
-ipcMain.handle('terminal:kill', (_event, id: string) => terminal.kill(id));
+ipcMain.handle('terminal:list', (event) => { requireMainFrame(event); return terminal.list(); });
+const requireMainFrame = (event: Electron.IpcMainInvokeEvent): void => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('This action is only available in the Antimatter window.');
+};
+const requireVoiceFrame = (event: Electron.IpcMainInvokeEvent): void => {
+  requireMainFrame(event);
+  if (!isVoiceRenderer(event.sender)) throw new Error('Voice is available only in the main chat window.');
+};
+ipcMain.handle('voice:get', async (event) => {
+  requireVoiceFrame(event);
+  // Read-only discovery of the optional local Kokoro service; never load a model here.
+  if (Date.now() - lastSpeechDiscovery > 30_000) {
+    lastSpeechDiscovery = Date.now();
+    localSpeechSource = await discoverLocalSpeechSource().catch(() => null);
+  }
+  try {
+    return { settings: voiceSettings.read(), sources: voiceSources(availableVoiceSources()), state: voiceSession.snapshot() };
+  } catch (error) {
+    return { settings: defaultVoiceSettings(availableVoiceSources()), sources: voiceSources(availableVoiceSources()),
+      state: voiceSession.snapshot(), configurationError: error instanceof Error ? error.message : 'Save voice settings to repair the configuration.' };
+  }
+});
+ipcMain.handle('voice:configure', (event, settings: unknown) => {
+  requireVoiceFrame(event);
+  if (voiceSession.snapshot().active) throw new Error('Stop voice before changing its sources.');
+  return { settings: voiceSettings.save(settings), sources: voiceSources(availableVoiceSources()), state: voiceSession.snapshot() };
+});
+ipcMain.handle('voice:probe', (event) => {
+  requireVoiceFrame(event);
+  const settings = voiceSettings.read();
+  return probeVoiceBackend(selectedVoiceSource(settings.inputSourceId), settings.inputModel,
+    { inputMode: settings.inputMode, allowRemote: settings.allowRemote });
+});
+ipcMain.handle('voice:begin', (event, threadId: string) => {
+  requireVoiceFrame(event); assertNotCommittingAutomaticRestart();
+  if (!voiceHasVisibleControls()) throw new Error('Show Antimatter or its desktop avatar before starting the microphone.');
+  const settings = voiceSettings.read();
+  selectedVoiceSource(settings.inputSourceId);
+  if (!settings.inputModel) throw new Error('Choose an audio input model in Voice setup.');
+  if (settings.speechEnabled) selectedVoiceSource(settings.speechSourceId);
+  return voiceSession.begin(threadId, settings);
+});
+ipcMain.handle('voice:end', (event, sessionId: string) => { requireVoiceFrame(event); voiceSession.end(sessionId); });
+ipcMain.handle('voice:update', (event, sessionId: string, status: { phase?: VoicePhase; muted?: boolean; speaking?: boolean; error?: string | null }) => {
+  requireVoiceFrame(event); voiceSession.update(sessionId, status);
+});
+ipcMain.handle('voice:cancel', (event, sessionId: string, requestId: string) => { requireVoiceFrame(event); voiceSession.cancel(sessionId, requestId); });
+ipcMain.handle('voice:transcribe', (event, sessionId: string, requestId: string, payload: { wavBase64?: unknown; sampleRate?: unknown }) => {
+  requireVoiceFrame(event);
+  if (!payload || typeof payload.wavBase64 !== 'string' || payload.wavBase64.length > 3_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload.wavBase64)) throw new Error('Invalid or oversized voice recording.');
+  const audio = Buffer.from(payload.wavBase64, 'base64');
+  return voiceSession.request(sessionId, requestId, 'input', async (settings, signal) => {
+    const result = await transcribeVoice(selectedVoiceSource(settings.inputSourceId), settings.inputModel, audio,
+      { mode: settings.inputMode, signal, allowRemote: settings.allowRemote });
+    return result.text;
+  });
+});
+ipcMain.handle('voice:synthesize', (event, sessionId: string, requestId: string, text: unknown) => {
+  requireVoiceFrame(event);
+  if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new Error('Speech text must contain 1–4,000 characters.');
+  return voiceSession.request(sessionId, requestId, 'speech', async (settings, signal) => {
+    if (!settings.speechEnabled) throw new Error('Spoken replies are disabled in Voice setup.');
+    const result = await synthesizeVoice(selectedVoiceSource(settings.speechSourceId), settings.speechModel, settings.speechVoice, text,
+      { signal, allowRemote: settings.allowRemote });
+    return { audioBase64: Buffer.from(result.audio).toString('base64'), mimeType: result.mediaType };
+  });
+});
+ipcMain.handle('voice:guide', (event, sessionId: string, runId: string, utteranceId: string, text: string) => {
+  requireVoiceFrame(event); voiceSession.assert(sessionId);
+  const active = activeThreads.recordForRun(runId);
+  const queue = steering.get(runId)?.voice;
+  if (!active || active.threadId !== voiceSession.snapshot().threadId || active.owner.kind !== 'renderer' || !queue) return null;
+  const guidance = queue.enqueue(utteranceId, text, runningTurnCarbons.get(runId)?.partial.length ?? 0);
+  // Acceptance is authoritative even if optional diagnostics cannot be written. Rejecting
+  // after enqueue would make an uncertain retry look like a new instruction to the user.
+  try { carbon.add(active.threadId, { kind: 'note', label: 'Spoken guidance queued', body: guidance.text, runId }); }
+  catch (error) { console.error('[voice] guidance diagnostic could not be saved:', error); }
+  send('voice:guidance', { threadId: active.threadId, runId, guidance: [guidance] });
+  return guidance;
+});
+const extensionWorkspace = (value: unknown): string | null => {
+  if (value === null) return null;
+  if (typeof value !== 'string' || value.length > 4096 || /[\x00-\x1f]/.test(value)) throw new Error('Invalid extension workspace.');
+  return value;
+};
+ipcMain.handle('extensions:catalog', (event, workspace: unknown) => {
+  requireMainFrame(event);
+  return extensions.catalog(extensionWorkspace(workspace));
+});
+ipcMain.handle('extensions:readSkill', (event, workspace: unknown, id: unknown, resource: unknown) => {
+  requireMainFrame(event);
+  if (typeof id !== 'string' || id.length > 128 || (resource !== undefined && (typeof resource !== 'string' || resource.length > 2048))) throw new Error('Invalid skill resource.');
+  return extensions.readSkill(extensionWorkspace(workspace), id, resource as string | undefined);
+});
+ipcMain.handle('extensions:importPlugin', async (event) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  const picked = await dialog.showOpenDialog(mainWindow!, { title: 'Import a local plugin folder', properties: ['openDirectory'] });
+  if (picked.canceled || !picked.filePaths[0]) return null;
+  // Import only records a disabled plugin. No commands or hooks run here.
+  return extensions.importPlugin(picked.filePaths[0]);
+});
+ipcMain.handle('extensions:setPluginEnabled', async (event, id: unknown, enabled: unknown, fingerprint: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  if (typeof id !== 'string' || id.length > 128 || typeof enabled !== 'boolean' ||
+      (fingerprint !== undefined && (typeof fingerprint !== 'string' || fingerprint.length > 128))) throw new Error('Invalid plugin configuration.');
+  return withMcpControl(async () => {
+    const plugin = extensions.setPluginEnabled(id, enabled, fingerprint as string | undefined);
+    const statuses = await mcp.connectEnabled();
+    const ids = new Set(extensions.mcpServers().filter((server) => server.pluginId === id).map((server) => server.id));
+    const failed = statuses.some((status) => ids.has(status.id) && !status.connected);
+    extensions.setActivationError(id, failed ? 'Could not connect' : null);
+    return extensions.catalog(null).plugins.find((entry) => entry.id === id) ?? plugin;
+  });
+});
+ipcMain.handle('pull-requests:list', (event, workspace: string | null) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Only the Antimatter window can list pull requests.');
+  return listPullRequests(workspace);
+});
+ipcMain.handle('pull-requests:read', (event, workspace: string | null, number: number) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Only the Antimatter window can read pull requests.');
+  return readPullRequest(workspace, number);
+});
+ipcMain.handle('terminal:openExternal', (event, directory: unknown) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Only the Antimatter window can open a terminal.');
+  assertNotCommittingAutomaticRestart();
+  return openExternalTerminal(directory);
+});
+ipcMain.handle('terminal:history', (event, id: string) => { requireMainFrame(event); return terminal.history(id); });
+ipcMain.handle('terminal:snapshot', (event, id: string) => { requireMainFrame(event); return terminal.snapshot(id); });
+ipcMain.handle('terminal:write', (event, id: string, data: string) => {
+  requireMainFrame(event);
+  if (typeof id !== 'string' || typeof data !== 'string' || data.length > 64_000) throw new Error('Invalid terminal input.');
+  terminal.write(id, data);
+});
+ipcMain.handle('terminal:resize', (event, id: string, cols: number, rows: number) => {
+  requireMainFrame(event); terminal.resize(id, cols, rows);
+});
+ipcMain.handle('terminal:kill', (event, id: string) => { requireMainFrame(event); terminal.kill(id); });
 
 // Workspace IPC handlers
 ipcMain.handle('workspace:choose-directory', async () => {
@@ -3699,6 +3963,23 @@ if (primaryInstance) {
       console.error('[remote] host initialization failed:', error);
     }
     desktopReady = true;
+    desktopAvatar = new DesktopAvatar({
+      dataDirectory: app.getPath('userData'), mainDirectory: __dirname,
+      isMainSender: (event) => event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame,
+      showMain: showMainWindow,
+      voice: () => voiceSession.snapshot(),
+      onVoiceCommand: (command) => {
+        if (command === 'open') showMainWindow();
+        if (command === 'stop') stopVoice();
+        else send('voice:command', command);
+      },
+      onVisibilityChange: (visible) => {
+        if (!visible && (!mainWindow?.isVisible() || mainWindow.isMinimized()) && voiceSession.snapshot().active) stopVoice();
+      },
+      activity: () => ({ running: activeThreads.list().length + taskQueue.list().filter((task) => task.state === 'running').length,
+        approvals: pendingApprovals.size }),
+    });
+    desktopAvatar.initialize();
     createTray();
     await createWindow();
     // Adopt whatever MCP servers are installed on first run, then bring the enabled ones up.
@@ -3714,6 +3995,8 @@ if (primaryInstance) {
 
 app.on('before-quit', () => {
   quitting = true;
+  stopVoice();
+  desktopAvatar?.dispose();
 });
 
 // If a renderer is destroyed unexpectedly, the tray still owns the desktop application and can

@@ -13,6 +13,8 @@ function scratchProject(t: { after(fn: () => unknown): void }, script: string): 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'project', 'scripts'), { recursive: true });
   copyFileSync(join(process.cwd(), 'scripts', script), join(root, 'project', 'scripts', script));
+  mkdirSync(join(root, 'project', 'scripts', 'lib'), { recursive: true });
+  copyFileSync(join(process.cwd(), 'scripts', 'lib', 'release-version.mjs'), join(root, 'project', 'scripts', 'lib', 'release-version.mjs'));
   return root;
 }
 
@@ -70,7 +72,7 @@ test('release:version moves every pin to the next alpha and nothing else', (t) =
   const older = run(project, 'set-release-version.mjs', ['0.1.0-alpha.3', '--no-verify']);
   assert.equal(older.status, 1);
   assert.match(older.stderr, /^release:version: 0\.1\.0-alpha\.3 is not newer than the current 0\.1\.0-alpha\.10\n$/);
-  assert.equal(run(project, 'set-release-version.mjs', ['1.0.0', '--no-verify']).status, 1);
+  assert.equal(run(project, 'set-release-version.mjs', ['1.0.0-beta.1', '--no-verify']).status, 1);
 
   // Android is part of the same fail-closed version contract.
   write(join(project, 'android', 'README.md'), 'Android `0.1.0-alpha.4`\n');
@@ -87,6 +89,17 @@ test('release:version moves every pin to the next alpha and nothing else', (t) =
   assert.match(drifted.stderr, /install\.sh: expected 1 occurrence\(s\) of 0\.1\.0-alpha\.10 to update, found 0; nothing was changed/);
   assert.match(read('package.json'), /"version": "0\.1\.0-alpha\.10"/);
   assert.deepEqual(readdirSync(project).sort(), ['README.md', 'android', 'package-lock.json', 'package.json', 'releases', 'scripts']);
+
+  // Stable promotion is explicit; later default bumps increment patch, never return to alpha.
+  write(join(project, 'releases', 'linux-x86_64', 'install.sh'), "#!/usr/bin/env bash\nreadonly VERSION='0.1.0-alpha.10'\n", 0o755);
+  const stable = run(project, 'set-release-version.mjs', ['1.0.0', '--no-verify']);
+  assert.equal(stable.status, 0, stable.stderr);
+  assert.equal(JSON.parse(read('package.json')).version, '1.0.0');
+  assert.match(read('android/app/build.gradle.kts'), /versionCode = 10011/);
+  assert.equal(run(project, 'set-release-version.mjs', ['1.0.0-alpha.1', '--no-verify']).status, 1);
+  assert.equal(run(project, 'set-release-version.mjs', ['01.0.1', '--no-verify']).status, 1);
+  assert.equal(run(project, 'set-release-version.mjs', ['--no-verify']).status, 0);
+  assert.equal(JSON.parse(read('package.json')).version, '1.0.1');
 });
 
 interface Release {
@@ -126,7 +139,7 @@ function release(t: { after(fn: () => unknown): void }, version = '0.1.0-alpha.2
     name: 'Antimatter',
     version,
     tag: `v${version}`,
-    channel: 'alpha',
+    channel: version.includes('-alpha.') ? 'alpha' : 'stable',
     commit,
     platform: { os: 'linux', architecture: 'x86_64' },
     publishedAssets,
@@ -151,6 +164,27 @@ function release(t: { after(fn: () => unknown): void }, version = '0.1.0-alpha.2
 
 const stage = (box: Release, extra: string[] = []) =>
   run(box.project, 'stage-lich-release.mjs', ['--dist', box.dist, '--incoming', box.incoming, '--managed', box.managed, ...extra]);
+
+test('release:lich stages a stable v1 with the same exact-asset and integrity checks', (t) => {
+  const box = release(t, '1.0.0');
+  const result = stage(box);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes('--version 1.0.0'));
+  assert.ok(result.stdout.includes('--git-ref v1.0.0'));
+  assert.deepEqual(readdirSync(join(box.incoming, `1.0.0-${box.commit.slice(0, 8)}`)).sort(), readdirSync(box.dist).sort());
+});
+
+test('release:lich refuses a stable version mislabeled as alpha before staging', (t) => {
+  const box = release(t, '1.0.0');
+  const file = join(box.dist, 'release-manifest.json');
+  const manifest = JSON.parse(readFileSync(file, 'utf8'));
+  manifest.channel = 'alpha';
+  writeFileSync(file, JSON.stringify(manifest));
+  const result = stage(box);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /expected matching stable\/alpha/);
+  assert.equal(existsSync(box.incoming), false);
+});
 
 test('release:lich stages a verified copy in .incoming and prints the import with its trust anchors', (t) => {
   const box = release(t);

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
-import { CircleStop, Cpu, FolderOpen, Play, Plug, RotateCw, TriangleAlert } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CircleStop, FolderOpen, Play, Plug, RotateCw, TriangleAlert } from 'lucide-react';
 import type { BeholddInfo, BeholddStatus, SourceKind } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 
 interface Props {
   onUseAsSource: (prefill: { kind: SourceKind; baseUrl: string }) => void;
+  active?: boolean;
 }
 
 const inputClass =
@@ -12,7 +13,7 @@ const inputClass =
 
 const formatBuilt = (value: string | undefined) => (value ? new Date(value).toLocaleString() : 'unknown');
 
-export function BeholddPanel({ onUseAsSource }: Props) {
+export function BeholddPanel({ onUseAsSource, active = true }: Props) {
   const [info, setInfo] = useState<BeholddInfo | null>(null);
   const [status, setStatus] = useState<BeholddStatus | null>(null);
   const [configPath, setConfigPath] = useState('');
@@ -20,23 +21,35 @@ export function BeholddPanel({ onUseAsSource }: Props) {
   const [port, setPort] = useState('6768');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [infoError, setInfoError] = useState('');
+  const [infoLoading, setInfoLoading] = useState(true);
+  const [infoAttempt, setInfoAttempt] = useState(0);
+  const edited = useRef({ configPath: false, host: false, port: false });
 
   useEffect(() => {
-    window.electronAPI.beholdd.info().then((loaded) => {
+    let alive = true;
+    setInfoLoading(true);
+    setInfoError('');
+    void window.electronAPI.beholdd.info().then((loaded) => {
+      if (!alive) return;
       setInfo(loaded);
-      setConfigPath((current) => current || loaded.defaultConfigPath);
-      setHost(loaded.defaultHost);
-      setPort(String(loaded.defaultPort));
-    });
-  }, []);
+      if (!edited.current.configPath) setConfigPath(loaded.defaultConfigPath);
+      if (!edited.current.host) setHost(loaded.defaultHost);
+      if (!edited.current.port) setPort(String(loaded.defaultPort));
+    }).catch(() => {
+      if (alive) setInfoError('Could not read local engine information.');
+    }).finally(() => { if (alive) setInfoLoading(false); });
+    return () => { alive = false; };
+  }, [infoAttempt]);
 
   // Poll while the panel is open so the status and log tail stay current.
   useEffect(() => {
+    if (!active) return;
     let cancelled = false;
     const tick = () => {
       window.electronAPI.beholdd.status().then((next) => {
         if (!cancelled) setStatus(next);
-      });
+      }).catch(() => { if (!cancelled) setError('Could not read local engine status.'); });
     };
     tick();
     const timer = window.setInterval(tick, 2000);
@@ -44,7 +57,7 @@ export function BeholddPanel({ onUseAsSource }: Props) {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [active]);
 
   const start = async () => {
     setBusy(true);
@@ -60,8 +73,11 @@ export function BeholddPanel({ onUseAsSource }: Props) {
 
   const stop = async () => {
     setBusy(true);
+    setError('');
     try {
       setStatus(await window.electronAPI.beholdd.stop());
+    } catch (err) {
+      setError((err as Error).message.replace(/^Error invoking remote method '[^']+':\s*/, ''));
     } finally {
       setBusy(false);
     }
@@ -82,7 +98,10 @@ export function BeholddPanel({ onUseAsSource }: Props) {
 
   const browse = async () => {
     const chosen = await window.electronAPI.workspace.chooseFile({ title: 'Choose a beholdd config' });
-    if (chosen) setConfigPath(chosen);
+    if (chosen) {
+      edited.current.configPath = true;
+      setConfigPath(chosen);
+    }
   };
 
   const running = status?.running ?? false;
@@ -92,7 +111,7 @@ export function BeholddPanel({ onUseAsSource }: Props) {
   const manifest = info?.manifest ?? null;
 
   return (
-    <div className="rounded-xl border border-line bg-surface-2 p-4">
+    <div>
       <h3 className="flex items-center gap-2 text-sm font-semibold text-ink">
         <AtomIndicator phase={ready ? 'streaming' : running ? 'thinking' : 'idle'} size={16} />
         Local beholdd server
@@ -118,7 +137,7 @@ export function BeholddPanel({ onUseAsSource }: Props) {
               {manifest.dirty && ' (dirty tree)'} · built {formatBuilt(manifest.builtAt)}
             </>
           ) : (
-            'Vendored build present.'
+            info ? 'Vendored build present.' : infoLoading ? 'Reading local engine information…' : 'Local engine information unavailable.'
           )}
         </p>
       )}
@@ -127,7 +146,7 @@ export function BeholddPanel({ onUseAsSource }: Props) {
         <label className="text-[11px] uppercase tracking-wide text-ink-3">
           Config
           <span className="mt-1 flex gap-1.5">
-            <input className={inputClass} value={configPath} onChange={(event) => setConfigPath(event.target.value)} />
+            <input className={inputClass} value={configPath} onChange={(event) => { edited.current.configPath = true; setConfigPath(event.target.value); }} />
             <button
               type="button"
               onClick={browse}
@@ -143,11 +162,11 @@ export function BeholddPanel({ onUseAsSource }: Props) {
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="text-[11px] uppercase tracking-wide text-ink-3">
             Host
-            <input className={`mt-1 ${inputClass}`} value={host} onChange={(event) => setHost(event.target.value)} />
+            <input className={`mt-1 ${inputClass}`} value={host} onChange={(event) => { edited.current.host = true; setHost(event.target.value); }} />
           </label>
           <label className="text-[11px] uppercase tracking-wide text-ink-3">
             Port
-            <input className={`mt-1 ${inputClass}`} value={port} onChange={(event) => setPort(event.target.value)} />
+            <input className={`mt-1 ${inputClass}`} value={port} onChange={(event) => { edited.current.port = true; setPort(event.target.value); }} />
           </label>
         </div>
       </div>
@@ -155,8 +174,7 @@ export function BeholddPanel({ onUseAsSource }: Props) {
       {info && (
         <p className="mt-2 text-[11px] text-ink-3">
           beholdd v2 uses its own strict config; the build ships an example at{' '}
-          <code className="font-mono">{info.exampleConfigPath}</code>. It serves dense `qwen3` and mixture-of-experts
-          `qwen3moe` GGUF checkpoints.
+          <code className="break-all font-mono">{info.exampleConfigPath}</code>. Supported models and GPU backends depend on the installed build and configuration.
         </p>
       )}
 
@@ -173,7 +191,7 @@ export function BeholddPanel({ onUseAsSource }: Props) {
             }`}
           >
             {owned ? <CircleStop size={13} /> : <Play size={13} />}
-            {owned ? 'Stop server' : 'Connect'}
+            {owned ? 'Stop server' : 'Start server'}
           </button>
         )}
 
@@ -186,7 +204,7 @@ export function BeholddPanel({ onUseAsSource }: Props) {
             className="flex items-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-xs text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40"
           >
             <RotateCw size={13} />
-            Reconnect
+            Restart server
           </button>
         )}
 
@@ -218,26 +236,19 @@ export function BeholddPanel({ onUseAsSource }: Props) {
         </span>
       </div>
 
-      {/* Measured on an AMD Ryzen AI MAX+ 395: 0.85 tok/s here against 50 tok/s on a Vulkan
-          build of the same model. Worth saying out loud, because the difference does not look
-          like a configuration problem from the chat window — it looks like a hang. */}
-      {!external && (
-        <p className="mt-2 flex items-start gap-1.5 text-[11px] text-ink-3">
-          <Cpu size={12} className="mt-0.5 shrink-0" />
-          <span>
-            This bundled build executes on the CPU only — its own serving notes say so, and there is no GPU path in it.
-            For a GPU-backed engine, add that server as its own source in Settings; a Vulkan build of the same
-            checkpoint runs roughly sixty times faster on this machine.
-          </span>
-        </p>
+      {infoError && (
+        <div role="alert" className="mt-2 flex items-center gap-2 text-[11px] text-danger">
+          <span>{infoError}</span>
+          <button type="button" onClick={() => setInfoAttempt((attempt) => attempt + 1)} disabled={infoLoading}
+            className="text-ink-2 underline underline-offset-2 hover:text-ink disabled:opacity-40">Retry engine information</button>
+        </div>
       )}
-
       {error && <p className="mt-2 text-[11px] text-danger">{error}</p>}
 
       {status && status.logs.length > 0 && (
-        <pre className="mt-3 max-h-32 overflow-auto rounded-lg border border-line-soft bg-surface-0 p-2 font-mono text-[10px] leading-relaxed text-ink-2">
+        <details className="mt-3"><summary className="cursor-pointer text-xs text-ink-3">Recent server logs</summary><pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-line-soft bg-surface-0 p-2 font-mono text-[10px] leading-relaxed text-ink-2">
           {status.logs.slice(-12).join('\n')}
-        </pre>
+        </pre></details>
       )}
     </div>
   );

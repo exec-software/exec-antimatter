@@ -1,8 +1,11 @@
 package co.antimatter.app.ui.components
 
+import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
@@ -14,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -47,10 +51,22 @@ internal fun PairingQrScanner(
     val active = remember { AtomicBoolean(true) }
     val foreground = remember { AtomicBoolean(false) }
     val processing = remember { AtomicBoolean(false) }
+    val currentOnPairingCode = rememberUpdatedState(onPairingCode)
+    val currentOnGuidance = rememberUpdatedState(onGuidance)
     val cameraController = remember(context) {
         LifecycleCameraController(context).apply {
             cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
             imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+            // Pairing QRs carry an endpoint, certificate pin, and bearer. Keep enough pixels for
+            // their dense modules; CameraX's low default analysis resolution can blur them together.
+            imageAnalysisResolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(ResolutionStrategy(
+                    Size(1280, 960),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                ))
+                .build()
+            isTapToFocusEnabled = true
+            isPinchToZoomEnabled = true
             setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
         }
     }
@@ -66,10 +82,10 @@ internal fun PairingQrScanner(
                 if (active.compareAndSet(true, false)) {
                     cameraController.clearImageAnalysisAnalyzer()
                     cameraController.unbind()
-                    onPairingCode(rawValue)
+                    currentOnPairingCode.value(rawValue)
                 }
             },
-            onGuidance = onGuidance,
+            onGuidance = { currentOnGuidance.value(it) },
         )
     }
 
@@ -84,7 +100,7 @@ internal fun PairingQrScanner(
                     foreground.set(false)
                     cameraController.clearImageAnalysisAnalyzer()
                     cameraController.unbind()
-                    onGuidance("The camera could not start. You can still paste the pairing code.")
+                    currentOnGuidance.value("The camera could not start. You can still paste the pairing code.")
                 }
             }
         }

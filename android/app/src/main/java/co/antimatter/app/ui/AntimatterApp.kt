@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -47,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -123,6 +128,10 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                     viewModel.selectConversation(it)
                     closeDrawer()
                 },
+                onSelectProject = { hostId, projectId ->
+                    viewModel.selectProject(hostId, projectId)
+                    closeDrawer()
+                },
                 onSearch = viewModel::updateSearch,
             )
         },
@@ -138,16 +147,21 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                         state = state,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onDraftChange = viewModel::updateDraft,
-                        onAttach = { viewModel.notify("Attachments will use Android's document picker in the next slice.") },
                         onAccess = { viewModel.showAccessPicker(true) },
                         onModel = { viewModel.showModelPicker(true) },
-                        onVoice = { viewModel.notify("Voice input is not enabled yet.") },
+                        onAcceptSuggestion = viewModel::acceptFollowUpSuggestion,
                         onSend = viewModel::send,
                         onSteer = viewModel::submitSteer,
                         onStop = viewModel::stopTurn,
-                        onMore = { viewModel.notify("Conversation actions are coming with synchronized thread storage.") },
+                        onRename = viewModel::renameConversation,
+                        onTogglePinned = viewModel::togglePinned,
+                        onDelete = viewModel::deleteConversation,
                         onResolveApproval = viewModel::resolveApproval,
                         onOpenPreview = viewModel::openPreview,
+                        onWorkspaces = { viewModel.navigate(AppDestination.WORKSPACES) },
+                        onPair = { viewModel.showWorkspaceEditor(true) },
+                        onReconnect = viewModel::reconnectWorkspace,
+                        onNewChat = viewModel::newChat,
                     )
 
                     AppDestination.MODELS -> ModelsScreen(
@@ -156,6 +170,7 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onBack = { viewModel.showModelPicker(false) },
                         onSelectModel = viewModel::selectModel,
+                        onWorkspaces = { viewModel.navigate(AppDestination.WORKSPACES) },
                     )
 
                     AppDestination.WORKSPACES -> WorkspacesScreen(
@@ -163,12 +178,19 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onAdd = { viewModel.showWorkspaceEditor(true) },
                         onSelect = viewModel::selectWorkspace,
+                        onReconnect = viewModel::reconnectWorkspace,
+                        onForget = viewModel::forgetWorkspace,
+                        onSelectProject = viewModel::selectProject,
+                        onNewProjectChat = { hostId, projectId ->
+                            viewModel.selectProject(hostId, projectId)
+                            viewModel.newChat()
+                        },
                     )
 
                     AppDestination.SETTINGS -> SettingsScreen(
                         versionName = BuildConfig.VERSION_NAME,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
-                        onUnavailable = viewModel::notify,
+                        onWorkspaces = { viewModel.navigate(AppDestination.WORKSPACES) },
                     )
 
                     AppDestination.PREVIEW -> PreviewScreen(
@@ -206,6 +228,7 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                     ?.toString()
                 if (pairingCode.isNullOrBlank()) {
                     viewModel.notify("Copy the private pairing code from Antimatter on your computer first.")
+                    false
                 } else if (viewModel.pairWorkspace(pairingCode)) {
                     // Do not overwrite clipboard content that changed while the code was being
                     // accepted. The camera path never reads or writes the clipboard.
@@ -221,7 +244,8 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                             clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
                         }
                     }
-                }
+                    true
+                } else false
             },
             onDismiss = { viewModel.showWorkspaceEditor(false) },
         )
@@ -278,10 +302,11 @@ private fun AccessSheet(
 @Composable
 private fun WorkspacePairingSheet(
     onPairingCode: (String) -> Boolean,
-    onPaste: () -> Unit,
+    onPaste: () -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     var scanning by rememberSaveable { mutableStateOf(false) }
     var guidance by rememberSaveable { mutableStateOf<String?>(null) }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -308,62 +333,81 @@ private fun WorkspacePairingSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = ClayRaised,
         contentColor = ClayText,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = screenHeight * 0.9f)
+                .imePadding().padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Column(
+                modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (scanning) {
+                    Text("Scan pairing code", style = MaterialTheme.typography.titleLarge)
+                    PairingQrScanner(
+                        onPairingCode = { rawValue ->
+                            scanning = false
+                            if (!onPairingCode(rawValue)) {
+                                guidance = "That code could not be used. Show a fresh pairing QR on your computer and try again."
+                            }
+                        },
+                        onGuidance = { guidance = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((screenHeight * 0.4f).coerceIn(160.dp, 320.dp))
+                            .clip(RoundedCornerShape(22.dp)),
+                    )
+                    Text(
+                        guidance ?: "Point the camera at the QR code on your computer.",
+                        color = ClayTextMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                } else {
+                    Text("Pair a computer", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "Connect both devices to the same Wi-Fi or VPN.",
+                        color = ClayTextMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "On your computer, open Antimatter → Settings → Connections → Add device. Then scan the QR code here.",
+                        color = ClayTextMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    guidance?.let {
+                        Text(it, color = ClayTextMuted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
             if (scanning) {
-                Text("Scan pairing code", style = MaterialTheme.typography.titleLarge)
-                PairingQrScanner(
-                    onPairingCode = { rawValue ->
-                        scanning = false
-                        onPairingCode(rawValue)
-                    },
-                    onGuidance = { guidance = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp)
-                        .clip(RoundedCornerShape(22.dp)),
-                )
-                Text(
-                    guidance ?: "Point the camera at the pairing QR shown by Antimatter on your computer.",
-                    color = ClayTextMuted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { scanning = false }) { Text("Use paste instead", color = ClayTextMuted) }
                     Spacer(Modifier.width(8.dp))
                     TextButton(onClick = onDismiss) { Text("Cancel", color = ClayTextMuted) }
                 }
             } else {
-                Text("Pair a computer", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "On the computer, open Remote connections and show its private, short-lived pairing QR. It is decoded only inside Antimatter and exchanged directly with that computer. The saved device credential is encrypted with Android Keystore.",
-                    color = ClayTextMuted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                guidance?.let {
-                    Text(it, color = ClayTextMuted, style = MaterialTheme.typography.bodySmall)
+                Button(
+                    onClick = ::startScanner,
+                    colors = ButtonDefaults.buttonColors(containerColor = ClayPrimary, contentColor = Color.Black),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan QR code")
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancel", color = ClayTextMuted) }
                     Spacer(Modifier.width(4.dp))
-                    TextButton(onClick = onPaste) {
+                    TextButton(onClick = {
+                        if (!onPaste()) guidance = "Copy a fresh pairing code from Add device on your computer, then try pasting again."
+                    }) {
                         Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Paste code")
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Button(
-                        onClick = ::startScanner,
-                        colors = ButtonDefaults.buttonColors(containerColor = ClayPrimary, contentColor = Color.Black),
-                    ) {
-                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Scan QR")
                     }
                 }
             }

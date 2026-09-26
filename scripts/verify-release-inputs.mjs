@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseChannel } from './lib/release-version.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASES = path.join(ROOT, 'releases');
@@ -84,7 +85,7 @@ const bashInteger = (source, name) => {
   return Number(match[1]);
 };
 
-assert(/^0\.\d+\.\d+-alpha\.\d+$/.test(packageJson.version), 'package version must be an alpha semver');
+assert(releaseChannel(packageJson.version), 'package version must be stable or numbered-alpha semver');
 const androidVersionName = androidBuild.match(/^\s*versionName = "([^"]+)"$/m)?.[1];
 const androidVersionCode = Number(androidBuild.match(/^\s*versionCode = (\d+)$/m)?.[1]);
 const androidApplicationId = androidBuild.match(/^\s*applicationId = "([^"]+)"$/m)?.[1];

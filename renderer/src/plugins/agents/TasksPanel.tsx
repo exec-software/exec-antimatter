@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, CircleStop, Clock, ListTodo, Send, Sparkles, Trash2, Wand2 } from 'lucide-react';
+import { CircleStop, Clock, ListTodo, Pause, Play, Send, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import type { AgentTask } from '../../types';
 import { useShell } from '../shell';
 import { actions, useAgents } from './store';
-import { relativeTime, STATES, subtitle } from './presentation';
+import { relativeTime, STATES } from './presentation';
+import { SubagentSheet } from '../../components/chat/SubagentSheet';
 
 /**
  * The queue.
@@ -28,22 +29,36 @@ function useTicker(active: boolean): void {
   }, [active]);
 }
 
-function Composer({ onDone }: { onDone(): void }) {
+function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduledOnly?: boolean }) {
   const state = useAgents();
   const { workspace, sources } = useShell();
   const [text, setText] = useState('');
   const [agentId, setAgentId] = useState('');
-  const [everyMinutes, setEvery] = useState('');
+  const [everyMinutes, setEvery] = useState(scheduledOnly ? '60' : '');
+  const selected = state.agents.find((agent) => agent.id === agentId);
 
   const submit = async () => {
     const prompt = text.trim();
-    if (!prompt) return;
+    if (!prompt || state.working) return;
     const minutes = everyMinutes.trim() ? Number(everyMinutes) : null;
+    if ((scheduledOnly && minutes === null) || (minutes !== null && (!Number.isSafeInteger(minutes) || minutes < 1 || !agentId))) {
+      actions.reportError('Choose an agent and a repeat interval of at least one minute for scheduled work.');
+      return;
+    }
+    if (minutes && !workspace) {
+      actions.reportError('Open a project workspace before scheduling unattended work.');
+      return;
+    }
     // An agent that pins no model should answer on whatever you are talking to.
-    await window.electronAPI.agents.useSource(sources.activeProviderId, sources.activeModelId);
+    try {
+      await window.electronAPI.agents.useSource(sources.activeProviderId, sources.activeModelId);
+    } catch (error) {
+      actions.reportError(error);
+      return;
+    }
 
     if (agentId) {
-      await actions.dispatch({
+      const task = await actions.dispatch({
         agentId,
         // The first clause is a better label than a truncation of the whole brief.
         title: prompt.split(/[.\n]/)[0]?.slice(0, 58) || 'Untitled task',
@@ -52,9 +67,10 @@ function Composer({ onDone }: { onDone(): void }) {
         workspace,
         everyMinutes: minutes,
       });
+      if (!task) return;
     } else {
       // No agent chosen: let the main model decide who this belongs to.
-      await actions.route(prompt, workspace);
+      if (!await actions.route(prompt, workspace)) return;
     }
     setText('');
     setEvery('');
@@ -81,7 +97,7 @@ function Composer({ onDone }: { onDone(): void }) {
         <div className="min-w-0">
           <label className={label}>Agent</label>
           <select value={agentId} onChange={(event) => setAgentId(event.target.value)} className={field}>
-            <option value="">Let the router choose</option>
+            <option value="">{scheduledOnly ? 'Choose an agent' : 'Let the router choose'}</option>
             {state.agents.map((agent) => (
               <option key={agent.id} value={agent.id}>
                 {agent.name}
@@ -102,6 +118,10 @@ function Composer({ onDone }: { onDone(): void }) {
       <p className="truncate text-[10px] text-ink-3" title={workspace ?? undefined}>
         {workspace ? `Runs in ${workspace}` : 'Runs in the current workspace'}
       </p>
+      {selected && <p className="text-[11px] text-ink-3">
+        Model: {selected.model ? `${selected.provider || 'Matching source'} / ${selected.model}` : 'Agent profile or app default at run time'}.
+        {' '}Access: {selected.access === 'full' ? 'Full access — may write files and run its allowed commands without approval.' : 'Read-only unattended — approval-required actions are declined.'}
+      </p>}
       <div className="flex items-center gap-1.5">
         <button
           type="button"
@@ -110,7 +130,7 @@ function Composer({ onDone }: { onDone(): void }) {
           className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-surface-0 transition hover:bg-primary-strong disabled:opacity-40"
         >
           {agentId ? <Send size={12} /> : <Wand2 size={12} />}
-          {agentId ? 'Dispatch' : 'Route it'}
+          {minutesLabel(everyMinutes, agentId)}
         </button>
         <button type="button" onClick={onDone} className={button}>
           Cancel
@@ -121,69 +141,20 @@ function Composer({ onDone }: { onDone(): void }) {
   );
 }
 
+const minutesLabel = (minutes: string, agentId: string): string => minutes.trim() ? 'Create schedule' : agentId ? 'Dispatch' : 'Route it';
+
 function Session({ task, onBack }: { task: AgentTask; onBack(): void }) {
-  const state = useAgents();
-  useTicker(task.state === 'running');
-
-  const look = STATES[task.state];
-  const live = state.streaming[task.id] ?? '';
-  // The carbon is the record; live text is what has arrived since it was last written.
-  const body = state.session?.markdown ?? (live || null);
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-line px-2.5 py-1.5">
-        <button type="button" onClick={onBack} className="rounded p-0.5 text-ink-3 transition hover:text-ink">
-          <ArrowLeft size={13} />
-        </button>
-        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink" title={task.title}>
-          {task.title}
-        </span>
-        <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] ${look.chip}`}>{look.label}</span>
-      </div>
-
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="min-w-0 space-y-1 border-b border-line-soft px-2.5 py-2 text-[10px] text-ink-3">
-          <p>{subtitle(task, state.agents.find((agent) => agent.id === task.agentId)?.name ?? task.agentId)}</p>
-          {task.workspace && <p className="truncate font-mono" title={task.workspace}>{task.workspace}</p>}
-          {task.error && <p className="whitespace-pre-wrap text-danger">{task.error}</p>}
-          {state.session?.path && (
-            <p className="truncate font-mono" title={state.session.path}>
-              {state.session.path}
-            </p>
-          )}
-        </div>
-
-        {body ? (
-          <pre className="whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-[11px] leading-relaxed text-ink-2">
-            {body}
-            {task.state === 'running' && live && state.session?.markdown ? `\n\n${live}` : ''}
-          </pre>
-        ) : (
-          <p className="px-2.5 py-3 text-[11px] text-ink-3">
-            {task.state === 'queued' ? 'Nothing yet — it has not started.' : 'No transcript was recorded.'}
-          </p>
-        )}
-      </div>
-
-      {(task.state === 'running' || task.state === 'queued') && (
-        <div className="shrink-0 border-t border-line px-2.5 py-1.5">
-          <button type="button" onClick={() => void actions.cancelTask(task.id)} className={button}>
-            <CircleStop size={12} />
-            Stop
-          </button>
-        </div>
-      )}
-    </div>
-  );
+  return <SubagentSheet width="100%" taskId={task.id} subagent={null} turnIsActive={task.state === 'running'} onClose={onBack} />;
 }
 
 function Row({ task }: { task: AgentTask }) {
   const state = useAgents();
+  const [confirmDelete, setConfirmDelete] = useState(false);
   useTicker(task.state === 'running');
 
   const look = STATES[task.state];
-  const agentName = state.agents.find((agent) => agent.id === task.agentId)?.name ?? task.agentId;
+  const agent = state.agents.find((agent) => agent.id === task.agentId);
+  const agentName = agent?.name ?? task.agentId;
   const when = task.state === 'queued' && task.dueAt ? relativeTime(task.dueAt) : relativeTime(task.finishedAt ?? task.startedAt ?? task.createdAt);
 
   return (
@@ -196,7 +167,7 @@ function Row({ task }: { task: AgentTask }) {
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <span className={`shrink-0 rounded border px-1 py-0.5 text-[9px] uppercase tracking-wide ${look.chip}`}>
-            {look.label}
+            {task.paused && task.state !== 'running' ? 'Paused' : task.schedule && task.state === 'queued' ? 'Scheduled' : look.label}
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-ink">{task.title}</span>
         </span>
@@ -205,24 +176,42 @@ function Row({ task }: { task: AgentTask }) {
           {task.summary ? ` · ${task.summary}` : ''}
           {task.error ? ` · ${task.error}` : ''}
         </span>
+        {task.schedule && <span className="mt-1 block space-y-1 text-[11px] text-ink-3">
+          <span className="block">{task.schedule} · {task.paused ? 'Future runs paused' : task.dueAt ? `Next: ${new Date(task.dueAt).toLocaleString()}` : 'Ready'}</span>
+          <span className="block truncate" title={task.workspace ?? undefined}>Workspace: {task.workspace ?? 'App workspace at run time'}</span>
+          <span className="block">Model: {agent?.model ? `${agent.provider || 'Matching source'} / ${agent.model}` : 'Agent profile or app default at run time'} · {agent?.access === 'full' ? 'Full access' : 'Read-only unattended'}</span>
+          <span className="block">Last result: {task.finishedAt ? `${new Date(task.finishedAt).toLocaleString()} — ${task.error || task.summary || 'Finished'}` : 'Not run yet'}</span>
+        </span>}
       </button>
-      <button
+      {task.schedule ? <div className="flex shrink-0 flex-col gap-1">
+        <button type="button" disabled={state.working} onClick={() => void actions.setSchedulePaused(task.id, !task.paused)}
+          className={button} title="A running task can finish; pausing prevents its next run.">
+          {task.paused ? <Play size={12} /> : <Pause size={12} />}{task.paused ? 'Resume' : 'Pause'}
+        </button>
+        <button type="button" disabled={task.state === 'running' || state.working}
+          onClick={() => { if (confirmDelete) void actions.removeTask(task.id); else setConfirmDelete(true); }}
+          className={button} title={task.state === 'running' ? 'Pause this schedule and let the current run finish before deleting.' : 'Remove this schedule; existing carbon files are kept.'}>
+          <Trash2 size={12} />{confirmDelete ? 'Confirm delete' : 'Delete'}
+        </button>
+        {confirmDelete && <button type="button" onClick={() => setConfirmDelete(false)} className={button}>Keep</button>}
+      </div> : <button
         type="button"
         onClick={() => void (task.state === 'running' || task.state === 'queued' ? actions.cancelTask(task.id) : actions.removeTask(task.id))}
         title={task.state === 'running' || task.state === 'queued' ? 'Stop this task' : 'Remove from the list'}
         className="mt-0.5 shrink-0 rounded p-0.5 text-ink-3 opacity-0 transition group-hover:opacity-100 hover:text-danger"
       >
         {task.state === 'running' || task.state === 'queued' ? <CircleStop size={12} /> : <Trash2 size={12} />}
-      </button>
+      </button>}
     </div>
   );
 }
 
-export function TasksPanel() {
+export function TasksPanel({ scheduledOnly = false }: { scheduledOnly?: boolean }) {
   const state = useAgents();
   const [composing, setComposing] = useState(false);
 
-  const open = state.openTaskId ? state.tasks.find((task) => task.id === state.openTaskId) : null;
+  const tasks = scheduledOnly ? state.tasks.filter((task) => !!task.schedule) : state.tasks;
+  const open = state.openTaskId ? tasks.find((task) => task.id === state.openTaskId) : null;
   if (state.openTaskId && open) return <Session task={open} onBack={() => void actions.openSession(null)} />;
 
   const live = state.counts.running + state.counts.queued;
@@ -232,8 +221,7 @@ export function TasksPanel() {
       <div className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-line px-2.5 py-1.5">
         <ListTodo size={12} className="shrink-0 text-primary" />
         <span className="min-w-0 flex-1 truncate text-[11px] text-ink-2">
-          {live} in flight · {state.counts.done} done
-          {state.counts.failed ? ` · ${state.counts.failed} failed` : ''}
+          {scheduledOnly ? `${tasks.filter((task) => !task.paused).length} active schedules · ${tasks.filter((task) => task.paused).length} paused` : `${live} queued/running · ${state.counts.done} done${state.counts.failed ? ` · ${state.counts.failed} failed` : ''}`}
         </span>
         {!composing && (
           <button type="button" onClick={() => setComposing(true)} className={`${button} shrink-0`}>
@@ -242,6 +230,10 @@ export function TasksPanel() {
           </button>
         )}
       </div>
+      {scheduledOnly && <p className="border-b border-line-soft px-3 py-2 text-xs leading-relaxed text-ink-3">
+        Schedules run on this computer while Antimatter is open, including in the tray. Keep it awake and its inference source available.
+        The first run starts when created; subsequent runs wait the chosen interval after completion. Pausing lets a current run finish.
+      </p>}
 
       {state.error && (
         <button
@@ -253,9 +245,9 @@ export function TasksPanel() {
         </button>
       )}
 
-      {composing && <Composer onDone={() => setComposing(false)} />}
+      {composing && <Composer scheduledOnly={scheduledOnly} onDone={() => setComposing(false)} />}
 
-      {state.lastRoute && (
+      {!scheduledOnly && state.lastRoute && (
         <p className="min-w-0 shrink-0 border-b border-line-soft bg-surface-3/50 px-2.5 py-1.5 text-[10px] text-ink-3">
           Routed to <span className="text-ink-2">{state.lastRoute.agentName}</span> — {state.lastRoute.why}
           {state.lastRoute.guessed ? ' (by wording; the model was unreachable)' : ''}
@@ -263,11 +255,11 @@ export function TasksPanel() {
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {state.tasks.length === 0 ? (
+        {tasks.length === 0 ? (
           <div className="px-2.5 py-4 text-[11px] text-ink-3">
             <p className="flex items-center gap-1.5">
               <Clock size={12} />
-              Nothing queued.
+              {scheduledOnly ? 'No scheduled work yet.' : 'Nothing queued.'}
             </p>
             <p className="mt-1.5">
               Dispatch an agent, or describe the work and let the main model pick one. Give it a repeat
@@ -275,7 +267,7 @@ export function TasksPanel() {
             </p>
           </div>
         ) : (
-          state.tasks.map((task) => <Row key={task.id} task={task} />)
+          tasks.map((task) => <Row key={task.id} task={task} />)
         )}
       </div>
     </div>

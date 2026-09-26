@@ -77,7 +77,7 @@ export function HuggingFacePanel() {
   const root = state?.root;
 
   return (
-    <div className="rounded-xl border border-line bg-surface-2 p-3">
+    <div>
       <div className="flex flex-wrap items-center gap-2">
         <KeyRound size={14} className={token?.configured ? 'text-accent' : 'text-ink-3'} />
         <span className="text-sm font-semibold text-ink">Access token</span>

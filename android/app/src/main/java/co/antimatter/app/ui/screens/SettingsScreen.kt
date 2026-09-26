@@ -43,7 +43,7 @@ import co.antimatter.app.ui.theme.ClayTextSubtle
 fun SettingsScreen(
     versionName: String,
     onOpenDrawer: () -> Unit,
-    onUnavailable: (String) -> Unit,
+    onWorkspaces: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -69,10 +69,11 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                 )
             }
-            item { SettingsRow(Icons.Outlined.CloudSync, "Remote workspaces", "Pairing, reconnect, and capabilities") { onUnavailable("Open Remote workspaces from the navigation drawer.") } }
-            item { SettingsRow(Icons.Outlined.Lock, "Security", "Host-owned credentials and device trust") { onUnavailable("Security settings arrive with host pairing.") } }
-            item { SettingsRow(Icons.Outlined.NotificationsNone, "Notifications", "Turns, approvals, and scheduled work") { onUnavailable("Notification controls are not enabled yet.") } }
-            item { SettingsRow(Icons.Outlined.Storage, "Offline data", "Drafts and cached transcript metadata") { onUnavailable("Offline storage arrives with conversation sync.") } }
+            item { SettingsRow(Icons.Outlined.CloudSync, "Remote workspaces", "Pair computers, retry connections, or forget a device", onWorkspaces) }
+            item { SettingsInfo(Icons.Outlined.Lock, "Device security", "Pairing pins your computer's HTTPS certificate. Credentials are encrypted with Android Keystore. Revoke this phone in desktop Settings → Connections.") }
+            item { SettingsInfo(Icons.Outlined.NotificationsNone, "Background activity", "Tasks keep running on your computer. Reopen the app to catch up. Push notifications and background approval alerts are not available yet.") }
+            item { SettingsInfo(Icons.Outlined.Storage, "Drafts and history", "Unsent text is encrypted on this phone and restored for paired computers. Sending clears the saved text after the computer accepts it. Forgetting a computer removes its drafts; conversation history stays on the computer.") }
+            item { SettingsInfo(Icons.Outlined.Info, "Desktop-only controls", "Manage providers, skills, plugins, schedules, pull requests, and subagents on your computer. File upload, terminal sessions, and voice input are not available on mobile yet.") }
             item {
                 Text(
                     "About",
@@ -81,7 +82,21 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                 )
             }
-            item { SettingsRow(Icons.Outlined.Info, "Antimatter for Android", "$versionName • Native Compose") { onUnavailable("Antimatter Android alpha") } }
+            item { SettingsInfo(Icons.Outlined.Info, "Antimatter for Android", "$versionName • Native Compose") }
+        }
+    }
+}
+
+@Composable
+private fun SettingsInfo(icon: ImageVector, title: String, detail: String) {
+    Surface(color = ClayRaised, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+        Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.Top) {
+            Icon(icon, contentDescription = null, tint = ClayTextMuted, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text(title, color = ClayText, style = MaterialTheme.typography.bodyLarge)
+                Text(detail, color = ClayTextMuted, style = MaterialTheme.typography.bodyMedium)
+            }
         }
     }
 }

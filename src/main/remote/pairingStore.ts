@@ -51,7 +51,7 @@ interface PairingOfferRecord {
 
 export interface PairingOffer {
   id: string;
-  /** One-time material intended only for the explicit copy/paste exchange. Never log or persist it. */
+  /** One-time material for the in-app scanner or explicit paste exchange. Never log or persist it. */
   secret: string;
   hostId: string;
   expiresAt: number;

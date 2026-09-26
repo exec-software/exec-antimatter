@@ -33,6 +33,8 @@ export interface MemoryToolContext {
   workspace: string;
   /** `read` offers recall alone; `write` offers all four. `list` offers none, and is not wrapped. */
   access: Exclude<MemoryAccess, 'list'>;
+  /** Live permission state, checked when offering tools and again immediately before a call. */
+  currentAccess?: () => Exclude<MemoryAccess, 'list'>;
   /** Tells whatever is showing the notes that they changed. */
   changed?: () => void;
 }
@@ -143,8 +145,10 @@ const missing = (name: string): ToolCallResult => ({
 
 export function withMemory(runtime: ToolRuntime, context: MemoryToolContext): ToolRuntime {
   const projectRoot = store.projectRoot(context.workspace);
-  const offered = definitions(context.access);
-  const names = new Set(offered.map((tool) => tool.name));
+  // Callers without a resolver keep their original snapshot semantics. Interactive turns can
+  // change access without rebuilding this wrapper or retaining an obsolete write capability.
+  const initialAccess = context.access;
+  const offered = () => definitions(context.currentAccess?.() ?? initialAccess);
 
   /** A named note in the scope given, or in this project and then the user's when none is. */
   const locate = (name: string, scope: MemoryScope | null): MemoryNote | null => {
@@ -218,14 +222,14 @@ export function withMemory(runtime: ToolRuntime, context: MemoryToolContext): To
   return {
     enabledTools: () => [
       ...runtime.enabledTools(),
-      ...offered.map((tool) => ({ serverId: SERVER_ID, serverName: SERVER_NAME, tool })),
+      ...offered().map((tool) => ({ serverId: SERVER_ID, serverName: SERVER_NAME, tool })),
     ],
     prepareTool: async (serverId, toolName, args, options) =>
       serverId !== SERVER_ID && runtime.prepareTool ? runtime.prepareTool(serverId, toolName, args, options) : { args },
     callTool: async (serverId, toolName, args, options) => {
       if (serverId !== SERVER_ID) return runtime.callTool(serverId, toolName, args, options);
-      // Offered is what may run: a read-only conversation that names remember anyway gets nothing.
-      if (!names.has(toolName)) {
+      // Recheck at execution: a tool offered before a downgrade no longer has write access.
+      if (!offered().some((tool) => tool.name === toolName)) {
         return { ok: false, attempted: false, text: `${toolName} is not available in this conversation.` };
       }
       try {

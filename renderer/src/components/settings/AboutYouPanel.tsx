@@ -88,7 +88,7 @@ export function AboutYouPanel({ onOpenMemory }: Props) {
     'w-full rounded-md border border-line bg-surface-3 px-2 py-1.5 text-xs text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none';
 
   return (
-    <div className="rounded-lg border border-line bg-surface-2 p-3">
+    <div>
       {error && (
         <p role="alert" className="mb-2 rounded-md border border-danger/50 bg-danger/5 px-2 py-1.5 text-[11px] text-danger">
           {error}
@@ -132,9 +132,8 @@ export function AboutYouPanel({ onOpenMemory }: Props) {
 
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[11px] leading-relaxed text-ink-3">
-          Given to every conversation, and to nothing else: it stays on this machine, in{' '}
-          <span className="font-mono">~/.antimatter/user.json</span>. Antimatter fills in a name and pronouns you tell it in
-          a conversation; the rest is yours to write.
+          Saved locally and included in prompts sent to your selected inference provider.
+          Antimatter can also learn your name and pronouns from chat; the rest is yours to write.
         </p>
         {changed && (
           <button
@@ -168,9 +167,7 @@ export function AboutYouPanel({ onOpenMemory }: Props) {
       >
         <Brain size={14} className="mt-0.5 shrink-0 text-ink-3" aria-hidden="true" />
         <span className="text-[11px] leading-relaxed text-ink-2">
-          What Antimatter works out about you as you work — a preference, a correction, how you want something done —
-          is kept as notes in <span className="font-medium text-ink">Memory</span>, where you can read, fix or delete
-          any of them.
+          <span className="font-medium text-ink">Manage memory</span> · Review, edit, or delete preferences learned from your conversations.
         </span>
       </button>
     </div>

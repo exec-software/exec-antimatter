@@ -4,13 +4,14 @@ import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
 import { ConversationCard } from './components/chat/ConversationCard';
 import { ConversationUiProvider } from './components/chat/conversationUi';
-import { PreviewPane } from './components/chat/PreviewPane';
+import { PreviewPanelProvider } from './plugins/preview/context';
 import { SubagentSheet } from './components/chat/SubagentSheet';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { SettingsPage } from './components/settings/SettingsPage';
+import type { SettingsTarget } from './components/settings/navigation';
 import { DeveloperPage } from './components/developer/DeveloperPage';
 import { MemoryPage } from './components/memory/MemoryPage';
 import { ToolsPage } from './components/tools/ToolsPage';
@@ -26,11 +27,22 @@ import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ModelSelectionRequest, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
-import { conversationSubagents, previewIdentity, type ConversationPreview } from './lib/conversation';
+import { conversationPreviews, conversationSubagents, type ConversationPreview } from './lib/conversation';
 import { adoptThreadRevisions, mergeHostThread } from './lib/conversationSync';
+import { accessRunForConversation } from './lib/conversationAccess';
+import { select as selectTerminal, start as startTerminal } from './plugins/terminal/session';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
 import { resolveConversationModel } from './lib/modelSelection';
+import { followUpSuggestion } from './lib/followUpSuggestion';
+import { createVoiceAdapter } from './lib/voiceAdapter';
+import { mergeVoiceGuidance, settleRestoredVoiceGuidance } from './lib/conversationVoice';
+import { nextVoiceNarration, type VoiceNarrationState } from './voiceNarration';
+import { useVoiceSession, VoicePanel } from './voice';
+import type { VoiceConfiguration, VoiceGuidance } from '../../src/api/voice';
+import { TasksPanel } from './plugins/agents/TasksPanel';
+import { PullRequestsPage } from './components/pullRequests/PullRequestsPage';
+import { ExtensionsPage } from './components/extensions/ExtensionsPage';
 import { estimateReasoningTokens, useReasoningStream } from './lib/useReasoningStream';
 import {
   mergeToolActivity as mergeTranscriptToolActivity,
@@ -191,8 +203,19 @@ export default function App() {
   const [turnSource, setTurnSource] = useState<ProviderConfig | null>(null);
   const [sessionStartedAt] = useState(() => Date.now());
   const [access, setAccess] = useState<AccessSettings>({ directory: null, mode: 'ask' });
+  const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [settingsTarget, setSettingsTarget] = useState<SettingsTarget>({ section: 'general' });
+  const [settingsReturnPage, setSettingsReturnPage] = useState<AppPage>('chat');
+  const [voiceConfiguration, setVoiceConfiguration] = useState<VoiceConfiguration | null>(null);
+  const [voiceLoadError, setVoiceLoadError] = useState('');
+  const openSettings = useCallback((target?: SettingsTarget) => {
+    if (target) setSettingsTarget(target);
+    if (page !== 'settings') setSettingsReturnPage(page);
+    setPage('settings');
+  }, [page]);
   /** When a tool window opens Models, the card choice returns to that tool instead of the chat. */
   const [modelSelection, setModelSelection] = useState<ModelSelectionRequest | null>(null);
   /** The conversation the delete dialog is asking about; null when it is closed. */
@@ -218,20 +241,36 @@ export default function App() {
   const [panelOpen, setPanelOpen] = useState(loadPanelOpen);
   /** The subagent whose run is open in that panel's place, if any. */
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
-  /** The image or page open full size over the transcript, if any. */
-  const [openPreview, setOpenPreview] = useState<ConversationPreview | null>(null);
+  /** The selected resource in the dockable Preview tool panel. */
+  const [previewSelection, setPreviewSelection] = useState<{ threadId: string; preview: ConversationPreview } | null>(null);
+  // Scope before children render: clearing only in an effect briefly mounts the previous
+  // conversation's native page in the new conversation's panel.
+  const openPreview = previewSelection?.threadId === activeThreadId ? previewSelection.preview : null;
   const [conversationWidth, setConversationWidth] = useState(0);
   const [restartPreparing, setRestartPreparing] = useState<{ requestId: string; version: string } | null>(null);
   const conversationAreaRef = useRef<HTMLDivElement>(null);
   const appRootRef = useRef<HTMLDivElement>(null);
 
   const toolWindows = useToolWindowLayout();
+  const toolWindowsRef = useRef(toolWindows);
+  toolWindowsRef.current = toolWindows;
+  const revealPreview = useCallback(() => {
+    const windows = toolWindowsRef.current;
+    if (!windows.isOpen('preview.viewer')) windows.toggle('preview.viewer');
+    else windows.focus('preview.viewer');
+  }, []);
+
+  useEffect(() => window.electronAPI.onTerminalCommand((session) => {
+    toolWindows.float('terminal.shell');
+    void selectTerminal(session.id, { automatic: true }).catch((error) => console.error('Could not show command terminal:', error));
+  }), [toolWindows.float]);
 
   const reasoningStream = useReasoningStream();
 
   const composerRef = useRef<ChatComposerHandle>(null);
   const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
   const streamingMessageIdRef = useRef<string | null>(null);
+  const accessUpdateSequenceRef = useRef(new Map<string, number>());
   const conversationSnapshotRef = useRef({ revision: conversationRevision, threads, activeThreadId, pinned, drafts });
   const hydratedRef = useRef(hydrated);
   const conversationCheckpointRef = useRef<BoundedCheckpoint | null>(null);
@@ -283,12 +322,22 @@ export default function App() {
    * Update access settings and persist them to the active thread.
    */
   const updateAccess = useCallback((newAccess: AccessSettings) => {
+    const threadId = activeThread?.id ?? null;
+    const sequence = (accessUpdateSequenceRef.current.get(threadId ?? '') ?? 0) + 1;
+    accessUpdateSequenceRef.current.set(threadId ?? '', sequence);
+    if (threadId) setAccessErrors((current) => ({ ...current, [threadId]: '' }));
     setAccess(newAccess);
     // A turn already running read its permissions when it was dispatched. Tell it about the
     // change too, or the control does nothing until the turn is abandoned and started again —
     // which is exactly when someone reaches for it.
-    const runId = streamingMessageIdRef.current;
-    if (runId) window.electronAPI.chat.setAccess(runId, newAccess.mode).catch(console.error);
+    const runId = accessRunForConversation(threadId, turnThreadId, streamingMessageIdRef.current);
+    if (runId) void window.electronAPI.chat.setAccess(runId, newAccess.mode).catch((error) => {
+      console.error('Could not change running-turn permissions:', error);
+      if (!threadId || sequence !== accessUpdateSequenceRef.current.get(threadId)) return;
+      // An IPC failure is not evidence that the host rolled back. Keep the saved choice,
+      // explicitly mark the live state uncertain, and retain the warning across chat switches.
+      setAccessErrors((current) => ({ ...current, [threadId]: 'Could not confirm live permissions. Retry the selection or stop the current turn. Your selection is saved for later turns.' }));
+    });
     if (activeThread) {
       setThreads((prev) =>
         prev.map((thread) => {
@@ -297,7 +346,7 @@ export default function App() {
         })
       );
     }
-  }, [activeThread]);
+  }, [activeThread, turnThreadId]);
 
   /**
    * Sync access settings with the active thread's saved settings.
@@ -311,7 +360,7 @@ export default function App() {
         mode: activeThread.accessMode ?? 'ask',
       });
     }
-  }, [activeThread?.id]);
+  }, [activeThread?.id, activeThread?.accessMode, activeThread?.directory]);
 
   /**
    * The host API tool windows read. It is assembled here because this is where the shell's own
@@ -549,9 +598,9 @@ export default function App() {
   // The model took the note up. Say so, then let the bubble go.
   useEffect(
     () =>
-      window.electronAPI.onChatSteered(({ id }) => {
-        setSteer((current) => (current && current.runId === id ? { ...current, delivered: true } : current));
-        window.setTimeout(() => setSteer((current) => (current?.runId === id ? null : current)), 1800);
+      window.electronAPI.onChatSteered(({ id, note }) => {
+        setSteer((current) => (current && current.runId === id && current.note === note ? { ...current, delivered: true } : current));
+        window.setTimeout(() => setSteer((current) => (current?.runId === id && current.note === note && current.delivered ? null : current)), 1800);
       }),
     []
   );
@@ -588,10 +637,11 @@ export default function App() {
           ...thread,
           messages: thread.messages.map((message) => {
             const meta = message.meta;
-            if (!meta?.tools?.length) return message;
+            if (!meta) return message;
             return {
               ...message,
-              meta: { ...meta, tools: settleRestoredToolActivities(meta.tools) },
+              meta: { ...meta, tools: settleRestoredToolActivities(meta.tools ?? []),
+                voiceGuidance: settleRestoredVoiceGuidance(meta.voiceGuidance ?? []) },
             };
           }),
         }));
@@ -675,42 +725,32 @@ export default function App() {
     };
   }, [mergeToolActivity]);
 
-  /**
-   * A tool has shown something.
-   *
-   * Only a page opens the pane by itself. Asking for a page is asking for it to be looked at,
-   * and there is nowhere else for it to appear. An image already appears in the transcript where
-   * the call happened, and a debug loop takes dozens of them — a pane that reopened on each one
-   * would be a slideshow played over the conversation the user is trying to read.
-   */
+  /** Explicit agent previews use the side panel without covering the conversation. */
   useEffect(
     () =>
       window.electronAPI.onPreview((item) => {
-        if (item.kind !== 'page') return;
         // A turn is allowed to keep working while the user reads another conversation. Do not
-        // let a page from that background turn cover the conversation currently on screen.
+        // switch the visible preview to a resource from that background turn.
         if (item.threadId && item.threadId !== conversationSnapshotRef.current.activeThreadId) return;
-        // Both surfaces float over the transcript, and a native web preview always sits above
-        // renderer content. Keep them mutually exclusive instead of letting it cover an agent.
-        setOpenSubagentId(null);
-        setOpenPreview({
+        setPreviewSelection({ threadId: conversationSnapshotRef.current.activeThreadId, preview: {
           id: item.id,
           kind: item.kind,
           target: item.target,
           title: item.title,
           at: item.at,
           ...(item.workspace ? { workspace: item.workspace } : {}),
-        });
+        } });
+        revealPreview();
       }),
-    []
+    [revealPreview]
   );
 
   // The main process destroys a native page before hiding to the tray. Clear the React shell as
   // part of the same transition so showing the window again cannot reveal an empty stale pane.
-  useEffect(() => window.electronAPI.onPreviewDismissed(() => setOpenPreview(null)), []);
+  useEffect(() => window.electronAPI.onPreviewDismissed(() => setPreviewSelection(null)), []);
 
   // A preview belongs to the conversation that made it; switching away puts it away.
-  useEffect(() => setOpenPreview(null), [activeThreadId]);
+  useEffect(() => setPreviewSelection(null), [activeThreadId]);
 
   // File tools read the workspace path when their server spawns, so push changes through.
   useEffect(() => {
@@ -821,8 +861,8 @@ export default function App() {
     }
   }, [activeThread?.providerId, activeThread?.modelId, providers, activeModelId, activeProviderId]);
 
-  const handleSubmit = (text: string, attachments: Attachment[]): boolean => {
-    if (!activeThreadId || isStreaming || streamingMessageIdRef.current) return false;
+  const handleSubmit = (text: string, attachments: Attachment[], inputSource?: 'voice'): boolean => {
+    if (!activeThreadId || isStreaming || streamingMessageIdRef.current || restartPreparingRef.current) return false;
 
     const selectedProvider = resolvedProvider;
     if (!selectedProvider || !selectedModel) {
@@ -831,12 +871,16 @@ export default function App() {
     }
 
     const sentAt = Date.now();
+    // A new turn starts with the saved selection. An old run's warning or late IPC failure
+    // must not label this fresh run's permissions uncertain.
+    accessUpdateSequenceRef.current.set(activeThreadId, (accessUpdateSequenceRef.current.get(activeThreadId) ?? 0) + 1);
+    setAccessErrors((current) => ({ ...current, [activeThreadId]: '' }));
     const userMessage: Message = {
       id: crypto.randomUUID(),
       role: 'user',
       content: text,
       ...(attachments.length ? { attachments } : {}),
-      meta: { createdAt: sentAt },
+      meta: { createdAt: sentAt, ...(inputSource ? { inputSource } : {}) },
     };
 
     const assistantMessageId = crypto.randomUUID();
@@ -975,6 +1019,97 @@ export default function App() {
     return true;
   };
 
+  const voiceKey = `${activeThreadId}:${page === 'chat' ? 'chat' : 'away'}`;
+  const voiceContextRef = useRef(voiceKey);
+  voiceContextRef.current = voiceKey;
+  const voiceAdapter = useMemo(() => createVoiceAdapter(activeThreadId, window.electronAPI.voice), [voiceKey]);
+  const mergeGuidance = useCallback((threadId: string, runId: string, guidance: VoiceGuidance[]) => {
+    setThreads((current) => current.map((thread) => thread.id !== threadId ? thread : { ...thread,
+      messages: thread.messages.map((message) => message.id !== runId ? message : { ...message,
+        meta: { createdAt: message.meta?.createdAt ?? thread.createdAt, ...message.meta,
+          voiceGuidance: guidance.reduce(mergeVoiceGuidance, message.meta?.voiceGuidance ?? []) } }),
+    }));
+  }, []);
+  useEffect(() => window.electronAPI.voice.onGuidance(({ threadId, runId, guidance }) => {
+    mergeGuidance(threadId, runId, guidance);
+  }), [mergeGuidance]);
+  const voice = useVoiceSession({
+    sessionKey: voiceKey, adapter: voiceAdapter, agentWorking: activeThreadIsStreaming,
+    onRetireTranscript: (text) => {
+      // After the outgoing composer's cleanup flush, append to its draft rather than letting
+      // that flush overwrite recovered speech during a simultaneous page/thread change.
+      queueMicrotask(() => setDrafts((current) => {
+        const existing = current[activeThreadId] ?? { text: '', attachments: [] };
+        return { ...current, [activeThreadId]: { ...existing, text: [existing.text, text].filter(Boolean).join('\n\n') } };
+      }));
+    },
+    onTranscript: async (text, utteranceId) => {
+      // Thread-bound callbacks plus the main session token fence stale transcriptions.
+      if (page !== 'chat' || voiceContextRef.current !== voiceKey || conversationSnapshotRef.current.activeThreadId !== activeThreadId || restartPreparingRef.current) return false;
+      const sessionId = voiceAdapter.sessionId();
+      if (!sessionId) return false;
+      const acknowledged = conversationSnapshotRef.current.threads.find((thread) => thread.id === activeThreadId)?.messages
+        .flatMap((message) => message.meta?.voiceGuidance ?? []).find((entry) => entry.id === utteranceId);
+      if (acknowledged && acknowledged.status !== 'undelivered') return true;
+      const runId = streamingMessageIdRef.current;
+      if (runId) {
+        if (turnThreadId !== activeThreadId) return false;
+        const receipt = await window.electronAPI.voice.guide(sessionId, runId, utteranceId, text);
+        if (receipt) { mergeGuidance(activeThreadId, runId, [receipt]); return true; }
+        // A run may finish while IPC is in flight. Retain the transcript if its controls
+        // have not settled yet; the user can retry without losing their words.
+        if (streamingMessageIdRef.current) return false;
+      }
+      if (voiceContextRef.current !== voiceKey || voiceAdapter.sessionId() !== sessionId) return false;
+      return handleSubmit(text, [], 'voice');
+    },
+  });
+  const voiceSessionId = voiceAdapter.sessionId();
+  const loadVoice = useCallback(() => {
+    setVoiceLoadError('');
+    void window.electronAPI.voice.get().then((config) => {
+      setVoiceConfiguration(config);
+    }, (error) => setVoiceLoadError(String(error.message ?? error)));
+  }, []);
+  const openVoice = useCallback(() => { setVoiceOpen(true); setPage('chat'); loadVoice(); }, [loadVoice]);
+  useEffect(() => window.electronAPI.voice.onCommand((command) => {
+    if (command === 'open') openVoice();
+    else if (command === 'stop') voice.stop();
+    else if (command === 'toggleMute') voice.setMuted(!voice.state.muted);
+    else if (command === 'interrupt') voice.interruptPlayback();
+  }), [openVoice, voice.stop, voice.setMuted, voice.interruptPlayback, voice.state.muted]);
+  useEffect(() => {
+    const sessionId = voiceAdapter.sessionId();
+    if (!sessionId || !voice.state.active) return;
+    void window.electronAPI.voice.update(sessionId, {
+      phase: voice.state.phase === 'off' ? 'idle' : voice.state.phase === 'working' ? 'listening' : voice.state.phase,
+      muted: voice.state.muted, speaking: voice.state.speaking, error: voice.state.error,
+    }).catch(() => voice.stop());
+  }, [voiceAdapter, voice.state.active, voice.state.phase, voice.state.muted, voice.state.speaking, voice.state.error, voice.stop]);
+
+  const narration = useRef<{ sessionId: string | null; states: Map<string, VoiceNarrationState> }>({ sessionId: null, states: new Map() });
+  useEffect(() => {
+    const sessionId = voiceAdapter.sessionId();
+    if (!sessionId || !voice.state.active) { narration.current = { sessionId: null, states: new Map() }; return; }
+    if (narration.current.sessionId !== sessionId) {
+      // Opening voice never reads old chat aloud. For an in-flight turn, only future text is eligible.
+      narration.current = { sessionId, states: new Map((activeThread?.messages ?? []).filter((message) => message.role === 'assistant').map((message) => [message.id, {
+        messageId: message.id, source: message.content, consumedOffset: message.content.length,
+        commentaryCount: 0, spoken: [], finalEmitted: message.id !== streamingMessageIdRef.current, suppressed: false,
+      }])) };
+    }
+    if (!voiceConfiguration?.settings.speechEnabled) return;
+    for (const message of activeThread?.messages ?? []) {
+      if (message.role !== 'assistant') continue;
+      const result = nextVoiceNarration(narration.current.states.get(message.id), {
+        messageId: message.id, role: message.role, content: message.content,
+        streaming: message.id === streamingMessageIdRef.current, failed: message.meta?.failed, tools: message.meta?.tools,
+      });
+      narration.current.states.set(message.id, result.state);
+      for (const utterance of result.utterances) voice.speak(utterance.text, utterance.id);
+    }
+  }, [activeThread?.messages, voice.state.active, voice.state.phase, voiceSessionId, voiceAdapter, voiceConfiguration?.settings.speechEnabled, voice.speak]);
+
   /**
    * Renames a conversation. The title is otherwise derived from the first message, which is a
    * reasonable guess and a poor name once the conversation has gone somewhere else.
@@ -1018,6 +1153,17 @@ export default function App() {
     setPage('chat');
     // Two empty conversations look identical, so opening one has to put the cursor where the
     // typing goes. Deferred a frame: the composer may have just been mounted by setPage.
+    requestAnimationFrame(() => composerRef.current?.focus());
+  };
+
+  // A review or skill action drafts its own message; it never overwrites an existing draft or sends.
+  const composeNewDraft = (text: string, readOnly = false) => {
+    const next = { ...createNewThread(activeProjectId, activeProviderId, activeModelId),
+      directory: activeThread?.directory || workspace, accessMode: readOnly ? 'read' as const : access.mode };
+    setThreads((previous) => [next, ...previous]);
+    setDrafts((previous) => ({ ...previous, [next.id]: { text, attachments: [] } }));
+    setActiveThreadId(next.id);
+    setPage('chat');
     requestAnimationFrame(() => composerRef.current?.focus());
   };
 
@@ -1226,28 +1372,33 @@ export default function App() {
     : null;
   const waitingOnAgents = activeThreadIsStreaming && streamStats.waitingSince > 0;
   const showSubagent = useCallback((taskId: string) => {
-    setOpenPreview(null);
     setOpenSubagentId(taskId);
   }, []);
   const showPreview = useCallback((preview: { kind: 'image' | 'page'; target: string; title: string; workspace?: string }) => {
     // A screenshot commonly overwrites the same path. Give each explicit open a new identity so
     // clicking it again fetches the new pixels instead of preserving an older component state.
-    setOpenSubagentId(null);
-    setOpenPreview({ id: crypto.randomUUID(), at: Date.now(), ...preview });
-  }, []);
-  const showStoredPreview = useCallback((preview: ConversationPreview) => {
-    setOpenSubagentId(null);
-    setOpenPreview(preview);
-  }, []);
+    setPreviewSelection({ threadId: activeThreadId, preview: { id: crypto.randomUUID(), at: Date.now(), ...preview } });
+    revealPreview();
+  }, [activeThreadId, revealPreview]);
+  const previewItems = useMemo(() => conversationPreviews(activeThread?.messages ?? []), [activeThread?.messages]);
+  const previewPanel = useMemo(() => ({
+    conversationId: activeThreadId,
+    selected: openPreview,
+    previews: previewItems,
+    workspace: activeThread?.directory || workspace,
+    onSelect: (preview: ConversationPreview) => setPreviewSelection({ threadId: activeThreadId, preview }),
+    onClear: () => setPreviewSelection(null),
+    suspended: !!restartPreparing || !!pendingDelete,
+  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete]);
   const conversationUi = useMemo(
     () => ({
       openSubagent: showSubagent,
       openPreview: showPreview,
       waitingOnAgents,
-      activeWorkspace: workspace,
+      activeWorkspace: activeThread?.directory || workspace,
       reasoning: reasoningStream.read,
     }),
-    [showPreview, showSubagent, waitingOnAgents, workspace, reasoningStream.read]
+    [showPreview, showSubagent, waitingOnAgents, activeThread?.directory, workspace, reasoningStream.read]
   );
 
   const renderConversation = (thread: Thread) => {
@@ -1274,6 +1425,8 @@ export default function App() {
 
   return (
     <ShellProvider value={shell}>
+      <ConversationUiProvider value={conversationUi}>
+      <PreviewPanelProvider value={previewPanel}>
       <div
         ref={appRootRef}
         className="relative flex h-screen w-screen overflow-hidden bg-surface text-ink"
@@ -1298,11 +1451,13 @@ export default function App() {
           onNewThread={handleNewThread}
           onChangePage={(target) => {
             setModelSelection(null);
-            setPage(target);
+            if (target === 'settings') openSettings();
+            else setPage(target);
           }}
           onOpenToolWindow={toolWindows.toggle}
           isToolWindowOpen={toolWindows.isOpen}
           drafts={drafts}
+          onOpenUpdates={() => openSettings({ section: 'application' })}
         />
 
         {/* Tool windows dock around the main area: left and right beside it, bottom beneath both. */}
@@ -1317,9 +1472,13 @@ export default function App() {
               {page === 'settings' ? (
                 <SettingsPage
                   sources={providers}
+                  target={settingsTarget}
+                  onNavigate={setSettingsTarget}
                   onSourcesChanged={refreshProviders}
-                  onClose={() => setPage(modelSelection ? 'hub' : 'chat')}
+                  onClose={() => setPage(settingsReturnPage)}
                   onOpenMemory={() => setPage('memory')}
+                  onOpenModels={() => setPage('hub')}
+                  onVoiceConfigurationChanged={setVoiceConfiguration}
                 />
               ) : page === 'developer' ? (
                 <DeveloperPage onClose={() => setPage('chat')} />
@@ -1329,6 +1488,24 @@ export default function App() {
                 <ToolsPage onClose={() => setPage('chat')} />
               ) : page === 'orchestrator' ? (
                 <OrchestratorPage onClose={() => setPage('chat')} />
+              ) : page === 'scheduled' ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <header className="flex items-center justify-between border-b border-line bg-surface-2 px-4 py-3">
+                    <h1 className="text-sm font-semibold">Scheduled</h1>
+                    <button type="button" onClick={() => setPage('chat')} className="text-xs text-ink-2 hover:text-ink">Done</button>
+                  </header>
+                  <TasksPanel scheduledOnly />
+                </div>
+              ) : page === 'skills' || page === 'plugins' ? (
+                <ExtensionsPage key={page} workspace={activeThread?.directory || workspace} initialTab={page}
+                  onClose={() => setPage('chat')} onUseSkill={(name) => composeNewDraft(`$${name} `)} />
+              ) : page === 'pull-requests' ? (
+                <PullRequestsPage workspace={activeThread?.directory || workspace}
+                  onOpenTerminal={() => {
+                    toolWindows.float('terminal.shell');
+                    void startTerminal(activeThread?.directory || workspace).catch((error) => console.error('Could not open terminal:', error));
+                  }}
+                  onClose={() => setPage('chat')} onReview={(prompt) => composeNewDraft(prompt, true)} />
               ) : page === 'environment' ? (
                 <EnvironmentPage onLeave={() => setPage('chat')} />
               ) : page === 'whatsnew' ? (
@@ -1343,7 +1520,7 @@ export default function App() {
                     setModelSelection(null);
                     setPage('chat');
                   }}
-                  onOpenSettings={() => setPage('settings')}
+                  onOpenSettings={(target) => openSettings(target ?? { section: 'models' })}
                   onUseModel={(providerId, modelId) => {
                     if (modelSelection) modelSelection.onSelect(providerId, modelId);
                     else handleSelectModel(providerId, modelId);
@@ -1370,7 +1547,6 @@ export default function App() {
                   />
 
                   <div ref={conversationAreaRef} className="relative flex-1 overflow-hidden">
-                    <ConversationUiProvider value={conversationUi}>
                       {emptyState ? (
                         <EmptyState
                           seed={activeThread?.createdAt ?? 0}
@@ -1380,24 +1556,6 @@ export default function App() {
                         />
                       ) : (
                         renderConversation(activeThread)
-                      )}
-
-                      {/*
-                        A preview lies over the transcript, in the room the panel leaves: the
-                        thing being looked at is the point while it is open, and the section it
-                        was opened from stays beside it so the next one is one click away.
-                      */}
-                      {activeThread && viewMode === 'transcript' && !emptyState && openPreview && (
-                        <div
-                          className="pointer-events-none absolute bottom-3 left-4 top-3"
-                          style={{ right: (insetRight || 0) + 16 }}
-                        >
-                          <PreviewPane
-                            key={`${openPreview.kind}:${openPreview.id}`}
-                            preview={openPreview}
-                            onClose={() => setOpenPreview(null)}
-                          />
-                        </div>
                       )}
 
                       {/*
@@ -1426,13 +1584,10 @@ export default function App() {
                               isActive={activeThreadIsStreaming}
                               onOpenSubagent={showSubagent}
                               onAttach={() => composerRef.current?.openFiles()}
-                              onOpenPreview={showStoredPreview}
-                              openPreviewIdentity={openPreview ? previewIdentity(openPreview) : null}
                             />
                           )}
                         </div>
                       )}
-                    </ConversationUiProvider>
                   </div>
 
                   {steer && activeThreadIsStreaming && steer.runId === streamingMessageIdRef.current && (
@@ -1452,7 +1607,23 @@ export default function App() {
                     </div>
                   )}
 
+                  {voiceOpen && <div className="mx-auto max-h-[48vh] w-full max-w-3xl shrink-0 overflow-y-auto px-4 pb-2">
+                    {voiceLoadError && <p role="alert" className="mb-2 text-xs text-danger">{voiceLoadError} <button onClick={loadVoice} className="underline">Retry</button></p>}
+                    {!voiceConfiguration ? <p className="text-xs text-ink-3">Loading voice sources…</p> : <>
+                      <p className="mb-1 px-1 text-[10px] text-ink-3">Input: {voiceConfiguration.settings.inputModel || 'not configured'} · Replies: {voiceConfiguration.settings.speechEnabled ? voiceConfiguration.settings.speechModel : 'text only'} · Coding: {selectedModel?.name ?? selectedModel?.id ?? 'choose a chat model'}</p>
+                      <VoicePanel voice={voice} onClose={() => setVoiceOpen(false)} onOpenSettings={() => {
+                        voice.stop(); openSettings({ section: 'voice' });
+                      }}
+                        onInsertDraft={(text) => {
+                          const draft = composerRef.current?.currentDraft().text ?? '';
+                          composerRef.current?.setText([draft, text].filter(Boolean).join('\n\n'));
+                        }} />
+                    </>}
+                  </div>}
                   <ChatComposer
+                    onVoice={openVoice}
+                    voiceActive={voice.state.active}
+                    suggestion={followUpSuggestion(activeThread?.messages ?? [], activeThreadIsStreaming)}
                     // Keyed by conversation: a switch remounts it, so the draft it restores and
                     // the draft it reports can never belong to two different threads at once.
                     key={activeThreadId}
@@ -1475,6 +1646,7 @@ export default function App() {
                     }}
                     access={access}
                     onChangeAccess={updateAccess}
+                    accessError={activeThreadIsStreaming ? accessErrors[activeThreadId ?? ''] : undefined}
                     workspace={workspace}
                     workspaceConfirmed={workspaceConfirmed}
                     onConfirmWorkspace={() => {
@@ -1525,6 +1697,8 @@ export default function App() {
           />
         )}
       </div>
+      </PreviewPanelProvider>
+      </ConversationUiProvider>
     </ShellProvider>
   );
 }

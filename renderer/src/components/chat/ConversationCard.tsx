@@ -2,13 +2,11 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight, FileDiff, FilePlus2, Paperclip, Plus } from 'lucide-react';
 import {
   conversationOutputs,
-  conversationPreviews,
   conversationSources,
   conversationSubagents,
   PHASE_LABEL,
   splitPath,
   subagentPhase,
-  type ConversationPreview,
   type ConversationSubagent,
   type SubagentPhase,
 } from '../../lib/conversation';
@@ -17,7 +15,6 @@ import { useNow } from '../../lib/useNow';
 import { useAgentDefinitions, useAgents } from '../../plugins/agents/store';
 import type { AgentTask, Message } from '../../types';
 import { AgentGlyph } from './AgentGlyph';
-import { PreviewGrid } from './PreviewGrid';
 
 interface Props {
   width: number;
@@ -26,16 +23,11 @@ interface Props {
   isActive: boolean;
   onOpenSubagent(taskId: string): void;
   onAttach(): void;
-  /** Opens it full size over the transcript. */
-  onOpenPreview(preview: ConversationPreview): void;
-  /** The one currently open there, so the list can show which it is. */
-  openPreviewIdentity: string | null;
 }
 
 /** Keep the floating panel useful before any one section takes over its scroll area. */
 const OUTPUT_LIMIT = 5;
 const AGENT_LIMIT = 5;
-const PREVIEW_LIMIT = 4;
 
 const kilobytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 1024)} KB`);
 
@@ -152,16 +144,13 @@ export function ConversationCard({
   isActive,
   onOpenSubagent,
   onAttach,
-  onOpenPreview,
-  openPreviewIdentity,
 }: Props) {
   const { tasks } = useAgents();
   const definitions = useAgentDefinitions();
   const outputs = useMemo(() => conversationOutputs(messages), [messages]);
-  const previews = useMemo(() => conversationPreviews(messages), [messages]);
   const sources = useMemo(() => conversationSources(messages), [messages]);
   const subagents = useMemo(() => conversationSubagents(messages), [messages]);
-  const [showAll, setShowAll] = useState({ outputs: false, subagents: false, previews: false });
+  const [showAll, setShowAll] = useState({ outputs: false, subagents: false });
   const [listOpen, setListOpen] = useState(false);
   const [openError, setOpenError] = useState('');
 
@@ -293,17 +282,6 @@ export function ConversationCard({
               )}
             </>
           )}
-        </Section>
-
-        <Section title="Previews" count={previews.length}>
-          <PreviewGrid
-            previews={previews}
-            limit={PREVIEW_LIMIT}
-            expanded={showAll.previews}
-            onExpandedChange={(expanded) => setShowAll((current) => ({ ...current, previews: expanded }))}
-            onOpenPreview={onOpenPreview}
-            openPreviewIdentity={openPreviewIdentity}
-          />
         </Section>
 
         <Section title="Sources" count={sources.length} action={{ label: 'Attach files', onClick: onAttach }}>

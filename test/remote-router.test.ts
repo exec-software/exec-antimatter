@@ -35,6 +35,91 @@ test('listener validation refuses cleartext and wildcard binding', () => {
   );
 });
 
+test('base64url IDs beginning with dash or underscore pair and address remote commands', async (t) => {
+  for (const byte of [0xfb, 0xff]) {
+    const root = mkdtempSync(join(tmpdir(), 'antimatter-remote-base64url-id-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const pairing = new PairingStore({
+      path: join(root, 'pairing.json'),
+      hostName: 'Base64url host',
+      protector,
+      randomBytes: (size) => Buffer.alloc(size, byte),
+    });
+    const workspace = pairing.identity();
+    const journal = new EventJournal({
+      workspaceId: workspace.id,
+      randomBytes: (size) => Buffer.alloc(size, byte),
+    });
+    let dispatched = false;
+    const router = new RemoteHostRouter({
+      pairing,
+      ledger: new CommandLedger({ path: join(root, 'commands.json') }),
+      workspace,
+      certificatePin,
+      eventsFor: () => journal,
+      authorizeProject: (_device, projectId) => projectId === '_project',
+      newThreadId: () => '_thread',
+      bootstrap: () => ({ workspace }),
+      thread: (_device, id) => id === '_thread' ? { id } : null,
+      dispatch: () => { dispatched = true; },
+      revokeDevice: (device) => { pairing.revoke(device.id); },
+    });
+    t.after(() => router.close());
+    const offer = pairing.createOffer({ capabilities: ['chat'], maxAccess: 'ask' });
+    assert.match(workspace.id, /^[-_]/);
+    assert.match(offer.id, /^[-_]/);
+    const paired = await router.handle({
+      secure: true,
+      method: 'POST',
+      pathname: '/v1/pair',
+      headers: { authorization: `Pair ${offer.secret}` },
+      body: {
+        offerId: offer.id,
+        deviceName: 'Phone',
+        clientVersion: 'test',
+        protocol: { major: 1, minor: 0 },
+        requestedCapabilities: ['chat'],
+      },
+    });
+    assert.equal(paired.status, 201);
+    const token = (paired.body as { credential: { token: string } }).credential.token;
+    const headers = { authorization: `Bearer ${token}` };
+    journal.append({ kind: 'connected' });
+    const events = await router.handle({
+      secure: true,
+      method: 'GET',
+      pathname: '/v1/events',
+      headers,
+      query: { epoch: journal.cursor().epoch, after: '0', waitMs: '0' },
+    });
+    assert.equal(events.status, 200);
+    assert.equal((events.body as { events: unknown[] }).events.length, 1);
+    const created = await router.handle({
+      secure: true,
+      method: 'POST',
+      pathname: '/v1/commands',
+      headers,
+      body: {
+        protocolVersion: 1,
+        workspaceId: workspace.id,
+        projectId: '_project',
+        commandId: '-command',
+        kind: 'thread.create',
+        payload: { clientThreadId: '-client', title: 'A real task' },
+      },
+    });
+    assert.equal(created.status, 202);
+    await router.drain();
+    assert.equal(dispatched, true);
+    assert.equal((await router.handle({
+      secure: true, method: 'GET', pathname: '/v1/commands/-command', headers,
+    })).status, 200);
+    assert.equal((await router.handle({
+      secure: true, method: 'GET', pathname: '/v1/threads/_thread', headers,
+    })).status, 200);
+  }
+});
+
 test('router pairs, authenticates, replays commands/events, and enforces revocation', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-remote-router-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

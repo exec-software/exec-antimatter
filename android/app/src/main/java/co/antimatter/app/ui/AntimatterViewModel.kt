@@ -3,8 +3,8 @@ package co.antimatter.app.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import co.antimatter.app.data.DraftStore
 import co.antimatter.app.BuildConfig
-import co.antimatter.app.data.PreviewData
 import co.antimatter.app.domain.AccessMode
 import co.antimatter.app.domain.ActiveTurn
 import co.antimatter.app.domain.AntimatterUiState
@@ -21,6 +21,8 @@ import co.antimatter.app.domain.ToolActivity
 import co.antimatter.app.domain.ToolStatus
 import co.antimatter.app.domain.WorkspaceCapability
 import co.antimatter.app.domain.newConversation
+import co.antimatter.app.domain.FollowUpSuggestion
+import co.antimatter.app.domain.followUpSuggestion
 import co.antimatter.app.remote.ApprovalDecision
 import co.antimatter.app.remote.CursorDisposition
 import co.antimatter.app.remote.CommandReceipt
@@ -41,6 +43,11 @@ import co.antimatter.app.remote.shouldApplyNetworkSnapshot
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,20 +55,33 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class AntimatterViewModel(
-    initialState: AntimatterUiState = if (BuildConfig.DEBUG) PreviewData.state() else disconnectedState(),
+    initialState: AntimatterUiState = disconnectedState(),
     private val gateway: RemoteWorkspaceGateway? = null,
     private val credentialStore: WorkspaceCredentialStore? = null,
     private val deviceName: String = "Android device",
     private val clientVersion: String = BuildConfig.VERSION_NAME,
+    private val storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val draftStore: DraftStore? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(initialState)
     val state: StateFlow<AntimatterUiState> = _state.asStateFlow()
     private val previewTurns = mutableMapOf<ThreadKey, Job>()
     private val eventJobs = mutableMapOf<String, Job>()
     private val eventCursors = mutableMapOf<String, EventCursor>()
+    private val connectionJobs = mutableMapOf<String, Job>()
+    private val connectionGenerations = mutableMapOf<String, Long>()
+    private var selectionGeneration = 0L
     private val pairingAttempts = PairingAttemptGate()
+    private val draftStorageMutex = Mutex()
+    private val pairedHostIds = mutableSetOf<String>()
+    private val draftVersions = mutableMapOf<ThreadKey, Long>()
+    private val draftHostGenerations = mutableMapOf<String, Long>()
+    private val forgettingHosts = mutableSetOf<String>()
+    private val pendingSteers = mutableSetOf<ThreadKey>()
 
     init {
         if (gateway != null && credentialStore != null) restorePairedHosts()
@@ -76,17 +96,81 @@ class AntimatterViewModel(
     }
 
     fun updateDraft(text: String) {
+        val key = _state.value.activeConversationKey ?: return
+        draftVersions[key] = draftVersions[key].orZero() + 1
         _state.update { state ->
             val thread = state.activeConversationKey ?: return@update state
             state.copy(drafts = state.drafts + (thread to state.draft.copy(text = text)))
         }
+        persistDraft(key, text)
+    }
+
+    fun acceptFollowUpSuggestion(suggestion: FollowUpSuggestion) {
+        if (_state.value.followUpSuggestion() != suggestion) return
+        draftVersions[suggestion.thread] = draftVersions[suggestion.thread].orZero() + 1
+        _state.update { state ->
+            if (state.followUpSuggestion() != suggestion) return@update state
+            state.copy(drafts = state.drafts + (suggestion.thread to state.draft.copy(text = suggestion.text)))
+        }
+        persistDraft(suggestion.thread, suggestion.text)
+    }
+
+    private fun persistDraft(key: ThreadKey, text: String) {
+        val store = draftStore ?: return
+        val hostId = key.hostId ?: return
+        val generation = draftHostGenerations[hostId].orZero()
+        val version = draftVersions[key].orZero()
+        viewModelScope.launch {
+            draftStorageMutex.withLock {
+                if (hostId !in pairedHostIds || hostId in forgettingHosts || draftHostGenerations[hostId].orZero() != generation ||
+                    draftVersions[key].orZero() != version) return@withLock
+                withContext(storageDispatcher) { store.saveText(key, text) }.exceptionOrNull()?.let {
+                    notify(it.message ?: "Your unsent draft could not be saved. Keep this app open until you can send it.")
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreDrafts(hostId: String) {
+        val store = draftStore ?: return
+        val generation = connectionGenerations[hostId].orZero()
+        val versions = draftVersions.toMap()
+        val restored = draftStorageMutex.withLock {
+            withContext(storageDispatcher) { store.loadHost(hostId) }
+        }.getOrElse {
+            notify("Saved drafts could not be unlocked. Your conversations are still on the computer.")
+            return
+        }
+        if (hostId !in pairedHostIds || connectionGenerations[hostId].orZero() != generation) return
+        _state.update { state ->
+            val eligible = restored.filter { (key, _) ->
+                key.hostId == hostId && draftVersions[key].orZero() == versions[key].orZero() && key !in state.drafts
+            }.mapValues { co.antimatter.app.domain.ComposerDraft(it.value) }
+            state.copy(drafts = state.drafts + eligible)
+        }
+    }
+
+    private fun clearAcceptedDraft(key: ThreadKey) {
+        // New typing while the POST was in flight belongs to the next message, not this one.
+        if (!_state.value.drafts[key]?.text.isNullOrEmpty()) return
+        draftVersions[key] = draftVersions[key].orZero() + 1
+        persistDraft(key, "")
     }
 
     fun newChat() {
         val state = _state.value
         val host = state.workspaces.firstOrNull { it.id == state.activeWorkspaceId }
-        if (gateway == null || host == null || host.isPreview) {
+        if (host?.isPreview == true || (gateway == null && host != null)) {
             addLocalConversation(state.activeWorkspaceId)
+            return
+        }
+        if (host == null) {
+            _state.update { it.copy(destination = AppDestination.WORKSPACES, workspaceEditorOpen = true) }
+            return
+        }
+        if (host.phase != ConnectionPhase.ONLINE) {
+            _state.update { it.copy(destination = AppDestination.WORKSPACES) }
+            notify("Connect to ${host.name} before starting a chat.")
             return
         }
         val project = state.projects.firstOrNull { it.hostId == host.id && it.id == state.activeProjectId }
@@ -96,6 +180,10 @@ class AntimatterViewModel(
             notify("This host has no available project.")
             return
         }
+        if (WorkspaceCapability.CHAT !in host.capabilities || WorkspaceCapability.CHAT !in project.capabilities) {
+            notify("This project does not allow chat from this device. Check its access on your computer.")
+            return
+        }
         val model = state.models.firstOrNull { it.workspaceId == host.id }?.key
         createRemoteConversation(host.id, project.id, model)
     }
@@ -103,6 +191,8 @@ class AntimatterViewModel(
     private fun createRemoteConversation(hostId: String, projectId: String, model: ModelKey?) {
         val remote = gateway ?: return
         val clientThreadId = UUID.randomUUID().toString()
+        val generation = connectionGenerations[hostId] ?: 0L
+        val selectedAt = selectionGeneration
         viewModelScope.launch {
             val receipt = sendRemoteCommand(remote,
                 WorkspaceCommand.CreateThread(
@@ -117,6 +207,7 @@ class AntimatterViewModel(
                 return@launch
             }
             val threadId = receipt.threadId
+            if (connectionGenerations[hostId].orZero() != generation) return@launch
             if (threadId == null || receipt.clientThreadId != clientThreadId) {
                 notify("The host returned an invalid conversation receipt. Refresh the workspace before retrying.")
                 refreshHost(hostId).getOrNull()
@@ -128,8 +219,10 @@ class AntimatterViewModel(
                 refreshHost(hostId).getOrNull()
                 return@launch
             }
-            if (!applySnapshot(snapshot, makeActive = true, requestedAt = requestedAt)) {
-                refreshHost(hostId, threadId, makeActive = true).getOrNull()
+            if (!applySnapshot(snapshot, makeActive = selectionGeneration == selectedAt, requestedAt = requestedAt, generation = generation)) {
+                if (connectionGenerations[hostId].orZero() == generation) {
+                    refreshHost(hostId, threadId, makeActive = selectionGeneration == selectedAt).getOrNull()
+                }
             }
         }
     }
@@ -153,6 +246,7 @@ class AntimatterViewModel(
 
     fun selectConversation(key: ThreadKey) {
         val selected = _state.value.conversations.firstOrNull { it.threadKey == key } ?: return
+        selectionGeneration++
         _state.update { state ->
             state.copy(
                 destination = AppDestination.CHAT,
@@ -169,37 +263,72 @@ class AntimatterViewModel(
     }
 
     fun togglePinned(key: ThreadKey) {
-        val conversation = _state.value.conversations.firstOrNull { it.threadKey == key } ?: return
-        val hostId = conversation.hostId ?: conversation.workspaceId
-        val projectId = conversation.projectId
-        if (gateway == null || hostId == null || projectId == null || conversation.revision == null) {
-            _state.update { state ->
-                state.copy(conversations = state.conversations.map {
-                    if (it.threadKey == key) it.copy(pinned = !it.pinned) else it
-                })
-            }
+        changeConversation(key) { conversation, hostId, projectId, revision ->
+            WorkspaceCommand.SetThreadPinned(hostId, projectId, UUID.randomUUID().toString(),
+                conversation.id, revision, !conversation.pinned)
+        }
+    }
+
+    fun renameConversation(key: ThreadKey, title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty() || trimmed.length > 240) {
+            notify("Use a conversation name between 1 and 240 characters.")
             return
         }
+        changeConversation(key) { conversation, hostId, projectId, revision ->
+            WorkspaceCommand.RenameThread(hostId, projectId, UUID.randomUUID().toString(),
+                conversation.id, revision, trimmed)
+        }
+    }
+
+    /** The UI must confirm destructive intent before invoking this command. */
+    fun deleteConversation(key: ThreadKey) {
+        changeConversation(key) { conversation, hostId, projectId, revision ->
+            WorkspaceCommand.DeleteThread(hostId, projectId, UUID.randomUUID().toString(), conversation.id, revision)
+        }
+    }
+
+    private fun changeConversation(
+        key: ThreadKey,
+        command: (Conversation, String, String, String) -> WorkspaceCommand,
+    ) {
+        val current = _state.value
+        val conversation = current.conversations.firstOrNull { it.threadKey == key } ?: return
+        val hostId = conversation.hostId ?: conversation.workspaceId ?: return
+        val host = current.workspaces.firstOrNull { it.id == hostId }
+        val project = current.projects.firstOrNull { it.hostId == hostId && it.id == conversation.projectId }
+        if (key in current.pendingThreadChanges) return
+        if (key in current.activeTurns) {
+            notify("Stop the active response before changing this conversation.")
+            return
+        }
+        if (host?.phase != ConnectionPhase.ONLINE || WorkspaceCapability.CHAT !in host.capabilities ||
+            WorkspaceCapability.CHAT !in project?.capabilities.orEmpty()) {
+            notify("Reconnect to a computer with chat access before changing this conversation.")
+            return
+        }
+        val remote = gateway ?: run { notify("Conversation changes need a connected desktop."); return }
+        val revision = conversation.revision
+        if (revision == null) {
+            notify("Refresh this conversation before changing it.")
+            loadThread(hostId, project?.id, conversation.id, quiet = false)
+            return
+        }
+        val generation = connectionGenerations[hostId].orZero()
+        val request = command(conversation, hostId, requireNotNull(project).id, revision)
+        _state.update { it.copy(pendingThreadChanges = it.pendingThreadChanges + key) }
         viewModelScope.launch {
-            val receipt = sendRemoteCommand(gateway,
-                WorkspaceCommand.SetThreadPinned(
-                    hostId,
-                    projectId,
-                    UUID.randomUUID().toString(),
-                    conversation.id,
-                    conversation.revision,
-                    !conversation.pinned,
-                ),
-            ).getOrElse { error ->
-                notify(error.message ?: "The host could not update this conversation.")
-                return@launch
-            }
-            _state.update { state ->
-                state.copy(conversations = state.conversations.map {
-                    if (it.threadKey == key) {
-                        it.copy(pinned = !conversation.pinned, revision = receipt.revision ?: it.revision)
-                    } else it
-                })
+            try {
+                val result = sendRemoteCommand(remote, request)
+                if (connectionGenerations[hostId].orZero() != generation) return@launch
+                result.exceptionOrNull()?.let {
+                    notify(it.message ?: "The computer could not update this conversation. Refresh and retry.")
+                }
+                // Acceptance is not completion. Only host snapshots/events change the local title,
+                // pin or list so a late dispatch failure never looks like a successful deletion.
+                refreshHost(hostId, if (request is WorkspaceCommand.DeleteThread) null else conversation.id).getOrNull()
+            } finally {
+                _state.update { it.copy(pendingThreadChanges = it.pendingThreadChanges - key) }
             }
         }
     }
@@ -223,6 +352,10 @@ class AntimatterViewModel(
         } else state.activeWorkspaceId
         val model = state.models.firstOrNull { it.workspaceId == catalogHostId && it.key == key } ?: return
         val active = state.activeConversation
+        if (active?.threadKey in state.pendingThreadChanges) {
+            notify("Wait for the conversation change to finish before changing models.")
+            return
+        }
         if (active != null && state.activeTurns.containsKey(active.threadKey)) {
             notify("Stop the active turn before changing models.")
             return
@@ -239,8 +372,16 @@ class AntimatterViewModel(
             selectLocalModel(model.workspaceId, key)
             return
         }
+        if (targetHost.phase != ConnectionPhase.ONLINE || WorkspaceCapability.CHAT !in targetHost.capabilities) {
+            notify("Reconnect to ${targetHost.name} before choosing a model.")
+            return
+        }
 
         if (active != null && activeHostId == model.workspaceId) {
+            if (!state.canChatInActiveProject) {
+                notify("This project does not allow chat from this device.")
+                return
+            }
             val projectId = active.projectId
             val revision = active.revision
             if (projectId == null || revision == null) {
@@ -278,10 +419,16 @@ class AntimatterViewModel(
             return
         }
 
-        val project = state.projects.firstOrNull { it.hostId == model.workspaceId && it.isDefault }
+        val project = state.projects.firstOrNull {
+            state.activeWorkspaceId == model.workspaceId && it.hostId == model.workspaceId && it.id == state.activeProjectId
+        } ?: state.projects.firstOrNull { it.hostId == model.workspaceId && it.isDefault }
             ?: state.projects.firstOrNull { it.hostId == model.workspaceId }
         if (project == null) {
             notify("This host has no available project.")
+            return
+        }
+        if (WorkspaceCapability.CHAT !in project.capabilities) {
+            notify("This project does not allow chat from this device.")
             return
         }
         createRemoteConversation(model.workspaceId, project.id, key)
@@ -356,6 +503,9 @@ class AntimatterViewModel(
             notify(error.message ?: "That pairing code is invalid.")
             return false
         }
+        connectionGenerations[offer.hostId] = (connectionGenerations[offer.hostId] ?: 0L) + 1L
+        val generation = connectionGenerations.getValue(offer.hostId)
+        val selectedAt = ++selectionGeneration
         _state.update { state ->
             val pending = RemoteHost(
                 id = offer.hostId,
@@ -366,12 +516,19 @@ class AntimatterViewModel(
             )
             state.copy(
                 workspaceEditorOpen = false,
+                destination = AppDestination.WORKSPACES,
+                pairingHostId = offer.hostId,
                 activeWorkspaceId = offer.hostId,
+                activeConversationKey = null,
+                activeProjectId = null,
                 workspaces = state.workspaces.filterNot { it.id == offer.hostId } + pending,
             )
         }
         viewModelScope.launch {
             try {
+                connectionJobs.remove(offer.hostId)?.cancelAndJoin()
+                eventJobs.remove(offer.hostId)?.cancelAndJoin()
+                eventCursors.remove(offer.hostId)
                 val paired = remote.pair(
                     offer,
                     PairingRequest(
@@ -380,19 +537,25 @@ class AntimatterViewModel(
                         requestedCapabilities = WorkspaceCapability.entries.toSet(),
                     ),
                 ).getOrElse { error ->
-                    markHostError(offer.hostId, error.message ?: "Pairing failed.")
+                    markHostError(offer.hostId, error.message ?: "Pairing failed. Show a new code on the computer and try again.", requiresPairing = true)
                     return@launch
                 }
+                pairedHostIds += paired.host.id
+                restoreDrafts(paired.host.id)
+                _state.update { current -> current.copy(workspaces = current.workspaces.map {
+                    if (it.id == paired.host.id) paired.host.copy(phase = ConnectionPhase.CONNECTING, detail = "Paired. Loading projects…") else it
+                }) }
                 val requestedAt = eventCursors[paired.host.id]
                 val snapshot = remote.snapshot(paired.host.id).getOrElse { error ->
-                    markHostError(paired.host.id, error.message ?: "The paired host could not be loaded.")
+                    markHostError(paired.host.id, error.message ?: "The paired host could not be loaded.", requiresPairing = needsNewPairing(error))
                     return@launch
                 }
-                applySnapshot(snapshot, makeActive = true, requestedAt = requestedAt)
+                if (!applySnapshot(snapshot, makeActive = selectionGeneration == selectedAt, requestedAt = requestedAt, generation = generation)) return@launch
                 startEventPolling(snapshot.host.id)
                 notify("Paired with ${snapshot.host.name}.")
             } finally {
                 pairingAttempts.finish(attemptId)
+                _state.update { it.copy(pairingHostId = null) }
             }
         }
         return true
@@ -401,8 +564,9 @@ class AntimatterViewModel(
     fun selectWorkspace(id: String) {
         val state = _state.value
         if (state.workspaces.none { it.id == id }) return
+        selectionGeneration++
         val existing = state.conversations
-            .filter { (it.hostId ?: it.workspaceId) == id }
+            .filter { (it.hostId ?: it.workspaceId) == id && !it.archived }
             .maxByOrNull { it.updatedAtMillis }
         val defaultProject = state.projects.firstOrNull { it.hostId == id && it.isDefault }
             ?: state.projects.firstOrNull { it.hostId == id }
@@ -431,6 +595,103 @@ class AntimatterViewModel(
             )
         }
         if (existing != null) selectConversation(existing.threadKey)
+    }
+
+    fun selectProject(hostId: String, projectId: String) {
+        val state = _state.value
+        if (state.projects.none { it.hostId == hostId && it.id == projectId }) return
+        selectionGeneration++
+        val existing = state.conversations.filter {
+            (it.hostId ?: it.workspaceId) == hostId && it.projectId == projectId && !it.archived
+        }.maxByOrNull { it.updatedAtMillis }
+        _state.update { it.copy(
+            activeWorkspaceId = hostId,
+            activeProjectId = projectId,
+            activeConversationKey = existing?.threadKey,
+            destination = AppDestination.CHAT,
+        ) }
+        existing?.let { selectConversation(it.threadKey) }
+    }
+
+    fun reconnectWorkspace(hostId: String) {
+        val remote = gateway ?: return
+        val store = credentialStore ?: return
+        if (connectionJobs[hostId]?.isActive == true || _state.value.pairingHostId == hostId) return
+        connectionGenerations[hostId] = (connectionGenerations[hostId] ?: 0L) + 1L
+        eventJobs.remove(hostId)?.cancel()
+        connectionJobs[hostId] = viewModelScope.launch {
+            val stored = withContext(storageDispatcher) { store.load(hostId) }.getOrElse { error ->
+                markHostError(hostId, error.message ?: "The saved connection could not be unlocked.", requiresPairing = true)
+                return@launch
+            }
+            if (stored == null) {
+                markHostError(hostId, "Show a new QR code on the computer to pair this phone.", requiresPairing = true)
+                return@launch
+            }
+            val current = _state.value
+            val hasSelection = current.activeWorkspaceId == hostId &&
+                (current.activeProjectId != null || current.activeConversationKey != null)
+            restoreHost(remote, stored, makeActive = current.activeWorkspaceId == hostId && !hasSelection)
+        }
+    }
+
+    fun forgetWorkspace(hostId: String) {
+        val store = credentialStore ?: return
+        if (_state.value.pairingHostId == hostId || hostId in forgettingHosts) return
+        forgettingHosts += hostId
+        draftHostGenerations[hostId] = draftHostGenerations[hostId].orZero() + 1
+        connectionGenerations[hostId] = (connectionGenerations[hostId] ?: 0L) + 1L
+        connectionJobs.remove(hostId)?.cancel()
+        eventJobs.remove(hostId)?.cancel()
+        connectionJobs[hostId] = viewModelScope.launch {
+            try {
+                draftStore?.let { drafts ->
+                    draftStorageMutex.withLock {
+                        withContext(storageDispatcher) { drafts.removeHost(hostId) }
+                    }.getOrElse { error ->
+                        markHostError(hostId, error.message ?: "Saved drafts could not be removed. Retry before forgetting this computer.")
+                        return@launch
+                    }
+                }
+                withContext(storageDispatcher) { store.remove(hostId) }.getOrElse { error ->
+                    // Polling has stopped, so this retained connection must offer Retry instead of
+                    // looking online while no longer receiving replies or tool events.
+                    markHostError(hostId, error.message ?: "The saved connection could not be removed. Retry the connection to continue.")
+                    return@launch
+                }
+                pairedHostIds -= hostId
+                draftVersions.keys.removeAll { it.hostId == hostId }
+                eventCursors.remove(hostId)
+                _state.update { current ->
+                    val active = current.activeWorkspaceId == hostId || current.activeConversationKey?.hostId == hostId
+                    current.copy(
+                        workspaces = current.workspaces.filterNot { it.id == hostId },
+                        projects = current.projects.filterNot { it.hostId == hostId },
+                        models = current.models.filterNot { it.workspaceId == hostId },
+                        conversations = current.conversations.filterNot { it.threadKey.hostId == hostId },
+                        drafts = current.drafts.filterKeys { it.hostId != hostId },
+                        pendingThreadChanges = current.pendingThreadChanges.filterNot { it.hostId == hostId }.toSet(),
+                        activeTurns = current.activeTurns.filterKeys { it.hostId != hostId },
+                        activeWorkspaceId = if (active) null else current.activeWorkspaceId,
+                        activeProjectId = if (active) null else current.activeProjectId,
+                        activeConversationKey = if (active) null else current.activeConversationKey,
+                        destination = if (active) AppDestination.WORKSPACES else current.destination,
+                        notice = "Connection removed from this phone. You can also revoke the device in desktop Settings.",
+                    )
+                }
+                // Removing an unreachable computer must complete locally without waiting for HTTP.
+                gateway?.disconnect(hostId)
+            } finally {
+                forgettingHosts -= hostId
+                // If forgetting failed after clearing the draft file, retain the still-connected
+                // host's current text so the recovery path does not silently lose it on restart.
+                if (hostId in pairedHostIds) {
+                    _state.value.drafts.filterKeys { it.hostId == hostId }.forEach { (key, draft) ->
+                        persistDraft(key, draft.text)
+                    }
+                }
+            }
+        }
     }
 
     fun resolveApproval(activity: ToolActivity, approved: Boolean) {
@@ -514,6 +775,8 @@ class AntimatterViewModel(
                     snapshot.activeWorkspace == null -> "Connect a remote workspace before sending."
                     snapshot.activeWorkspace?.phase != ConnectionPhase.ONLINE -> "This workspace is offline."
                     WorkspaceCapability.CHAT !in snapshot.activeWorkspace?.capabilities.orEmpty() -> "This workspace does not offer chat."
+                    !snapshot.canChatInActiveProject -> "This project does not allow chat from this device."
+                    snapshot.activeConversationKey in snapshot.pendingThreadChanges -> "Wait for the conversation change to finish."
                     snapshot.activeModel == null -> "Choose an available model for this workspace before sending."
                     else -> "Write a message first."
                 },
@@ -524,6 +787,7 @@ class AntimatterViewModel(
         val conversation = snapshot.activeConversation ?: return
         val threadKey = conversation.threadKey
         val host = snapshot.activeWorkspace ?: return
+        val sendGeneration = connectionGenerations[host.id].orZero()
         val text = snapshot.draft.text.trim()
         val now = System.currentTimeMillis()
         val userMessage = ChatMessage(
@@ -588,10 +852,18 @@ class AntimatterViewModel(
                     accessMode = conversation.accessMode,
                 ),
             ).getOrElse { error ->
+                if (connectionGenerations[host.id].orZero() != sendGeneration || host.id !in pairedHostIds && draftStore != null) return@launch
                 failLocalTurn(threadKey, active, error.message ?: "The remote turn could not be started.")
+                _state.update { current ->
+                    val draft = current.drafts[threadKey]
+                    if (draft?.text.isNullOrEmpty() && draft?.attachments.isNullOrEmpty()) {
+                        current.copy(drafts = current.drafts + (threadKey to snapshot.draft))
+                    } else current
+                }
                 refreshHost(host.id, conversation.id).getOrNull()
                 return@launch
             }
+            if (connectionGenerations[host.id].orZero() == sendGeneration) clearAcceptedDraft(threadKey)
         }
     }
 
@@ -689,6 +961,7 @@ class AntimatterViewModel(
     /** Sends the active thread's draft as a live steering note while preserving the stop control. */
     fun submitSteer() {
         val state = _state.value
+        if (!state.canSteer) return
         val active = state.activeTurn ?: return
         val conversation = state.activeConversation ?: return
         val host = state.activeWorkspace ?: return
@@ -696,26 +969,35 @@ class AntimatterViewModel(
         val remote = gateway ?: return
         val note = state.draft.text.trim()
         if (note.isEmpty()) return
+        if (!pendingSteers.add(conversation.threadKey)) return
+        val version = draftVersions[conversation.threadKey].orZero()
+        val generation = connectionGenerations[host.id].orZero()
         viewModelScope.launch {
-            sendRemoteCommand(remote,
-                WorkspaceCommand.SteerTurn(
-                    host.id,
-                    projectId,
-                    UUID.randomUUID().toString(),
-                    conversation.id,
-                    active.requestId,
-                    note,
-                    true,
-                ),
-            ).onSuccess {
-                _state.update { current ->
-                    val currentDraft = current.drafts[conversation.threadKey] ?: return@update current
-                    if (currentDraft.text.trim() != note) current else current.copy(
-                        drafts = current.drafts + (conversation.threadKey to currentDraft.copy(text = "")),
-                        notice = "Steering note sent.",
-                    )
-                }
-            }.onFailure { notify(it.message ?: "The steering note was not delivered.") }
+            try {
+                sendRemoteCommand(remote,
+                    WorkspaceCommand.SteerTurn(
+                        host.id,
+                        projectId,
+                        UUID.randomUUID().toString(),
+                        conversation.id,
+                        active.requestId,
+                        note,
+                        true,
+                    ),
+                ).onSuccess {
+                    if (connectionGenerations[host.id].orZero() != generation) return@onSuccess
+                    _state.update { current ->
+                        val currentDraft = current.drafts[conversation.threadKey] ?: return@update current
+                        if (draftVersions[conversation.threadKey].orZero() != version || currentDraft.text.trim() != note) current else current.copy(
+                            drafts = current.drafts + (conversation.threadKey to currentDraft.copy(text = "")),
+                            notice = "Steering note sent.",
+                        )
+                    }
+                    clearAcceptedDraft(conversation.threadKey)
+                }.onFailure { notify(it.message ?: "The steering note was not delivered.") }
+            } finally {
+                pendingSteers -= conversation.threadKey
+            }
         }
     }
 
@@ -723,36 +1005,59 @@ class AntimatterViewModel(
         val remote = gateway ?: return
         val store = credentialStore ?: return
         viewModelScope.launch {
-            val stored = store.list().getOrElse { error ->
-                notify(error.message ?: "Saved remote hosts could not be unlocked.")
-                return@launch
+            _state.update { it.copy(isRestoringHosts = true) }
+            try {
+                val generations = connectionGenerations.toMap()
+                val stored = withContext(storageDispatcher) { store.list() }.getOrElse { error ->
+                    notify(error.message ?: "Saved connections could not be unlocked. Pair your computer again.")
+                    return@launch
+                }.filter { connection ->
+                    generations[connection.hostId] == connectionGenerations[connection.hostId]
+                }
+                // Show every saved computer immediately, including those that are currently offline.
+                _state.update { current -> current.copy(workspaces = current.workspaces + stored
+                    .filter { connection -> current.workspaces.none { it.id == connection.hostId } }
+                    .map { connection -> RemoteHost(connection.hostId, connection.endpoint.name,
+                        connection.endpoint.baseUrl, ConnectionPhase.CONNECTING, "Connecting…") }) }
+                coroutineScope {
+                    stored.forEach { connection ->
+                        val job = launch { restoreHost(remote, connection, makeActive = false) }
+                        connectionJobs[connection.hostId] = job
+                    }
+                }
+            } finally {
+                _state.update { it.copy(isRestoringHosts = false) }
             }
-            stored.forEach { connection -> restoreHost(remote, connection) }
         }
     }
 
-    private suspend fun restoreHost(remote: RemoteWorkspaceGateway, stored: StoredHostCredential) {
+    private suspend fun restoreHost(remote: RemoteWorkspaceGateway, stored: StoredHostCredential, makeActive: Boolean) {
+        val selectedAt = selectionGeneration
+        val generation = connectionGenerations[stored.hostId] ?: 0L
+        pairedHostIds += stored.hostId
+        restoreDrafts(stored.hostId)
+        if (connectionGenerations[stored.hostId].orZero() != generation) return
+        _state.update { current -> current.copy(workspaces = current.workspaces.map {
+            if (it.id == stored.hostId) it.copy(phase = ConnectionPhase.CONNECTING, detail = "Connecting…", requiresPairing = false) else it
+        }) }
         remote.connect(stored.endpoint, stored.credential).getOrElse { error ->
-            val offline = RemoteHost(
-                stored.hostId,
-                stored.endpoint.name,
-                stored.endpoint.baseUrl,
-                ConnectionPhase.ERROR,
-                error.message ?: "Connection failed.",
-            )
-            _state.update { it.copy(workspaces = it.workspaces.filterNot { host -> host.id == stored.hostId } + offline) }
+            markHostError(stored.hostId, error.message ?: "This computer is unreachable. Check that Antimatter is running and both devices are on the same network or VPN.",
+                requiresPairing = needsNewPairing(error))
             return
         }
         val requestedAt = eventCursors[stored.hostId]
-        val snapshot = remote.snapshot(stored.hostId).getOrElse { error ->
-            markHostError(stored.hostId, error.message ?: "The host could not be loaded.")
+        val snapshot = remote.snapshot(stored.hostId, selectedThreadIdForHost(_state.value, stored.hostId)).getOrElse { error ->
+            markHostError(stored.hostId, error.message ?: "The host could not be loaded.", requiresPairing = needsNewPairing(error))
             return
         }
-        applySnapshot(
+        if (!applySnapshot(
             snapshot,
-            makeActive = _state.value.activeWorkspaceId == null,
+            makeActive = selectionGeneration == selectedAt && (
+                makeActive || _state.value.activeWorkspaceId == null || _state.value.activeWorkspace?.isPreview == true
+            ),
             requestedAt = requestedAt,
-        )
+            generation = generation,
+        )) return
         startEventPolling(stored.hostId)
     }
 
@@ -760,9 +1065,13 @@ class AntimatterViewModel(
         snapshot: WorkspaceSnapshot,
         makeActive: Boolean,
         requestedAt: EventCursor?,
+        generation: Long,
     ): Boolean {
+        if (connectionGenerations[snapshot.host.id].orZero() != generation ||
+            _state.value.workspaces.none { it.id == snapshot.host.id }) return false
         if (!shouldApplyNetworkSnapshot(eventCursors[snapshot.host.id], requestedAt, snapshot.cursor)) return false
         eventCursors[snapshot.host.id] = snapshot.cursor
+        val draftsBefore = _state.value.drafts.keys
         _state.update { state ->
             val projectNames = snapshot.projects.associate { it.id to it.name }
             val oldById = state.conversations
@@ -805,9 +1114,10 @@ class AntimatterViewModel(
                     summaries[index] = selected
                 }
             }
+            val selectHost = makeActive || state.activeWorkspace?.isPreview == true
             val activeKey = when {
-                makeActive && snapshot.selectedThread != null -> snapshot.selectedThread.conversation.threadKey
-                makeActive -> summaries.maxByOrNull { it.updatedAtMillis }?.threadKey
+                selectHost && snapshot.selectedThread != null -> snapshot.selectedThread.conversation.threadKey
+                selectHost -> summaries.filterNot { it.archived }.maxByOrNull { it.updatedAtMillis }?.threadKey
                 state.activeConversation?.let { (it.hostId ?: it.workspaceId) == snapshot.host.id } == true ->
                     state.activeConversationKey?.takeIf { key -> summaries.any { it.threadKey == key } }
                 else -> state.activeConversationKey
@@ -820,14 +1130,21 @@ class AntimatterViewModel(
                 projects = state.projects.filterNot { it.hostId == snapshot.host.id } + snapshot.projects,
                 models = state.models.filterNot { it.workspaceId == snapshot.host.id } + snapshot.models,
                 conversations = summaries + state.conversations.filterNot { (it.hostId ?: it.workspaceId) == snapshot.host.id },
-                destination = if (makeActive) AppDestination.CHAT else state.destination,
-                modelPickerOpen = if (makeActive) false else state.modelPickerOpen,
-                activeWorkspaceId = if (makeActive) snapshot.host.id else state.activeWorkspaceId,
-                activeProjectId = if (makeActive) activeProject else state.activeProjectId,
+                destination = if (selectHost && activeKey != null) AppDestination.CHAT else if (selectHost) AppDestination.WORKSPACES else state.destination,
+                modelPickerOpen = if (selectHost) false else state.modelPickerOpen,
+                activeWorkspaceId = if (selectHost) snapshot.host.id else state.activeWorkspaceId,
+                activeProjectId = if (selectHost) activeProject else state.activeProjectId,
                 activeConversationKey = activeKey,
+                drafts = state.drafts.filterKeys { key ->
+                    key.hostId != snapshot.host.id || summaries.any { it.threadKey == key }
+                },
                 activeTurns = state.activeTurns.filterKeys { it.hostId != snapshot.host.id } +
                     snapshot.activeTurns.associateBy { ThreadKey(snapshot.host.id, it.threadId) },
             )
+        }
+        (draftsBefore - _state.value.drafts.keys).forEach { key ->
+            draftVersions[key] = draftVersions[key].orZero() + 1
+            persistDraft(key, "")
         }
         return true
     }
@@ -857,6 +1174,7 @@ class AntimatterViewModel(
                         } else {
                             "This remote session is no longer valid. Pair this device again."
                         },
+                        requiresPairing = needsNewPairing(error),
                     )
                     if (!retryable) break
                     delay(retryDelay)
@@ -876,8 +1194,10 @@ class AntimatterViewModel(
         // Bootstrap summaries are intentionally light. Ask the host to include the open transcript
         // when resynchronizing this host so an epoch reset cannot leave stale messages on screen.
         val requestedAt = eventCursors[hostId]
+        val generation = connectionGenerations[hostId] ?: 0L
+        val selectedAt = selectionGeneration
         return remote.snapshot(hostId, selectedThreadId).map { snapshot ->
-            if (!applySnapshot(snapshot, makeActive = makeActive, requestedAt = requestedAt)) return@map Unit
+            if (!applySnapshot(snapshot, makeActive = makeActive && selectionGeneration == selectedAt, requestedAt = requestedAt, generation = generation)) return@map Unit
         }
     }
 
@@ -916,6 +1236,13 @@ class AntimatterViewModel(
             return
         }
         _state.update { state -> reduceEvent(state, envelope) }
+        if (envelope.event is WorkspaceEvent.ThreadDeleted) {
+            envelope.threadId?.let { threadId ->
+                val key = ThreadKey(envelope.hostId, threadId)
+                draftVersions[key] = draftVersions[key].orZero() + 1
+                persistDraft(key, "")
+            }
+        }
         if (envelope.event is WorkspaceEvent.CommandFailed) {
             // A 202 receipt only proves durable acceptance. Dispatch failure requires an
             // authoritative refresh because the command may have applied no visible mutation.
@@ -1127,11 +1454,11 @@ class AntimatterViewModel(
         }
     }
 
-    private fun markHostError(hostId: String, message: String) {
+    private fun markHostError(hostId: String, message: String, requiresPairing: Boolean = false) {
         _state.update { state ->
             state.copy(
                 workspaces = state.workspaces.map {
-                    if (it.id == hostId) it.copy(phase = ConnectionPhase.ERROR, detail = message) else it
+                    if (it.id == hostId) it.copy(phase = ConnectionPhase.ERROR, detail = message, requiresPairing = requiresPairing) else it
                 },
                 notice = message,
             )
@@ -1143,6 +1470,7 @@ class AntimatterViewModel(
         private val credentialStore: WorkspaceCredentialStore,
         private val deviceName: String,
         private val clientVersion: String,
+        private val draftStore: DraftStore? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1152,17 +1480,25 @@ class AntimatterViewModel(
                 credentialStore = credentialStore,
                 deviceName = deviceName,
                 clientVersion = clientVersion,
+                draftStore = draftStore,
             ) as T
         }
     }
 
     private companion object {
         fun disconnectedState(): AntimatterUiState {
-            val conversation = newConversation(workspaceId = null, model = null)
-            return AntimatterUiState(conversations = listOf(conversation), activeConversationKey = conversation.threadKey)
+            return AntimatterUiState(destination = AppDestination.WORKSPACES)
         }
     }
 }
+
+internal fun needsNewPairing(error: Throwable): Boolean =
+    (error as? RemoteWorkspaceException)?.code in setOf(
+        co.antimatter.app.remote.RemoteFailureCode.AUTHENTICATION,
+        co.antimatter.app.remote.RemoteFailureCode.TLS_PIN_MISMATCH,
+    )
+
+private fun Long?.orZero(): Long = this ?: 0L
 
 internal fun shouldRetryEventPolling(error: Throwable): Boolean =
     (error as? RemoteWorkspaceException)?.retryable != false
