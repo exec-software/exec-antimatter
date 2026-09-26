@@ -2,6 +2,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nati
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
 import type { AppearanceSettings } from '../api/appearance';
 import { ChatImportService } from './chatImports/service';
+import { installSpellingMenu } from './spellingMenu';
 import { VoiceSession } from './voice/session';
 import { defaultVoiceSettings, VoiceSettingsStore, voiceSources } from './voice/settings';
 import { VoiceGuidanceQueue } from './voice/guidance';
@@ -483,9 +484,13 @@ async function createWindow() {
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
+      spellcheck: true,
     },
   });
   mainWindow = window;
+  installSpellingMenu(window, () => isAppearancePage(
+    window.webContents.getURL(), 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL,
+  ));
   // Only an explicitly started voice session in our top-level app can request a microphone.
   // Preview sessions have their own deny-all handlers and never receive the voice bridge.
   window.webContents.session.setPermissionCheckHandler((contents, permission, _origin, details) => {

@@ -8,7 +8,11 @@ The desktop app is built with Electron, Vite, and React. A native Jetpack Compos
 now lives in [`android/`](android/README.md); it is the mobile foundation for authenticated remote
 workspaces while inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux v2
+## Linux v3
+
+This is the v3 source line. The latest packaged tester build remains v2 until a new binary
+release is explicitly assembled and published; use the managed share's latest pointer or
+GitHub's latest release below.
 
 The packaged release targets x86_64 systems running Ubuntu 22.04+, Debian 12+, or another
 GNU/Linux distribution with glibc 2.34 or newer. Open the managed `releases/antimatter` share,
@@ -20,7 +24,7 @@ The repository is private. Alternatively, authenticated GitHub users can downloa
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
-gh release download v2.0.0 \
+gh release download \
   --repo exec-software/exec-antimatter \
   --dir "$antimatter_release_dir"
 chmod 755 "$antimatter_release_dir/install.sh"
@@ -57,6 +61,10 @@ maintainer side.
 
 ## Features
 
+- Composer spelling: right-click a misspelled word for native corrections or **Add to dictionary**.
+  Corrections stay in the unsent draft; code and terminal inputs remain untouched. Checking uses
+  the system/session language locally; Electron may download its language dictionaries on Linux
+  or Windows. See [Electron's spellchecker documentation](https://www.electronjs.org/docs/latest/tutorial/spellchecker).
 - Appearance: **Settings → General → Appearance** offers the default dark theme and a matching
   warm-neutral light theme, plus preset or custom secondary accent colors. Orange remains the
   primary action color; accent tones adapt for readability. Preferences are saved locally and
@@ -397,9 +405,15 @@ npm run release:linux  # verified Linux x86_64 release assets under releases/dis
 npm run release:publish # publish the exact assembled asset allowlist after tagging
 ```
 
+The optional Linux native-composer smoke test requires `Xvfb`, `xdotool`, and a cached stock
+English dictionary: `node scripts/smoke-composer-spelling.mjs --dictionary /path/to/en-US-10-1.bdic`.
+It starts its own private virtual display and temporary profile, blocks network access, and checks
+real spelling corrections, draft preservation, undo/redo, submission, and steering. It does not
+open your desktop application or read your conversations or personal dictionary.
+
 ## Version
 
-Current release: **v2** (compatibility package 2.0.0).
+Current release: **v3** (compatibility package 3.0.0).
 
 Antimatter follows Execute's rolling release scheme: **v2 → v3 → v4**, with no public minor or
 patch releases. `VERSION` is authoritative. Every change committed to the default branch earns

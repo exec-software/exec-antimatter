@@ -1,4 +1,17 @@
-# Antimatter v2
+# Antimatter v3
+
+The chat composer now explicitly enables native spell checking and offers spelling corrections,
+**Add to dictionary**, and standard editing actions on right-click. Corrections remain unsent
+draft edits, including while steering a running agent; code and terminal inputs are unchanged.
+Checking uses the operating-system/session language preference. Typed words are checked locally;
+Electron may download its language dictionaries on Linux or Windows.
+
+This source update does not replace the published v2 Linux tester artifacts. The inference
+backends, default model, and Android feature scope are unchanged.
+
+---
+
+# Antimatter v2 — previous release
 
 This Linux x86_64 tester release adds light and dark appearance controls, a more usable desktop
 companion, ready-to-copy model tests, and reviewed imports of existing coding conversations.

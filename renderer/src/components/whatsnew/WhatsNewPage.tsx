@@ -9,6 +9,15 @@ interface ChangeLogEntry {
 
 export const changeLog: ChangeLogEntry[] = [
   {
+    version: 'v3',
+    date: '2026-09-26',
+    changes: [
+      'Native spell checking in the message composer, with right-click corrections, Add to dictionary, and standard editing actions',
+      'Corrections update the unsent draft without sending, preserving attachments, undo, and ongoing-agent steering',
+      'Spell checking follows the system/session language; words stay local, although language dictionaries may download on Linux or Windows',
+    ],
+  },
+  {
     version: 'v2',
     date: '2026-09-26',
     changes: [
