@@ -25,6 +25,14 @@ test('the published window table answers for a model no server has been asked ab
 
   // ...and the omni line must not have shadowed the coder sitting below it.
   assert.equal(resolve({ providerId: 'beholdd', modelId: 'qwen3-coder-30b' }).contextTokens, 262_144);
+
+  // DeepSeek V4 matched no line at all before it was given one: the `v?[23]` rule cannot see a
+  // v4 id, so the widest window in this table collapsed onto the 8192 default — understating it
+  // by a factor of 128. The v3 rule underneath must still answer for its own generation.
+  const flash = resolve({ providerId: 'beholdd', modelId: 'deepseek-v4-flash' });
+  assert.equal(flash.contextTokens, 1_048_576);
+  assert.equal(flash.contextSource, 'known');
+  assert.equal(resolve({ providerId: 'beholdd', modelId: 'deepseek-v3.1' }).contextTokens, 131_072);
 });
 
 test('a window the server reported is believed over the published one', (t) => {
