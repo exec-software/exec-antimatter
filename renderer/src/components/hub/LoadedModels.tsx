@@ -1,6 +1,6 @@
 import { CircleSlash, MemoryStick, RotateCw, TriangleAlert } from 'lucide-react';
 import type { ProviderConfig, ResidentModel } from '../../types';
-import type { Residency } from '../../lib/useResidency';
+import { unloadUnavailableReason, type Residency } from '../../lib/useResidency';
 import { bytes } from './presentation';
 
 interface Props {
@@ -61,6 +61,7 @@ export function LoadedModels({ providers, residency, busy, error, onUnload }: Pr
             source.models.map((model) => {
               const key = `${source.sourceId}:${model.id}`;
               const dead = model.state === 'dead';
+              const unavailableReason = unloadUnavailableReason(source);
               return (
                 <li
                   key={key}
@@ -94,7 +95,8 @@ export function LoadedModels({ providers, residency, busy, error, onUnload }: Pr
                   <button
                     type="button"
                     onClick={() => onUnload(source.sourceId, model)}
-                    disabled={busy === key}
+                    disabled={busy === key || !!unavailableReason}
+                    title={unavailableReason}
                     className={`${button} ml-auto shrink-0`}
                   >
                     <CircleSlash size={12} />
@@ -115,6 +117,12 @@ export function LoadedModels({ providers, residency, busy, error, onUnload }: Pr
       {failures.map((source) => (
         <p key={source.sourceId} className="mt-2 text-[11px] text-danger">
           {named(source.sourceId)} could not be asked: {source.error}
+        </p>
+      ))}
+
+      {reporting.filter((source) => source.models.length && source.canUnload !== true).map((source) => (
+        <p key={`unload:${source.sourceId}`} className="mt-2 text-[11px] text-ink-3">
+          {named(source.sourceId)}: {unloadUnavailableReason(source)}
         </p>
       ))}
 

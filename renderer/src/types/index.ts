@@ -170,8 +170,12 @@ export interface ResidentModel {
 
 export interface SourceResidency {
   sourceId: string;
-  /** False when this kind of source has no resident models to report or free. */
+  /** False when this kind of source has no resident models to report. */
   supported: boolean;
+  canUnload: boolean;
+  unloadUnavailableReason?: string;
+  /** Native execution must finish before unloading; legacy worker recovery may interrupt it. */
+  unloadRequiresIdle?: boolean;
   models: ResidentModel[];
   /** Device memory in use, reported for the whole card rather than per model. */
   vramBytes?: number;

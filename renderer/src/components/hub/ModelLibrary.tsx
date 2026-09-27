@@ -18,7 +18,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { useOrchestrationProfiles } from '../../lib/useOrchestrationProfiles';
-import { useResidency } from '../../lib/useResidency';
+import { unloadUnavailableReason, useResidency } from '../../lib/useResidency';
 import type { Model, ModelMetadataPatch, ModelProfile, ProviderConfig, ResidentModel } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { LoadedModels } from './LoadedModels';
@@ -206,6 +206,7 @@ function ModelCard({
   selectedLabel,
   resident,
   onUnload,
+  unloadDisabledReason,
 }: {
   source: ProviderConfig;
   model: Model;
@@ -213,9 +214,10 @@ function ModelCard({
   onUse(): void;
   actionLabel: string;
   selectedLabel: string;
-  /** Present only while this model is held in memory by an engine that can free it. */
+  /** Present while this model is held in memory, even when unloading is unsupported. */
   resident?: ResidentModel;
   onUnload?(sourceId: string, resident: ResidentModel): void;
+  unloadDisabledReason?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState<ModelProfile | null>(null);
@@ -437,10 +439,11 @@ function ModelCard({
             <button
               type="button"
               onClick={() => onUnload(source.id, resident)}
+              disabled={!!unloadDisabledReason}
               title={
-                resident.state === 'dead'
+                unloadDisabledReason ?? (resident.state === 'dead'
                   ? 'Drop the stopped worker so this model can be loaded again'
-                  : 'Free what this model is holding. The next turn on it loads it again.'
+                  : 'Free what this model is holding. The next turn on it loads it again.')
               }
               className={button}
             >
@@ -608,6 +611,11 @@ export function ModelLibrary({
   const free = useCallback(
     async (sourceId: string, model: ResidentModel) => {
       setConfirmUnload(null);
+      const reason = unloadUnavailableReason(residency.sources.find((source) => source.sourceId === sourceId));
+      if (reason) {
+        setUnloadError(reason);
+        return;
+      }
       setUnloading(`${sourceId}:${model.id}`);
       setUnloadError('');
       try {
@@ -629,10 +637,15 @@ export function ModelLibrary({
    */
   const requestUnload = useCallback(
     (sourceId: string, model: ResidentModel) => {
+      const reason = unloadUnavailableReason(residency.sources.find((source) => source.sourceId === sourceId));
+      if (reason) {
+        setUnloadError(reason);
+        return;
+      }
       if (model.turns) setConfirmUnload({ sourceId, model });
       else void free(sourceId, model);
     },
-    [free]
+    [free, residency.sources]
   );
 
   const residentKeys = useMemo(
@@ -723,6 +736,7 @@ export function ModelLibrary({
                   actionLabel={actionLabel}
                   selectedLabel={selectedLabel}
                   resident={residency.find(source.id, model.id)}
+                  unloadDisabledReason={unloadUnavailableReason(residency.sources.find((entry) => entry.sourceId === source.id))}
                   onUnload={requestUnload}
                 />
               ))}

@@ -1,4 +1,5 @@
 import { redactProviderSecrets } from '../api/providers/httpBody';
+import { probeNativeBeholdd } from './beholddProtocol';
 import type { SourceKind } from './sourceStore';
 
 /**
@@ -33,8 +34,13 @@ export interface ResidentModel {
 
 export interface SourceResidency {
   sourceId: string;
-  /** False when this kind of source has no notion of a resident model to report or free. */
+  /** False when this kind of source has no notion of a resident model to report. */
   supported: boolean;
+  /** Residency reporting alone does not promise an unload operation. */
+  canUnload: boolean;
+  unloadUnavailableReason?: string;
+  /** Native runtimes refuse unloading during execution instead of terminating a worker. */
+  unloadRequiresIdle?: boolean;
   models: ResidentModel[];
   /**
    * Device memory in use, as the server reports it for the whole card rather than per model.
@@ -140,6 +146,7 @@ function beholddResidency(sourceId: string, body: unknown): SourceResidency {
   return {
     sourceId,
     supported: true,
+    canUnload: false,
     models,
     ...(positive(memory.vram_used_bytes) !== undefined ? { vramBytes: positive(memory.vram_used_bytes)! } : {}),
   };
@@ -159,7 +166,42 @@ function ollamaResidency(sourceId: string, body: unknown): SourceResidency {
     if (device) vram += device;
     models.push({ id, state: 'live', ...(size !== undefined ? { hostBytes: size } : {}) });
   }
-  return { sourceId, supported: true, models, ...(vram ? { vramBytes: vram } : {}) };
+  return { sourceId, supported: true, canUnload: true, models, ...(vram ? { vramBytes: vram } : {}) };
+}
+
+const UNKNOWN_UNLOAD_REASON =
+  'This server reports residency but does not advertise model unloading. Upgrade native Beholdd to a build with unload support.';
+
+/** The v1 worker API used explicit residency states; a native loaded boolean is not that contract. */
+function reportsLegacyResidency(body: unknown): boolean {
+  const page = (body ?? {}) as { data?: unknown };
+  return records(page.data).some(
+    (entry) => typeof entry.id === 'string' && !!entry.id &&
+      (entry.residency === 'live' || entry.residency === 'dead' || entry.residency === 'absent')
+  );
+}
+
+async function unloadCapability(
+  source: ResidencySource,
+  models?: unknown
+): Promise<Pick<SourceResidency, 'canUnload' | 'unloadUnavailableReason' | 'unloadRequiresIdle'>> {
+  const info = await probeNativeBeholdd(source.baseUrl, { apiKey: source.apiKey });
+  if (info) {
+    return info.operations.unload
+      ? { canUnload: true, unloadRequiresIdle: true }
+      : {
+          canUnload: false,
+          unloadRequiresIdle: true,
+          unloadUnavailableReason: 'This native Beholdd build does not support model unloading.',
+        };
+  }
+  const catalog = models ?? await json(`${trimSlashes(source.baseUrl)}/models`, {
+    apiKey: source.apiKey,
+    timeoutMs: LIST_TIMEOUT_MS,
+  });
+  return reportsLegacyResidency(catalog)
+    ? { canUnload: true }
+    : { canUnload: false, unloadUnavailableReason: UNKNOWN_UNLOAD_REASON };
 }
 
 export interface ResidencySource {
@@ -171,7 +213,7 @@ export interface ResidencySource {
 
 /** What one source is holding. An unreachable source reports the reason rather than nothing. */
 export async function readResidency(source: ResidencySource): Promise<SourceResidency> {
-  if (!reportsResidency(source.kind)) return { sourceId: source.id, supported: false, models: [] };
+  if (!reportsResidency(source.kind)) return { sourceId: source.id, supported: false, canUnload: false, models: [] };
   try {
     if (source.kind === 'ollama') {
       return ollamaResidency(
@@ -182,12 +224,22 @@ export async function readResidency(source: ResidencySource): Promise<SourceResi
         })
       );
     }
-    return beholddResidency(
-      source.id,
-      await json(`${trimSlashes(source.baseUrl)}/models`, { apiKey: source.apiKey, timeoutMs: LIST_TIMEOUT_MS })
-    );
+    const models = await json(`${trimSlashes(source.baseUrl)}/models`, {
+      apiKey: source.apiKey,
+      timeoutMs: LIST_TIMEOUT_MS,
+    });
+    const report = beholddResidency(source.id, models);
+    try {
+      return { ...report, ...(await unloadCapability(source, models)) };
+    } catch (error) {
+      // A broken capability endpoint must not erase the model list or enable a destructive action.
+      return {
+        ...report,
+        unloadUnavailableReason: `Could not verify model unloading: ${reachError(error, source.apiKey)}`,
+      };
+    }
   } catch (error) {
-    return { sourceId: source.id, supported: true, models: [], error: reachError(error, source.apiKey) };
+    return { sourceId: source.id, supported: true, canUnload: false, models: [], error: reachError(error, source.apiKey) };
   }
 }
 
@@ -212,6 +264,16 @@ export async function unloadModel(source: ResidencySource, modelId: string): Pro
       timeoutMs: UNLOAD_TIMEOUT_MS,
     });
     return;
+  }
+  let capability: Awaited<ReturnType<typeof unloadCapability>>;
+  try {
+    // Recheck at mutation time: the UI's previous poll may describe a different server build.
+    capability = await unloadCapability(source);
+  } catch (error) {
+    throw new Error(`Could not verify model unloading: ${reachError(error, source.apiKey)}`);
+  }
+  if (!capability.canUnload) {
+    throw new Error(capability.unloadUnavailableReason);
   }
   await json(`${trimSlashes(source.baseUrl)}/models/${encodeURIComponent(modelId)}/unload`, {
     apiKey: source.apiKey,
