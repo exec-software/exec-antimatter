@@ -73,6 +73,13 @@ const KNOWN: [RegExp, number][] = [
   [/qwen2\.5-coder|qwen2\.5/i, 131_072],
   [/llama-?3\.[123]|llama-?3\.3/i, 131_072],
   [/llama-?3/i, 8_192],
+  // DeepSeek V4 Flash carries 1,048,576 — `deepseek4.context_length` in the checkpoint, which
+  // YaRN reaches at factor 16 over a 65,536 training window. It needs a line of its own: the
+  // `v?[23]` pattern below never matched a v4 id, so a model with the largest window in this
+  // table fell all the way through to DEFAULT_CONTEXT's 8,192. beholdd reports `ctx_size` and
+  // so overrides this with whatever BEHOLDD_CTX it was started on (131,072 here); the number
+  // below is the model's own documented limit, for a source that reports nothing.
+  [/deepseek-?v?4/i, 1_048_576],
   [/deepseek-?(coder-?)?v?[23]/i, 131_072],
   [/mistral-?(large|nemo)|mixtral/i, 131_072],
   [/codestral/i, 262_144],
