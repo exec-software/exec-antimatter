@@ -358,6 +358,9 @@ restart, or stop it. **That native Beholdd v2 build executes on the CPU only** â
 expose the default model through a deliberately separate source labeled
 **llama.cpp compatibility (Vulkan)**. That bridge is lazy: it neither starts nor loads the
 checkpoint until selected, and native Beholdd v2 remains the CPU fallback.
+The [native Beholdd transition](docs/native-beholdd-transition.md) tracks the Linux-first
+replacement gates. New native servers explicitly report runtime capabilities and safely unload
+idle models; older native builds remain readable without claiming an unsupported unload action.
 Measured on an AMD Ryzen AI MAX+ 395 against the same 30B checkpoint:
 
 | engine | first token | throughput | GPU |

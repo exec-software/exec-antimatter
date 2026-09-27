@@ -21,6 +21,17 @@ export interface Residency {
   find: (sourceId: string, modelId: string) => ResidentModel | undefined;
 }
 
+/** Match the server's unload contract without taking away legacy wedged-worker recovery. */
+export function unloadUnavailableReason(source?: SourceResidency): string | undefined {
+  if (source?.canUnload !== true) {
+    return source?.unloadUnavailableReason ?? 'This source has not confirmed support for model unloading.';
+  }
+  if (source.unloadRequiresIdle && source.models.some((model) => (model.turns ?? 0) > 0)) {
+    return 'Wait for active turns on this native server to finish before unloading.';
+  }
+  return undefined;
+}
+
 export function useResidency(active = true): Residency {
   const [sources, setSources] = useState<SourceResidency[]>([]);
   const [loading, setLoading] = useState(true);

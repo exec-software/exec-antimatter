@@ -1,0 +1,89 @@
+# Native Beholdd transition
+
+The next Linux-local milestone is to remove Antimatter's app-managed llama.cpp runtime
+and use Beholdd v2 as the native default. MiMo end-to-end speed and memory work follows
+that transition; Anomalous will consume the same server with Antimatter as its editor.
+Anomalous and installed user profiles are not changed by this integration work.
+
+## Boundary and current evidence
+
+Beholdd source `ce0f3a4` already has no external llama inference runtime. Its production
+`NativeRuntime` binds `qwen3` and `qwen3moe` and executes on CPU. Antimatter's packaged
+native pin is older (`7dbcc39`); its separately managed `bundled-llama-vulkan` source is
+the remaining bundled GPU bridge, not part of Beholdd's arithmetic.
+
+Native Vulkan/HIP operator measurements are not full-model GPU serving. Nemotron Super
+still lacks a native binder/executor. MiMo's separate correctness harness has a recorded
+five-token prefill/next-token distribution comparison, not a completed HTTP/tool-serving
+or memory-budget qualification. Do not advertise those as runnable native capabilities.
+
+GGUF formats, Llama-family model names, external BYOK/llama.cpp/Ollama connectors, and
+independent reference tests are not bundled runtime dependencies and should remain.
+
+## First integration slice
+
+The new server contract adds two operations without loading checkpoints:
+
+- `GET /v1/beholdd/info` reports schema version, implementation, supported execution
+  backends, architecture/format families, and model-unload support. An alternate runtime
+  defaults to `unknown`, never to native. Family support is not proof that a configured
+  checkpoint has successfully bound; `/v1/models` retains its per-model compatibility.
+- `POST /v1/models/{encoded-id}/unload` releases native weights/cache resources only when
+  the runtime is idle. Busy requests receive HTTP 409 immediately, not a queued unload
+  that can surprise the next turn. Unknown models receive 404; configured but unloaded
+  models succeed idempotently. HTTP and embedded callers share the same runtime guard.
+
+Antimatter reads these capabilities before offering or requesting native unload. Older
+native builds can still report loaded models, but no longer acquire a nonworking unload
+button merely because their source kind is `beholdd`. Legacy servers must provide their
+explicit residency vocabulary before the legacy unload contract is assumed. Their
+existing recovery behavior and external source selections are preserved.
+
+No bundled binary pin or published release is replaced by this source slice. Native
+capability information must not become a mandatory startup handshake while the bundled
+pin still predates that endpoint.
+
+The model-free cross-project smoke is:
+
+```sh
+node scripts/smoke-native-beholdd.mjs --binary /absolute/path/to/newly-built/beholdd
+```
+
+It launches only the specified binary on a random loopback port with a temporary config
+and a deliberately nonexistent checkpoint. It exercises Antimatter's real discovery and
+unload client, then stops only that child. It does not contact an installed server, load
+weights, or change a user's sources. Full-model memory release and GPU correctness require
+their own guarded checkpoints; this smoke does not claim them.
+
+## Gates before removing the bundled GPU bridge
+
+1. Connect native acceleration through the owned execution/weight-memory boundaries.
+   Do not disguise per-operation uploads or duplicate full checkpoints behind the old
+   borrowed-slice CPU device API. Keep CPU as the correctness reference.
+2. Validate the selected checkpoint's complete native path: token/logit correctness,
+   prompt and tool-result replay, SSE cancellation, unload/reload, fit refusal, measured
+   memory, and end-to-end latency/throughput. Use isolated ports, hard memory limits, and
+   the Beholdd thermal guard; do not replace a working service for an experiment.
+3. Publish truthful backend capabilities, then remove port-based CPU labels in the client.
+   Build and pin the proven native runtime and required GPU libraries in the release;
+   a Vulkan compiler feature alone is not evidence of GPU serving.
+4. Switch fresh installations to the native default. Migrate only exact app-owned bridge
+   selections when a verified native equivalent exists. Source IDs occur in global
+   choice, conversations, agent profiles, schedules, remote references, and model overrides.
+   Preserve user-curated models/credentials and never silently reroute an unavailable
+   selection to another model or cloud provider.
+5. Remove the app-managed bridge lifecycle, vendored payload, sync/build requirements,
+   installer variables, and backend-inventory entry together. Prove an upgrade from the
+   published v2 package and verify new packages have no bundled llama executables/libraries.
+
+An explicit CPU-only development transition can move the default sooner, but must say that
+GPU support has been removed. It is not a completed native-GPU replacement.
+
+## MiMo and Anomalous follow-through
+
+After the default-server gate, move MiMo from its standalone correctness harness into the
+shared runtime, format-neutral weight source, fit accounting, and serving protocol. Measure
+prefill, decode, tool-turn latency, and peak memory separately. Remove duplicate attention
+work and unbounded expanded-expert retention before interpreting a faster operator as a
+faster agent. Keep the embedding entry point usable without Electron or HTTP so Anomalous
+uses the same tested runtime, not a divergent copy.
