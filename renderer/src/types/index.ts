@@ -147,8 +147,14 @@ export interface AutoContinueSettings {
   onRoundLimit: boolean;
 }
 
+/** Whether Antimatter asks before every screen capture, or the person has answered in advance. */
+export interface ScreenCaptureSettings {
+  withoutAsking: boolean;
+}
+
 export interface DeveloperSettings {
   autoContinue: AutoContinueSettings;
+  screenCapture: ScreenCaptureSettings;
 }
 
 /** The main process clamps it too; the page uses it to bound its own control. */

@@ -384,10 +384,19 @@ export interface PolicyContext {
    * harmless; changing it is not, so writes wait for someone to say where they are.
    */
   workspaceConfirmed?: boolean;
+  /**
+   * Whether the person has already said a screen capture may run without being asked.
+   *
+   * Passed in rather than read here, so this stays a decision about its arguments alone, and asked
+   * again at each call by the loop above it, so turning it off stops the next capture rather than
+   * the next turn.
+   */
+  screenCaptureWithoutAsking?: boolean;
 }
 
 export function decide(toolName: string, context: AccessMode | PolicyContext, args?: Record<string, unknown>): Decision {
-  const { mode, workspaceConfirmed = true, serverId } = typeof context === 'string' ? { mode: context } : context;
+  const { mode, workspaceConfirmed = true, serverId, screenCaptureWithoutAsking } =
+    typeof context === 'string' ? { mode: context } : context;
   const effectiveServer = policyServer(toolName, serverId);
   const trusted = isTrustedTool(toolName, effectiveServer);
   const tier = tierOf(toolName, effectiveServer);
@@ -409,8 +418,17 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
   // Before permissions even come into it: a change needs a directory somebody chose.
   if (!workspaceConfirmed) return 'deny';
   if (mode === 'read') return 'deny';
+  /**
+   * Standing consent is for the camera and for nothing else.
+   *
+   * `screenshot`'s reach past the project is that it photographs the screen the person who turned
+   * this on is sitting in front of — a question they can answer in advance, and on a session with
+   * no window titles the only question they are ever asked. Every other machine-wide call changes
+   * the machine, and none of those can be agreed to before it is seen.
+   */
+  const standingCapture = toolName === 'screenshot' && screenCaptureWithoutAsking === true;
   // Full access is for the project. A change to the machine is still put to the person.
-  if (mode === 'full') return machineWide(toolName, args) ? 'ask' : 'allow';
+  if (mode === 'full') return machineWide(toolName, args) && !standingCapture ? 'ask' : 'allow';
   return 'ask';
 }
 

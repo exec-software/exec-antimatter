@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
 import { SlidersHorizontal, X } from 'lucide-react';
-import type { AutoContinueSettings, DeveloperSettings } from '../../types';
+import type { DeveloperSettings } from '../../types';
 import { AutoContinuePanel } from './AutoContinuePanel';
 import { ModelTestPromptsPanel } from './ModelTestPromptsPanel';
+import { ScreenCapturePanel } from './ScreenCapturePanel';
+
+/** What the page shows before main has answered, and the base a patch is applied to. */
+const FALLBACK: DeveloperSettings = {
+  autoContinue: { enabled: false, maxContinues: 3, onRoundLimit: true },
+  screenCapture: { withoutAsking: false },
+};
 
 interface Props {
   onClose: () => void;
@@ -42,8 +49,10 @@ export function DeveloperPage({ onClose }: Props) {
    * which is what the page then shows: a value it clamped is a value the page must not keep
    * displaying as if it had been accepted.
    */
-  const apply = (autoContinue: AutoContinueSettings) => {
-    const next: DeveloperSettings = { autoContinue };
+  const apply = (patch: Partial<DeveloperSettings>) => {
+    // A patch rather than a whole object: each panel owns one switch and must not carry the others
+    // back to main from whatever it last rendered.
+    const next: DeveloperSettings = { ...(settings ?? FALLBACK), ...patch };
     setSettings(next);
     setError('');
     window.electronAPI.developer
@@ -85,8 +94,24 @@ export function DeveloperPage({ onClose }: Props) {
           </p>
           <div className="mt-3">
             <AutoContinuePanel
-              value={settings?.autoContinue ?? { enabled: false, maxContinues: 3, onRoundLimit: true }}
-              onChange={apply}
+              value={settings?.autoContinue ?? FALLBACK.autoContinue}
+              onChange={(autoContinue) => apply({ autoContinue })}
+              disabled={!settings}
+            />
+          </div>
+        </section>
+
+        <section className="mt-6">
+          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Screen</h2>
+          <p className="mt-1 text-xs text-ink-2">
+            What a model may photograph, and whether you are asked each time. Antimatter never needs this to capture
+            its own window; it is for the program a model has just written and launched, which on this desktop can
+            only be reached by photographing the display it is on.
+          </p>
+          <div className="mt-3">
+            <ScreenCapturePanel
+              value={settings?.screenCapture ?? FALLBACK.screenCapture}
+              onChange={(screenCapture) => apply({ screenCapture })}
               disabled={!settings}
             />
           </div>

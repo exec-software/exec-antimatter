@@ -80,6 +80,11 @@ export interface RunOverrides {
   mode?: AccessMode;
   currentMode?: () => AccessMode;
   onAccessChange?: (listener: () => void) => () => void;
+  /**
+   * Whether a screen capture may run without asking. Absent for a run nobody is watching, which is
+   * the reading that asks — and an unwatched run has no one to ask, so it refuses.
+   */
+  screenCaptureWithoutAsking?: () => boolean;
   workspaceConfirmed?: boolean;
   /** Aborting it stops the run, as the Stop button does. */
   signal?: AbortSignal;
@@ -330,6 +335,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       mode,
       currentMode: overrides.currentMode,
       onAccessChange: overrides.onAccessChange,
+      screenCaptureWithoutAsking: overrides.screenCaptureWithoutAsking,
       systemPromptForMode,
       maxRounds: agent.maxRounds,
       signal: controller.signal,

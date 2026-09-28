@@ -47,6 +47,17 @@ export const namedCaptureMatches = <T extends { name: string }>(sources: readonl
   });
 };
 
+/**
+ * Whether the capturer named nothing at all, which is a session no window can be asked for.
+ *
+ * A Wayland/PipeWire desktop answers a window enumeration with one nameless entry, so a title match
+ * cannot succeed however it is spelled. Told "no window matching X", a model retries with a better
+ * guess; told this, it can photograph the display instead. Empty is not the same answer — there the
+ * capturer offered no windows at all, which the caller already reports in its own words.
+ */
+export const publishesNoWindowTitles = <T extends { name: string }>(sources: readonly T[]): boolean =>
+  sources.length > 0 && sources.every((source) => !source.name.trim());
+
 /** Refuses both guesses and ambiguous partial matches, without disclosing candidate titles. */
 export function uniqueNamedCaptureSource<T extends { name: string }>(sources: readonly T[], wanted: string): T {
   const matches = namedCaptureMatches(sources, wanted);

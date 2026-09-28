@@ -5,6 +5,7 @@ import {
   captureSourceTypes,
   isOwnedCaptureSource,
   mediaTypeOf,
+  publishesNoWindowTitles,
   READABLE_IMAGES,
   uniqueNamedCaptureSource,
 } from './targets';
@@ -202,6 +203,16 @@ export async function capture(target: CaptureTarget = {}): Promise<Capture> {
       wanted
         ? 'The system returned no capturable windows.'
         : 'The system returned no capturable displays. Check screen-capture permissions and try again.'
+    );
+  }
+
+  // Saying "no window matching X" to a session that publishes no titles invites the retry that
+  // reads as obvious — name it better — and that retry fails identically, however exactly the model
+  // named the window it can see on the display in front of it.
+  if (wanted && publishesNoWindowTitles(sources)) {
+    throw new Error(
+      'This desktop session does not publish window titles, so no window can be captured by name. ' +
+        'Take the screenshot with no window argument to photograph the display instead — the user is asked to approve that.'
     );
   }
 

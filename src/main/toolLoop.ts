@@ -318,6 +318,14 @@ export interface ToolLoopOptions {
   currentMode?: () => AccessMode;
   /** Wakes an approval already waiting when the owner changes the run's permissions. */
   onAccessChange?: (listener: () => void) => () => void;
+  /**
+   * Whether a screen capture may run without asking, as the person has it set at this moment.
+   *
+   * A getter for the same reason `currentMode` is one: read at each call, so turning it off stops
+   * the next capture instead of the next turn. Absent means ask, which is what Antimatter does
+   * when nobody has said otherwise.
+   */
+  screenCaptureWithoutAsking?: () => boolean;
   /** Rebuilds grounding at inference boundaries without adding synthetic conversation turns. */
   systemPromptForMode?: (mode: AccessMode) => string;
   maxRounds?: number;
@@ -657,6 +665,7 @@ async function runOne(
     mode: options.currentMode?.() ?? mode,
     workspaceConfirmed: confirmed,
     serverId: target.serverId,
+    screenCaptureWithoutAsking: options.screenCaptureWithoutAsking?.() ?? false,
   }, args);
   const maxTokens = options.request.maxTokens;
   // Whatever stops a salvaged write, the model still has to hear that its call was cut off.
