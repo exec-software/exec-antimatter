@@ -210,6 +210,17 @@ export function answerOf(payload: unknown): string {
   return typeof reasoning === 'string' ? reasoning.trim() : '';
 }
 
+/**
+ * A server that could not start the model, as against one that looked and answered badly.
+ *
+ * Worth telling apart because they ask for opposite things. A poor answer is worth another look at
+ * a smaller crop; a model that never loaded will not load for a second look either — the room it
+ * needs does not appear because it was asked twice. Measured here: with a 90 GiB checkpoint
+ * resident on a 96 GiB pool, the eyes could not load at all, and the turn spent two rounds finding
+ * that out twice before giving up on its own.
+ */
+const NEVER_LOADED = /fail(?:ed|ure) to load|could not load|failed to start|no inference engine|out of memory|unknown model|no model registered/i;
+
 /** The useful half of an OpenAI error envelope, for a message someone can act on. */
 function failureText(status: number, body: string): string {
   try {
@@ -287,7 +298,14 @@ export async function look(request: LookRequest): Promise<string> {
 
     if (!response.ok) {
       const body = await boundedResponseText(response, MAX_VISION_ERROR_BYTES, 'error body');
-      throw new Error(`${request.model} could not look at it: ${failureText(response.status, body)}`);
+      const why = failureText(response.status, body);
+      throw new Error(
+        `${request.model} could not look at it: ${why}` +
+          (NEVER_LOADED.test(why)
+            ? ' Nothing was seen: the server could not start the model, which is not a problem with the picture, ' +
+              'and looking again will fail the same way. Say so and carry on without it.'
+            : '')
+      );
     }
 
     const body = await boundedResponseText(response, MAX_VISION_RESPONSE_BYTES, 'answer');

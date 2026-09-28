@@ -22,8 +22,36 @@ import {
  * or a scheduled run is a turn too.
  */
 
+/**
+ * Whether a screen capture is put to the person every time.
+ *
+ * Every capture asks, because a display holds whatever is on it — the mail client, the password
+ * manager — and that is worth an interruption. The one exception is automatic, and on some sessions
+ * it cannot be reached at all: recognising one of Antimatter's own windows needs the capturer to
+ * name windows, and a Wayland/PipeWire session publishes no titles — it offers one nameless window
+ * and one screen. There the only capture that works is the whole display, which always asks, so a
+ * model checking what it just drew asks on every look, and a GUI built over twenty iterations is
+ * twenty dialogs.
+ *
+ * This is the person answering that question once, in advance. It applies to `screenshot` under
+ * Full access and to nothing else: Ask first still asks, Read only still refuses, and a command
+ * that installs packages stays a separate question — one nobody can answer before seeing it.
+ */
+export interface ScreenCaptureSettings {
+  withoutAsking: boolean;
+}
+
 export interface DeveloperSettings {
   autoContinue: AutoContinueSettings;
+  screenCapture: ScreenCaptureSettings;
+}
+
+/** Off, like every switch here: the default is what Antimatter does without being asked. */
+export const DEFAULT_SCREEN_CAPTURE: ScreenCaptureSettings = { withoutAsking: false };
+
+export function normalizeScreenCapture(value: unknown): ScreenCaptureSettings {
+  const source = (value && typeof value === 'object' ? value : {}) as Partial<ScreenCaptureSettings>;
+  return { withoutAsking: source.withoutAsking === true };
 }
 
 interface StoreFile extends DeveloperSettings {
@@ -32,6 +60,7 @@ interface StoreFile extends DeveloperSettings {
 
 export const DEFAULT_DEVELOPER_SETTINGS: DeveloperSettings = {
   autoContinue: DEFAULT_AUTO_CONTINUE,
+  screenCapture: DEFAULT_SCREEN_CAPTURE,
 };
 
 /** Electron owns the real userData path; main sets it once at startup. */
@@ -45,7 +74,10 @@ export const useConfigPath = (path: string): void => {
 
 export function normalize(value: unknown): DeveloperSettings {
   const source = (value && typeof value === 'object' ? value : {}) as Partial<DeveloperSettings>;
-  return { autoContinue: normalizeAutoContinue(source.autoContinue) };
+  return {
+    autoContinue: normalizeAutoContinue(source.autoContinue),
+    screenCapture: normalizeScreenCapture(source.screenCapture),
+  };
 }
 
 export function read(): DeveloperSettings {

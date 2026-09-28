@@ -1386,6 +1386,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
             parentModel: { providerId: request.providerId, model: request.model },
             currentMode: () => runAccess.get(runId) ?? mode,
             onAccessChange: (listener) => runAccess.subscribe(runId, listener),
+            screenCaptureWithoutAsking: () => developerSettings.read().screenCapture.withoutAsking,
             messageId: runId,
             threadId: carbonKey,
             workspace,
@@ -1540,6 +1541,8 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       mode,
       currentMode: () => runAccess.get(runId) ?? mode,
       onAccessChange: (listener) => runAccess.subscribe(runId, listener),
+      // Read per call, so turning it off stops the next capture rather than the next turn.
+      screenCaptureWithoutAsking: () => developerSettings.read().screenCapture.withoutAsking,
       systemPromptForMode,
       signal: controller.signal,
       // Interactive turns only: an unattended run's workspace comes from configuration.

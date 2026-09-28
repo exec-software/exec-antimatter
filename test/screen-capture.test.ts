@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { decide, machineWide, machineWideAdvice } from '../src/main/toolPolicy';
-import { captureHandle, isOwnedCaptureSource, OWNED_WINDOW_ARG } from '../src/main/preview/targets';
+import { normalizeScreenCapture } from '../src/main/developerSettings';
+import {
+  captureHandle,
+  isOwnedCaptureSource,
+  OWNED_WINDOW_ARG,
+  publishesNoWindowTitles,
+} from '../src/main/preview/targets';
 
 test('a display capture still reaches past the project in every mode', () => {
   assert.match(machineWide('screenshot', {}) ?? '', /one desktop display/);
@@ -89,4 +95,52 @@ test('a refused capture command is told about the screenshot tool, not virtual e
 test('the generic command advice is unchanged for everything else', () => {
   const why = machineWide('run_command', { command: 'sudo apt install ffmpeg' }) as string;
   assert.match(machineWideAdvice(why, 'run_command'), /virtual environment/);
+});
+
+test('a standing answer from the person runs a capture under full access', () => {
+  // The switch exists because the automatic exemption cannot be reached on every desktop: with no
+  // window titles published, nothing can be recognised as Antimatter's own and the only capture
+  // that works is the display, so a validation loop asks on every look.
+  const allowed = { mode: 'full' as const, screenCaptureWithoutAsking: true };
+  assert.equal(decide('screenshot', allowed, {}), 'allow');
+  assert.equal(decide('screenshot', allowed, { window: 'tiny-tasks' }), 'allow');
+
+  // It is a decision, not a claim about the call: the activity still carries why this reaches past
+  // the project, so what was photographed is on the record either way.
+  assert.match(machineWide('screenshot', {}) ?? '', /one desktop display/);
+});
+
+test('the standing answer is for the camera alone, and only under full access', () => {
+  const on = { screenCaptureWithoutAsking: true };
+  // The lower modes are unchanged: Ask first means ask, and a capture still writes a file.
+  assert.equal(decide('screenshot', { ...on, mode: 'ask' }, {}), 'ask');
+  assert.equal(decide('screenshot', { ...on, mode: 'read' }, {}), 'deny');
+
+  // Nothing else machine-wide moves. A command that changes the machine is a different question,
+  // including the screen-capture commands, which remain the worse way to do this.
+  assert.equal(decide('run_command', { ...on, mode: 'full' }, { command: 'sudo apt install imagemagick' }), 'ask');
+  assert.equal(decide('run_command', { ...on, mode: 'full' }, { command: 'grim /tmp/shot.png' }), 'ask');
+  assert.equal(decide('run_command', { ...on, mode: 'full' }, { command: 'import -window tiny /tmp/shot.png' }), 'ask');
+
+  // And with nothing said, or the switch off, every capture is still put to the person.
+  assert.equal(decide('screenshot', 'full', {}), 'ask');
+  assert.equal(decide('screenshot', { mode: 'full', screenCaptureWithoutAsking: false }, {}), 'ask');
+});
+
+test('the switch is off unless it was stored as exactly true', () => {
+  assert.equal(normalizeScreenCapture(undefined).withoutAsking, false);
+  assert.equal(normalizeScreenCapture({}).withoutAsking, false);
+  assert.equal(normalizeScreenCapture({ withoutAsking: 'yes' }).withoutAsking, false);
+  assert.equal(normalizeScreenCapture({ withoutAsking: true }).withoutAsking, true);
+});
+
+test('a capturer that names nothing is a session no window can be asked for', () => {
+  // What this box answers: one nameless window and one screen. A title match cannot succeed, so
+  // the caller says that instead of sending the model back to guess at the title again.
+  assert.equal(publishesNoWindowTitles([{ name: '' }]), true);
+  assert.equal(publishesNoWindowTitles([{ name: '   ' }, { name: '' }]), true);
+  // A list with any real title is an ordinary miss, which the existing refusal already explains.
+  assert.equal(publishesNoWindowTitles([{ name: '' }, { name: 'Antimatter' }]), false);
+  // Nothing offered at all is a different answer, and the caller has its own words for it.
+  assert.equal(publishesNoWindowTitles([]), false);
 });
