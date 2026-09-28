@@ -10,7 +10,7 @@ import './preview/plugin';
 import './vitals/plugin';
 
 export { listPlugins, toolWindows, toolWindowsAt, findToolWindow, registerPlugin } from './registry';
-export { useToolWindowLayout, type ToolWindowLayout } from './layout';
+export { revealToolWindow, useToolWindowLayout, type ToolWindowLayout } from './layout';
 export { Dock, DropConsole, FloatingLayer, ToolStripe } from './ToolWindowHost';
 export { ShellProvider, useShell } from './shell';
 export type {
