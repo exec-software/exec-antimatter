@@ -124,6 +124,23 @@ export interface ToolWindowLayout {
   rect(id: string): FloatRect;
 }
 
+/**
+ * Show a tool window without rearranging it.
+ *
+ * The difference between this and `float` is who is asking. A person who drags a window out of its
+ * anchor has decided where it should live. A turn that has just run a command has not — and it used
+ * to call `float` anyway, which detaches the window: a console the person had docked was pulled into
+ * the floating layer by every command a model ran, so docking it lasted until the next one and
+ * docking it at all was impossible.
+ *
+ * So the arrangement is left alone. A floating window is raised, a docked one stays exactly where it
+ * is, and one that was put away comes back at its own anchor rather than in front of everything.
+ */
+export function revealToolWindow(layout: Pick<ToolWindowLayout, 'isOpen' | 'toggle' | 'focus'>, id: string): void {
+  if (!layout.isOpen(id)) layout.toggle(id);
+  else layout.focus(id);
+}
+
 export function useToolWindowLayout(): ToolWindowLayout {
   const [layout, setLayout] = useState<LayoutState>(load);
 

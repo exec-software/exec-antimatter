@@ -26,7 +26,7 @@ import { Avatar } from './environment/avatar/Avatar';
 import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
-import { Dock, DropConsole, FloatingLayer, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
+import { Dock, DropConsole, FloatingLayer, revealToolWindow, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
 import type { ModelSelectionRequest, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
 import { conversationPreviews, conversationSubagents, type ConversationPreview } from './lib/conversation';
@@ -257,16 +257,20 @@ export default function App() {
   const toolWindows = useToolWindowLayout();
   const toolWindowsRef = useRef(toolWindows);
   toolWindowsRef.current = toolWindows;
-  const revealPreview = useCallback(() => {
-    const windows = toolWindowsRef.current;
-    if (!windows.isOpen('preview.viewer')) windows.toggle('preview.viewer');
-    else windows.focus('preview.viewer');
-  }, []);
+  const revealPreview = useCallback(() => revealToolWindow(toolWindowsRef.current, 'preview.viewer'), []);
+  /**
+   * A command shows the console; it does not move it.
+   *
+   * This floated it, which is how a docked console came out of its anchor on every command a turn
+   * ran — see `revealToolWindow`. Whether it is docked, floating, or put away is the person's
+   * arrangement, and it survives the turn now.
+   */
+  const revealTerminal = useCallback(() => revealToolWindow(toolWindowsRef.current, 'terminal.shell'), []);
 
   useEffect(() => window.electronAPI.onTerminalCommand((session) => {
-    toolWindows.float('terminal.shell');
+    revealTerminal();
     void selectTerminal(session.id, { automatic: true }).catch((error) => console.error('Could not show command terminal:', error));
-  }), [toolWindows.float]);
+  }), [revealTerminal]);
 
   const reasoningStream = useReasoningStream();
 
@@ -1520,7 +1524,7 @@ export default function App() {
               ) : page === 'pull-requests' ? (
                 <PullRequestsPage workspace={activeThread?.directory || workspace}
                   onOpenTerminal={() => {
-                    toolWindows.float('terminal.shell');
+                    revealTerminal();
                     void startTerminal(activeThread?.directory || workspace).catch((error) => console.error('Could not open terminal:', error));
                   }}
                   onClose={() => setPage('chat')} onReview={(prompt) => composeNewDraft(prompt, true)} />
