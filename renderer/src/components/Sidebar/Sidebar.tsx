@@ -26,6 +26,8 @@ interface Props {
   onPinThread: (id: string, pinned: boolean) => void;
   /** Unsent text, by thread. A conversation holding one is not an empty conversation. */
   drafts: Record<string, Draft>;
+  /** Conversations with a turn in flight, marked so a background one is not invisible. */
+  working: ReadonlySet<string>;
   /** Opens a review/import flow; selecting a group never reads source files automatically. */
   onImportChats?: (source: ChatImportSource) => void;
 }
@@ -128,6 +130,7 @@ export default function Sidebar({
   onRenameThread,
   onPinThread,
   drafts,
+  working,
   onImportChats,
 }: Props) {
   /** The row being renamed in place, if any. */
@@ -175,6 +178,7 @@ export default function Sidebar({
   // Imported and native unpinned rows share every action, draft preview, and keyboard/menu path.
   const conversationRow = (thread: Thread, source?: ChatImportSource) => {
     const isActive = thread.id === activeThreadId;
+    const isWorking = working.has(thread.id);
     return (
       <div key={thread.id} className="group relative">
         {editing === thread.id ? renameRow(thread) : <>
@@ -186,11 +190,18 @@ export default function Sidebar({
             data-imported-source={source}
             className={`${rowClass(isActive)} pr-14`}
           >
-            <MessageSquare size={14} className={`mt-0.5 shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
+            <MessageSquare size={14} className={`mt-0.5 shrink-0 ${isWorking || isActive ? 'text-primary' : 'text-ink-3'}`} />
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline justify-between gap-2">
                 <span className={`min-w-0 truncate text-[13px] font-medium ${isActive ? 'text-ink' : 'text-ink-2'}`}>{thread.title}</span>
-                <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
+                {isWorking ? (
+                  <span className="flex shrink-0 items-center gap-1 text-[10px] text-primary" title="Answering now">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
+                    Working
+                  </span>
+                ) : (
+                  <span className="shrink-0 text-[10px] text-ink-3">{formatTime(thread.createdAt)}</span>
+                )}
               </span>
               <PreviewLine thread={thread} draft={drafts[thread.id]} />
             </span>
