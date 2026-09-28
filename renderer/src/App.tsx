@@ -31,7 +31,22 @@ import type { ModelSelectionRequest, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
 import { conversationPreviews, conversationSubagents, type ConversationPreview } from './lib/conversation';
 import { adoptThreadRevisions, mergeHostThread } from './lib/conversationSync';
-import { accessRunForConversation } from './lib/conversationAccess';
+import {
+  beginTurn,
+  deliverSteer,
+  dropSteer,
+  endTurn,
+  forget as forgetTurn,
+  noteContext,
+  noteError,
+  NO_TURNS,
+  queueSteer,
+  runningThreads,
+  runOf,
+  turnFor,
+  updateStats,
+  type LiveTurns,
+} from './lib/liveTurns';
 import { select as selectTerminal, start as startTerminal } from './plugins/terminal/session';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
@@ -54,7 +69,6 @@ import type {
   AccessSettings,
   AppPage,
   Attachment,
-  ContextReport,
   Draft,
   Message,
   ModelChoice,
@@ -62,7 +76,6 @@ import type {
   PinnedConversation,
   Project,
   ProviderConfig,
-  StreamStats,
   Thread,
   ToolActivity,
   ViewMode,
@@ -73,18 +86,6 @@ const PROJECTS: Project[] = [
   { id: 'projects', name: 'Projects', description: 'Work grouped by active scope' },
   { id: 'research', name: 'Research', description: 'Experiments and notes' },
 ];
-
-const IDLE_STATS: StreamStats = {
-  phase: 'idle',
-  startedAt: 0,
-  firstTokenAt: 0,
-  lastTokenAt: 0,
-  finishedAt: 0,
-  chunks: 0,
-  chars: 0,
-  lastAliveAt: 0,
-  waitingSince: 0,
-};
 
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
 const VIEW_MODE_KEY = 'antimatter.viewMode';
@@ -193,16 +194,16 @@ export default function App() {
   const [pinned, setPinned] = useState<PinnedConversation[]>([]);
   const [threadSearch, setThreadSearch] = useState('');
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
   const [activeProviderId, setActiveProviderId] = useState('');
   const [activeModelId, setActiveModelId] = useState('');
-  const [streamError, setStreamError] = useState('');
-  const [streamStats, setStreamStats] = useState<StreamStats>(IDLE_STATS);
-  /** The conversation owning the live or most recently completed foreground turn. */
-  const [turnThreadId, setTurnThreadId] = useState<string | null>(null);
-  // A model picker can change after dispatch (for example through a tool window). Status for a
-  // live turn must keep describing the source that actually received it.
-  const [turnSource, setTurnSource] = useState<ProviderConfig | null>(null);
+  /**
+   * What each conversation's turn is doing, keyed by conversation — see lib/liveTurns.
+   *
+   * One turn per conversation, any number of conversations at once. The main process has always
+   * reserved turns this way; holding one `isStreaming` here is what used to disable the composer
+   * in every other chat until the running one finished.
+   */
+  const [turns, setTurns] = useState<LiveTurns>(NO_TURNS);
   const [sessionStartedAt] = useState(() => Date.now());
   const [access, setAccess] = useState<AccessSettings>({ directory: null, mode: 'ask' });
   const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
@@ -225,21 +226,11 @@ export default function App() {
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
   /** Optimistic boundary for the main-process conversation repository. */
   const [conversationRevision, setConversationRevision] = useState(0);
-  /** What the model's window looked like on the last turn, reported by the main process. */
-  const [context, setContext] = useState<ContextReport | null>(null);
   /** Who Antimatter is talking to, so the app can use a name it has been told. */
   const [person, setPerson] = useState<Person | null>(null);
   /** Where the tool servers are pointed, which is not always a directory anyone chose here. */
   const [workspace, setWorkspace] = useState<string | null>(null);
   const [workspaceConfirmed, setWorkspaceConfirmed] = useState(true);
-  /**
-   * A note typed during a turn: waiting for a gap, then briefly shown as picked up.
-   *
-   * Keyed by the run it belongs to. Without that it can outlive its turn — a steer queued just
-   * as a turn ends leaves a bubble stranded over the next, empty conversation, offering to steer
-   * something that finished.
-   */
-  const [steer, setSteer] = useState<{ runId: string; note: string; delivered: boolean } | null>(null);
   /** The panel beside the transcript: outputs, subagents and sources. A per-machine preference. */
   const [panelOpen, setPanelOpen] = useState(loadPanelOpen);
   /** The subagent whose run is open in that panel's place, if any. */
@@ -276,13 +267,28 @@ export default function App() {
 
   const composerRef = useRef<ChatComposerHandle>(null);
   const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
-  const streamingMessageIdRef = useRef<string | null>(null);
+  const turnsRef = useRef(turns);
   const accessUpdateSequenceRef = useRef(new Map<string, number>());
   const conversationSnapshotRef = useRef({ revision: conversationRevision, threads, activeThreadId, pinned, drafts });
   const hydratedRef = useRef(hydrated);
   const conversationCheckpointRef = useRef<BoundedCheckpoint | null>(null);
   conversationSnapshotRef.current = { revision: conversationRevision, threads, activeThreadId, pinned, drafts };
   hydratedRef.current = hydrated;
+  turnsRef.current = turns;
+
+  /**
+   * Every change to the turn map goes through here, so the ref leads the state by exactly the
+   * changes made since the last render.
+   *
+   * Without that lead, two submits in the same tick would both read a map with no run in it and
+   * both dispatch — which is what the single synchronous response-id ref used to prevent back
+   * when there was only one turn to prevent it for. Subscriptions registered once read the ref
+   * for the same reason they always did: they must not be torn down and rebuilt per token.
+   */
+  const changeTurns = useCallback((change: (turns: LiveTurns) => LiveTurns) => {
+    turnsRef.current = change(turnsRef.current);
+    setTurns(change);
+  }, []);
 
   if (!conversationCheckpointRef.current) {
     conversationCheckpointRef.current = createBoundedCheckpoint(
@@ -322,8 +328,10 @@ export default function App() {
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
   );
-  const viewingTurn = turnThreadId === activeThreadId;
-  const activeThreadIsStreaming = isStreaming && viewingTurn;
+  /** The open conversation's turn — idle, running, or settled with its last result still on it. */
+  const activeTurn = turnFor(turns, activeThreadId);
+  const activeThreadIsStreaming = activeTurn.runId !== null;
+  const workingThreads = useMemo(() => new Set(runningThreads(turns)), [turns]);
 
   /**
    * Update access settings and persist them to the active thread.
@@ -337,7 +345,7 @@ export default function App() {
     // A turn already running read its permissions when it was dispatched. Tell it about the
     // change too, or the control does nothing until the turn is abandoned and started again —
     // which is exactly when someone reaches for it.
-    const runId = accessRunForConversation(threadId, turnThreadId, streamingMessageIdRef.current);
+    const runId = runOf(turnsRef.current, threadId);
     if (runId) void window.electronAPI.chat.setAccess(runId, newAccess.mode).catch((error) => {
       console.error('Could not change running-turn permissions:', error);
       if (!threadId || sequence !== accessUpdateSequenceRef.current.get(threadId)) return;
@@ -353,7 +361,7 @@ export default function App() {
         })
       );
     }
-  }, [activeThread, turnThreadId]);
+  }, [activeThread]);
 
   /**
    * Sync access settings with the active thread's saved settings.
@@ -474,7 +482,7 @@ export default function App() {
           // The host's copy of a turn being streamed here is only ever as new as the last
           // checkpoint, so it may not replace it. Merging costs nothing on the common path,
           // where nothing is streaming and the host copy is taken whole.
-          const merged = mergeHostThread(current[index], authoritative, streamingMessageIdRef.current);
+          const merged = mergeHostThread(current[index], authoritative, runOf(turnsRef.current, authoritative.id));
           return current.map((thread, candidate) => (candidate === index ? merged : thread));
         });
         setPinned(stored.pinned ?? []);
@@ -601,7 +609,9 @@ export default function App() {
     );
   }, []);
 
-  useEffect(() => window.electronAPI.onChatContext(setContext), []);
+  // Filed under the conversation whose run the report names, so reading another chat while a
+  // turn finishes does not leave that turn's window report over the wrong transcript.
+  useEffect(() => window.electronAPI.onChatContext((report) => changeTurns((current) => noteContext(current, report))), [changeTurns]);
 
   // Set in Settings, or filled in by a model that was told a name mid-conversation.
   const refreshPerson = useCallback(() => {
@@ -614,10 +624,10 @@ export default function App() {
   useEffect(
     () =>
       window.electronAPI.onChatSteered(({ id, note }) => {
-        setSteer((current) => (current && current.runId === id && current.note === note ? { ...current, delivered: true } : current));
-        window.setTimeout(() => setSteer((current) => (current?.runId === id && current.note === note && current.delivered ? null : current)), 1800);
+        changeTurns((current) => deliverSteer(current, id, note));
+        window.setTimeout(() => changeTurns((current) => dropSteer(current, id, { note, delivered: true })), 1800);
       }),
-    []
+    [changeTurns]
   );
 
   // Read the real working directory rather than assuming it matches what was picked here, and
@@ -710,23 +720,24 @@ export default function App() {
     refreshWorkspace();
   }, [refreshWorkspace]);
 
-  // A keepalive from the source. Only meaningful for the turn in flight.
+  // A keepalive from a source, naming the run it belongs to. Any number of runs can be quiet.
   useEffect(
     () =>
-      window.electronAPI.onChatAlive((beat) => {
-        if (beat.id === streamingMessageIdRef.current)
-          setStreamStats((prev) => ({ ...prev, lastAliveAt: beat.at, aliveNote: beat.note ?? prev.aliveNote }));
-      }),
-    []
+      window.electronAPI.onChatAlive((beat) =>
+        changeTurns((current) =>
+          updateStats(current, beat.id, (stats) => ({ ...stats, lastAliveAt: beat.at, aliveNote: beat.note ?? stats.aliveNote }))
+        )
+      ),
+    [changeTurns]
   );
 
-  // The turn is holding for its agents. Only the turn in flight can be.
+  // A turn is holding for its agents. Which turn is in the event; several can be holding at once.
   useEffect(
     () =>
-      window.electronAPI.onChatWaiting(({ id, waiting, at }) => {
-        if (id === streamingMessageIdRef.current) setStreamStats((prev) => ({ ...prev, waitingSince: waiting ? at : 0 }));
-      }),
-    []
+      window.electronAPI.onChatWaiting(({ id, waiting, at }) =>
+        changeTurns((current) => updateStats(current, id, (stats) => ({ ...stats, waitingSince: waiting ? at : 0 })))
+      ),
+    [changeTurns]
   );
 
   useEffect(() => {
@@ -787,18 +798,18 @@ export default function App() {
   useEffect(() => {
     return window.electronAPI.onStreamData((data) => {
       const receivedAt = Date.now();
-      if (data.id === streamingMessageIdRef.current) {
-        setStreamStats((prev) => ({
-          ...prev,
+      changeTurns((current) =>
+        updateStats(current, data.id, (stats) => ({
+          ...stats,
           phase: 'streaming',
-          firstTokenAt: prev.firstTokenAt || receivedAt,
+          firstTokenAt: stats.firstTokenAt || receivedAt,
           lastTokenAt: receivedAt,
-          chunks: prev.chunks + 1,
-          chars: prev.chars + data.content.length,
+          chunks: stats.chunks + 1,
+          chars: stats.chars + data.content.length,
           // Text is arriving: whatever the source was waiting on has finished.
           aliveNote: undefined,
-        }));
-      }
+        }))
+      );
 
       // Route by the response id, not by whichever conversation happens to be open. A turn keeps
       // running in the background when the user reads another chat, and its prose must stay with
@@ -828,7 +839,7 @@ export default function App() {
         })
       );
     });
-  }, []);
+  }, [changeTurns]);
 
   // Thinking, which is not the answer and so does not enter the thread. Liveness is already
   // covered: every frame of it is an SSE frame, and those drive onChatAlive above.
@@ -877,11 +888,15 @@ export default function App() {
   }, [activeThread?.providerId, activeThread?.modelId, providers, activeModelId, activeProviderId]);
 
   const handleSubmit = (text: string, attachments: Attachment[], inputSource?: 'voice'): boolean => {
-    if (!activeThreadId || isStreaming || streamingMessageIdRef.current || restartPreparingRef.current) return false;
+    // One turn per conversation. Another conversation already working is not this one's problem
+    // — the main process reserves turns the same way, and refuses a second one on this thread.
+    if (!activeThreadId || runOf(turnsRef.current, activeThreadId) || restartPreparingRef.current) return false;
 
     const selectedProvider = resolvedProvider;
     if (!selectedProvider || !selectedModel) {
-      setStreamError(modelUnavailableReason ?? 'Choose an available source and model to continue.');
+      changeTurns((current) =>
+        noteError(current, activeThreadId, modelUnavailableReason ?? 'Choose an available source and model to continue.')
+      );
       return false;
     }
 
@@ -907,7 +922,6 @@ export default function App() {
     };
     const titleSource = text.trim() || attachments[0]?.name || '';
 
-    setStreamError('');
     setThreads((prev) =>
       prev.map((thread) => {
         if (thread.id !== activeThreadId) return thread;
@@ -945,14 +959,11 @@ export default function App() {
       useTools: true,
     };
 
-    streamingMessageIdRef.current = assistantMessageId;
-    setTurnThreadId(activeThreadId);
-    setIsStreaming(true);
-    setTurnSource(selectedProvider);
-    setContext(null);
-    // Zero until the source itself answers. Treating the local click time as a heartbeat made a
-    // connection that had not opened yet look healthy for twenty seconds.
-    setStreamStats({ ...IDLE_STATS, phase: 'thinking', startedAt: sentAt });
+    // Reserved before the await below, and the ref leads the state, so a second submit into this
+    // same conversation in the same tick is refused by the gate above rather than dispatched.
+    changeTurns((current) =>
+      beginTurn(current, activeThreadId, { runId: assistantMessageId, source: selectedProvider, startedAt: sentAt })
+    );
     void (async () => {
       let failed = false;
       try {
@@ -961,7 +972,7 @@ export default function App() {
         failed = true;
         console.error('Stream failed:', err);
         const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
-        setStreamError(detail || 'Error: Failed to get response');
+        changeTurns((current) => noteError(current, activeThreadId, detail || 'Error: Failed to get response'));
         setThreads((prev) =>
           prev.map((thread) => {
             if (thread.id !== activeThreadId) return thread;
@@ -987,21 +998,9 @@ export default function App() {
         );
       } finally {
         const finishedAt = Date.now();
-        // A response owns these controls until it settles. Guarding the id prevents an older
-        // completion from clearing a newer run if submission plumbing ever becomes concurrent.
-        if (streamingMessageIdRef.current === assistantMessageId) {
-          streamingMessageIdRef.current = null;
-          setIsStreaming(false);
-          setTurnSource(null);
-          setSteer(null);
-          setStreamStats((prev) => ({
-            ...prev,
-            phase: failed ? 'error' : 'done',
-            finishedAt,
-            waitingSince: 0,
-            aliveNote: undefined,
-          }));
-        }
+        // A response owns its conversation's controls until it settles. `endTurn` matches on the
+        // run, so an older completion unwinding late cannot release the run that replaced it.
+        changeTurns((current) => endTurn(current, assistantMessageId, { failed, finishedAt }));
         // The thinking itself stays out of the thread; how much of it there was does not, or a
         // turn that spent twelve minutes deliberating reads afterwards as twelve minutes of
         // nothing. See MessageMeta.reasoningTokens.
@@ -1066,14 +1065,15 @@ export default function App() {
       const acknowledged = conversationSnapshotRef.current.threads.find((thread) => thread.id === activeThreadId)?.messages
         .flatMap((message) => message.meta?.voiceGuidance ?? []).find((entry) => entry.id === utteranceId);
       if (acknowledged && acknowledged.status !== 'undelivered') return true;
-      const runId = streamingMessageIdRef.current;
+      // This conversation's own run, if it has one. Another chat working is not a reason to
+      // steer into it, nor a reason to refuse to send here.
+      const runId = runOf(turnsRef.current, activeThreadId);
       if (runId) {
-        if (turnThreadId !== activeThreadId) return false;
         const receipt = await window.electronAPI.voice.guide(sessionId, runId, utteranceId, text);
         if (receipt) { mergeGuidance(activeThreadId, runId, [receipt]); return true; }
         // A run may finish while IPC is in flight. Retain the transcript if its controls
         // have not settled yet; the user can retry without losing their words.
-        if (streamingMessageIdRef.current) return false;
+        if (runOf(turnsRef.current, activeThreadId)) return false;
       }
       if (voiceContextRef.current !== voiceKey || voiceAdapter.sessionId() !== sessionId) return false;
       return handleSubmit(text, [], 'voice');
@@ -1110,7 +1110,7 @@ export default function App() {
       // Opening voice never reads old chat aloud. For an in-flight turn, only future text is eligible.
       narration.current = { sessionId, states: new Map((activeThread?.messages ?? []).filter((message) => message.role === 'assistant').map((message) => [message.id, {
         messageId: message.id, source: message.content, consumedOffset: message.content.length,
-        commentaryCount: 0, spoken: [], finalEmitted: message.id !== streamingMessageIdRef.current, suppressed: false,
+        commentaryCount: 0, spoken: [], finalEmitted: message.id !== runOf(turnsRef.current, activeThreadId), suppressed: false,
       }])) };
     }
     if (!voiceConfiguration?.settings.speechEnabled) return;
@@ -1118,7 +1118,7 @@ export default function App() {
       if (message.role !== 'assistant') continue;
       const result = nextVoiceNarration(narration.current.states.get(message.id), {
         messageId: message.id, role: message.role, content: message.content,
-        streaming: message.id === streamingMessageIdRef.current, failed: message.meta?.failed, tools: message.meta?.tools,
+        streaming: message.id === runOf(turnsRef.current, activeThreadId), failed: message.meta?.failed, tools: message.meta?.tools,
       });
       narration.current.states.set(message.id, result.state);
       for (const utterance of result.utterances) voice.speak(utterance.text, utterance.id);
@@ -1133,31 +1133,34 @@ export default function App() {
     setThreads((prev) => prev.map((thread) => (thread.id === threadId ? { ...thread, title } : thread)));
   };
 
-  /** Queues a note for the turn in flight, to land when the model is next between things. */
+  /** Queues a note for this conversation's turn, to land when its model is between things. */
   const handleSteer = (text: string) => {
-    const runId = streamingMessageIdRef.current;
+    const runId = runOf(turnsRef.current, activeThreadId);
     // No run means the turn ended between the keystroke and the submit; send it as a message.
     if (!runId) {
       handleSubmit(text, []);
       return;
     }
-    setSteer({ runId, note: text, delivered: false });
+    changeTurns((current) => queueSteer(current, runId, text));
     window.electronAPI.chat.steer(runId, text, false).catch(console.error);
   };
 
   const handleSteerNow = () => {
-    if (!steer) return;
-    window.electronAPI.chat.steer(steer.runId, steer.note, true).catch(console.error);
+    const pending = activeTurn.steer;
+    if (!pending) return;
+    window.electronAPI.chat.steer(pending.runId, pending.note, true).catch(console.error);
   };
 
   const handleCancelSteer = () => {
-    if (steer) window.electronAPI.chat.unsteer(steer.runId).catch(console.error);
-    setSteer(null);
+    const pending = activeTurn.steer;
+    if (!pending) return;
+    window.electronAPI.chat.unsteer(pending.runId).catch(console.error);
+    changeTurns((current) => dropSteer(current, pending.runId));
   };
 
-  /** Stops the turn in flight. What it already wrote stays; the main process closes the stream. */
+  /** Stops this conversation's turn. What it wrote stays; the main process closes the stream. */
   const handleStopTurn = () => {
-    const runId = streamingMessageIdRef.current;
+    const runId = runOf(turnsRef.current, activeThreadId);
     if (runId) window.electronAPI.chat.cancel(runId).catch(console.error);
   };
 
@@ -1186,7 +1189,7 @@ export default function App() {
     setActiveProviderId(providerId);
     setActiveModelId(modelId);
     saveModelChoice(providerId, modelId);
-    setStreamError('');
+    changeTurns((current) => noteError(current, activeThreadId, ''));
     // The open conversation follows the picker, so its next message uses this model.
     setThreads((prev) =>
       prev.map((thread) => (thread.id === activeThreadId ? { ...thread, providerId, modelId } : thread))
@@ -1263,13 +1266,13 @@ export default function App() {
     const doomed = pendingDelete;
     setPendingDelete(null);
     if (!doomed) return;
-    const liveResponseId = streamingMessageIdRef.current;
-    if (liveResponseId && doomed.messages.some((message) => message.id === liveResponseId)) {
+    if (runOf(turnsRef.current, doomed.id)) {
       // Keep the row which owns the stream and its approval controls alive. Deleting it while
-      // main is still executing would make later text and tool events invisible.
+      // main is still executing would make later text and tool events invisible. Another
+      // conversation's turn is no obstacle: this asks only about the one being deleted.
       setActiveThreadId(doomed.id);
       setActiveProjectId(doomed.projectId);
-      setStreamError('Stop the active turn before deleting this conversation.');
+      changeTurns((current) => noteError(current, doomed.id, 'Stop the active turn before deleting this conversation.'));
       setPage('chat');
       return;
     }
@@ -1283,11 +1286,14 @@ export default function App() {
       // which cannot reconstruct the response id belonging to the page that just reloaded.
       setActiveThreadId(doomed.id);
       setActiveProjectId(doomed.projectId);
-      setStreamError(error instanceof Error ? error.message : 'Stop the active turn before deleting this conversation.');
+      changeTurns((current) =>
+        noteError(current, doomed.id, error instanceof Error ? error.message : 'Stop the active turn before deleting this conversation.')
+      );
       setPage('chat');
       return;
     }
 
+    changeTurns((current) => forgetTurn(current, doomed.id));
     setPinned((prev) => prev.filter((entry) => entry.threadId !== doomed.id));
     setThreads((prev) => {
       const remaining = prev.filter((thread) => thread.id !== doomed.id);
@@ -1305,7 +1311,6 @@ export default function App() {
       setActiveThreadId(replacement.id);
       return [replacement, ...remaining];
     });
-    setStreamError('');
   };
 
   const handleUnpin = (entryId: string) => {
@@ -1387,7 +1392,7 @@ export default function App() {
   const openSubagent = openSubagentId && activeThread
     ? conversationSubagents(activeThread.messages).find((entry) => entry.taskId === openSubagentId) ?? null
     : null;
-  const waitingOnAgents = activeThreadIsStreaming && streamStats.waitingSince > 0;
+  const waitingOnAgents = activeThreadIsStreaming && activeTurn.stats.waitingSince > 0;
   const showSubagent = useCallback((taskId: string) => {
     setOpenSubagentId(taskId);
   }, []);
@@ -1475,6 +1480,7 @@ export default function App() {
           onOpenToolWindow={toolWindows.toggle}
           isToolWindowOpen={toolWindows.isOpen}
           drafts={drafts}
+          working={workingThreads}
           onOpenUpdates={() => openSettings({ section: 'application' })}
           onImportChats={(source) => { setImportSource(source); setPage('imports'); }}
         />
@@ -1553,12 +1559,12 @@ export default function App() {
               ) : (
                 <>
                   <ChatHeader
-                    stats={viewingTurn ? streamStats : IDLE_STATS}
+                    stats={activeTurn.stats}
                     sessionStartedAt={sessionStartedAt}
-                    error={viewingTurn ? streamError : ''}
-                    context={viewingTurn ? context : null}
+                    error={activeTurn.error}
+                    context={activeTurn.context}
                     thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
-                    source={activeThreadIsStreaming ? turnSource : resolvedProvider ?? null}
+                    source={activeTurn.runId ? activeTurn.source : resolvedProvider ?? null}
                     viewMode={viewMode}
                     onChangeViewMode={handleChangeViewMode}
                     panel={
@@ -1612,15 +1618,16 @@ export default function App() {
                       )}
                   </div>
 
-                  {steer && activeThreadIsStreaming && steer.runId === streamingMessageIdRef.current && (
+                  {activeTurn.steer && activeTurn.steer.runId === activeTurn.runId && (
                     <div className="px-4">
                       <div className="mx-auto w-full max-w-3xl">
                         <PendingSteer
-                          note={steer.note}
-                          delivered={steer.delivered}
+                          note={activeTurn.steer.note}
+                          delivered={activeTurn.steer.delivered}
                           onEdit={() => {
+                            const note = activeTurn.steer?.note ?? '';
                             handleCancelSteer();
-                            composerRef.current?.setText(steer.note);
+                            composerRef.current?.setText(note);
                           }}
                           onCancel={handleCancelSteer}
                           onSteerNow={handleSteerNow}
@@ -1654,8 +1661,8 @@ export default function App() {
                     draft={drafts[activeThreadId]}
                     onDraftChange={handleDraftChange}
                     onSubmit={handleSubmit}
-                    disabled={!!restartPreparing || isStreaming || !!modelUnavailableReason}
-                    disabledReason={!restartPreparing && !isStreaming ? modelUnavailableReason : undefined}
+                    disabled={!!restartPreparing || activeThreadIsStreaming || !!modelUnavailableReason}
+                    disabledReason={!restartPreparing && !activeThreadIsStreaming ? modelUnavailableReason : undefined}
                     streaming={activeThreadIsStreaming}
                     onStop={handleStopTurn}
                     placeholder="Write a message for Antimatter"

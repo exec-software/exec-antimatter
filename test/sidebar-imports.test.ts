@@ -100,8 +100,8 @@ test('source expansion preferences persist defensively and search expansion neve
   assert.doesNotThrow(() => saveImportedSidebarGroups({ claude: true, codex: true, opencode: true }, { setItem: () => { throw new Error('storage denied'); } }));
 });
 
-const props = (threads: Thread[], search = '') => ({
-  threads, projects: [], pinned: [], activeProjectId: 'inbox', activeThreadId: null, search, drafts: {},
+const props = (threads: Thread[], search = '', working: ReadonlySet<string> = new Set()) => ({
+  threads, projects: [], pinned: [], activeProjectId: 'inbox', activeThreadId: null, search, drafts: {}, working,
   onSelectThread: () => {}, onSelectProject: () => {}, onOpenPinned: () => {}, onUnpin: () => {},
   onDeleteThread: () => {}, onRenameThread: () => {}, onPinThread: () => {}, onImportChats: () => {},
 });
@@ -137,4 +137,15 @@ test('search reveals matching imported rows with normal rename/delete controls a
   assert.match(html, /data-imported-source="opencode"/);
   assert.match(html, /Assistant: Reply for Claude result/);
   assert.match(html, /Antimatter: Reply for Native result/);
+});
+
+test('a conversation answering in the background says so in the list', () => {
+  const working = thread('Background');
+  const html = renderToStaticMarkup(createElement(Sidebar, props([working, thread('Idle')], '', new Set([working.id]))));
+
+  // Exactly one row is marked, and it is the one with a turn in flight.
+  assert.equal((html.match(/title="Answering now"/g) ?? []).length, 1);
+  const rows = html.split('data-thread-row=');
+  const marked = rows.find((row) => row.includes('title="Answering now"')) ?? '';
+  assert.match(marked, /^"Background"/);
 });
