@@ -28,10 +28,14 @@ test('the published window table answers for a model no server has been asked ab
 
   // DeepSeek V4 matched no line at all before it was given one: the `v?[23]` rule cannot see a
   // v4 id, so the widest window in this table collapsed onto the 8192 default — understating it
-  // by a factor of 128. The v3 rule underneath must still answer for its own generation.
-  const flash = resolve({ providerId: 'beholdd', modelId: 'deepseek-v4-flash' });
+  // by a factor of 128. The id here is the one this box now serves: beholdd's entry names the
+  // build — `deepseek-v4-flash-0731-ud-q2_k_xl` — so the rule has to match past a quant suffix
+  // and not only a bare family name. The v3 rule underneath must still answer for its own
+  // generation.
+  const flash = resolve({ providerId: 'beholdd', modelId: 'deepseek-v4-flash-0731-ud-q2_k_xl' });
   assert.equal(flash.contextTokens, 1_048_576);
   assert.equal(flash.contextSource, 'known');
+  assert.equal(resolve({ providerId: 'beholdd', modelId: 'deepseek-v4-flash' }).contextTokens, 1_048_576);
   assert.equal(resolve({ providerId: 'beholdd', modelId: 'deepseek-v3.1' }).contextTokens, 131_072);
 });
 
