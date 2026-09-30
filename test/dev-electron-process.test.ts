@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { DevElectronProcess } from '../src/main/devElectronProcess';
+import { DEV_PARENT_PID_ENV } from '../src/main/devParentWatch';
 
 const silentLog = {
   info() {},
@@ -159,6 +160,32 @@ test(
     }
   }
 );
+
+test('tells the child which process owns it', { timeout: 6_000 }, async () => {
+  // The child watches this pid so it can quit when Vite dies without cleaning up. If the variable
+  // ever stops arriving, the watch silently never starts and stale windows come back.
+  const scratch = mkdtempSync(join(tmpdir(), 'antimatter-dev-owner-'));
+  const seen = join(scratch, 'owner.pid');
+  const script = [
+    `require('node:fs').writeFileSync(${JSON.stringify(seen)}, String(process.env.${DEV_PARENT_PID_ENV}))`,
+    'setInterval(() => {}, 1_000)',
+  ].join(';');
+  const manager = new DevElectronProcess({
+    executable: process.execPath,
+    argv: ['-e', script],
+    shutdownTimeoutMs: 250,
+    log: silentLog,
+  });
+
+  try {
+    await manager.restart('owner pid test build');
+    await waitUntil(() => existsSync(seen));
+    assert.equal(readFileSync(seen, 'utf8'), String(process.pid));
+  } finally {
+    await manager.stop();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
 
 function spawned(child: ChildProcess): Promise<void> {
   if (child.pid) return Promise.resolve();

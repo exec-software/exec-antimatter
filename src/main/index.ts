@@ -125,6 +125,7 @@ import { createTracker, registerTracker } from './orchestrator/tracker';
 import { loadWorkflow } from './orchestrator/workflow';
 import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
 import { mergeProbedModels, persistedModel, probeSource } from './probe';
+import { devParentPid, watchDevParent } from './devParentWatch';
 import { readSourceReadiness, type SourceReadiness } from './sourceReadiness';
 import { refreshSource } from './sourceRefresh';
 import { isActiveStage, type ItemDraft, type ItemKind, type ItemStatus, type SnitchItem, type SnitchRelease } from './snitch/model';
@@ -145,6 +146,29 @@ app.disableHardwareAcceleration();
 // one desktop instance and focus it when another launch is attempted.
 const primaryInstance = app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
+
+/**
+ * In development, end with the Vite process that launched this one.
+ *
+ * Holding the lock above is precisely what makes a survivor harmful: a new `npm run dev` loses
+ * the lock to it, quits, and Vite then serves a freshly built renderer to a main process from
+ * before the rebuild — so an IPC handler that exists in the source is "not registered" at
+ * runtime. The owner cannot be relied on to prevent that, because a Vite that was SIGKILLed or
+ * crashed runs no cleanup of its own. Packaged builds set no such variable and skip all of this.
+ */
+const devOwnerPid = devParentPid();
+if (devOwnerPid !== null) {
+  watchDevParent({
+    parentPid: devOwnerPid,
+    onParentGone: () => {
+      console.info('[electron-dev] the Vite process that started this is gone; quitting.');
+      app.quit();
+      // A window mid-teardown can refuse to close, and the whole point is to stop holding the
+      // single-instance lock. Do not linger over it.
+      setTimeout(() => app.exit(0), 2_000).unref?.();
+    },
+  });
+}
 
 let mainWindow: BrowserWindow | null = null;
 let desktopAvatar: DesktopAvatar | null = null;
