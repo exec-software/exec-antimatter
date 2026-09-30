@@ -260,6 +260,21 @@ export interface ProbeResult {
   error?: string;
 }
 
+/**
+ * Whether a source can be sent a turn yet.
+ *
+ * Only `loading` closes the composer, and only a server that said so in llama.cpp's own words
+ * produces it. `unreachable` and `unknown` both leave the window usable: someone whose host is
+ * down has more reason to be in the app, not less.
+ */
+export type ReadinessState = 'ready' | 'loading' | 'unreachable' | 'unknown';
+
+export interface SourceReadiness {
+  state: ReadinessState;
+  /** The server's own words, when it gave any. */
+  detail?: string;
+}
+
 export interface SourceStoreInfo {
   path: string;
   encrypted: boolean;
@@ -1260,6 +1275,8 @@ declare global {
         /** One-way connection test for a credential that has not been stored yet. */
         probe(options: { baseUrl: string; apiKey?: string; protocol?: WireProtocol }): Promise<ProbeResult>;
         storeInfo(): Promise<SourceStoreInfo>;
+        /** Whether this source can be sent a turn yet. Polled while a conversation is open. */
+        readiness(id: string): Promise<SourceReadiness>;
       };
       model: {
         get(): Promise<ModelChoice | null>;

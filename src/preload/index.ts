@@ -13,6 +13,7 @@ import type {
   WireProtocol,
 } from '../api/types';
 import type { ProbeResult } from '../main/probe';
+import type { SourceReadiness } from '../main/sourceReadiness';
 import type { DeveloperSettings } from '../main/developerSettings';
 import type { MemoryPageState, MemoryPageTarget } from '../main/memory/page';
 import type { Person } from '../main/memory/person';
@@ -95,6 +96,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     probe: (options: { baseUrl: string; apiKey?: string; protocol?: WireProtocol }) =>
       ipcRenderer.invoke('providers:probe', options),
     storeInfo: () => ipcRenderer.invoke('providers:storeInfo'),
+    /**
+     * Whether this source can be sent a turn yet. Polled while a conversation is open, so that a
+     * striped host still reading weights off two peers holds the composer shut instead of taking
+     * the request, reaching for a peer that is not there, and aborting the whole load.
+     */
+    readiness: (id: string): Promise<SourceReadiness> => ipcRenderer.invoke('providers:readiness', id),
   },
 
   // The model chat opens on
