@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { cleanChildEnv } from '../mcp/child-env';
-import { openerCommand } from '../mcp/tools/desktop';
+import { desktopTools, openerCommand } from '../mcp/tools/desktop';
 import { shellTools } from '../mcp/tools/shell';
 
 test('child environment removes Electron node-mode markers but preserves desktop state', () => {
@@ -166,4 +166,30 @@ test('run_command says a command ran out of time, and what to use instead', asyn
   assert.match(result, /started/);
   assert.match(result, /\[timeout\] It was still running after 0\.3 s, so it was killed\. .*launch_program/);
   assert.doesNotMatch(result, /output truncated/);
+});
+
+const openPath = desktopTools.find((tool) => tool.name === 'open_path')!;
+
+test('open_path refuses a web page and names the tool that shows it in the app', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'antimatter-openpath-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  writeFileSync(join(workspace, 'index.html'), '<h1>built</h1>');
+  writeFileSync(join(workspace, 'notes.txt'), 'plain');
+
+  // The system default for a page is a browser, so this used to put the user's own work in a
+  // window outside the app, which the model then could not screenshot or reason about.
+  await assert.rejects(
+    () => openPath.run({ path: 'index.html' }, { workspace }),
+    /preview_url/,
+    'refusing is not enough; it has to say which tool does show a page'
+  );
+  for (const name of ['page.HTML', 'page.htm', 'page.xhtml']) {
+    writeFileSync(join(workspace, name), '<p>x</p>');
+    await assert.rejects(() => openPath.run({ path: name }, { workspace }), /web page/);
+  }
+
+  // A missing file still reports that, rather than the web-page advice.
+  await assert.rejects(() => openPath.run({ path: 'nope.html' }, { workspace }), /No file or directory exists/);
+  // And the description steers before the guard ever has to fire.
+  assert.match(openPath.description, /preview_url/);
 });
