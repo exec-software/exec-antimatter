@@ -333,6 +333,10 @@ export default function App() {
   // so the overlay below holds the whole window shut rather than merely warning.
   const { readiness, loadingSince } = useSourceReadiness(resolvedProvider?.id);
   const sourceLoading = readiness.state === 'loading' && loadingSince !== null;
+  // Deliberately weaker than the overlay. Sending to a source that is not listening costs a
+  // click, not a fifteen-minute reload, and someone whose host just fell over may well be in
+  // the app to go and fix it — so the composer closes and says why, and nothing else does.
+  const sourceUnreachable = readiness.state === 'unreachable';
   const pinnedMessageIds = useMemo(
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
@@ -1670,12 +1674,25 @@ export default function App() {
                     draft={drafts[activeThreadId]}
                     onDraftChange={handleDraftChange}
                     onSubmit={handleSubmit}
-                    // The overlay already makes this unreachable. Disabling it too means the send
-                    // path is honest on its own, rather than relying on something drawn over it.
-                    disabled={!!restartPreparing || activeThreadIsStreaming || !!modelUnavailableReason || sourceLoading}
+                    // While loading, the overlay already puts this out of reach; disabling it here
+                    // too means the send path is honest on its own rather than relying on
+                    // something drawn over it. Unreachable has no overlay, so this is the only
+                    // thing standing between a click and a raw ECONNREFUSED.
+                    disabled={
+                      !!restartPreparing ||
+                      activeThreadIsStreaming ||
+                      !!modelUnavailableReason ||
+                      sourceLoading ||
+                      sourceUnreachable
+                    }
                     disabledReason={
                       !restartPreparing && !activeThreadIsStreaming
-                        ? (modelUnavailableReason ?? (sourceLoading ? 'This source is still loading its model.' : undefined))
+                        ? (modelUnavailableReason ??
+                          (sourceLoading
+                            ? 'This source is still loading its model.'
+                            : sourceUnreachable
+                              ? 'This source is not answering. Check that its server is running.'
+                              : undefined))
                         : undefined
                     }
                     streaming={activeThreadIsStreaming}
