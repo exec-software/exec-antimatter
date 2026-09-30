@@ -4,6 +4,7 @@ import { insideWorkspace } from '../../../mcp/workspace';
 import type { McpTool, ToolCallResult } from '../mcp';
 import type { ToolCallOptions, ToolRuntime } from '../toolLoop';
 import * as capture from './capture';
+import * as pane from './pane';
 import { OWNED_WINDOW_ARG, previewableUrl, READABLE_IMAGES } from './targets';
 import {
   look,
@@ -34,11 +35,14 @@ export const PREVIEW_IMAGE = 'preview_image';
 export const PREVIEW_URL = 'preview_url';
 export const SCREENSHOT = 'screenshot';
 export const LOOK_AT_IMAGE = 'look_at_image';
+export const PREVIEW_READ = 'preview_read';
+export const PREVIEW_CAPTURE = 'preview_capture';
 
-export const PREVIEW_TOOLS = [PREVIEW_IMAGE, PREVIEW_URL, SCREENSHOT, LOOK_AT_IMAGE];
+export const PREVIEW_TOOLS = [PREVIEW_IMAGE, PREVIEW_URL, SCREENSHOT, LOOK_AT_IMAGE, PREVIEW_READ, PREVIEW_CAPTURE];
 
 /** Where a screenshot lands when the model does not say. Overwritten, so a loop leaves one file. */
 const DEFAULT_SHOT = 'screenshot.png';
+const DEFAULT_PANE_SHOT = 'preview.png';
 
 /** What the person is looking at in the Preview section. */
 export interface PreviewItem {
@@ -113,6 +117,29 @@ export function definitions(): McpTool[] {
           title: { type: 'string', description: 'A short label for the tab, six words or fewer.' },
         },
         required: ['url'],
+      },
+      enabled: true,
+    },
+    {
+      name: PREVIEW_READ,
+      description:
+        'Read the page open in Preview: its text as rendered, and anything it printed to the console. Use this ' +
+        'after preview_url and after every change to a page you are debugging - the console is where a page says ' +
+        'it is broken, and one that looks finished can be failing in it. Asks the user nothing.',
+      inputSchema: { type: 'object', properties: {}, required: [] },
+      enabled: true,
+    },
+    {
+      name: PREVIEW_CAPTURE,
+      description:
+        'Photograph the Preview pane and save it in the workspace. That page only, inside this application: not ' +
+        'the desktop screenshot tool, never another window or display, and never put to the user for approval. ' +
+        'Use it for layout and appearance, which preview_read cannot describe; pass the returned path to ' +
+        'look_at_image to be told how it looks.',
+      inputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string', description: `Where to save the PNG, relative to the workspace. Default ${DEFAULT_PANE_SHOT}.` } },
+        required: [],
       },
       enabled: true,
     },
@@ -203,8 +230,9 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
     return {
       ok: true,
       text:
-        `Opened ${url} in Preview. The user can see it and click around in it. You cannot: ` +
-        'take a screenshot of the Antimatter window and use look_at_image if you need to see how it came out.',
+        `Opened ${url} in Preview. The user can see it and click around in it, and so can you: ` +
+        'preview_read gives you its text and console output, preview_capture photographs the pane. ' +
+        'Read it before reporting on it - a page that looks finished can be failing in the console.',
       attempted: true,
       preview: ref(item),
     };
@@ -299,6 +327,41 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
     };
   };
 
+  const previewRead = async (): Promise<ToolCallResult> => {
+    const page = await pane.readText();
+    if (!page) return { ok: false, text: 'No page is open in Preview. Call preview_url first.', attempted: false };
+    const lines = pane.consoleLog();
+    const problems = lines.filter((line) => line.level === 'error' || line.level === 'warning');
+    const render = (line: pane.ConsoleLine) =>
+      `  [${line.level}] ${line.text}${line.source ? ` (${line.source}${line.line ? `:${line.line}` : ''})` : ''}`;
+    const printed = problems.length
+      ? `Console (${problems.length} error/warning of ${lines.length} messages):\n${problems.slice(-25).map(render).join('\n')}`
+      : lines.length
+        ? `Console: ${lines.length} messages, none of them errors or warnings.`
+        : 'Console: nothing printed.';
+    return {
+      ok: true,
+      attempted: true,
+      text: `${page.url}${page.title ? ` - ${page.title}` : ''}\n\n${page.text || '(the page rendered no text)'}${
+        page.truncated ? '\n[text truncated]' : ''
+      }\n\n${printed}`,
+    };
+  };
+
+  const previewCapture = async (args: Record<string, unknown>): Promise<ToolCallResult> => {
+    const bytes = await pane.capture();
+    if (!bytes) return { ok: false, text: 'No page is open in Preview. Call preview_url first.', attempted: false };
+    const target = writeWorkspaceBinary(workspace, text(args.path) || DEFAULT_PANE_SHOT, bytes);
+    const where = shown(workspace, target);
+    const item = announce('image', where, `Preview - ${where}`);
+    return {
+      ok: true,
+      text: `Photographed the Preview pane and saved it to ${where}. Call look_at_image with path "${where}" to be told how it looks.`,
+      attempted: true,
+      preview: ref(item),
+    };
+  };
+
   return {
     enabledTools: () => [
       ...runtime.enabledTools(),
@@ -335,6 +398,8 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
         if (toolName === PREVIEW_URL) return previewUrl(args);
         if (toolName === SCREENSHOT) return await screenshot(args);
         if (toolName === LOOK_AT_IMAGE) return await lookAtImage(args, options);
+        if (toolName === PREVIEW_READ) return await previewRead();
+        if (toolName === PREVIEW_CAPTURE) return await previewCapture(args);
         return { ok: false, text: `Antimatter has no preview tool named ${toolName}.`, attempted: false };
       } catch (error) {
         // A refused path, an undecodable file, a server that would not answer: all of these are

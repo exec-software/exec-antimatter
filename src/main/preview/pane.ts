@@ -38,6 +38,24 @@ let pageError: string | null = null;
 let navigationGeneration = 0;
 let navigationUrls = new Map<string, number>();
 
+/**
+ * What the page said, so the model can read its own bug instead of guessing.
+ *
+ * Bounded, and dropped when a new page starts: these are the current page's diagnostics, not a
+ * log. A model that opened a preview and reported the page fine had no way to see the error the
+ * page was already printing. This is that way.
+ */
+export interface ConsoleLine {
+  level: 'debug' | 'info' | 'warning' | 'error';
+  text: string;
+  source?: string;
+  line?: number;
+  at: number;
+}
+const CONSOLE_LIMIT = 200;
+let consoleLines: ConsoleLine[] = [];
+const LEVELS: ConsoleLine['level'][] = ['debug', 'info', 'warning', 'error'];
+
 export interface PaneState {
   url: string;
   title: string;
@@ -155,6 +173,37 @@ function build(window: BrowserWindow): WebContentsView {
   // A remote page cannot make the operating system open windows. The trusted main renderer's
   // toolbar remains the one deliberate route to a real browser.
   created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // Electron has moved this signature between majors; accept either shape rather than
+  // silently recording nothing after an upgrade.
+  contents.on('console-message', (...args: unknown[]) => {
+    if (!active()) return;
+    const detail = args[1] && typeof args[1] === 'object' ? (args[1] as Record<string, unknown>) : null;
+    const rawLevel = detail ? detail.level : args[1];
+    const level =
+      typeof rawLevel === 'number'
+        ? LEVELS[rawLevel] ?? 'info'
+        : LEVELS.includes(rawLevel as ConsoleLine['level'])
+          ? (rawLevel as ConsoleLine['level'])
+          : 'info';
+    const message = detail ? detail.message : args[2];
+    const sourceId = detail ? detail.sourceId : args[4];
+    const lineNumber = detail ? detail.lineNumber : args[3];
+    consoleLines.push({
+      level,
+      text: String(message ?? '').slice(0, 2000),
+      ...(typeof sourceId === 'string' && sourceId ? { source: sourceId } : {}),
+      ...(typeof lineNumber === 'number' ? { line: lineNumber } : {}),
+      at: Date.now(),
+    });
+    if (consoleLines.length > CONSOLE_LIMIT) consoleLines = consoleLines.slice(-CONSOLE_LIMIT);
+  });
+  // A load that failed outright never reaches console-message, and is the thing most worth
+  // reporting when a page looks blank.
+  contents.on('did-fail-load', (_event, code, description, failedUrl) => {
+    if (!active() || code === -3) return; // -3 is an aborted navigation, not a failure
+    consoleLines.push({ level: 'error', text: `load failed (${code}) ${description} ${failedUrl}`, at: Date.now() });
+  });
+
   created.webContents.on('will-navigate', (event) => {
     const url = event.url;
     if (!active()) {
@@ -183,6 +232,8 @@ function build(window: BrowserWindow): WebContentsView {
     navigationUrls.set(url, navigationGeneration);
   });
   created.webContents.on('did-start-loading', () => {
+    // The buffer describes the page on screen; a new load starts a new page.
+    consoleLines = [];
     if (!active()) return;
     loading = true;
     pageError = null;
@@ -343,3 +394,55 @@ export function close(): void {
 }
 
 export const openUrl = (): string => current;
+
+/** The live page's contents, or null when nothing is open. */
+const live = () => (view && !view.webContents.isDestroyed() ? view.webContents : null);
+
+/** Diagnostics the current page has printed, oldest first. */
+export const consoleLog = (): ConsoleLine[] => [...consoleLines];
+
+/**
+ * A picture of the pane, as PNG bytes.
+ *
+ * `capturePage` runs in process against a view the application owns, so unlike the desktop
+ * `screenshot` tool this photographs nothing the person did not already put on their own
+ * screen inside this window: no other application, no other display. That is why it needs no
+ * capture permission and asks nothing.
+ */
+export async function capture(): Promise<Buffer | null> {
+  const contents = live();
+  if (!contents || !current) return null;
+  const image = await contents.capturePage();
+  return image.isEmpty() ? null : image.toPNG();
+}
+
+export interface PageText {
+  url: string;
+  title: string;
+  text: string;
+  truncated: boolean;
+}
+
+/**
+ * The page as text, for a model that needs to know what it actually rendered.
+ *
+ * `innerText` rather than the DOM: it is what a person reading the page would see, it collapses
+ * the markup a model does not need, and it leaves out script and style content. Bounded, because
+ * a page can be arbitrarily large and this goes into a prompt.
+ */
+export async function readText(limit = 20_000): Promise<PageText | null> {
+  const contents = live();
+  if (!contents || !current) return null;
+  const raw: unknown = await contents.executeJavaScript(
+    '(() => ({ title: document.title, text: document.body ? document.body.innerText : "" }))()',
+    true
+  );
+  const value = (raw && typeof raw === 'object' ? raw : {}) as { title?: unknown; text?: unknown };
+  const text = typeof value.text === 'string' ? value.text : '';
+  return {
+    url: current,
+    title: typeof value.title === 'string' ? value.title : '',
+    text: text.slice(0, limit),
+    truncated: text.length > limit,
+  };
+}

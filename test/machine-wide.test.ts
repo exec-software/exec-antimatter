@@ -369,3 +369,16 @@ test('the console is revealed for a command that will ask for a password, and no
   assert.equal(needsLocalInput(undefined), false);
   assert.equal(needsLocalInput(null), false);
 })
+
+test('reading and photographing the preview pane never asks, unlike the desktop screenshot', () => {
+  // The pane is a view this application owns: no other window, no other display, and nothing
+  // the person did not already put on their own screen inside this one. The desktop capture is
+  // a different question and keeps its own gate.
+  for (const mode of ['read', 'ask', 'full'] as const) {
+    assert.equal(decide('preview_read', mode), 'allow', `preview_read must not prompt in ${mode}`);
+    assert.equal(decide('preview_capture', mode), 'allow', `preview_capture must not prompt in ${mode}`);
+  }
+  // Still nothing machine-wide about either.
+  assert.equal(machineWide('preview_read'), null);
+  assert.equal(machineWide('preview_capture'), null);
+})

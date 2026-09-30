@@ -35,6 +35,12 @@ const READ_TOOLS = new Set([
   'preview_image',
   'preview_url',
   'look_at_image',
+  // Reading the page Antimatter is already showing, and photographing that pane. Both are
+  // confined to a view the application owns: no other window, no other display, nothing the
+  // person did not already put on their own screen inside this one. Unlike `screenshot`,
+  // there is nothing here for a capture permission to protect.
+  'preview_read',
+  'preview_capture',
   // Reading one of the model's own notes.
   'recall',
   'read_skill',
@@ -137,7 +143,7 @@ const OWN_TOOLS = new Set([
   'recovery_status',
   'recovery_use',
 ]);
-const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot']);
+const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot', 'preview_read', 'preview_capture']);
 const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent']);
 const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
 /**
