@@ -21,26 +21,43 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = path.join(ROOT, 'vendor', 'llama-vulkan');
 const SAFE_EXTRACTOR = path.join(ROOT, 'scripts', 'lib', 'safe-tar-extract.py');
 const LICENSE_COPY = path.join(ROOT, 'releases', 'licenses', 'llama.cpp', 'LICENSE');
-const ARCHIVE_ROOT = 'llama-b10361';
+const ARCHIVE_ROOT = 'llama-b11223';
 const TREE_HASH_POLICY = 'antimatter-directory-artifact-v1';
 const MATERIALIZATION_POLICY = 'validated-in-tree-symlinks-as-regular-files-v1';
+/**
+ * b11223 rather than b10361, because b10361 cannot serve a striped glm-dsa model at all.
+ *
+ * Upstream #28047: the split scheduler ships compute-flagged views to the wrong RPC worker
+ * whenever two or more workers are in play. The receiving worker correctly rejects the foreign
+ * buffer handle in `create_node`, closes the connection, and the host aborts on `recv failed`.
+ * It reproduces on deepseek4 and glm-dsa alike, which is every large MoE we stripe. The fix
+ * closed 2026-09-05; b10361 was cut on 2026-08-11 and so predates it by three weeks.
+ *
+ * Verified against the same contract as its predecessor, and the system shared-library set is
+ * byte-for-byte the same nine sonames plus the same two platform-variable ones -- no new direct
+ * dependency, so nothing here was widened to make the bump pass.
+ *
+ * Note the version line changed shape upstream: 10361 reported `version: 10361 (14e78ddef)`,
+ * while 11223 reports a semantic version with the build as a field. The smoke test matches the
+ * literal string, so this is not a formatting preference.
+ */
 const PIN = Object.freeze({
   repository: 'https://github.com/ggml-org/llama.cpp',
-  tag: 'b10361',
-  commit: '14e78ddef7a2061e7d5a31dce4eb7ee0bcdbc840',
-  releasedAt: '2026-08-11T17:12:37Z',
-  archiveName: 'llama-b10361-bin-ubuntu-vulkan-x64.tar.gz',
+  tag: 'b11223',
+  commit: '4da6337767f973e2b4d0797e5b323d77d8565e4a',
+  releasedAt: '2026-09-27T22:03:23Z',
+  archiveName: 'llama-b11223-bin-ubuntu-vulkan-x64.tar.gz',
   archiveUrl:
-    'https://github.com/ggml-org/llama.cpp/releases/download/b10361/llama-b10361-bin-ubuntu-vulkan-x64.tar.gz',
-  archiveBytes: 32555370,
-  archiveSha256: 'f98377a3a3ae7a541894aa512ab0610fdf6d1735a1ad13d9474e67b80d130e9a',
+    'https://github.com/ggml-org/llama.cpp/releases/download/b11223/llama-b11223-bin-ubuntu-vulkan-x64.tar.gz',
+  archiveBytes: 31348616,
+  archiveSha256: 'd4505b5752a967e070fb418ec1d365d4448d692eccea1d7d4d0a6e75b7300025',
   licenseSha256: '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d',
-  sourceEntries: 64,
+  sourceEntries: 62,
   materializedSymlinks: 10,
-  runtimeFiles: 63,
-  runtimeBytes: 119567246,
-  runtimeSha256: '98407143639d1e6052e824a2ba40a4e1d20d75aabb17d7955820785d2dcbe345',
-  versionLine: 'version: 10361 (14e78ddef)',
+  runtimeFiles: 61,
+  runtimeBytes: 117076838,
+  runtimeSha256: 'e621c95dda21dd9b40fb1838b42f6507a90d33aea8fd1e045b0f682b5c199de8',
+  versionLine: 'version: 0.5.0-dev (build 11223, commit 4da633776)',
   buildLine: 'built with GNU 11.4.0 for Linux x86_64',
 });
 const KEY_ARTIFACTS = Object.freeze([

@@ -22,7 +22,7 @@ license texts control.
 | node-qrcode | MIT | <https://github.com/soldair/node-qrcode> |
 | AndroidX CameraX | Apache-2.0 | <https://developer.android.com/media/camera/camerax> |
 | ZXing Core | Apache-2.0 | <https://github.com/zxing/zxing> |
-| llama.cpp b10361 Vulkan runtime | MIT | <https://github.com/ggml-org/llama.cpp/releases/tag/b10361> |
+| llama.cpp b11223 Vulkan runtime | MIT | <https://github.com/ggml-org/llama.cpp/releases/tag/b11223> |
 
 The packaged JavaScript dependency tree contains additional transitive components. Their package
 metadata and license files are retained in the packaged application where supplied. Electron's MIT
@@ -45,7 +45,7 @@ application payloads, and included at the root of the FUSE-free and standalone B
 resolved graph, package licenses, input-file hashes, and bundle hash.
 
 The temporary Linux GPU compatibility service uses the official llama.cpp Ubuntu Vulkan x86_64
-asset from tag `b10361`, commit `14e78ddef7a2061e7d5a31dce4eb7ee0bcdbc840`. Its source archive
+asset from tag `b11223`, commit `4da6337767f973e2b4d0797e5b323d77d8565e4a`. Its source archive
 and every materialized runtime file are pinned by SHA-256 in `vendor/llama-vulkan/manifest.json`.
 The upstream MIT license is preserved beside the runtime at
 `resources/vendor/llama-vulkan/runtime/LICENSE`, embedded again under

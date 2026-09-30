@@ -53,6 +53,13 @@ the b10361 Vulkan build actually in use rather than against release notes:
 The projector header declares both `clip.has_vision_encoder` and `clip.has_audio_encoder`, so
 images and audio both arrive through the one file.
 
+The b10361 reading above is left as written, because it records what was checked at the time. On
+2026-09-30 the pinned runtime moved to b11223 for an unrelated reason — b10361 cannot serve a
+striped `glm-dsa` model, see upstream #28047 — and the same four symbols were re-checked against
+the new build before the pin changed. All still present, so this conclusion carries forward. It is
+worth re-checking on any future bump: Qwen3-Omni is the only thing serving the image and audio
+roles, and a runtime that quietly dropped `qwen3a` would take both with it.
+
 ## What had to be built
 
 Beholdd had no `mmproj` passthrough: `FitPlan::to_preset_section` emitted the model, the layer
