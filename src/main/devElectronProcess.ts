@@ -4,6 +4,7 @@ import {
   type ChildProcess,
   type SpawnOptions,
 } from 'node:child_process';
+import { DEV_PARENT_PID_ENV } from './devParentWatch';
 
 type ElectronProcessSlot = {
   electronApp?: ChildProcess;
@@ -163,7 +164,14 @@ export class DevElectronProcess {
     const child = spawn(this.executable, this.argv, {
       ...this.spawnOptions,
       cwd: this.cwd,
-      env: this.env,
+      env: {
+        ...this.env,
+        // Tell the child who owns it. Everything this class does to clean up dies with this
+        // process; a Vite that is SIGKILLed or crashes cleans up nothing, and the next
+        // `npm run dev` cannot adopt a child it never spawned — it only loses the
+        // single-instance lock to it. So the child watches back.
+        [DEV_PARENT_PID_ENV]: String(process.pid),
+      },
       stdio: 'inherit',
       // A separate POSIX process group lets us terminate Electron and its
       // renderer/utility children without discovering siblings by parent PID.
