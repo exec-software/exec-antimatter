@@ -60,8 +60,41 @@ const SYSTEM_SHARED_LIBRARIES = Object.freeze([
   'libvulkan.so.1',
 ]);
 
+/**
+ * Sonames that appear on some distributions and not others, reached through a system
+ * library's own transitive dependencies rather than by anything llama.cpp links directly.
+ * Ubuntu 26.04's OpenSSL brings both; 24.04's does not, and the payload is byte-identical
+ * either way. `ldd` resolves against the host, so strict equality makes the same verified
+ * bytes pass on one build host and fail on another. Tolerating exactly these two keeps the
+ * gate meaningful -- a genuinely new direct dependency is still a failure -- while letting
+ * one pinned runtime verify on 24.04 and 26.04 alike.
+ *
+ * Deliberately NOT added to SYSTEM_SHARED_LIBRARIES: `sync` writes that constant into the
+ * manifest, so widening it would make every manifest disagree with the 24.04 build hosts.
+ */
+const PLATFORM_VARIABLE_SHARED_LIBRARIES = Object.freeze(['libz.so.1', 'libzstd.so.1']);
+
 const fail = (message) => {
   throw new Error(message);
+};
+
+/**
+ * Every pinned soname must be present; beyond them only the platform-variable set is allowed.
+ * Names what is wrong, because "does not match" alone sends you reading ldd output by hand.
+ */
+const assertSharedLibrarySet = (observed, label) => {
+  const seen = [...observed].sort();
+  const missing = [...SYSTEM_SHARED_LIBRARIES].filter((soname) => !seen.includes(soname));
+  const unexpected = seen.filter(
+    (soname) =>
+      !SYSTEM_SHARED_LIBRARIES.includes(soname) && !PLATFORM_VARIABLE_SHARED_LIBRARIES.includes(soname)
+  );
+  if (!missing.length && !unexpected.length) return;
+  const detail = [
+    missing.length ? `missing ${missing.join(', ')}` : '',
+    unexpected.length ? `unexpected ${unexpected.join(', ')}` : '',
+  ].filter(Boolean).join('; ');
+  fail(`${label} does not match the pinned release contract (${detail})`);
 };
 const sha256Bytes = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const sha256File = (file) => sha256Bytes(fs.readFileSync(file));
@@ -257,7 +290,7 @@ const inspectElfDependencies = (runtime) => {
   }
   if (!elfFiles) fail('runtime contains no ELF files');
   if (!vulkanLinked) fail('libggml-vulkan.so does not declare libvulkan.so.1');
-  assertJsonEqual([...systemLibraries].sort(), [...SYSTEM_SHARED_LIBRARIES].sort(), 'system shared-library set');
+  assertSharedLibrarySet(systemLibraries, 'system shared-library set');
   return elfFiles;
 };
 
