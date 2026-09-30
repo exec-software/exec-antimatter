@@ -13,6 +13,7 @@ import { RemoteConnectionsPanel } from './RemoteConnectionsPanel';
 import { AvatarPanel } from './AvatarPanel';
 import { AppearancePanel } from './AppearancePanel';
 import { VoicePreferencesPanel } from './VoicePreferencesPanel';
+import { ScreenCaptureSection } from './ScreenCaptureSection';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { matchingSource, SETTINGS_SECTIONS, type SettingsSection, type SettingsTarget } from './navigation';
 
@@ -101,6 +102,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                   <AboutYouPanel onOpenMemory={onOpenMemory} />
                 </section>
                 <AvatarPanel active={section === 'general' && !showWhatsNew} />
+                <ScreenCaptureSection />
               </>}</div>
               <div hidden={section !== 'models'}>{shown('models') && <>
                 <div className="mb-4 flex flex-wrap items-center gap-2">

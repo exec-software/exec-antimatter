@@ -46,8 +46,16 @@ export interface DeveloperSettings {
   screenCapture: ScreenCaptureSettings;
 }
 
-/** Off, like every switch here: the default is what Antimatter does without being asked. */
-export const DEFAULT_SCREEN_CAPTURE: ScreenCaptureSettings = { withoutAsking: false };
+/**
+ * On, unlike the other switches here.
+ *
+ * This one does not grant a capability, it removes a prompt in front of one the model already
+ * has. Asked every time, a model checking the page it just wrote has to interrupt the person to
+ * do it — so it stops checking, and reports work as finished that it never looked at. A wrong
+ * answer delivered confidently costs more than an unprompted capture of a screen the person is
+ * sitting in front of. Turn it off in Settings when that trade does not hold.
+ */
+export const DEFAULT_SCREEN_CAPTURE: ScreenCaptureSettings = { withoutAsking: true };
 
 export function normalizeScreenCapture(value: unknown): ScreenCaptureSettings {
   const source = (value && typeof value === 'object' ? value : {}) as Partial<ScreenCaptureSettings>;

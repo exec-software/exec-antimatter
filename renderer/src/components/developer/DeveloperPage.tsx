@@ -3,12 +3,11 @@ import { SlidersHorizontal, X } from 'lucide-react';
 import type { DeveloperSettings } from '../../types';
 import { AutoContinuePanel } from './AutoContinuePanel';
 import { ModelTestPromptsPanel } from './ModelTestPromptsPanel';
-import { ScreenCapturePanel } from './ScreenCapturePanel';
 
 /** What the page shows before main has answered, and the base a patch is applied to. */
 const FALLBACK: DeveloperSettings = {
   autoContinue: { enabled: false, maxContinues: 3, onRoundLimit: true },
-  screenCapture: { withoutAsking: false },
+  screenCapture: { withoutAsking: true },
 };
 
 interface Props {
@@ -101,21 +100,6 @@ export function DeveloperPage({ onClose }: Props) {
           </div>
         </section>
 
-        <section className="mt-6">
-          <h2 className="text-xs font-medium uppercase tracking-wide text-ink-3">Screen</h2>
-          <p className="mt-1 text-xs text-ink-2">
-            What a model may photograph, and whether you are asked each time. Antimatter never needs this to capture
-            its own window; it is for the program a model has just written and launched, which on this desktop can
-            only be reached by photographing the display it is on.
-          </p>
-          <div className="mt-3">
-            <ScreenCapturePanel
-              value={settings?.screenCapture ?? FALLBACK.screenCapture}
-              onChange={(screenCapture) => apply({ screenCapture })}
-              disabled={!settings}
-            />
-          </div>
-        </section>
         <ModelTestPromptsPanel />
       </div>
     </div>
