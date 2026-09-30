@@ -1,5 +1,5 @@
 import { app, safeStorage } from 'electron';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unwatchFile, watchFile, type Stats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Model, ProviderConfig, ProviderKind } from '../api/types';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
@@ -204,6 +204,47 @@ export const remove = (id: string) => {
 };
 
 export const storeLocation = () => storePath();
+
+/** Drops the in-memory copy so the next read comes from disk. */
+export const forget = (): void => {
+  cache = null;
+};
+
+/**
+ * How often to look for a store somebody else wrote.
+ *
+ * `watchFile` polls a path rather than subscribing to an inode. The store is written atomically
+ * through a rename, so the inode is replaced on every write; `fs.watch` was measured to survive
+ * that on Linux, but its behaviour across platforms and editors is notoriously uneven and it
+ * reports nothing at all about what changed. Polling is dull and identical everywhere, and the
+ * cost is one `stat` of a small file. Two seconds is far below the rate anyone edits sources.
+ */
+const WATCH_INTERVAL_MS = 2_000;
+
+/**
+ * Notices a store written by something other than this process, and returns a stop function.
+ *
+ * Until this existed, the store was read exactly once per launch and cached forever, so a source
+ * added by anything but the Settings page — a provisioning script, a stack installed from the hub,
+ * an edit by hand — stayed invisible until the app was restarted, with no indication that the file
+ * and the picker disagreed.
+ *
+ * Only additions and edits propagate. The provider manager is told about the sources now on disk;
+ * it is not told to forget one that vanished, because a half-written or briefly-truncated file
+ * would then silently disconnect a working source. Removal stays a deliberate act in Settings.
+ */
+export function watchStore(onChanged: () => void, intervalMs = WATCH_INTERVAL_MS): () => void {
+  const file = storePath();
+  const listener = (current: Stats, previous: Stats) => {
+    // watchFile fires on every poll; only a real change is worth a reload. A file that does not
+    // exist reports mtimeMs 0, so creating one later still registers as a change.
+    if (current.mtimeMs === previous.mtimeMs && current.size === previous.size) return;
+    cache = null;
+    onChanged();
+  };
+  watchFile(file, { interval: intervalMs }, listener);
+  return () => unwatchFile(file, listener);
+}
 
 /**
  * Whether every configured key is currently stored with keyring-grade encryption.

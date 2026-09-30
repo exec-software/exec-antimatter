@@ -4031,6 +4031,24 @@ if (primaryInstance) {
       configuredSources = configuredSources.filter((source) => source.id !== llamaVulkan.SOURCE_ID);
     }
     configuredSources.forEach((source) => providerManager.addConfig(source));
+
+    // Pick up a store written by something other than this window. The file was previously read
+    // once per launch and cached for the lifetime of the process, so a source added by a
+    // provisioning script, a stack installed from the hub, or an edit by hand simply did not
+    // exist as far as the picker was concerned - and nothing said so. The model was loaded, the
+    // server was answering, and there was no card to select.
+    sourceStore.watchStore(() => {
+      try {
+        sourceStore.list().forEach((source) => providerManager.addConfig(source));
+        // A source whose vision capability changed must not keep the previous answer, which is
+        // cached for a minute and decides where every `look` is sent.
+        eyes.forget();
+        send('providers:changed', { at: Date.now() });
+        console.info('[sources] reloaded after an external change to the store.');
+      } catch (error) {
+        console.error('[sources] could not reload the store after it changed:', error);
+      }
+    });
     // The bundled server is Antimatter's zero-configuration inference source. Bring its HTTP
     // listener up before exposing the composer, so the first message cannot beat server startup.
     const localStatus = await beholdd.start({}).catch((error) => {
