@@ -133,6 +133,32 @@ test('a fresh Two boxes profile uses the pinned Nemotron Super Q8 checkpoint', (
   assert.equal(twoBox.roles.code.model, 'qwen3-coder-30b');
 });
 
+test('the Single box profile keeps every role local and gives the generalist the code role', (t) => {
+  scratch(t);
+  profiles.ensureSeeded();
+
+  const oneBox = profiles.find('one-box')!;
+  const deepseek = 'deepseek-v4-flash-0731-ud-q2_k_xl';
+  // There is no second machine, so a pinned provider could only ever be wrong.
+  for (const role of Object.keys(oneBox.roles)) {
+    assert.equal(oneBox.roles[role]!.provider, null, `${role} must resolve to whatever serves it locally`);
+  }
+  assert.equal(oneBox.roles.default.model, deepseek);
+  assert.equal(oneBox.roles.security.model, deepseek);
+  // Unlike two-box, the generalist takes code: a coder would have to evict it to load.
+  assert.equal(oneBox.roles.code.model, deepseek);
+  // Media still needs the model that can actually perceive media.
+  assert.equal(oneBox.roles.audio.model, 'qwen3-omni-30b');
+  assert.equal(oneBox.roles.image.model, 'qwen3-omni-30b');
+});
+
+test('seeding Single box does not disturb Two boxes', (t) => {
+  scratch(t);
+  profiles.ensureSeeded();
+  const ids = profiles.list().map((profile) => profile.id).sort();
+  assert.deepEqual(ids, ['one-box', 'two-box']);
+});
+
 test('the previous byte-for-byte builtin Two boxes profile migrates from Fable once', (t) => {
   const root = scratch(t);
   writeFileSync(join(root, 'two-box.yaml'), legacyTwoBox);
@@ -206,4 +232,45 @@ test('an identical hand-written profile without the seed marker is not claimed a
 
   assert.equal(profiles.find('two-box')!.roles.default.model, 'gpt-oss-120b-fable5');
   assert.equal(readFileSync(join(root, 'two-box.yaml'), 'utf8'), legacyTwoBox);
+});
+
+test('a profile declares which stack it belongs to, and an untagged one belongs to every filter', (t) => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'solo.yaml'), 'id: solo\nname: Solo\nmode: single\nroles:\n  default: m\n');
+  writeFileSync(join(root, 'spread.yaml'), 'id: spread\nname: Spread\nmode: DISTRIBUTED\nroles:\n  default: m\n');
+  writeFileSync(join(root, 'plain.yaml'), 'id: plain\nname: Plain\nroles:\n  default: m\n');
+  writeFileSync(join(root, 'bogus.yaml'), 'id: bogus\nname: Bogus\nmode: sideways\nroles:\n  default: m\n');
+
+  assert.equal(profiles.find('solo')!.mode, 'single');
+  // Case is not a distinction anyone means to make.
+  assert.equal(profiles.find('spread')!.mode, 'distributed');
+  assert.equal(profiles.find('plain')!.mode, undefined);
+  // An unknown value is dropped rather than honoured: it must not hide the card.
+  assert.equal(profiles.find('bogus')!.mode, undefined);
+});
+
+test('renaming edits one field and leaves the rest of a hand-written file untouched', (t) => {
+  const root = scratch(t);
+  const path = join(root, 'kept.yaml');
+  const original = '# why this profile exists\nid: kept\nname: Old Name\nmode: single\nroles:\n  # the generalist\n  default: m\n';
+  writeFileSync(path, original);
+
+  const renamed = profiles.rename('kept', 'New Name')!;
+  assert.equal(renamed.name, 'New Name');
+  assert.equal(renamed.id, 'kept', 'the id is the file name and the selection marker, so it must not move');
+
+  const after = readFileSync(path, 'utf8');
+  assert.match(after, /# why this profile exists/, 'comments must survive a rename');
+  assert.match(after, /# the generalist/);
+  assert.match(after, /^mode: single$/m, 'unrelated fields must survive');
+  assert.doesNotMatch(after, /Old Name/);
+});
+
+test('tagging a stack adds the field when absent and clears it when set to null', (t) => {
+  const root = scratch(t);
+  writeFileSync(join(root, 'p.yaml'), 'id: p\nname: P\nroles:\n  default: m\n');
+  assert.equal(profiles.setMode('p', 'distributed')!.mode, 'distributed');
+  assert.equal(profiles.find('p')!.mode, 'distributed');
+  assert.equal(profiles.setMode('p', null)!.mode, undefined, 'clearing returns it to every filter');
+  assert.throws(() => profiles.rename('p', '   '), /1-200 characters/, 'a blank rename is refused, not silently applied');
 });

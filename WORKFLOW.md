@@ -46,16 +46,21 @@ codex:
   # app-server. Antimatter is itself the coding agent, so these are the timeouts of our own
   # turn loop and the same WORKFLOW.md works against either implementation.
   #
-  # Pinned by name so an unattended run is deterministic. Without a pin the runner falls back
-  # to whichever source is first in the list, and that order is not stable - reconnecting a
-  # source once moved it to the end and quietly changed the default model.
+  # Unpinned on purpose: the runner follows the chat.
   #
-  # This names the GPU source deliberately. The bundled beholdd executes on the CPU only, and
-  # on this machine that is 0.85 tok/s against 50 tok/s for a Vulkan build of the same
-  # checkpoint - the difference between an unattended run finishing and one that never does.
-  # The name must match a source in Settings; change it there and change it here.
-  provider: beholdd GPU (Vulkan)
-  model: qwen3-coder-30b
+  # Leaving provider/model out now means "whatever source and model the person is actually
+  # working with", which is what an orchestrator dispatching subagents should inherit — swap
+  # the stack and the orchestrator swaps with it, with no edit here. Before, unpinned meant
+  # `sources[0]`, an accident of list order: reconnecting a source once moved it to the end and
+  # quietly changed the default model, and the first entry can be a source whose server is down.
+  #
+  # Pin both for a deterministic unattended run — a pin is a hard constraint and the chat cannot
+  # override it. Use the source *id*, not the display name, which is editable from Settings:
+  #     provider: local-deepseek-v4-flash
+  #     model: DeepSeek-V4-Flash-0731-UD-Q2_K_XL
+  #
+  # The bundled beholdd executes on the CPU only — 0.85 tok/s against 50 tok/s for a Vulkan
+  # build of the same checkpoint — so never point this at it for unattended work.
   # Orchestrated runs have no person sitting at an approval dialog. Refusing command execution
   # here makes an unattended coding agent incapable of building or testing its own change.
   approval_policy: never

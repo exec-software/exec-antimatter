@@ -266,6 +266,20 @@ const AT_COMMAND = String.raw`(?:^|[;&|(\n` + '`' + String.raw`]\s*|\$\(\s*)`;
  * put Pillow 12.3 and an unrelated PyPI package called "tk" in front of every Python program on
  * the machine.
  */
+/**
+ * Will this command stop and ask the machine's own password?
+ *
+ * Deliberately more inclusive than the approval patterns below. The cost of a false positive is
+ * a console the person did not need opened; the cost of a false negative is a sudo prompt they
+ * never see, with the turn apparently hung. So this matches sudo at a command position — after
+ * a separator, inside `$( )`, at the start — and also after plain whitespace, which catches
+ * wrappers like `time sudo ...` that AT_COMMAND alone would step over.
+ */
+const NEEDS_PASSWORD = new RegExp(String.raw`(?:^|[\s;&|(\n` + '`' + String.raw`]|\$\()\s*sudo(?:\s|$)`);
+
+export const needsLocalInput = (command: string | undefined | null): boolean =>
+  typeof command === 'string' && NEEDS_PASSWORD.test(command);
+
 const MACHINE_WIDE: ReadonlyArray<readonly [RegExp, string]> = [
   [/--break-system-packages\b/, "pip's --break-system-packages installs outside any virtual environment"],
   [new RegExp(`${AT_COMMAND}sudo\\s`), 'sudo runs it as root'],

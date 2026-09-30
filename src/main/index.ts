@@ -111,7 +111,8 @@ import {
 } from './remote/turnStart';
 import { runToolLoop, type ToolActivity, type ToolRuntime } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
-import { buildToolset } from './toolPolicy';
+import { buildToolset, needsLocalInput } from './toolPolicy';
+import { rememberInteractiveTurn, resolveRunnerModel, resolveRunnerSource } from './runnerSource';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
 import {
@@ -990,6 +991,7 @@ ipcMain.handle('profiles:storeInfo', () => ({ path: modelProfiles.storeLocation(
 // Chat IPC handlers
 ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
   assertNotCommittingAutomaticRestart();
+  rememberInteractiveTurn(request);
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
   return provider.chat(request);
@@ -1783,9 +1785,11 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   }
 }
 
-ipcMain.handle('chat:stream', (_event, request: ChatRequest) =>
-  streamChat(request, { owner: { kind: 'renderer' } })
-);
+ipcMain.handle('chat:stream', (_event, request: ChatRequest) => {
+  // The orchestrator inherits this when WORKFLOW.md does not pin a source.
+  rememberInteractiveTurn(request);
+  return streamChat(request, { owner: { kind: 'renderer' } });
+});
 
 /**
  * The Symphony orchestrator (exec/directives/symphony), wired to Antimatter's own pieces:
@@ -1808,16 +1812,14 @@ const loadWorkflowSnapshot = (): WorkflowSnapshot => {
   const config = readConfig(definition, dirname(definition.path));
   const problems = validateForDispatch(config);
   const sources = providerManager.listProviders();
-  const source = config.runner.providerId
-    ? sources.find((entry) => entry.id === config.runner.providerId || entry.name === config.runner.providerId)
-    : sources[0];
+  const source = resolveRunnerSource(sources, config.runner.providerId);
   if (!source) {
     problems.push(
       config.runner.providerId
         ? `codex.provider "${config.runner.providerId}" is not a configured inference source`
         : 'no inference source is configured for the orchestrator'
     );
-  } else if (!config.runner.model && !source.models[0]?.id) {
+  } else if (!resolveRunnerModel(source, config.runner.model)) {
     problems.push(`inference source "${source.name}" has no model for the orchestrator`);
   }
   return { config, promptTemplate: definition.promptTemplate, problems };
@@ -1952,17 +1954,16 @@ const orchestratorRunner = createRunner({
   augmentRuntime: skillRuntime,
   additionalInstructions: skillInstructions,
   resolveProvider: (config) => {
-    // A workflow may pin the source and model; otherwise take the first configured source.
+    // A workflow may pin the source and model; otherwise follow the chat, via the same
+    // resolver the orchestrator page validates with.
     const configs = providerManager.listProviders();
-    const chosen = config.runner.providerId
-      ? configs.find((entry) => entry.id === config.runner.providerId || entry.name === config.runner.providerId)
-      : configs[0];
+    const chosen = resolveRunnerSource(configs, config.runner.providerId);
     if (!chosen) throw new Error('No inference source is configured for the orchestrator to use.');
 
     const provider = providerManager.getProvider(chosen.id);
     if (!provider) throw new Error(`Provider ${chosen.id} is not available.`);
 
-    const model = config.runner.model ?? chosen.models[0]?.id;
+    const model = resolveRunnerModel(chosen, config.runner.model);
     if (!model) throw new Error(`Source ${chosen.name} lists no models; refresh it in Settings.`);
 
     const profile = profileFor(chosen.id, model);
@@ -2207,6 +2208,17 @@ ipcMain.handle('profiles:list', () => {
 });
 ipcMain.handle('profiles:select', (_event, id: string | null) => profiles.select(id)?.id ?? null);
 ipcMain.handle('profiles:location', () => profiles.location());
+// Renaming and tagging are the only writes the renderer gets. Creating or rewriting a whole
+// profile stays a file you edit: these two edit exactly one field and keep your comments.
+ipcMain.handle('profiles:rename', (_event, id: string, name: string) => {
+  if (typeof id !== 'string' || typeof name !== 'string') throw new Error('Invalid profile rename.');
+  return profiles.rename(id, name);
+});
+ipcMain.handle('profiles:setMode', (_event, id: string, mode: unknown) => {
+  if (typeof id !== 'string') throw new Error('Invalid profile.');
+  if (mode !== null && mode !== 'single' && mode !== 'distributed') throw new Error('Unknown profile mode.');
+  return profiles.setMode(id, mode as 'single' | 'distributed' | null);
+});
 
 ipcMain.handle('routing:enabled', () => routing.enabled());
 ipcMain.handle('routing:set', (_event, value: boolean) => routing.setEnabled(value));
@@ -3705,8 +3717,14 @@ terminal.connect({
   onCommand: (info) => {
     // The tool's normal approval has already completed. Reveal the local input surface for
     // privilege prompts, but never send keystrokes or passwords through the conversation.
-    if (/(?:^|[\s;&|])sudo(?:\s|$)/.test(info.command ?? '')) showMainWindow();
-    send('terminal:command', info);
+    //
+    // Only sudo earns the interruption. Every agent command runs in this console, and popping
+    // it open for each `ls` buries whatever the person was reading; a password prompt is the
+    // one case where the console is useless unless it is in front of them. The renderer is
+    // told rather than asked, so the rule lives in one place instead of a second regex there.
+    const needsInput = needsLocalInput(info.command);
+    if (needsInput) showMainWindow();
+    send('terminal:command', { ...info, needsInput });
   },
 });
 

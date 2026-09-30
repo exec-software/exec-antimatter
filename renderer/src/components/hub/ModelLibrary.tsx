@@ -601,7 +601,10 @@ export function ModelLibrary({
 }: Props) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
-  const { profiles, profileId, selectProfile } = useOrchestrationProfiles();
+  const { profiles, profileId, selectProfile, renameProfile, setProfileMode } = useOrchestrationProfiles();
+  const [profileFilter, setProfileFilter] = useState<'all' | 'single' | 'distributed'>('all');
+  const [renamingProfile, setRenamingProfile] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
   const residency = useResidency();
   const [unloading, setUnloading] = useState<string | null>(null);
   const [unloadError, setUnloadError] = useState('');
@@ -777,7 +780,20 @@ export function ModelLibrary({
               </p>
             </div>
           </div>
-          <div className="mt-3 grid grid-cols-1 gap-2 lg:grid-cols-2">
+          <div className="mt-3 flex gap-1" role="group" aria-label="Filter routing profiles by stack">
+            {(['all', 'single', 'distributed'] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setProfileFilter(value)}
+                aria-pressed={profileFilter === value}
+                className={`rounded px-2 py-1 text-[10px] capitalize transition ${profileFilter === value ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:text-ink'}`}
+              >
+                {value === 'all' ? 'All stacks' : value}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
             <button
               type="button"
               onClick={() => void selectProfile(null)}
@@ -790,17 +806,38 @@ export function ModelLibrary({
               </span>
               <span className="mt-1 block text-[10px] text-ink-3">Agents inherit the current chat source unless they pin their own.</span>
             </button>
-            {profiles.map((profile) => (
+            {profiles
+              // An untagged profile belongs to no stack in particular, so it stays visible
+              // under every filter: a card that silently disappears reads as data loss.
+              .filter((profile) => profileFilter === 'all' || !profile.mode || profile.mode === profileFilter)
+              .map((profile) => (
+              <div key={profile.id} className="relative">
               <button
-                key={profile.id}
                 type="button"
                 onClick={() => void selectProfile(profile.id)}
                 aria-pressed={profileId === profile.id}
-                className={`rounded-lg border p-3 text-left transition ${profileId === profile.id ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2 hover:border-accent/40'}`}
+                className={`w-full rounded-lg border p-3 text-left transition ${profileId === profile.id ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2 hover:border-accent/40'}`}
               >
-                <span className="flex items-center gap-2 text-xs font-medium text-ink">
-                  {profile.name}
-                  {profileId === profile.id && <Check size={12} className="ml-auto text-accent" />}
+                <span className="flex items-center gap-2 pr-16 text-xs font-medium text-ink">
+                  {renamingProfile === profile.id ? (
+                    <input
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(event) => setRenameDraft(event.target.value)}
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') { void renameProfile(profile.id, renameDraft); setRenamingProfile(null); }
+                        if (event.key === 'Escape') setRenamingProfile(null);
+                        event.stopPropagation();
+                      }}
+                      onBlur={() => setRenamingProfile(null)}
+                      aria-label={`Rename ${profile.name}`}
+                      className="w-full rounded border border-accent/50 bg-surface-1 px-1 py-0.5 text-xs text-ink"
+                    />
+                  ) : (
+                    profile.name
+                  )}
+                  {profileId === profile.id && renamingProfile !== profile.id && <Check size={12} className="ml-auto text-accent" />}
                 </span>
                 <span className="mt-1 block text-[10px] text-ink-3">{profile.description}</span>
                 <span className="mt-2 flex flex-wrap gap-1">
@@ -811,6 +848,26 @@ export function ModelLibrary({
                   ))}
                 </span>
               </button>
+              {/* Outside the card button: a button cannot legally contain another one. */}
+              <span className="absolute right-2 top-2 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void setProfileMode(profile.id, profile.mode === 'single' ? 'distributed' : profile.mode === 'distributed' ? null : 'single')}
+                  title={`Stack: ${profile.mode ?? 'untagged (shows in every filter)'} — click to change`}
+                  className="rounded bg-surface-3 px-1 py-0.5 text-[9px] text-ink-3 hover:text-ink"
+                >
+                  {profile.mode ?? 'any'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setRenamingProfile(profile.id); setRenameDraft(profile.name); }}
+                  title="Rename this profile"
+                  className="rounded bg-surface-3 px-1 py-0.5 text-[9px] text-ink-3 hover:text-ink"
+                >
+                  rename
+                </button>
+              </span>
+              </div>
             ))}
           </div>
         </section>

@@ -27,10 +27,17 @@ export interface RoleBinding {
   model: string;
 }
 
+/**
+ * Which stack a profile belongs to. Absent means "shows under every filter": a profile that
+ * vanishes from a list it used to appear in reads as data loss, so tagging is opt-in.
+ */
+export type ProfileMode = 'single' | 'distributed';
+
 export interface OrchestrationProfile {
   id: string;
   name: string;
   description: string;
+  mode?: ProfileMode;
   /**
    * Role → model. `default` is what an agent whose tags match nothing gets, and a profile without
    * one is refused at parse: a role table with a hole in it fails at dispatch, on whichever agent
@@ -95,7 +102,9 @@ function parse(path: string, builtin: boolean): OrchestrationProfile | null {
       console.error(`[profiles] skipping ${path}: no "${DEFAULT_ROLE}" role, so some agent would have no model.`);
       return null;
     }
-    return { id, name: asString(raw.name, id), description: asString(raw.description), roles, path, builtin };
+    const declared = asString(raw.mode).toLowerCase();
+    const mode = declared === 'single' || declared === 'distributed' ? (declared as ProfileMode) : undefined;
+    return { id, name: asString(raw.name, id), description: asString(raw.description), ...(mode ? { mode } : {}), roles, path, builtin };
   } catch (error) {
     console.error(`[profiles] skipping ${path}:`, error);
     return null;
@@ -119,7 +128,8 @@ function serialized(profile: StoredProfile): string {
     roles[role] = binding.provider ? { provider: binding.provider, model: binding.model } : binding.model;
   }
   return dump(
-    { id: profile.id, name: profile.name || profile.id, description: profile.description, roles },
+    { id: profile.id, name: profile.name || profile.id, description: profile.description,
+      ...(profile.mode ? { mode: profile.mode } : {}), roles },
     { lineWidth: 100, noRefs: true }
   );
 }
@@ -130,6 +140,43 @@ export function save(profile: StoredProfile): OrchestrationProfile {
   const path = join(root, `${id}.yaml`);
   writePrivateFileAtomic(path, serialized({ ...profile, id }));
   return parse(path, false)!;
+}
+
+/**
+ * Rewrite one top-level scalar in place, leaving every other byte alone.
+ *
+ * `save()` re-serialises from parsed fields, which is correct for a profile this app generated
+ * and destructive for one a person wrote: it would drop their comments and formatting. Renaming
+ * is a one-field edit, so it edits that one field.
+ */
+function setScalar(path: string, key: 'name' | 'mode', value: string): void {
+  const original = readFileSync(path, 'utf8');
+  const line = new RegExp(`^${key}:[^\\n]*$`, 'm');
+  const quoted = /[:#]|^\s|\s$/.test(value) ? JSON.stringify(value) : value;
+  let next: string;
+  if (line.test(original)) next = original.replace(line, `${key}: ${quoted}`);
+  else if (/^id:[^\n]*$/m.test(original)) next = original.replace(/^(id:[^\n]*)$/m, `$1\n${key}: ${quoted}`);
+  else next = `${key}: ${quoted}\n${original}`;
+  writePrivateFileAtomic(path, next);
+}
+
+/** Rename without touching the id: the id is the file name and the selection marker. */
+export function rename(id: string, name: string): OrchestrationProfile | null {
+  const profile = find(assertId(id));
+  if (!profile) return null;
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 200) throw new Error('A profile name must be 1-200 characters.');
+  setScalar(profile.path, 'name', trimmed);
+  return parse(profile.path, profile.builtin);
+}
+
+/** Tag which stack a profile belongs to, for the Single/Distributed filter. */
+export function setMode(id: string, mode: ProfileMode | null): OrchestrationProfile | null {
+  const profile = find(assertId(id));
+  if (!profile) return null;
+  if (mode && mode !== 'single' && mode !== 'distributed') throw new Error('Unknown profile mode.');
+  setScalar(profile.path, 'mode', mode ?? '');
+  return parse(profile.path, profile.builtin);
 }
 
 export function remove(id: string): void {
@@ -181,6 +228,16 @@ const NEMOTRON_SUPER_Q8 = 'nvidia-nemotron-3-super-120b-a12b-q8_0';
  * actually see rather than one with a promising name — see `preview/eyes.ts`.
  */
 const QWEN3_OMNI = 'qwen3-omni-30b';
+
+/**
+ * DeepSeek V4 Flash, the 0731 UD-Q2_K_XL build: the generalist when there is only one GPU.
+ *
+ * 90.18 GiB of weights, which is why this profile exists at all — it fits a 96 GiB carveout and
+ * nothing smaller, so the machine that runs it has no VRAM left for a second model. `modelsAgree`
+ * accepts the bare `deepseek-v4-flash` against this id, but the full one is what beholdd
+ * advertises and a profile that names a model nothing serves resolves to nothing.
+ */
+const DEEPSEEK_V4_FLASH = 'deepseek-v4-flash-0731-ud-q2_k_xl';
 
 /** The first Nemotron replacement shipped with the smaller single-pool Q4 checkpoint. */
 const LEGACY_Q4_TWO_BOX: StoredProfile = {
@@ -239,6 +296,29 @@ const STARTERS: StoredProfile[] = [
       // Local (`provider: null`) on purpose, unlike the coder. `preview/eyes.ts` prefers a
       // loopback source because it can inspect an image without sending it to another machine,
       // and a screenshot of this desktop is the most private thing either role handles.
+      audio: { provider: null, model: QWEN3_OMNI },
+      image: { provider: null, model: QWEN3_OMNI },
+    },
+  },
+  {
+    id: 'one-box',
+    name: 'Single box',
+    description: 'Everything on this machine — DeepSeek V4 Flash on the GPU, Omni in system RAM.',
+    roles: {
+      // Every binding is local on purpose. The point of this profile is that there is no second
+      // machine to be down, so pinning a provider would only add a way for it to be wrong.
+      //
+      // The generalist also takes `code`, which the two-box profile deliberately does not do.
+      // There, a 30B coder on its own GPU is faster on a patch than the big model and costs
+      // nothing to keep resident. Here the coder would have to evict the generalist to load, so
+      // the handoff buys latency rather than saving it, and DeepSeek V4 Flash is a competent
+      // enough coder to make that trade the wrong one.
+      default: { provider: null, model: DEEPSEEK_V4_FLASH },
+      security: { provider: null, model: DEEPSEEK_V4_FLASH },
+      code: { provider: null, model: DEEPSEEK_V4_FLASH },
+      // Omni is 3B active and lives in system RAM beside the GPU-resident generalist, so a look
+      // at a screenshot does not disturb the model holding the conversation. Same reasoning as
+      // the two-box profile: loopback, because a picture of this desktop should not leave it.
       audio: { provider: null, model: QWEN3_OMNI },
       image: { provider: null, model: QWEN3_OMNI },
     },

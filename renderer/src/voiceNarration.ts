@@ -23,6 +23,8 @@ export interface VoiceNarrationState {
   consumedOffset: number;
   commentaryCount: number;
   spoken: readonly string[];
+  /** Sentences already flushed mid-stream, budgeted separately from tool commentary. */
+  flushCount: number;
   finalEmitted: boolean;
   suppressed: boolean;
 }
@@ -36,6 +38,12 @@ const MAX_SOURCE = 128 * 1024;
 const COMMENTARY_LIMIT = 240;
 const FINAL_LIMIT = 480;
 const MAX_COMMENTARY = 4;
+/**
+ * Sentence flushes get their own budget. They are not tool commentary and must not exhaust
+ * MAX_COMMENTARY, or a long spoken reply would fall silent after four sentences and only
+ * resume at completion — the exact stall this flushing exists to remove.
+ */
+const MAX_STREAM_FLUSH = 24;
 const blank = (text: string): string => text.replace(/[^\r\n]/g, ' ');
 
 /** Mask rather than delete so offsets remain the original UTF-16 stream coordinates. */
@@ -105,8 +113,18 @@ function compactProse(masked: string, maximum: number): string {
   return `${(lastSpace > limit / 2 ? prefix.slice(0, lastSpace) : prefix).trimEnd()}…`;
 }
 
+/**
+ * End offset of the first complete sentence, or -1. A terminator only counts when whitespace
+ * or the end of the buffer follows it, so a decimal or an abbreviation mid-token is not a
+ * boundary and a half-written sentence is never spoken.
+ */
+function firstSentenceEnd(text: string): number {
+  const match = /[.!?\u2026]["')\]]*(?=\s|$)/.exec(text);
+  return match ? match.index + match[0].length : -1;
+}
+
 function fresh(messageId: string): VoiceNarrationState {
-  return { messageId, source: '', consumedOffset: 0, commentaryCount: 0, spoken: [], finalEmitted: false, suppressed: false };
+  return { messageId, source: '', consumedOffset: 0, commentaryCount: 0, spoken: [], flushCount: 0, finalEmitted: false, suppressed: false };
 }
 
 /**
@@ -131,14 +149,15 @@ export function nextVoiceNarration(previous: VoiceNarrationState | undefined, in
     typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0 && offset <= input.content.length,
   ))].sort((a, b) => a - b);
 
-  const emit = (kind: VoiceNarrationUtterance['kind'], start: number, end: number, raw: string) => {
+  const emit = (kind: VoiceNarrationUtterance['kind'], start: number, end: number, raw: string, tally = true): boolean => {
     // Mask once over the full source: code/reasoning spans may cross an event boundary.
     const text = compactProse(raw, kind === 'commentary' ? COMMENTARY_LIMIT : FINAL_LIMIT);
     const key = text.toLowerCase().replace(/\s+/g, ' ').trim();
-    if (!text || state.spoken.includes(key)) return;
+    if (!text || state.spoken.includes(key)) return false;
     utterances.push({ id: `${input.messageId}:voice:${kind}:${start}:${end}`, messageId: input.messageId, kind, text });
     state.spoken = [...state.spoken, key];
-    if (kind === 'commentary') state.commentaryCount += 1;
+    if (kind === 'commentary' && tally) state.commentaryCount += 1;
+    return true;
   };
 
   if (input.streaming) {
@@ -146,6 +165,25 @@ export function nextVoiceNarration(previous: VoiceNarrationState | undefined, in
       if (offset <= state.consumedOffset) continue;
       if (state.commentaryCount < MAX_COMMENTARY) emit('commentary', state.consumedOffset, offset, masked.slice(state.consumedOffset, offset));
       state.consumedOffset = offset;
+    }
+    // A tool anchor used to be the only thing that released speech mid-stream, so a reply
+    // that called no tools said nothing at all until it was finished. Finished sentences
+    // are a boundary too: the text before a terminator is complete and will not be rewritten
+    // by the rest of this delta, which is what makes it safe to speak now rather than later.
+    while ((state.flushCount ?? 0) < MAX_STREAM_FLUSH) {
+      const pending = masked.slice(state.consumedOffset);
+      const end = firstSentenceEnd(pending);
+      if (end < 0) break;
+      // compactProse caps an utterance at COMMENTARY_LIMIT and ellipsizes the rest. Advancing
+      // past a sentence longer than that would retire text nobody ever heard, so leave it for
+      // the final pass, which is bounded by FINAL_LIMIT instead.
+      if (pending.slice(0, end).trim().length > COMMENTARY_LIMIT) break;
+      if (emit('commentary', state.consumedOffset, state.consumedOffset + end, pending.slice(0, end), false)) {
+        state.flushCount = (state.flushCount ?? 0) + 1;
+      }
+      // Advance even when nothing was emitted: a masked span is code or reasoning, and
+      // re-examining it every delta would spin without ever making progress.
+      state.consumedOffset += end;
     }
   } else {
     // A separately delivered pending tool/approval means completion has not been confirmed.

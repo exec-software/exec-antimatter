@@ -16,6 +16,8 @@ export interface SessionInfo {
   exit: { code: number; signal?: number } | null;
   kind?: 'shell' | 'command';
   command?: string;
+  /** Set on the command event when the command will prompt locally (sudo) and so must be shown. */
+  needsInput?: boolean;
   runId?: string;
   threadId?: string;
   activityId?: string;
