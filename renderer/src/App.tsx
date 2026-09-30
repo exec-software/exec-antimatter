@@ -259,7 +259,9 @@ export default function App() {
   const revealTerminal = useCallback(() => revealToolWindow(toolWindowsRef.current, 'terminal.shell'), []);
 
   useEffect(() => window.electronAPI.onTerminalCommand((session) => {
-    revealTerminal();
+    // Select it either way, so the console already has the session when it is opened; only a
+    // command that will prompt for input is allowed to put the console in front of the person.
+    if (session.needsInput) revealTerminal();
     void selectTerminal(session.id, { automatic: true }).catch((error) => console.error('Could not show command terminal:', error));
   }), [revealTerminal]);
 
@@ -1110,7 +1112,7 @@ export default function App() {
       // Opening voice never reads old chat aloud. For an in-flight turn, only future text is eligible.
       narration.current = { sessionId, states: new Map((activeThread?.messages ?? []).filter((message) => message.role === 'assistant').map((message) => [message.id, {
         messageId: message.id, source: message.content, consumedOffset: message.content.length,
-        commentaryCount: 0, spoken: [], finalEmitted: message.id !== runOf(turnsRef.current, activeThreadId), suppressed: false,
+        commentaryCount: 0, spoken: [], flushCount: 0, finalEmitted: message.id !== runOf(turnsRef.current, activeThreadId), suppressed: false,
       }])) };
     }
     if (!voiceConfiguration?.settings.speechEnabled) return;

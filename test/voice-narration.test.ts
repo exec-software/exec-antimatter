@@ -27,11 +27,13 @@ test('code and links are stripped and all output remains strictly bounded', () =
 });
 
 test('unsealed streaming fragments wait until an authoritative tool anchor arrives', () => {
-  const partial = nextVoiceNarration(undefined, input('I will inspect the project.'));
+  // A sentence terminator now seals its own prose, so this has to use text that has none:
+  // an unfinished clause is still a fragment and must not be spoken on speculation.
+  const partial = nextVoiceNarration(undefined, input('I will inspect the project'));
   assert.deepEqual(partial.utterances, []);
-  const waiting = nextVoiceNarration(partial.state, input('I will inspect the project.', { tools: [{ contentOffset: 100, status: 'running' }] }));
+  const waiting = nextVoiceNarration(partial.state, input('I will inspect the project', { tools: [{ contentOffset: 100, status: 'running' }] }));
   assert.deepEqual(waiting.utterances, []);
-  const content = 'I will inspect the project.';
+  const content = 'I will inspect the project';
   const sealed = nextVoiceNarration(waiting.state, input(content, { tools: [{ contentOffset: content.length, status: 'running' }] }));
   assert.deepEqual(sealed.utterances.map((entry) => entry.text), [content]);
   assert.equal(sealed.utterances[0].kind, 'commentary');
@@ -108,4 +110,55 @@ test('final-only hydration speaks only the answer tail and legacy anchors use th
   const content = `${lead}\n\nThe change is complete.`;
   assert.deepEqual(nextVoiceNarration(undefined, input(content, { streaming: false, tools: [{ contentOffset: lead.length, status: 'done' }] })).utterances.map((entry) => entry.text), ['The change is complete.']);
   assert.deepEqual(nextVoiceNarration(undefined, input(content, { streaming: false, tools: [{ status: 'done' }] })).utterances.map((entry) => entry.text), ['The change is complete.']);
+});
+
+test('a streaming reply that calls no tools speaks finished sentences instead of waiting for the end', () => {
+  // Before sentence flushing, `offsets` came only from tool anchors, so a plain conversational
+  // reply emitted nothing at all until completion and then spoke the whole thing at once.
+  let step = nextVoiceNarration(undefined, input('Sure, I can help. '));
+  assert.deepEqual(step.utterances.map((u) => u.text), ['Sure, I can help.']);
+  assert.equal(step.utterances[0]!.kind, 'commentary');
+
+  // A half-written sentence is not a boundary and must stay silent.
+  step = nextVoiceNarration(step.state, input('Sure, I can help. Let me chec'));
+  assert.deepEqual(step.utterances, []);
+
+  step = nextVoiceNarration(step.state, input('Sure, I can help. Let me check that now. '));
+  assert.deepEqual(step.utterances.map((u) => u.text), ['Let me check that now.']);
+
+  // Completion must not replay prose the person already heard.
+  const done = nextVoiceNarration(step.state, input('Sure, I can help. Let me check that now.', { streaming: false }));
+  assert.deepEqual(done.utterances, []);
+});
+
+test('the sentence flush has its own budget, so a long reply does not fall silent after four sentences', () => {
+  let step = nextVoiceNarration(undefined, input(''));
+  let spoken = 0;
+  let content = '';
+  for (let i = 1; i <= 8; i += 1) {
+    content += `Sentence number ${i} is here. `;
+    step = nextVoiceNarration(step.state, input(content));
+    spoken += step.utterances.length;
+  }
+  // MAX_COMMENTARY is 4 and is reserved for tool anchors; flushing must not be capped by it.
+  assert.equal(spoken, 8);
+  assert.equal(step.state.commentaryCount, 0, 'tool-commentary budget must be untouched');
+});
+
+test('a sentence longer than the commentary limit is left to the final pass rather than half-spoken', () => {
+  // compactProse ellipsizes past COMMENTARY_LIMIT; advancing over it would retire text
+  // nobody ever heard, so streaming must skip it and let the bounded final emit it.
+  const long = `${'word '.repeat(80).trim()}.`;
+  const step = nextVoiceNarration(undefined, input(`${long} `));
+  assert.deepEqual(step.utterances, [], 'must not speak a sentence it would have to truncate');
+  assert.equal(step.state.consumedOffset, 0, 'and must not advance past it');
+  const done = nextVoiceNarration(step.state, input(long, { streaming: false }));
+  assert.equal(done.utterances.length, 1);
+});
+
+test('reasoning and code are still never spoken by the sentence flush', () => {
+  const step = nextVoiceNarration(undefined, input('<think>Private deliberation here.</think>Public answer. '));
+  assert.deepEqual(step.utterances.map((u) => u.text), ['Public answer.']);
+  const code = nextVoiceNarration(undefined, input('```bash\nsudo rm -rf /tmp/x.\n```\n'));
+  assert.deepEqual(code.utterances, []);
 });

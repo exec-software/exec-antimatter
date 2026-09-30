@@ -741,6 +741,8 @@ export interface OrchestrationProfileInfo {
   id: string;
   name: string;
   description: string;
+  /** Absent means the profile shows under every filter. Tagging is opt-in. */
+  mode?: 'single' | 'distributed';
   roles: Record<string, { provider: string | null; model: string }>;
   path: string;
   builtin: boolean;
@@ -836,6 +838,8 @@ export interface TerminalSessionInfo {
   exit: { code: number; signal?: number } | null;
   kind?: 'shell' | 'command';
   command?: string;
+  /** Set on the command event when the command prompts locally (sudo) and must be shown. */
+  needsInput?: boolean;
   runId?: string;
   threadId?: string;
   activityId?: string;
@@ -1546,6 +1550,8 @@ declare global {
       listProfiles(): Promise<{ profiles: OrchestrationProfileInfo[]; selectedId: string | null }>;
       selectProfile(id: string | null): Promise<string | null>;
       profilesLocation(): Promise<string>;
+      renameProfile(id: string, name: string): Promise<OrchestrationProfileInfo | null>;
+      setProfileMode(id: string, mode: 'single' | 'distributed' | null): Promise<OrchestrationProfileInfo | null>;
       onAgentsChanged(callback: (change: { at: number }) => void): () => void;
       onEnvironmentOutput(callback: (chunk: { data: string; source: 'run' | 'debug' }) => void): () => void;
       onEnvironmentExit(callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;

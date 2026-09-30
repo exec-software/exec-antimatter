@@ -10,6 +10,7 @@ import {
   isTrustedTool,
   machineWide,
   machineWideAdvice,
+  needsLocalInput,
   tierOf,
 } from '../src/main/toolPolicy';
 
@@ -336,3 +337,35 @@ test('install failures come with the way out', () => {
   assert.equal(installHint("ModuleNotFoundError: No module named 'numpy'"), null);
   assert.equal(installHint('[exit] 0\nall good'), null);
 });
+
+test('the console is revealed for a command that will ask for a password, and not for ordinary work', () => {
+  // A miss here is worse than a false positive: the person never sees the prompt and the turn
+  // looks hung, so every shape sudo actually arrives in has to match.
+  for (const command of [
+    'sudo apt install python3-pil.imagetk',
+    'cd /x && sudo make install',
+    'echo y | sudo tee /etc/hosts',
+    'x=$(sudo cat /etc/shadow)',
+    'time sudo systemctl restart nginx',
+    'sudo',
+    '(sudo -v)',
+  ]) {
+    assert.equal(needsLocalInput(command), true, `${command} must reveal the console`);
+  }
+
+  // The reason this exists: an agent turn is mostly these, and popping the console for each one
+  // buries whatever the person was reading.
+  for (const command of [
+    'ls -la',
+    'git status',
+    'npm run typecheck',
+    'grep -rn sudoku ./src',
+    'echo "pseudonym"',
+    'node scripts/test.mjs',
+    '',
+  ]) {
+    assert.equal(needsLocalInput(command), false, `${command} must not steal focus`);
+  }
+  assert.equal(needsLocalInput(undefined), false);
+  assert.equal(needsLocalInput(null), false);
+})
