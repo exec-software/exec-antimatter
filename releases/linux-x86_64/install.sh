@@ -664,11 +664,11 @@ if llama_manifest.get("schemaVersion") != 1 or llama_manifest.get("name") != "ll
 source = llama_manifest.get("source")
 archive = llama_manifest.get("archive")
 runtime = llama_manifest.get("runtime")
-if not isinstance(source, dict) or source.get("tag") != "b10361" or source.get("commit") != "14e78ddef7a2061e7d5a31dce4eb7ee0bcdbc840":
+if not isinstance(source, dict) or source.get("tag") != "b11223" or source.get("commit") != "4da6337767f973e2b4d0797e5b323d77d8565e4a":
     raise SystemExit("embedded llama.cpp manifest has the wrong source pin")
-if not isinstance(archive, dict) or archive.get("sha256") != "f98377a3a3ae7a541894aa512ab0610fdf6d1735a1ad13d9474e67b80d130e9a":
+if not isinstance(archive, dict) or archive.get("sha256") != "d4505b5752a967e070fb418ec1d365d4448d692eccea1d7d4d0a6e75b7300025":
     raise SystemExit("embedded llama.cpp manifest has the wrong archive pin")
-if not isinstance(runtime, dict) or runtime.get("sha256") != "98407143639d1e6052e824a2ba40a4e1d20d75aabb17d7955820785d2dcbe345":
+if not isinstance(runtime, dict) or runtime.get("sha256") != "e621c95dda21dd9b40fb1838b42f6507a90d33aea8fd1e045b0f682b5c199de8":
     raise SystemExit("embedded llama.cpp manifest has the wrong runtime tree pin")
 llama_artifacts = llama_manifest.get("artifacts")
 if not isinstance(llama_artifacts, list):

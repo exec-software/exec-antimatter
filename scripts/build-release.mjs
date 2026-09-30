@@ -316,7 +316,7 @@ const llamaSmoke = spawnSync(embeddedLlamaVulkan, ['--version'], {
 const llamaSmokeOutput = `${llamaSmoke.stdout ?? ''}${llamaSmoke.stderr ?? ''}`;
 if (
   llamaSmoke.status !== 0 ||
-  !llamaSmokeOutput.includes('version: 10361 (14e78ddef)') ||
+  !llamaSmokeOutput.includes('version: 0.5.0-dev (build 11223, commit 4da633776)') ||
   !llamaSmokeOutput.includes('built with GNU 11.4.0 for Linux x86_64')
 ) {
   throw new Error(`packaged llama.cpp Vulkan server failed its clean-environment smoke test: ${llamaSmokeOutput}`);

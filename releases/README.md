@@ -144,7 +144,7 @@ The validated profile requests a 14,000,000,000-byte runtime budget and keeps
 Beholdd can refuse a rotational, network, mixed, or unidentified model filesystem. Prefer a local
 SSD/NVMe volume with sufficient free memory and storage.
 
-The application also carries a temporary llama.cpp b10361 Vulkan compatibility runtime for Linux
+The application also carries a temporary llama.cpp b11223 Vulkan compatibility runtime for Linux
 x86_64. It is separate from native Beholdd v2 and requires the host's `libvulkan.so.1` plus a
 working Vulkan ICD/driver. Antimatter does not redistribute GPU drivers. The package verifier runs
 the bundled server's `--version` command in a minimal environment, resolves every ELF dependency,
@@ -263,10 +263,10 @@ project's GitHub Releases page and compare release metadata before running them.
 First build the internal projects from clean sibling checkouts with
 `node scripts/sync-deps.mjs --release beholdd displacer`; their exact commits and artifact hashes
 land in the tracked vendor manifests. Import the pinned upstream Vulkan payload with
-`npm run deps:llama-vulkan -- --archive /path/to/llama-b10361-bin-ubuntu-vulkan-x64.tar.gz` (or omit
+`npm run deps:llama-vulkan -- --archive /path/to/llama-b11223-bin-ubuntu-vulkan-x64.tar.gz` (or omit
 `--archive` to download it), then run `npm run deps:llama-vulkan:verify`. The importer requires the
-exact 32,555,370-byte archive with SHA-256
-`f98377a3a3ae7a541894aa512ab0610fdf6d1735a1ad13d9474e67b80d130e9a`, validates every tar member,
+exact 31,348,616-byte archive with SHA-256
+`d4505b5752a967e070fb418ec1d365d4448d692eccea1d7d4d0a6e75b7300025`, validates every tar member,
 rejects traversal and special files, and materializes safe in-tree archive symlinks as regular
 files. Run `npm run licenses:beholdd` whenever Beholdd's commit or
 locked runtime graph changes, and review the generated attribution corpus. `npm run release:linux`
