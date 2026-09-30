@@ -112,6 +112,54 @@ test(
   }
 );
 
+test(
+  'stops Electron when the Vite owner is signalled instead of exiting cleanly',
+  { timeout: 8_000, skip: process.platform !== 'linux' },
+  async () => {
+    // Ctrl-C terminates Vite by signal, and a signal death runs no `exit` handlers.
+    // Electron sits in its own process group so the terminal's SIGINT never reaches
+    // it either, and a survivor holds the single-instance lock — the next
+    // `npm run dev` then quits and focuses the stale window.
+    //
+    // Absorb SIGINT for the duration: the manager re-raises it, and without a
+    // listener of our own Node would apply the default action and kill this runner.
+    const absorb = () => {};
+    process.on('SIGINT', absorb);
+    const preexisting = new Set(process.listeners('SIGINT'));
+
+    const manager = new DevElectronProcess({
+      executable: process.execPath,
+      // Ignore SIGTERM so only the manager's SIGKILL of the whole group can end it.
+      argv: ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1_000)"],
+      shutdownTimeoutMs: 250,
+      log: silentLog,
+    });
+
+    const registered = process
+      .listeners('SIGINT')
+      .filter((listener) => !preexisting.has(listener));
+
+    try {
+      assert.equal(registered.length, 1, 'the owner registers exactly one SIGINT handler');
+
+      await manager.restart('signal test build');
+      const pid = manager.pid;
+      assert.ok(pid);
+      assert.equal(isAlive(pid), true);
+
+      // Invoking the registered handler is what the kernel does on Ctrl-C.
+      (registered[0] as () => void)();
+
+      await waitUntil(() => !isAlive(pid), 2_000);
+      assert.equal(isAlive(pid), false, 'Electron must not outlive an interrupted Vite');
+    } finally {
+      for (const listener of registered) process.removeListener('SIGINT', listener as never);
+      process.removeListener('SIGINT', absorb);
+      await manager.stop();
+    }
+  }
+);
+
 function spawned(child: ChildProcess): Promise<void> {
   if (child.pid) return Promise.resolve();
   return new Promise((resolve, reject) => {
