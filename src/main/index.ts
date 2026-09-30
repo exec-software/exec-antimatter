@@ -125,6 +125,7 @@ import { createTracker, registerTracker } from './orchestrator/tracker';
 import { loadWorkflow } from './orchestrator/workflow';
 import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
 import { mergeProbedModels, persistedModel, probeSource } from './probe';
+import { readSourceReadiness, type SourceReadiness } from './sourceReadiness';
 import { refreshSource } from './sourceRefresh';
 import { isActiveStage, type ItemDraft, type ItemKind, type ItemStatus, type SnitchItem, type SnitchRelease } from './snitch/model';
 import { decodeIssueId, ownsSnitchTarget, Pipeline } from './snitch/pipeline';
@@ -836,6 +837,20 @@ ipcMain.handle('providers:storeInfo', () => ({
   path: sourceStore.storeLocation(),
   encrypted: sourceStore.keysAreEncrypted(),
 }));
+
+/**
+ * Whether the selected source can be sent a turn yet.
+ *
+ * Polled from the renderer the way the monitor polls vitals, so a window that is not asking costs
+ * nothing and there is nothing to unregister. A source id that is not configured answers `unknown`
+ * rather than throwing: this drives a gate over the composer, and a rejected promise there would
+ * have to be caught into some default — and the only safe default is "let them type".
+ */
+ipcMain.handle('providers:readiness', async (_event, id: string): Promise<SourceReadiness> => {
+  const source = typeof id === 'string' ? sourceStore.find(id) : undefined;
+  if (!source) return { state: 'unknown' };
+  return readSourceReadiness(source);
+});
 
 /**
  * The source/model inherited by an unpinned agent. Seed it from the durable picker choice so a

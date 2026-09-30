@@ -10,6 +10,8 @@ import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatCom
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { SourceLoadingOverlay } from './components/status/SourceLoadingOverlay';
+import { useSourceReadiness } from './components/status/useSourceReadiness';
 import { SettingsPage } from './components/settings/SettingsPage';
 import type { SettingsTarget } from './components/settings/navigation';
 import { DeveloperPage } from './components/developer/DeveloperPage';
@@ -326,6 +328,11 @@ export default function App() {
   const resolvedProvider = conversationModel.provider;
   const selectedModel = conversationModel.model;
   const modelUnavailableReason = conversationModel.unavailableReason;
+  // A striped host reports "Loading model" for as long as it is pulling weights across the
+  // network. A turn sent into that window aborts the host and the load restarts from nothing,
+  // so the overlay below holds the whole window shut rather than merely warning.
+  const { readiness, loadingSince } = useSourceReadiness(resolvedProvider?.id);
+  const sourceLoading = readiness.state === 'loading' && loadingSince !== null;
   const pinnedMessageIds = useMemo(
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
@@ -1663,8 +1670,14 @@ export default function App() {
                     draft={drafts[activeThreadId]}
                     onDraftChange={handleDraftChange}
                     onSubmit={handleSubmit}
-                    disabled={!!restartPreparing || activeThreadIsStreaming || !!modelUnavailableReason}
-                    disabledReason={!restartPreparing && !activeThreadIsStreaming ? modelUnavailableReason : undefined}
+                    // The overlay already makes this unreachable. Disabling it too means the send
+                    // path is honest on its own, rather than relying on something drawn over it.
+                    disabled={!!restartPreparing || activeThreadIsStreaming || !!modelUnavailableReason || sourceLoading}
+                    disabledReason={
+                      !restartPreparing && !activeThreadIsStreaming
+                        ? (modelUnavailableReason ?? (sourceLoading ? 'This source is still loading its model.' : undefined))
+                        : undefined
+                    }
                     streaming={activeThreadIsStreaming}
                     onStop={handleStopTurn}
                     placeholder="Write a message for Antimatter"
@@ -1719,6 +1732,14 @@ export default function App() {
             tone="danger"
             onConfirm={handleConfirmDelete}
             onCancel={() => setPendingDelete(null)}
+          />
+        )}
+        {sourceLoading && loadingSince !== null && (
+          <SourceLoadingOverlay
+            sourceName={resolvedProvider?.name ?? 'The selected source'}
+            modelId={selectedModel?.id ?? activeModelId ?? 'the model'}
+            detail={readiness.detail}
+            since={loadingSince}
           />
         )}
         {restartPreparing && (
