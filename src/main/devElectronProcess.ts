@@ -20,6 +20,9 @@ export type DevElectronProcessOptions = {
   log?: Pick<Console, 'info' | 'warn'>;
 };
 
+/** Signals that end the Vite owner without running its `exit` handlers. */
+const TERMINATING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+
 /**
  * Owns the Electron child used by Vite development mode.
  *
@@ -69,6 +72,31 @@ export class DevElectronProcess {
     // synchronously force-stop only the process group we created. This prevents
     // a signal-ignoring Electron descendant from surviving Vite.
     process.once('exit', () => this.stopImmediately());
+
+    // `exit` does not run when Node is terminated by a signal, and Ctrl-C in the
+    // terminal running Vite sends exactly that. Electron is deliberately in its own
+    // process group so a rebuild cannot kill Vite's esbuild siblings; the same
+    // isolation means the terminal's SIGINT never reaches Electron either. A
+    // survivor is not merely untidy — it keeps Electron's single-instance lock, so
+    // the next `npm run dev` starts, finds the lock held, quits, and focuses the
+    // stale window. The symptom is an app that ignores every config change made
+    // since it launched.
+    for (const signal of TERMINATING_SIGNALS) {
+      const onSignal = () => {
+        this.stopImmediately();
+        // Re-raise with our own handler removed so the owner still dies the way the
+        // signal intended and its exit status reflects the signal, rather than a
+        // synthetic code that would misreport a Ctrl-C as a clean exit.
+        process.removeListener(signal, onSignal);
+        try {
+          process.kill(process.pid, signal);
+        } catch {
+          // Windows does not deliver every POSIX signal to its own process.
+          process.exit(1);
+        }
+      };
+      process.on(signal, onSignal);
+    }
   }
 
   get pid(): number | undefined {
