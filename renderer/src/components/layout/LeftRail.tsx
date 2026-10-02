@@ -1,9 +1,11 @@
 import { Atom, BookOpen, Bot, Brain, CircleArrowUp, Clock, GitPullRequest, MessagesSquare, PackageSearch, Plus, Puzzle, Search, Settings, SlidersHorizontal, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
+import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 import { FileTree } from '../../environment/FileTree';
 import { useHubDownloads } from '../hub/presentation';
 import { sidebarNotice, useUpdateState } from '../../lib/updates';
+import { beginDrag } from '../../plugins/drag';
 
 interface Props {
   onImportChats?: (source: import('../../../../src/api/chatImports').ChatImportSource) => void;
@@ -43,6 +45,112 @@ const AGENTS_WINDOW = 'agents.roster';
 
 const rowClass = 'flex items-center gap-2 rounded-md px-2.5 py-2 text-left transition';
 
+/** The sidebar's resting width; users can drag it wider or narrower from its edge. */
+const DEFAULT_SIDEBAR_WIDTH = 288; // w-72
+/** How far the sidebar may be dragged, so the conversation is never crushed out of view. */
+const MIN_SIDEBAR_WIDTH = 208; // w-52
+const MAX_SIDEBAR_WIDTH = 480;
+/** Storage key for the per-machine sidebar width, so it survives restarts like the view mode does. */
+const SIDEBAR_WIDTH_KEY = 'antimatter.sidebarWidth';
+
+const clampSidebarWidth = (width: number) => Math.min(Math.max(width, MIN_SIDEBAR_WIDTH), MAX_SIDEBAR_WIDTH);
+
+const loadSidebarWidth = (): number => {
+  try {
+    const stored = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    return Number.isFinite(stored) ? clampSidebarWidth(stored) : DEFAULT_SIDEBAR_WIDTH;
+  } catch {
+    return DEFAULT_SIDEBAR_WIDTH;
+  }
+};
+
+const saveSidebarWidth = (width: number) => {
+  try {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(width)));
+  } catch {
+    // Storage can be unavailable; the width is only a preference, so a missed save is fine.
+  }
+};
+
+/**
+ * The sidebar width, dragged from a handle on its right edge. The width is a per-machine
+ * preference: it is restored from storage when the app starts and saved as the drag settles.
+ */
+function useSidebarWidth() {
+  const [width, setWidth] = useState<number>(loadSidebarWidth);
+  const startWidth = useRef(0);
+  const liveWidth = useRef(0);
+  const onResize = useCallback((event: ReactPointerEvent) => {
+    startWidth.current = width;
+    liveWidth.current = width;
+    beginDrag(
+      event,
+      ({ dx }) => {
+        liveWidth.current = clampSidebarWidth(startWidth.current + dx);
+        setWidth(liveWidth.current);
+      },
+      () => saveSidebarWidth(liveWidth.current)
+    );
+  }, [width]);
+  const onResizeBy = useCallback((delta: number) => {
+    const next = clampSidebarWidth((liveWidth.current = liveWidth.current || width) + delta);
+    liveWidth.current = next;
+    setWidth(next);
+    saveSidebarWidth(next);
+  }, [width]);
+  /** Jumps to an absolute width (Home/End on the keyboard). */
+  const onResizeTo = useCallback((target: number) => {
+    const next = clampSidebarWidth(target);
+    liveWidth.current = next;
+    setWidth(next);
+    saveSidebarWidth(next);
+  }, []);
+  return { width, onResize, onResizeBy, onResizeTo };
+}
+
+/** The divider the sidebar is dragged by; visible on hover, wide enough to grab. */
+function ResizeHandle({
+  onPointerDown,
+  onResizeBy,
+  onResizeTo,
+}: {
+  onPointerDown: (event: ReactPointerEvent) => void;
+  /** Keyboard resize: the caller applies the delta to its live width. */
+  onResizeBy: (delta: number) => void;
+  /** Keyboard jump to an absolute width. */
+  onResizeTo: (target: number) => void;
+}) {
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize sidebar"
+      aria-valuemin={MIN_SIDEBAR_WIDTH}
+      aria-valuemax={MAX_SIDEBAR_WIDTH}
+      tabIndex={0}
+      onPointerDown={onPointerDown}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          onResizeBy(-16);
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          onResizeBy(16);
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          onResizeTo(MIN_SIDEBAR_WIDTH);
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          onResizeTo(MAX_SIDEBAR_WIDTH);
+        }
+      }}
+      className="absolute inset-y-0 right-0 z-10 w-1 cursor-col-resize transition hover:bg-primary/40 focus-visible:bg-primary focus-visible:outline-none"
+    >
+      <div className="absolute inset-y-0 -left-1 -right-1" />
+    </div>
+  );
+}
+
 export function LeftRail({
   search,
   page,
@@ -61,6 +169,7 @@ export function LeftRail({
   // A download of tens of gigabytes outlives the page that started it, so its progress rides here.
   const downloads = useHubDownloads();
   const update = sidebarNotice(useUpdateState());
+  const { width: sidebarWidth, onResize: onSidebarResize, onResizeBy: onSidebarResizeBy, onResizeTo: onSidebarResizeTo } = useSidebarWidth();
   const transferring = downloads.find((record) => record.state === 'downloading');
   const waiting = downloads.filter((record) => record.state === 'queued').length;
   const hubBadge = transferring
@@ -102,8 +211,13 @@ export function LeftRail({
    */
   if (page === 'environment') {
     return (
-      <aside className="flex w-72 flex-col border-r border-line bg-surface-2">
+      <aside className="relative flex flex-col border-r border-line bg-surface-2" style={{ width: sidebarWidth }}>
         {header}
+        <ResizeHandle
+          onPointerDown={onSidebarResize}
+          onResizeBy={onSidebarResizeBy}
+          onResizeTo={onSidebarResizeTo}
+        />
         <button
           type="button"
           onClick={() => onChangePage('chat')}
@@ -118,8 +232,13 @@ export function LeftRail({
   }
 
   return (
-    <aside className="flex w-72 flex-col border-r border-line bg-surface-2">
+    <aside className="relative flex flex-col border-r border-line bg-surface-2" style={{ width: sidebarWidth }}>
       {header}
+      <ResizeHandle
+        onPointerDown={onSidebarResize}
+        onResizeBy={onSidebarResizeBy}
+        onResizeTo={onSidebarResizeTo}
+      />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
         <nav className="border-b border-line p-3">
