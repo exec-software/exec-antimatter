@@ -8,9 +8,9 @@ The desktop app is built with Electron, Vite, and React. A native Jetpack Compos
 now lives in [`android/`](android/README.md); it is the mobile foundation for authenticated remote
 workspaces while inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux v3
+## Linux v9
 
-This is the v3 source line. The latest packaged tester build remains v2 until a new binary
+This is the v9 source line. The latest packaged tester build remains v2 until a new binary
 release is explicitly assembled and published; use the managed share's latest pointer or
 GitHub's latest release below.
 
@@ -424,7 +424,7 @@ open your desktop application or read your conversations or personal dictionary.
 
 ## Version
 
-Current release: **v3** (compatibility package 3.0.0).
+Current release: **v9** (compatibility package 9.0.0).
 
 Antimatter follows Execute's rolling release scheme: **v2 → v3 → v4**, with no public minor or
 patch releases. `VERSION` is authoritative. Every change committed to the default branch earns
