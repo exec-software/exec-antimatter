@@ -3,12 +3,14 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { nyModulePath } from './nyInspector';
 
 /**
  * File access for the editor.
@@ -97,6 +99,12 @@ export function list(directory = ''): Entry[] {
 }
 
 export function read(path: string): FileContent {
+  if (/\.nil$/i.test(path)) {
+    const module = nyModulePath(root, path);
+    const stats = statSync(module);
+    // NIL has a dedicated read-only inspector, including legacy textual artifacts.
+    return { path: relative(realpathSync(root), module).split(sep).join('/'), text: '', size: stats.size, modified: stats.mtimeMs, binary: true };
+  }
   const target = within(path);
   const stats = statSync(target);
   if (stats.size > MAX_TEXT_BYTES) {

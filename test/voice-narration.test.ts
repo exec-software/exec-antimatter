@@ -145,15 +145,22 @@ test('the sentence flush has its own budget, so a long reply does not fall silen
   assert.equal(step.state.commentaryCount, 0, 'tool-commentary budget must be untouched');
 });
 
-test('a sentence longer than the commentary limit is left to the final pass rather than half-spoken', () => {
-  // compactProse ellipsizes past COMMENTARY_LIMIT; advancing over it would retire text
-  // nobody ever heard, so streaming must skip it and let the bounded final emit it.
+test('a long sentence starts speaking in bounded phrases without truncating or dropping its tail', () => {
   const long = `${'word '.repeat(80).trim()}.`;
   const step = nextVoiceNarration(undefined, input(`${long} `));
-  assert.deepEqual(step.utterances, [], 'must not speak a sentence it would have to truncate');
-  assert.equal(step.state.consumedOffset, 0, 'and must not advance past it');
+  assert.ok(step.utterances.length > 1, 'long sentences no longer wait for full completion');
+  assert.ok(step.utterances.every((item) => item.text.length <= 240 && !item.text.endsWith('…')));
+  assert.equal(step.utterances.map((item) => item.text).join(' '), long);
   const done = nextVoiceNarration(step.state, input(long, { streaming: false }));
-  assert.equal(done.utterances.length, 1);
+  assert.equal(done.utterances.length, 0, 'completion does not repeat the spoken sentence');
+});
+
+test('streaming boundaries wait out decimals, common abbreviations, and unfinished link markup', () => {
+  const number = nextVoiceNarration(undefined, input('The version is 3.'));
+  assert.deepEqual(number.utterances, []);
+  const complete = nextVoiceNarration(number.state, input('The version is 3.5 and Dr. Smith checked it. '));
+  assert.deepEqual(complete.utterances.map((item) => item.text), ['The version is 3.5 and Dr. Smith checked it.']);
+  assert.deepEqual(nextVoiceNarration(undefined, input('Read [Private target. ')).utterances, []);
 });
 
 test('reasoning and code are still never spoken by the sentence flush', () => {

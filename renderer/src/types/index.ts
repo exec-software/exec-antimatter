@@ -188,34 +188,10 @@ export interface SourceResidency {
   error?: string;
 }
 
-export interface Model {
-  id: string;
-  name: string;
-  architecture?: string;
-  quantization?: string;
-  contextWindow?: number;
-  /** Whether the source said this model can be shown a picture. Undefined means it did not say. */
-  vision?: boolean;
-  /** True only for entries explicitly added in the Model Library. */
-  manuallyDeclared?: boolean;
-}
-
-export interface ModelDeclaration {
-  id: string;
-  name?: string;
-  architecture?: string;
-  quantization?: string;
-  contextWindow?: number;
-  vision?: boolean;
-}
-
-export interface ModelMetadataPatch {
-  name: string;
-  architecture?: string | null;
-  quantization?: string | null;
-  contextWindow?: number | null;
-  vision?: boolean | null;
-}
+export type Model = import('../../../src/api/types').Model;
+export type ModelDeclaration = import('../../../src/api/types').ModelDeclaration;
+export type ModelMetadataPatch = import('../../../src/api/types').ModelMetadataPatch;
+export type ThinkingLevel = import('../../../src/api/types').ThinkingLevel;
 
 /** Product/connector identity. Request shape lives in `WireProtocol`. */
 export type SourceKind =
@@ -563,27 +539,8 @@ export interface VitalsSnapshot {
 /** Where a number came from, so an unverified guess never looks like a measurement. */
 export type ProfileSource = 'override' | 'server' | 'known' | 'default';
 
-export interface ModelProfile {
-  modelId: string;
-  /** Model-specific standing instructions, shared by chat and background runs. */
-  instructions?: string;
-  contextTokens: number;
-  maxOutputTokens: number;
-  /** The most tool calls one reply may ask for before the stream is cut at that many. */
-  maxToolCallsPerMessage: number;
-  contextSource: ProfileSource;
-  outputSource: ProfileSource;
-  toolCallSource: ProfileSource;
-  compaction: 'summarize' | 'drop';
-}
-
-export interface ProfileOverride {
-  instructions?: string;
-  contextTokens?: number;
-  maxOutputTokens?: number;
-  maxToolCallsPerMessage?: number;
-  compaction?: 'summarize' | 'drop';
-}
+export type ModelProfile = import('../../../src/main/modelProfiles').ModelProfile;
+export type ProfileOverride = import('../../../src/main/modelProfiles').ProfileOverride;
 
 /** What the window looked like for one turn. */
 export interface ContextReport {
@@ -738,6 +695,7 @@ export interface Breakpoint {
 export type DebugPhase = 'starting' | 'running' | 'paused' | 'stopped';
 
 export interface DebugState {
+  selectedFrameId?: string;
   phase: DebugPhase;
   reason: string | null;
   frames: DebugFrame[];
@@ -756,8 +714,8 @@ export interface OrchestrationProfileInfo {
   id: string;
   name: string;
   description: string;
-  /** Absent means the profile shows under every filter. Tagging is opt-in. */
-  mode?: 'single' | 'distributed';
+  /** Absent means the profile requires a category before it appears under a filter. Tagging is opt-in. */
+  mode?: 'local' | 'distributed' | 'provider';
   roles: Record<string, { provider: string | null; model: string }>;
   path: string;
   builtin: boolean;
@@ -1286,6 +1244,8 @@ declare global {
         get(): Promise<DeveloperSettings>;
         set(next: DeveloperSettings): Promise<DeveloperSettings>;
       };
+      workloads: import('../../../src/api/workloads').WorkloadsAPI;
+      setup: import('../../../src/api/setup').SetupAPI;
       user: {
         get(): Promise<Person>;
         set(patch: Partial<Person>): Promise<Person>;
@@ -1381,11 +1341,29 @@ declare global {
         debugState(): Promise<DebugState>;
         debugBreakpoints(breakpoints: Breakpoint[]): Promise<Breakpoint[]>;
         resume(): Promise<DebugState>;
+        pause(): Promise<DebugState>;
+        selectFrame(frameId: string): Promise<DebugState>;
         stepOver(): Promise<DebugState>;
         stepInto(): Promise<DebugState>;
         stepOut(): Promise<DebugState>;
         evaluate(expression: string, frameId?: string): Promise<string>;
         debugStop(): Promise<void>;
+      };
+      ny: {
+        status(): Promise<import('../../../src/api/ny').NyStatus>;
+        restart(): Promise<import('../../../src/api/ny').NyStatus>;
+        chooseSdk(): Promise<import('../../../src/api/ny').NyStatus | null>;
+        completion(document: import('../../../src/api/ny').NyDocument): Promise<import('../../../src/api/ny').NyCompletionItem[]>;
+        hover(document: import('../../../src/api/ny').NyDocument): Promise<import('../../../src/api/ny').NyHover | null>;
+        symbols(document: import('../../../src/api/ny').NyDocument): Promise<import('../../../src/api/nySymbols').NyDocumentSymbol[]>;
+        inspectNil(path: string): Promise<import('../../../src/api/nyInspector').NyModuleInspection>;
+        definition(document: import('../../../src/api/ny').NyDocument): Promise<import('../../../src/api/ny').NyLocation[]>;
+        diagnostics(document: import('../../../src/api/ny').NyDocument): Promise<import('../../../src/api/ny').NyDiagnostic[]>;
+        check(path: string): Promise<import('../../../src/api/ny').NyBuildResult>;
+        build(path: string): Promise<import('../../../src/api/ny').NyBuildResult>;
+        run(path: string): Promise<RunState>;
+        cancel(): Promise<void>;
+        createProject(name: string): Promise<import('../../../src/api/ny').NyProjectResult | null>;
       };
       agents: {
         list(): Promise<AgentDefinition[]>;
@@ -1471,6 +1449,14 @@ declare global {
         cancel(sessionId: string, requestId: string): Promise<void>;
         transcribe(sessionId: string, requestId: string, payload: { wavBase64: string; sampleRate: number }): Promise<string>;
         synthesize(sessionId: string, requestId: string, text: string): Promise<{ audioBase64: string; mimeType: string }>;
+        synthesizeStream(sessionId: string, requestId: string, text: string): Promise<void>;
+        acknowledgeSpeechChunk(sessionId: string, requestId: string, sequence: number): Promise<void>;
+        onSpeechChunk(callback: (event: import('../../../src/api/voice').VoiceSpeechEvent) => void): () => void;
+        beginTranscription(sessionId: string, requestId: string): Promise<{ active: boolean }>;
+        appendTranscription(sessionId: string, requestId: string, pcmBase64: string): Promise<void>;
+        commitTranscription(sessionId: string, requestId: string): Promise<void>;
+        clearTranscription(sessionId: string, requestId: string): Promise<void>;
+        onTranscription(callback: (event: import('../../../src/api/voice').VoiceTranscriptionEvent) => void): () => void;
         guide(sessionId: string, runId: string, utteranceId: string, text: string): Promise<import('../../../src/api/voice').VoiceGuidance | null>;
         onCommand(callback: (command: import('../../../src/api/voice').VoiceCommand) => void): () => void;
         onState(callback: (state: import('../../../src/api/voice').VoiceState) => void): () => void;
@@ -1547,6 +1533,7 @@ declare global {
           architecture: string;
         };
       };
+      onInferenceMetrics(callback: (event: import('../lib/inferenceMetrics').InferenceMetricsEvent) => void): () => void;
       onStreamData(callback: (data: StreamData) => void): () => void;
       onReasoning(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number; note?: LivenessNote }) => void): () => void;
@@ -1568,7 +1555,7 @@ declare global {
       selectProfile(id: string | null): Promise<string | null>;
       profilesLocation(): Promise<string>;
       renameProfile(id: string, name: string): Promise<OrchestrationProfileInfo | null>;
-      setProfileMode(id: string, mode: 'single' | 'distributed' | null): Promise<OrchestrationProfileInfo | null>;
+      setProfileMode(id: string, mode: 'local' | 'distributed' | 'provider' | null): Promise<OrchestrationProfileInfo | null>;
       onAgentsChanged(callback: (change: { at: number }) => void): () => void;
       onEnvironmentOutput(callback: (chunk: { data: string; source: 'run' | 'debug' }) => void): () => void;
       onEnvironmentExit(callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;

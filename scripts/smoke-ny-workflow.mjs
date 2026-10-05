@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+/** Synthetic SDK IPC in the real editor. No microphone, provider or workspace writes. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+
+const filename = fileURLToPath(import.meta.url);
+if (!process.versions.electron) {
+  const { build } = await import('esbuild');
+  const { default: electron } = await import('electron');
+  const root = path.resolve(path.dirname(filename), '..');
+  const output = await fs.mkdtemp(path.join(os.tmpdir(), 'antimatter-ny-workflow-smoke-'));
+  const assets = process.argv[2] ?? path.join(root, 'dist-electron/renderer/assets');
+  for (const name of await fs.readdir(assets)) if (/\.(css|woff2?)$/.test(name)) await fs.copyFile(path.join(assets, name), path.join(output, name));
+  await build({ entryPoints: [path.join(root, 'test/fixtures/ny-workflow-renderer.tsx')], outfile: path.join(output, 'fixture.js'), bundle: true, platform: 'browser', format: 'esm' });
+  const links = (await fs.readdir(output)).filter((name) => name.endsWith('.css')).map((name) => `<link rel="stylesheet" href="./${name}">`).join('');
+  await fs.writeFile(path.join(output, 'index.html'), `<!doctype html><html><head><meta charset="UTF-8">${links}</head><body style="margin:0"><div id="root"></div><script type="module" src="./fixture.js"></script></body></html>`);
+  console.log(`Ny workflow smoke output: ${output}`);
+  const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', '--ozone-override-screen-size=1280,960', filename, '--fixture', output], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } });
+  const deadline = setTimeout(() => { child.kill(); process.exitCode = 1; }, 30_000);
+  child.on('error', (error) => { clearTimeout(deadline); console.error(error); process.exitCode = 1; });
+  child.on('exit', (code) => { clearTimeout(deadline); process.exitCode = code ?? 1; });
+} else {
+  const { app, BrowserWindow, session } = await import('electron');
+  const output = process.argv[process.argv.indexOf('--fixture') + 1];
+  app.setPath('userData', path.join(output, 'user-data')); app.commandLine.appendSwitch('disable-gpu');
+  app.whenReady().then(async () => {
+    const isolated = session.fromPartition(`ny-workflow-smoke-${process.pid}`);
+    isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false)); isolated.setPermissionCheckHandler(() => false);
+    isolated.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file:') && !details.url.startsWith('data:') }));
+    const window = new BrowserWindow({ show: false, width: 900, height: 600, webPreferences: { session: isolated, nodeIntegration: false, contextIsolation: true, sandbox: true, offscreen: true } });
+    const failures = []; window.webContents.on('console-message', (event) => { if (event.level === 'error') failures.push(event.message); });
+    const run = (code) => window.webContents.executeJavaScript(code);
+    const tick = () => run('new Promise(resolve => setTimeout(resolve, 150))');
+    try {
+      await window.loadFile(path.join(output, 'index.html')); await tick();
+      await run('nyWorkflowSmoke.click("New Ny project")'); await tick();
+      await run('nyWorkflowSmoke.name("ny-demo")'); await tick();
+      await run('nyWorkflowSmoke.click("Choose folder & create")'); await tick();
+      let snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.equal(snapshot.state.root, '/synthetic/generated/ny-demo');
+      assert.equal(snapshot.state.activePath, 'src/main.ny');
+      assert.deepEqual(snapshot.calls.create, ['ny-demo']);
+      assert.match(snapshot.text, /Ny SDK ready/);
+      await run('nyWorkflowSmoke.compilerFailure(true); nyWorkflowSmoke.click("Check")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.deepEqual(snapshot.calls.check, ['src/main.ny']);
+      assert.equal(snapshot.diagnostics, 1);
+      assert.match(snapshot.text, /Compiler check failed/);
+      assert.equal(snapshot.calls.run.length, 0);
+      await run('nyWorkflowSmoke.compilerFailure(false); nyWorkflowSmoke.click("Build")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.deepEqual(snapshot.calls.build, ['src/main.ny']);
+      assert.equal(snapshot.diagnostics, 0);
+      assert.match(snapshot.text, /Build succeeded/);
+      await run('nyWorkflowSmoke.click("Inspect NIL")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.equal(snapshot.state.activePath, '.ny-build/main.nil');
+      assert.deepEqual(snapshot.calls.inspect, ['.ny-build/main.nil']);
+      assert.equal(snapshot.state.files.find(file => file.path === '.ny-build/main.nil').binary, true);
+      assert.equal(await run('document.querySelectorAll(".cm-editor").length'), 0, 'NIL never mounts the editable source editor');
+      assert.match(snapshot.text, /Ny: run compiled NIL/);
+      await run('nyWorkflowSmoke.click("Run")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.deepEqual(snapshot.calls.run, ['.ny-build/main.nil']);
+      await run('nyWorkflowSmoke.openFile("src/helper.ny")'); await tick();
+      await run('nyWorkflowSmoke.edit("src/helper.ny"); nyWorkflowSmoke.openFile("src/main.ny")'); await tick();
+      await run('nyWorkflowSmoke.edit("src/main.ny"); nyWorkflowSmoke.saveFailure(true)'); await tick();
+      await run('nyWorkflowSmoke.click("Run")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.match(snapshot.state.error, /Synthetic save failure/);
+      assert.equal(snapshot.calls.run.length, 1);
+      assert.equal(snapshot.calls.custom.length, 0);
+      await run('nyWorkflowSmoke.saveFailure(false); nyWorkflowSmoke.click("Run")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.deepEqual(snapshot.calls.run, ['.ny-build/main.nil', 'src/main.ny']);
+      assert.ok(snapshot.calls.write.includes('src/main.ny'));
+      assert.ok(snapshot.calls.write.includes('src/helper.ny'));
+      assert.equal(snapshot.calls.custom.length, 0);
+      assert.equal(snapshot.state.nyBuilding, false);
+      await run('nyWorkflowSmoke.setCommand("echo custom"); nyWorkflowSmoke.click("Run")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.deepEqual(snapshot.calls.custom, ['echo custom']);
+      await run('nyWorkflowSmoke.click("Ny SDK")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.match(snapshot.text, /Choose the Ny SDK/);
+      assert.ok(snapshot.buttons.find((button) => button.text === 'Check')?.disabled);
+      assert.match(snapshot.text, /Ny snippets/);
+      await run('nyWorkflowSmoke.click("Ny SDK")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.ok(!snapshot.buttons.find((button) => button.text === 'Check')?.disabled);
+      assert.match(snapshot.text, /Completion, hover, F12/);
+      await run('nyWorkflowSmoke.hold(true); nyWorkflowSmoke.click("Check")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.equal(snapshot.state.nyBuilding, true);
+      assert.ok(snapshot.buttons.some((button) => button.text === 'Stop'));
+      await run('nyWorkflowSmoke.click("Cancel build")'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.equal(snapshot.state.nyBuilding, false);
+      assert.equal(snapshot.calls.cancel, 1);
+      // An old compiler response must not write diagnostics/status into a newly opened workspace.
+      await run('nyWorkflowSmoke.click("Check")'); await tick();
+      await run('nyWorkflowSmoke.open("/synthetic/another")'); await tick();
+      await run('nyWorkflowSmoke.compilerFailure(true); nyWorkflowSmoke.release()'); await tick();
+      snapshot = await run('nyWorkflowSmoke.snapshot()');
+      assert.equal(snapshot.state.root, '/synthetic/another');
+      assert.equal(snapshot.state.nyBuilding, false);
+      assert.ok(!snapshot.text.includes('Compiler check failed'));
+      assert.deepEqual(failures, []);
+      console.log('Ny workflow smoke passed: project creation, Check/Build diagnostics, built NIL inspector and runner, save-all failure guard, Ny and custom Run dispatch, SDK refresh, cancellation and stale-workspace result protection.');
+      window.destroy(); app.exit(0);
+    } catch (error) {
+      console.error(error, failures);
+      await fs.writeFile(path.join(output, 'failure.png'), (await window.webContents.capturePage()).toPNG());
+      window.destroy(); app.exit(1);
+    }
+  }).catch((error) => { console.error(error); app.exit(1); });
+}

@@ -11,10 +11,11 @@ export function voiceSources(sources: ProviderConfig[]): VoiceSource[] {
 }
 export function defaultVoiceSettings(sources: ProviderConfig[]): VoiceSettings {
   const available = voiceSources(sources);
-  const source = available.find((entry) => entry.local && entry.models.some((model) => /qwen3[-_]?omni/i.test(model)));
+  const streaming = available.find((entry) => entry.local && entry.models.some((model) => /moonshine.*streaming/i.test(model)));
+  const source = streaming ?? available.find((entry) => entry.local && entry.models.some((model) => /qwen3[-_]?omni/i.test(model)));
   const speech = available.find((entry) => entry.local && entry.models.some((model) => /kokoro/i.test(model)));
-  return { inputSourceId: source?.id ?? '', inputModel: source?.models.find((model) => /qwen3[-_]?omni/i.test(model)) ?? '',
-    inputMode: 'chat-audio', speechSourceId: speech?.id ?? '', speechModel: speech?.models.find((model) => /kokoro/i.test(model)) ?? 'kokoro',
+  return { inputSourceId: source?.id ?? '', inputModel: source?.models.find((model) => streaming ? /moonshine.*streaming/i.test(model) : /qwen3[-_]?omni/i.test(model)) ?? '',
+    inputMode: streaming ? 'realtime' : 'chat-audio', speechSourceId: speech?.id ?? '', speechModel: speech?.models.find((model) => /kokoro/i.test(model)) ?? 'kokoro',
     speechVoice: 'coral', speechEnabled: !!speech, allowRemote: false };
 }
 const value = (input: unknown, max: number): string => {
@@ -24,7 +25,7 @@ const value = (input: unknown, max: number): string => {
 export function validateVoiceSettings(input: unknown): VoiceSettings {
   if (!input || typeof input !== 'object') throw new Error('Invalid voice configuration.');
   const raw = input as Record<string, unknown>;
-  if (!['chat-audio', 'transcriptions'].includes(String(raw.inputMode)) || typeof raw.speechEnabled !== 'boolean') throw new Error('Invalid voice configuration.');
+  if (!['chat-audio', 'transcriptions', 'realtime'].includes(String(raw.inputMode)) || typeof raw.speechEnabled !== 'boolean') throw new Error('Invalid voice configuration.');
   return { inputSourceId: value(raw.inputSourceId, 200), inputModel: value(raw.inputModel, 300), inputMode: raw.inputMode as VoiceSettings['inputMode'],
     speechSourceId: value(raw.speechSourceId, 200), speechModel: value(raw.speechModel, 300), speechVoice: value(raw.speechVoice, 100), speechEnabled: raw.speechEnabled, allowRemote: raw.allowRemote === true };
 }

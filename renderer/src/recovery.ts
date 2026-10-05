@@ -1,12 +1,15 @@
 /**
  * The recovery shell's page.
  *
- * Deliberately standalone: no React, no chat bundle, nothing that shares a single line with the
- * main renderer entry — this page exists to render even when the main bundle is the thing that
- * crashed. It talks only to the preload's `recovery` namespace and repaints whatever state the
- * main process pushes at it.
+ * Deliberately standalone: no React or chat bundle, so the page can render even when the main
+ * bundle crashed. The small appearance controller supplies the saved palette; recovery state
+ * and actions stay on the preload's recovery namespace.
  */
 import type { RecoveryApproval, RecoveryState } from './types';
+import { initializeAppearance } from './appearance';
+
+const disposeAppearance = initializeAppearance(window.electronAPI.appearance);
+window.addEventListener('unload', disposeAppearance, { once: true });
 
 const transcript = document.getElementById('transcript') as HTMLElement;
 const approvalEl = document.getElementById('approval') as HTMLElement;

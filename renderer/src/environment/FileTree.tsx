@@ -238,7 +238,7 @@ export function FileTree() {
                 void actions.remove(pendingDelete.path);
                 setPendingDelete(null);
               }}
-              className="rounded bg-danger px-2 py-0.5 font-semibold text-on-primary"
+              className="rounded bg-danger px-2 py-0.5 font-semibold text-on-danger"
             >
               Delete
             </button>

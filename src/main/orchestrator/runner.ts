@@ -1,4 +1,4 @@
-import type { AccessMode, Message, ToolDefinition } from '../../api/types';
+import type { AccessMode, ThinkingLevel, Message, ToolDefinition } from '../../api/types';
 import { fitToBudget } from '../context';
 import * as mcp from '../mcp';
 import { projectInstructions } from '../memory/context';
@@ -43,6 +43,7 @@ export interface ProviderChoice {
   instructions?: string;
   /** From the model's profile, so an unattended run is bounded by the model, not by a constant. */
   maxOutputTokens: number;
+  thinkingLevel?: ThinkingLevel;
   /** From the model's profile: the widest batch one of its replies may ask for. */
   maxToolCalls?: number;
   /** Prompt-side budget after reserving output and tool headroom. */
@@ -241,6 +242,7 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
             requestId: turnId,
             responseMessageId: `${turnId}-assistant`,
             maxTokens: choice.maxOutputTokens,
+            thinkingLevel: choice.thinkingLevel,
             maxToolCalls: choice.maxToolCalls,
             accessMode: mode,
             useTools: true,

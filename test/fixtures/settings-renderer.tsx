@@ -41,6 +41,8 @@ window.electronAPI = {
     },
     onChanged: (listener: (next: AppearanceSettings) => void) => { appearanceListeners.add(listener); return () => { appearanceListeners.delete(listener); }; },
   },
+  developer: { get: read('developer', { screenCapture: { withoutAsking: false }, autoContinue: { enabled: false, maxContinuations: 0 } }), set: action('developer.set') },
+  setup: { get: read('setup', { assistant: { name: 'Antimatter', personality: '' }, completedAt: 1, showOnStartup: false }), updateAssistant: action('setup.updateAssistant'), complete: action('setup.complete'), onChanged: subscribe },
   user: { get: read('user', { name: 'Alex', pronouns: 'they/them', about: 'I build useful software.', updatedAt: 1 }), set: action('user.set') },
   onMemoryChanged: subscribe,
   avatar: { get: read('avatar', { enabled: true, kind: 'atom', position: null }), update: action('avatar.update') },

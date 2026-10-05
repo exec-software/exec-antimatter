@@ -5,9 +5,11 @@ import {
   Cloud,
   Cpu,
   Eye,
+  EyeOff,
   Layers3,
   MemoryStick,
   Plus,
+  Pencil,
   RotateCcw,
   Save,
   Search,
@@ -23,6 +25,10 @@ import type { Model, ModelMetadataPatch, ModelProfile, ProviderConfig, ResidentM
 import { ConfirmDialog } from '../ConfirmDialog';
 import { LoadedModels } from './LoadedModels';
 import { bytes } from './presentation';
+import { DEPLOYMENT_LABELS, MODEL_DEPLOYMENTS, modelDeployment, type ModelDeployment } from '../../../../src/api/modelDeployment';
+import { filterLibraryEntries, profileDeployment } from './libraryFilters';
+import { ThinkingLevelField } from '../settings/ThinkingLevelField';
+import type { ThinkingLevel } from '../../../../src/api/types';
 
 interface Props {
   providers: ProviderConfig[];
@@ -46,15 +52,6 @@ const tokens = (value?: number) => {
   if (!value) return null;
   if (value >= 1_000_000) return `${Math.round(value / 100_000) / 10}m`;
   return value >= 1_000 ? `${Math.round(value / 1_000)}k` : String(value);
-};
-
-const localSource = (source: ProviderConfig): boolean => {
-  try {
-    const host = new URL(source.baseUrl).hostname.toLowerCase();
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
-  } catch {
-    return source.kind === 'beholdd' || source.kind === 'llama-cpp' || source.kind === 'ollama';
-  }
 };
 
 const connector = (source: ProviderConfig): string => {
@@ -95,6 +92,7 @@ function DeclareModel({ providers, preferredSourceId }: { providers: ProviderCon
   const [quantization, setQuantization] = useState('');
   const [contextWindow, setContextWindow] = useState('');
   const [vision, setVision] = useState<VisionChoice>('unknown');
+  const [deployment, setDeployment] = useState<ModelDeployment | ''>('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -110,6 +108,7 @@ function DeclareModel({ providers, preferredSourceId }: { providers: ProviderCon
     setQuantization('');
     setContextWindow('');
     setVision('unknown');
+    setDeployment('');
     setError('');
   };
 
@@ -124,6 +123,7 @@ function DeclareModel({ providers, preferredSourceId }: { providers: ProviderCon
         quantization: quantization || undefined,
         contextWindow: contextWindow.trim() ? Number(contextWindow) : undefined,
         vision: visionValue(vision),
+        deployment: deployment || undefined,
       });
       reset();
       setOpen(false);
@@ -181,6 +181,13 @@ function DeclareModel({ providers, preferredSourceId }: { providers: ProviderCon
           <input value={contextWindow} onChange={(event) => setContextWindow(event.target.value)} inputMode="numeric" placeholder="131072" className={`${field} mt-1 w-full font-mono normal-case tracking-normal`} />
         </label>
         <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+          Category
+          <select value={deployment} onChange={(event) => setDeployment(event.target.value as ModelDeployment | '')} className={`${field} mt-1 w-full normal-case tracking-normal`}>
+            <option value="">Automatic</option>
+            {MODEL_DEPLOYMENTS.map((value) => <option key={value} value={value}>{DEPLOYMENT_LABELS[value]}</option>)}
+          </select>
+        </label>
+        <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
           Vision
           <select value={vision} onChange={(event) => setVision(event.target.value as VisionChoice)} className={`${field} mt-1 w-full normal-case tracking-normal`}>
             <option value="unknown">Unknown</option>
@@ -197,7 +204,7 @@ function DeclareModel({ providers, preferredSourceId }: { providers: ProviderCon
   );
 }
 
-function ModelCard({
+export function ModelCard({
   source,
   model,
   selected,
@@ -229,9 +236,13 @@ function ModelCard({
   const [output, setOutput] = useState('');
   const [toolCalls, setToolCalls] = useState('');
   const [compaction, setCompaction] = useState<'summarize' | 'drop'>('summarize');
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('default');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [displayName, setDisplayName] = useState(model.name || model.id);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState(model.name || model.id);
+  const [deployment, setDeployment] = useState<ModelDeployment>(modelDeployment(source, model));
   const [architecture, setArchitecture] = useState(model.architecture ?? '');
   const [quantization, setQuantization] = useState(model.quantization ?? '');
   const [catalogContext, setCatalogContext] = useState(model.contextWindow ? String(model.contextWindow) : '');
@@ -242,11 +253,12 @@ function ModelCard({
 
   useEffect(() => {
     setDisplayName(model.name || model.id);
+    setDeployment(modelDeployment(source, model));
     setArchitecture(model.architecture ?? '');
     setQuantization(model.quantization ?? '');
     setCatalogContext(model.contextWindow ? String(model.contextWindow) : '');
     setCatalogVision(visionChoice(model.vision));
-  }, [model.name, model.id, model.architecture, model.quantization, model.contextWindow, model.vision]);
+  }, [model.name, model.id, model.architecture, model.quantization, model.contextWindow, model.vision, model.deployment, source.kind, source.baseUrl]);
 
   const applyProfile = (next: ModelProfile) => {
     setProfile(next);
@@ -255,6 +267,7 @@ function ModelCard({
     setOutput(String(next.maxOutputTokens));
     setToolCalls(String(next.maxToolCallsPerMessage));
     setCompaction(next.compaction);
+    setThinkingLevel(next.thinkingLevel);
   };
 
   useEffect(() => {
@@ -287,6 +300,7 @@ function ModelCard({
           maxOutputTokens: Number(output) || undefined,
           maxToolCallsPerMessage: Number(toolCalls) || undefined,
           compaction,
+          thinkingLevel,
         })
       );
     } catch (cause) {
@@ -317,9 +331,35 @@ function ModelCard({
       quantization: quantization || null,
       contextWindow: catalogContext.trim() ? Number(catalogContext) : null,
       vision: visionValue(catalogVision) ?? null,
+      deployment,
     };
     try {
       await window.electronAPI.providers.updateModel(source.id, model.id, patch);
+    } catch (cause) {
+      setMetadataError((cause as Error).message);
+    } finally {
+      setSavingMetadata(false);
+    }
+  };
+
+  const rename = async () => {
+    setSavingMetadata(true);
+    setMetadataError('');
+    try {
+      await window.electronAPI.providers.updateModel(source.id, model.id, { name: renameDraft });
+      setRenaming(false);
+    } catch (cause) {
+      setMetadataError((cause as Error).message);
+    } finally {
+      setSavingMetadata(false);
+    }
+  };
+
+  const toggleHidden = async () => {
+    setSavingMetadata(true);
+    setMetadataError('');
+    try {
+      await window.electronAPI.providers.updateModel(source.id, model.id, { name: model.name, hidden: !model.hidden });
     } catch (cause) {
       setMetadataError((cause as Error).message);
     } finally {
@@ -345,15 +385,15 @@ function ModelCard({
       Number(context) !== profile.contextTokens ||
       Number(output) !== profile.maxOutputTokens ||
       Number(toolCalls) !== profile.maxToolCallsPerMessage ||
-      compaction !== profile.compaction);
+      compaction !== profile.compaction || thinkingLevel !== profile.thinkingLevel);
   const metadataDirty =
     displayName.trim() !== model.name ||
     architecture.trim() !== (model.architecture ?? '') ||
     quantization.trim() !== (model.quantization ?? '') ||
     catalogContext.trim() !== (model.contextWindow ? String(model.contextWindow) : '') ||
-    catalogVision !== visionChoice(model.vision);
+    catalogVision !== visionChoice(model.vision) || deployment !== modelDeployment(source, model);
   const contextValue = model.contextWindow;
-  const isLocal = localSource(source);
+  const category = modelDeployment(source, model);
 
   return (
     <article
@@ -384,9 +424,10 @@ function ModelCard({
 
         <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] text-ink-3">
           <span className="inline-flex items-center gap-1 rounded border border-line bg-surface-3 px-1.5 py-0.5">
-            {isLocal ? <Server size={10} /> : <Cloud size={10} />}
-            {isLocal ? 'Local' : 'Remote'}
+            {category === 'provider' ? <Cloud size={10} /> : <Server size={10} />}
+            {DEPLOYMENT_LABELS[category]}
           </span>
+          {model.hidden && <span className="rounded border border-line px-1.5 py-0.5">Hidden</span>}
           <span className="rounded border border-line bg-surface-3 px-1.5 py-0.5">{connector(source)}</span>
           {model.architecture && (
             <span className="rounded border border-line bg-surface-3 px-1.5 py-0.5 font-mono">{model.architecture}</span>
@@ -452,9 +493,22 @@ function ModelCard({
           )}
           <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} className={button}>
             <SlidersHorizontal size={11} />
-            {open ? 'Close configuration' : 'Configure'}
+            {open ? 'Close settings' : 'Edit settings'}
+          </button>
+          <button type="button" onClick={() => { setRenameDraft(model.name || model.id); setRenaming(true); setMetadataError(''); }} className={button}>
+            <Pencil size={11} /> Rename
+          </button>
+          <button type="button" onClick={() => void toggleHidden()} disabled={savingMetadata} className={button}>
+            {model.hidden ? <Eye size={11} /> : <EyeOff size={11} />}{model.hidden ? 'Restore' : 'Hide'}
           </button>
         </div>
+        {renaming && <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
+          <input autoFocus aria-label={`Rename ${model.name || model.id}`} value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Escape') setRenaming(false); }} className={`${field} min-w-0 flex-1`} />
+          <button type="submit" disabled={savingMetadata || !renameDraft.trim()} className={button}>Save name</button>
+          <button type="button" onClick={() => setRenaming(false)} className={button}>Cancel</button>
+        </form>}
+        {metadataError && <p role="alert" className="mt-2 text-[10px] text-danger">{metadataError}</p>}
       </div>
 
       {open && (
@@ -465,6 +519,12 @@ function ModelCard({
               Durable facts for this exact source and model. Refreshing the source preserves these labels.
             </p>
             <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
+                Category
+                <select value={deployment} onChange={(event) => setDeployment(event.target.value as ModelDeployment)} className={`${field} mt-1 w-full normal-case tracking-normal`}>
+                  {MODEL_DEPLOYMENTS.map((value) => <option key={value} value={value}>{DEPLOYMENT_LABELS[value]}</option>)}
+                </select>
+              </label>
               <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
                 Display name
                 <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} className={`${field} mt-1 w-full normal-case tracking-normal`} />
@@ -490,7 +550,6 @@ function ModelCard({
                 </select>
               </label>
             </div>
-            {metadataError && <p className="mt-2 text-[10px] text-danger">{metadataError}</p>}
             <div className="mt-3 flex flex-wrap gap-2">
               <button type="button" onClick={() => void saveMetadata()} disabled={!metadataDirty || savingMetadata} className={button}>
                 <Save size={11} /> Save metadata
@@ -522,6 +581,7 @@ function ModelCard({
           </p>
 
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <ThinkingLevelField source={source} modelId={model.id} value={thinkingLevel} onChange={setThinkingLevel} />
             <label className="text-[10px] font-medium uppercase tracking-wide text-ink-3">
               Runtime context override
               <input value={context} onChange={(event) => setContext(event.target.value)} disabled={loadingProfile} inputMode="numeric" className={`${field} mt-1 w-full font-mono`} />
@@ -601,8 +661,13 @@ export function ModelLibrary({
 }: Props) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
-  const { profiles, profileId, selectProfile, renameProfile, setProfileMode } = useOrchestrationProfiles();
-  const [profileFilter, setProfileFilter] = useState<'all' | 'single' | 'distributed'>('all');
+  const { profiles, profileId, error: profileError, selectProfile, renameProfile, setProfileMode } = useOrchestrationProfiles();
+  const [category, setCategory] = useState<ModelDeployment>(() => {
+    const source = providers.find((entry) => entry.id === providerId);
+    const model = source?.models.find((entry) => entry.id === modelId);
+    return source && model ? modelDeployment(source, model) : 'local';
+  });
+  const [showHidden, setShowHidden] = useState(false);
   const [renamingProfile, setRenamingProfile] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const residency = useResidency();
@@ -657,18 +722,7 @@ export function ModelLibrary({
   );
 
   const entries = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const matches = providers.flatMap((source) =>
-      source.models
-        .filter(
-          (model) =>
-            !needle ||
-            `${source.name} ${source.kind ?? ''} ${model.name} ${model.id} ${model.architecture ?? ''} ${model.quantization ?? ''}`
-              .toLowerCase()
-              .includes(needle)
-        )
-        .map((model) => ({ source, model }))
-    );
+    const matches = filterLibraryEntries(providers, category, query, showHidden);
     // Keep the current assignment visible when a gateway contributes more than one page, and
     // put whatever is actually in memory next: on a source with forty entries, the two that are
     // loaded are the ones someone came to this page to do something about.
@@ -677,9 +731,22 @@ export function ModelLibrary({
       return residentKeys.has(`${entry.source.id}:${entry.model.id}`) ? 1 : 2;
     };
     return matches.sort((left, right) => rank(left) - rank(right));
-  }, [providers, query, providerId, modelId, residentKeys]);
+  }, [providers, category, query, showHidden, providerId, modelId, residentKeys]);
 
-  useEffect(() => setPage(0), [query, providers, providerId, modelId]);
+  useEffect(() => setPage(0), [category, showHidden, query, providers, providerId, modelId]);
+
+  const categoryResidency = useMemo(() => {
+    const sources = residency.sources.flatMap((state) => {
+      const source = providers.find((entry) => entry.id === state.sourceId);
+      if (!source) return [];
+      const matching = source.models.filter((model) => modelDeployment(source, model) === category && (showHidden || !model.hidden));
+      if (!matching.length) return [];
+      return [{ ...state, models: state.models.filter((model) => matching.some((entry) => entry.id === model.id)) }];
+    });
+    return { ...residency, sources, resident: sources.flatMap((source) => source.models.map((model) => ({ ...model, sourceId: source.sourceId }))) };
+  }, [providers, category, showHidden, residency]);
+  const visibleProfiles = profiles.filter((profile) => profileDeployment(profile, providers) === category);
+  const unclassifiedProfiles = profiles.filter((profile) => profileDeployment(profile, providers) === null);
 
   const pageCount = Math.max(1, Math.ceil(entries.length / MODELS_PER_PAGE));
   const currentPage = Math.min(page, pageCount - 1);
@@ -702,9 +769,21 @@ export function ModelLibrary({
           </div>
         </div>
 
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <div role="group" aria-label="Filter model library" className="flex gap-1 rounded-lg border border-line bg-surface-2 p-1">
+            {MODEL_DEPLOYMENTS.map((value) => <button key={value} type="button" onClick={() => setCategory(value)} aria-pressed={category === value}
+              className={`rounded-md px-3 py-1.5 text-xs transition ${category === value ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:text-ink'}`}>
+              {DEPLOYMENT_LABELS[value]}
+            </button>)}
+          </div>
+          <label className="ml-auto flex items-center gap-2 text-[11px] text-ink-3">
+            <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.target.checked)} />Show hidden models
+          </label>
+        </div>
+
         <LoadedModels
           providers={providers}
-          residency={residency}
+          residency={categoryResidency}
           busy={unloading}
           error={unloadError}
           onUnload={requestUnload}
@@ -761,7 +840,7 @@ export function ModelLibrary({
         ) : (
           <div className="mt-4 rounded-xl border border-dashed border-line px-5 py-10 text-center">
             <Cpu size={22} className="mx-auto text-ink-3" />
-            <p className="mt-2 text-xs text-ink-2">{providers.length ? 'No configured model matches that search.' : 'No models are connected yet.'}</p>
+            <p className="mt-2 text-xs text-ink-2">{providers.length ? `No ${DEPLOYMENT_LABELS[category].toLowerCase()} models match these filters.` : 'No models are connected yet.'}</p>
             {!providers.length && (
               <button type="button" onClick={onOpenSettings} className={`${button} mt-3`}>
                 Add a connection
@@ -780,96 +859,61 @@ export function ModelLibrary({
               </p>
             </div>
           </div>
-          <div className="mt-3 flex gap-1" role="group" aria-label="Filter routing profiles by stack">
-            {(['all', 'single', 'distributed'] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => setProfileFilter(value)}
-                aria-pressed={profileFilter === value}
-                className={`rounded px-2 py-1 text-[10px] capitalize transition ${profileFilter === value ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:text-ink'}`}
-              >
-                {value === 'all' ? 'All stacks' : value}
-              </button>
+          <button type="button" onClick={() => void selectProfile(null)} aria-pressed={profileId === null} className={`${button} mt-3`}>
+            {profileId === null && <Check size={11} />} Straight routing
+          </button>
+          <p className="mt-1 text-[10px] text-ink-3">Agents inherit the chat source when no routing profile is selected.</p>
+          {profileError && <p role="alert" className="mt-2 text-[11px] text-danger">{profileError}</p>}
+          <div className="mt-3 grid grid-cols-1 gap-2 lg:grid-cols-2">
+            {visibleProfiles.map((profile) => (
+              <article key={profile.id} data-profile={profile.id} className={`rounded-lg border p-3 ${profileId === profile.id ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2'}`}>
+                <button type="button" onClick={() => void selectProfile(profile.id)} aria-pressed={profileId === profile.id} className="w-full text-left">
+                  <span className="flex items-center gap-2 text-xs font-medium text-ink">
+                    {profile.name}{profileId === profile.id && <Check size={12} className="ml-auto text-accent" />}
+                  </span>
+                  <span className="mt-1 block text-[10px] text-ink-3">{profile.description}</span>
+                  <span className="mt-2 flex flex-wrap gap-1">
+                    {Object.entries(profile.roles).map(([role, binding]) => (
+                      <span key={role} className="rounded bg-surface-3 px-1.5 py-0.5 text-[9px] text-ink-3" title={`${role}: ${binding.provider ?? 'any source'} / ${binding.model}`}>
+                        {role} · {binding.model}
+                      </span>
+                    ))}
+                  </span>
+                </button>
+                <div className="mt-3 flex items-center gap-2">
+                  <select aria-label={`Category for ${profile.name}`} value={profileDeployment(profile, providers) ?? ''}
+                    onChange={(event) => void setProfileMode(profile.id, event.target.value as ModelDeployment)} className={`${field} min-w-0 flex-1`}>
+                    {MODEL_DEPLOYMENTS.map((value) => <option key={value} value={value}>{DEPLOYMENT_LABELS[value]}</option>)}
+                  </select>
+                  <button type="button" onClick={() => { setRenamingProfile(profile.id); setRenameDraft(profile.name); }} className={button}>
+                    <Pencil size={11} /> Rename
+                  </button>
+                </div>
+                {renamingProfile === profile.id && <form className="mt-2 flex gap-2" onSubmit={(event) => {
+                  event.preventDefault(); void renameProfile(profile.id, renameDraft).then((saved) => { if (saved) setRenamingProfile(null); });
+                }}>
+                  <input autoFocus value={renameDraft} onChange={(event) => setRenameDraft(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === 'Escape') setRenamingProfile(null); }}
+                    aria-label={`Rename ${profile.name}`} className={`${field} min-w-0 flex-1`} />
+                  <button type="submit" disabled={!renameDraft.trim()} className={button}>Save</button>
+                  <button type="button" onClick={() => setRenamingProfile(null)} className={button}>Cancel</button>
+                </form>}
+              </article>
             ))}
           </div>
-          <div className="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => void selectProfile(null)}
-              aria-pressed={profileId === null}
-              className={`rounded-lg border p-3 text-left transition ${profileId === null ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2 hover:border-accent/40'}`}
-            >
-              <span className="flex items-center gap-2 text-xs font-medium text-ink">
-                Straight routing
-                {profileId === null && <Check size={12} className="ml-auto text-accent" />}
-              </span>
-              <span className="mt-1 block text-[10px] text-ink-3">Agents inherit the current chat source unless they pin their own.</span>
-            </button>
-            {profiles
-              // An untagged profile belongs to no stack in particular, so it stays visible
-              // under every filter: a card that silently disappears reads as data loss.
-              .filter((profile) => profileFilter === 'all' || !profile.mode || profile.mode === profileFilter)
-              .map((profile) => (
-              <div key={profile.id} className="relative">
-              <button
-                type="button"
-                onClick={() => void selectProfile(profile.id)}
-                aria-pressed={profileId === profile.id}
-                className={`w-full rounded-lg border p-3 text-left transition ${profileId === profile.id ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2 hover:border-accent/40'}`}
-              >
-                <span className="flex items-center gap-2 pr-16 text-xs font-medium text-ink">
-                  {renamingProfile === profile.id ? (
-                    <input
-                      autoFocus
-                      value={renameDraft}
-                      onChange={(event) => setRenameDraft(event.target.value)}
-                      onClick={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') { void renameProfile(profile.id, renameDraft); setRenamingProfile(null); }
-                        if (event.key === 'Escape') setRenamingProfile(null);
-                        event.stopPropagation();
-                      }}
-                      onBlur={() => setRenamingProfile(null)}
-                      aria-label={`Rename ${profile.name}`}
-                      className="w-full rounded border border-accent/50 bg-surface-1 px-1 py-0.5 text-xs text-ink"
-                    />
-                  ) : (
-                    profile.name
-                  )}
-                  {profileId === profile.id && renamingProfile !== profile.id && <Check size={12} className="ml-auto text-accent" />}
-                </span>
-                <span className="mt-1 block text-[10px] text-ink-3">{profile.description}</span>
-                <span className="mt-2 flex flex-wrap gap-1">
-                  {Object.entries(profile.roles).map(([role, binding]) => (
-                    <span key={role} className="rounded bg-surface-3 px-1.5 py-0.5 text-[9px] text-ink-3" title={`${role}: ${binding.provider ?? 'any source'} / ${binding.model}`}>
-                      {role} · {binding.model}
-                    </span>
-                  ))}
-                </span>
-              </button>
-              {/* Outside the card button: a button cannot legally contain another one. */}
-              <span className="absolute right-2 top-2 flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => void setProfileMode(profile.id, profile.mode === 'single' ? 'distributed' : profile.mode === 'distributed' ? null : 'single')}
-                  title={`Stack: ${profile.mode ?? 'untagged (shows in every filter)'} — click to change`}
-                  className="rounded bg-surface-3 px-1 py-0.5 text-[9px] text-ink-3 hover:text-ink"
-                >
-                  {profile.mode ?? 'any'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setRenamingProfile(profile.id); setRenameDraft(profile.name); }}
-                  title="Rename this profile"
-                  className="rounded bg-surface-3 px-1 py-0.5 text-[9px] text-ink-3 hover:text-ink"
-                >
-                  rename
-                </button>
-              </span>
-              </div>
-            ))}
-          </div>
+          {!visibleProfiles.length && <p className="mt-3 text-[11px] text-ink-3">No {DEPLOYMENT_LABELS[category].toLowerCase()} routing profiles.</p>}
+          {!!unclassifiedProfiles.length && <details className="mt-4 text-[11px] text-ink-3">
+            <summary className="cursor-pointer">Assign categories to {unclassifiedProfiles.length} unclassified profiles</summary>
+            <div className="mt-2 grid gap-2">
+              {unclassifiedProfiles.map((profile) => <label key={profile.id} className="flex items-center gap-3">
+                <span className="flex-1">{profile.name}</span>
+                <select aria-label={`Category for ${profile.name}`} value="" onChange={(event) => void setProfileMode(profile.id, event.target.value as ModelDeployment)} className={field}>
+                  <option value="" disabled>Choose category</option>
+                  {MODEL_DEPLOYMENTS.map((value) => <option key={value} value={value}>{DEPLOYMENT_LABELS[value]}</option>)}
+                </select>
+              </label>)}
+            </div>
+          </details>}
         </section>
       </div>
 

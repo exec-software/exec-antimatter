@@ -26,7 +26,8 @@ test('voice settings present explicit save/probe actions and honest local/remote
   const markup = renderToStaticMarkup(createElement(VoiceSettingsPanel, { config, onSaved: () => undefined }));
   assert.match(markup, /Save settings/);
   assert.match(markup, /Check saved input/);
-  assert.match(markup, /not a native full-duplex/);
+  assert.match(markup, /Replies play progressively/);
+  assert.match(markup, /Live streaming/);
   assert.match(markup, /privacy policies and usage charges apply/);
   assert.match(markup, /custom-audio-model/);
   assert.doesNotMatch(markup, /type="password"/, 'credentials stay with configured sources, not this view');

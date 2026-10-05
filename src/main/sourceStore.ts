@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import type { Model, ProviderConfig, ProviderKind } from '../api/types';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 import { secureRemoteStorageAvailable } from './remote/safeStorageProtector';
+import { modelDeployment } from '../api/modelDeployment';
+import * as recipes from './recipes';
 
 /**
  * Product/connector identity. The actual request schema is `protocol`, not this label.
@@ -98,6 +100,8 @@ const publicModel = (model: Model): Model => ({
   ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
   ...(model.vision !== undefined ? { vision: model.vision } : {}),
   ...(model.manuallyDeclared !== undefined ? { manuallyDeclared: model.manuallyDeclared } : {}),
+  ...(model.deployment !== undefined ? { deployment: model.deployment } : {}),
+  ...(model.hidden !== undefined ? { hidden: model.hidden } : {}),
 });
 
 /**
@@ -123,17 +127,23 @@ const publicEndpoint = (baseUrl: string): string => {
 const publicFields = (
   source: Omit<InferenceSource, 'apiKey'>,
   credentialConfigured: boolean
-): PublicInferenceSource => ({
-  id: source.id,
-  name: source.name,
-  baseUrl: publicEndpoint(source.baseUrl),
-  models: source.models.map(publicModel),
-  supportsStreaming: source.supportsStreaming,
-  ...(source.protocol !== undefined ? { protocol: source.protocol } : {}),
-  kind: source.kind,
-  createdAt: source.createdAt,
-  credentialConfigured,
-});
+): PublicInferenceSource => {
+  const configuredRecipes = recipes.list();
+  return {
+    id: source.id,
+    name: source.name,
+    baseUrl: publicEndpoint(source.baseUrl),
+    models: source.models.map((model) => ({
+      ...publicModel(model),
+      deployment: modelDeployment(source, model, !!recipes.forModel(model.id, configuredRecipes)),
+    })),
+    supportsStreaming: source.supportsStreaming,
+    ...(source.protocol !== undefined ? { protocol: source.protocol } : {}),
+    kind: source.kind,
+    createdAt: source.createdAt,
+    credentialConfigured,
+  };
+};
 
 const storedPublicSource = (stored: StoredSource): PublicInferenceSource =>
   publicFields(stored, !!(stored.apiKeyCipher || stored.apiKeyPlain));

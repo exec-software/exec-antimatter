@@ -9,7 +9,7 @@ const deferred = <T>() => {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 };
-const settle = async () => { for (let index = 0; index < 12; index++) await Promise.resolve(); };
+const settle = async () => { for (let index = 0; index < 64; index++) await Promise.resolve(); };
 
 function fakeAudio() {
   let frame: ((samples: Float32Array, rate: number) => void) | null = null;
@@ -158,10 +158,10 @@ test('waveform publication is bounded while mute status updates remain immediate
   assert.ok(notifications >= 1); controller.stop();
 });
 
-test('safe half-duplex suppresses assistant echo and explicit interruption restores listening', async () => {
+test('hold-to-talk half-duplex suppresses assistant echo and explicit interruption restores listening', async () => {
   const audio = fakeAudio(); const synthesized = deferred<{ audioBase64: string; mimeType: string }>(); let transcriptions = 0;
   const controller = new VoiceController({ audio: audio.backend, adapter: { transcribe: async () => { transcriptions += 1; return 'echo'; }, synthesize: () => synthesized.promise }, onTranscript: () => true });
-  await controller.start(); controller.speak('Here is the result', 'response-1');
+  await controller.start(); controller.setMode('push-to-talk'); controller.speak('Here is the result', 'response-1');
   assert.equal(controller.getState().speaking, true); assert.equal(audio.state.muted, true);
   audio.emit(0.5, 100); await settle(); assert.equal(transcriptions, 0);
   synthesized.resolve({ audioBase64: 'fixture', mimeType: 'audio/wav' }); await settle();
@@ -184,6 +184,119 @@ test('a stopped session drops late microphone/transcription results and closes b
   const second = new VoiceController({ audio: secondAudio.backend, adapter: { transcribe: () => transcription.promise }, onTranscript: () => { accepted += 1; return true; } });
   await second.start(); second.setMode('push-to-talk'); manualUtterance(second, secondAudio);
   second.stop(); transcription.resolve('late words'); await settle(); assert.equal(accepted, 0);
+});
+
+test('Auto rejects brief noise then interrupts on confirmed speech with its onset intact', async () => {
+  const audio = fakeAudio(); const accepted: string[] = []; let capturedBytes = 0;
+  const controller = new VoiceController({ audio: audio.backend, adapter: {
+    transcribe: async (input) => { capturedBytes = atob(input.wavBase64).length; return 'Please stop speaking'; },
+    synthesize: async () => ({ audioBase64: 'fixture', mimeType: 'audio/wav' }),
+  }, onTranscript: (text) => { accepted.push(text); return true; } });
+  await controller.start(); controller.speak('An answer', 'response:voice:commentary:0:10'); await settle();
+  assert.equal(audio.state.muted, false, 'AEC capture stays available in Auto');
+  audio.emit(0.5, 1); audio.emit(0.01, 8);
+  assert.equal(controller.getState().speaking, true, 'clicks and low residual echo do not interrupt');
+  audio.emit(0.12, 6);
+  assert.equal(controller.getState().speaking, false);
+  assert.equal(controller.getState().recording, true);
+  audio.emit(0, 14); await settle();
+  assert.deepEqual(accepted, ['Please stop speaking']);
+  assert.ok(capturedBytes >= 44 + 16000 * 2 * 0.9, 'confirmed onset is included with the silence tail');
+  controller.speak('The rest of the interrupted response', 'response:voice:commentary:10:20'); await settle();
+  assert.equal(audio.state.plays, 1, 'later deltas of the interrupted response remain silent');
+  controller.stop();
+});
+
+test('PCM speech plays before synthesis finishes and consecutive phrases share one playback timeline', async () => {
+  const audio = fakeAudio(); const finish = deferred<void>(); const texts: string[] = []; const heard: number[] = [];
+  let timelines = 0;
+  audio.backend.playStream = async (chunks) => { timelines++; for await (const chunk of chunks) heard.push(atob(chunk.audioBase64).charCodeAt(0)); };
+  const controller = new VoiceController({ audio: audio.backend, adapter: {
+    transcribe: async () => '',
+    async *synthesizeStream(text) {
+      texts.push(text);
+      yield { audioBase64: texts.length === 1 ? 'AQACAA==' : 'AwAEAA==', channels: 1, sampleRate: 24000, format: 'pcm16le' };
+      if (texts.length === 1) await finish.promise;
+    },
+  }, onTranscript: () => true });
+  await controller.start(); controller.speak('First sentence', 'one'); controller.speak('Second sentence', 'two'); await settle();
+  assert.deepEqual(heard, [1], 'first PCM is consumed before the synthesis completes');
+  assert.equal(controller.getState().speaking, true);
+  finish.resolve(); await settle();
+  assert.deepEqual(texts, ['First sentence', 'Second sentence']);
+  assert.deepEqual(heard, [1, 3]); assert.equal(timelines, 1);
+  controller.stop();
+});
+
+test('live transcription replaces captions, submits only unique finals, and orders push-to-talk clear/audio/commit', async () => {
+  const audio = fakeAudio(); const accepted: string[] = []; const actions: string[] = [];
+  let event!: (value: import('../src/api/voice').VoiceTranscriptionEvent) => void;
+  const controller = new VoiceController({ audio: audio.backend, adapter: {
+    transcribe: async () => { throw new Error('live input must not use buffered transcription'); },
+    beginTranscription: async (_signal, receive) => {
+      event = receive; actions.push('ready');
+      return { append: async (pcm) => { assert.notEqual(atob(pcm).slice(0, 4), 'RIFF'); actions.push('audio'); },
+        clear: async () => { actions.push('clear'); }, commit: async () => { actions.push('commit'); }, stop: async () => { actions.push('stop'); } };
+    },
+  }, onTranscript: (text) => { accepted.push(text); return true; } });
+  await controller.start(); controller.setMode('push-to-talk'); controller.beginPushToTalk(); audio.emit(0.12, 5); await settle();
+  assert.deepEqual(actions, ['ready', 'clear', 'clear', 'audio', 'audio', 'audio', 'audio', 'audio']);
+  const base = { sessionId: 's', requestId: 'r', itemId: 'line-1' };
+  event({ ...base, type: 'partial', text: 'Run' }); event({ ...base, type: 'partial', text: 'Run the tests' });
+  assert.equal(controller.getState().interimTranscript, 'Run the tests'); assert.deepEqual(accepted, []);
+  event({ ...base, type: 'final', text: 'Run the tests.' }); event({ ...base, type: 'final', text: 'Run the tests.' }); await settle();
+  assert.deepEqual(accepted, [], 'native line finals do not split a local utterance into several turns');
+  event({ ...base, itemId: 'line-2', type: 'partial', text: 'Then review' });
+  assert.equal(controller.getState().interimTranscript, 'Run the tests. Then review');
+  controller.endPushToTalk(); await settle(); assert.equal(actions.at(-1), 'commit');
+  await new Promise((resolve) => setTimeout(resolve, 240));
+  assert.deepEqual(accepted, [], 'a trailing partial is retained beyond the ordinary quiet window');
+  assert.equal(controller.getState().interimTranscript, 'Run the tests. Then review');
+  event({ ...base, itemId: 'line-2', type: 'final', text: 'Then review the code.' });
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  assert.deepEqual(accepted, ['Run the tests. Then review the code.']); assert.equal(controller.getState().interimTranscript, '');
+  controller.stop(); event({ ...base, itemId: 'late', type: 'final', text: 'Wrong session' }); await settle();
+  assert.deepEqual(accepted, ['Run the tests. Then review the code.']); assert.equal(actions.at(-1), 'stop');
+});
+
+test('mute and mode changes discard remote partials, while empty finals release the waiting state', async () => {
+  const audio = fakeAudio(); const accepted: string[] = []; let cleared = 0;
+  let event!: (value: import('../src/api/voice').VoiceTranscriptionEvent) => void;
+  const controller = new VoiceController({ audio: audio.backend, adapter: {
+    transcribe: async () => '', beginTranscription: async (_signal, receive) => { event = receive; return {
+      append: async () => {}, clear: async () => { cleared++; }, commit: async () => {}, stop: async () => {},
+    }; },
+  }, onTranscript: (text) => { accepted.push(text); return true; } });
+  await controller.start(); audio.emit(0.12, 5); await settle();
+  const base = { sessionId: 's', requestId: 'r', itemId: 'discarded' };
+  event({ ...base, type: 'partial', text: 'Unfinished words' });
+  controller.setMuted(true); event({ ...base, type: 'final', text: 'Late discarded words' }); await settle();
+  assert.equal(cleared, 1); assert.equal(controller.getState().interimTranscript, ''); assert.equal(controller.getState().phase, 'muted');
+  controller.setMuted(false); audio.emit(0.12, 5); await settle();
+  event({ ...base, itemId: 'empty', type: 'final', text: '' }); audio.emit(0, 14); await settle();
+  await new Promise((resolve) => setTimeout(resolve, 220));
+  assert.equal(controller.getState().phase, 'listening', 'an empty completed utterance cannot leave transcription stuck');
+  audio.emit(0.12, 5); controller.setMode('push-to-talk');
+  event({ ...base, itemId: 'mode-change', type: 'final', text: 'Discarded on mode change' }); await settle();
+  assert.equal(cleared, 2); assert.deepEqual(accepted, []); controller.stop();
+});
+
+test('a failed live commit preserves recognized final and partial words for explicit recovery', async () => {
+  const audio = fakeAudio(); const accepted: string[] = [];
+  let event!: (value: import('../src/api/voice').VoiceTranscriptionEvent) => void;
+  const controller = new VoiceController({ audio: audio.backend, adapter: {
+    transcribe: async () => '', beginTranscription: async (_signal, receive) => { event = receive; return {
+      append: async () => {}, clear: async () => {}, commit: async () => { throw new Error('Live transcription timed out'); }, stop: async () => {},
+    }; },
+  }, onTranscript: (text) => { accepted.push(text); return true; } });
+  await controller.start(); controller.setMode('push-to-talk'); controller.beginPushToTalk(); audio.emit(0.12, 5); await settle();
+  const base = { sessionId: 's', requestId: 'r' };
+  event({ ...base, type: 'final', itemId: 'part-1', text: 'Run tests.' });
+  event({ ...base, type: 'partial', itemId: 'part-2', text: 'Then review' });
+  controller.endPushToTalk(); await settle();
+  assert.equal(controller.getState().recoveredTranscript, 'Run tests. Then review');
+  assert.equal(controller.getState().muted, true); assert.deepEqual(accepted, []);
+  controller.stop();
 });
 
 test('permission, no-device, and offline errors have actionable retry guidance', async () => {

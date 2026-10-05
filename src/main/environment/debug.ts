@@ -3,6 +3,7 @@ import { extname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import type { IPty } from 'node-pty';
+import { NyDebugSession } from './nyDebug';
 
 /**
  * A debugger, not a debugger-shaped toolbar.
@@ -12,14 +13,15 @@ import type { IPty } from 'node-pty';
  * --inspect-brk, set breakpoints by file URL, and read call frames and scopes back when it
  * stops. Stepping, locals and the call stack are the actual thing.
  *
- * It is JavaScript only, and says so. Python would want debugpy and the DAP, which is a
- * different protocol and a second implementation; a Step button that silently does nothing for
- * a .py file is worse than one that explains why it is off.
+ * Ny uses its SDK's stdio DAP adapter and source-mapped NIL. Both adapters expose real
+ * paused frames through the same editor controls; unsupported languages remain explicit.
  */
 
 const DEBUGGABLE = new Set(['.js', '.mjs', '.cjs']);
+const NY_DEBUGGABLE = new Set(['.ny', '.nil']);
 
-export const debuggable = (path: string): boolean => DEBUGGABLE.has(extname(path).toLowerCase());
+export const debuggable = (path: string): boolean =>
+  DEBUGGABLE.has(extname(path).toLowerCase()) || NY_DEBUGGABLE.has(extname(path).toLowerCase());
 
 export interface Frame {
   id: string;
@@ -51,6 +53,7 @@ export interface DebugState {
   /** Where breakpoints actually landed: V8 moves them to the next executable line. */
   resolved: Breakpoint[];
   error: string | null;
+  selectedFrameId?: string;
 }
 
 export interface DebugEvents {
@@ -80,17 +83,21 @@ interface Session {
    * session starts where the person actually put a breakpoint.
    */
   skipEntry: boolean;
+  callFrames: Map<string, any>;
 }
 
 let events: DebugEvents | null = null;
 let session: Session | null = null;
+let nySession: NyDebugSession | null = null;
+let launchGeneration = 0;
+let startingNode: IPty | null = null;
 
 export const connect = (handlers: DebugEvents): void => {
   events = handlers;
 };
 
 export const state = (): DebugState =>
-  session?.state ?? { phase: 'stopped', reason: null, frames: [], variables: [], resolved: [], error: null };
+  nySession?.state ?? session?.state ?? { phase: 'stopped', reason: null, frames: [], variables: [], resolved: [], error: null };
 
 const publish = (patch: Partial<DebugState>) => {
   if (!session) return;
@@ -192,6 +199,8 @@ async function onPaused(payload: any): Promise<void> {
   session.skipEntry = false;
 
   const callFrames = payload.callFrames ?? [];
+  const current = session;
+  current.callFrames = new Map(callFrames.map((frame: any) => [frame.callFrameId, frame]));
 
   const frames: Frame[] = callFrames.slice(0, 40).map((frame: any, index: number) => ({
     id: frame.callFrameId ?? String(index),
@@ -208,7 +217,7 @@ async function onPaused(payload: any): Promise<void> {
     // A frame can go stale if the program is resumed while we are asking; not worth failing over.
   }
 
-  publish({ phase: 'paused', reason: payload.reason ?? 'paused', frames, variables });
+  if (session === current) publish({ phase: 'paused', reason: payload.reason ?? 'paused', frames, variables, selectedFrameId: frames[0]?.id });
 }
 
 export interface DebugSpec {
@@ -218,20 +227,39 @@ export interface DebugSpec {
   breakpoints: Breakpoint[];
   /** Arguments after the script, for a program that takes some. */
   args?: string[];
+  /** Explicit SDK chosen in Antimatter's Ny settings; discovery is used when omitted. */
+  nySdkPath?: string;
 }
 
 export async function start(spec: DebugSpec): Promise<DebugState> {
-  await stop();
+  const generation = ++launchGeneration;
+  await stopCurrent();
+  const currentLaunch = () => {
+    if (generation !== launchGeneration) throw new Error('Debug launch was cancelled or superseded.');
+  };
+  currentLaunch();
+
+  if (NY_DEBUGGABLE.has(extname(spec.file).toLowerCase())) {
+    const current = new NyDebugSession(spec, {
+      onState: (state) => events?.onState(state),
+      onData: (data) => events?.onData(data),
+      onExit: (exit) => events?.onExit(exit),
+    });
+    nySession = current;
+    return current.start();
+  }
 
   if (!debuggable(spec.file)) {
     throw new Error(
-      `Stepping is only wired for JavaScript (.js, .mjs, .cjs) — ${extname(spec.file) || 'this file'} has no ` +
+      `Debugging supports Ny (.ny, source-mapped .nil) and JavaScript (.js, .mjs, .cjs). ${extname(spec.file) || 'This file'} has no ` +
         `debug adapter here yet. Run it instead; the output still comes back.`
     );
   }
 
   const pty = await import('node-pty');
+  currentLaunch();
   const port = await freePort();
+  currentLaunch();
 
   const child = pty.spawn(
     process.execPath,
@@ -246,6 +274,7 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', TERM: 'xterm-256color', FORCE_COLOR: '1' } as Record<string, string>,
     }
   );
+  startingNode = child;
 
   child.onData((data) => events?.onData(data));
   child.onExit(({ exitCode, signal }) => {
@@ -260,7 +289,9 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
   let url: string;
   try {
     url = await inspectorUrl(port);
+    currentLaunch();
   } catch (error) {
+    if (startingNode === child) startingNode = null;
     try {
       child.kill();
     } catch {
@@ -270,6 +301,7 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
   }
 
   const socket = new WebSocket(url);
+  if (startingNode === child) startingNode = null;
   session = {
     socket,
     pty: child,
@@ -279,6 +311,7 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
     state: { phase: 'starting', reason: null, frames: [], variables: [], resolved: [], error: null },
     scripts: new Map(),
     skipEntry: true,
+    callFrames: new Map(),
   };
 
   socket.on('message', (raw: WebSocket.RawData) => {
@@ -301,7 +334,10 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
       if (scriptId && url) session.scripts.set(scriptId, url);
     }
     if (message.method === 'Debugger.paused') void onPaused(message.params);
-    if (message.method === 'Debugger.resumed') publish({ phase: 'running', reason: null, frames: [], variables: [] });
+    if (message.method === 'Debugger.resumed') {
+      session?.callFrames.clear();
+      publish({ phase: 'running', reason: null, frames: [], variables: [], selectedFrameId: undefined });
+    }
 
     /**
      * Node does not exit while a debugger is attached — it prints "Waiting for the debugger to
@@ -333,7 +369,7 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
   });
   // A breakpoint in a .py file is not V8's business; passing it along would have it echoed back
   // as "resolved" in a session that can never hit it.
-  const resolved = await applyBreakpoints(spec.breakpoints.filter((entry) => debuggable(entry.file)));
+  const resolved = await applyBreakpoints(spec.breakpoints.filter((entry) => DEBUGGABLE.has(extname(entry.file).toLowerCase())));
 
   publish({ phase: 'running', resolved });
   // --inspect-brk holds at the first line until this; breakpoints are in place by now.
@@ -348,10 +384,11 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
  * one — a marker sitting on a blank line that never fires is a bug report waiting to happen.
  */
 export async function applyBreakpoints(breakpoints: Breakpoint[]): Promise<Breakpoint[]> {
+  if (nySession) return nySession.applyBreakpoints(breakpoints);
   if (!session) return [];
 
   const resolved: Breakpoint[] = [];
-  for (const breakpoint of breakpoints.filter((entry) => debuggable(entry.file))) {
+  for (const breakpoint of breakpoints.filter((entry) => DEBUGGABLE.has(extname(entry.file).toLowerCase()))) {
     const absolute = resolve(session.root, breakpoint.file);
     try {
       const result = await send('Debugger.setBreakpointByUrl', {
@@ -380,15 +417,35 @@ const step = async (method: string): Promise<DebugState> => {
   return state();
 };
 
-export const resume = () => step('Debugger.resume');
-export const stepOver = () => step('Debugger.stepOver');
-export const stepInto = () => step('Debugger.stepInto');
-export const stepOut = () => step('Debugger.stepOut');
+export const resume = () => nySession ? nySession.step('continue') : step('Debugger.resume');
+export const stepOver = () => nySession ? nySession.step('next') : step('Debugger.stepOver');
+export const stepInto = () => nySession ? nySession.step('stepIn') : step('Debugger.stepInto');
+export const stepOut = () => nySession ? nySession.step('stepOut') : step('Debugger.stepOut');
+
+export async function pause(): Promise<DebugState> {
+  if (nySession) return nySession.pause();
+  if (session?.state.phase === 'running') await send('Debugger.pause');
+  return state();
+}
+
+export async function selectFrame(frameId: string): Promise<DebugState> {
+  if (nySession) return nySession.selectFrame(frameId);
+  const current = session;
+  if (!current || current.state.phase !== 'paused') throw new Error('Nothing is paused.');
+  const frame = current.callFrames.get(frameId);
+  if (!frame) throw new Error('This stack frame is no longer available.');
+  const variables = await localsOf(frame);
+  if (session === current && current.state.phase === 'paused' && current.callFrames.has(frameId)) {
+    publish({ selectedFrameId: frameId, variables });
+  }
+  return state();
+}
 
 /** Evaluates an expression in the frame we are stopped in — the point of stopping there. */
 export async function evaluate(expression: string, frameId?: string): Promise<string> {
+  if (nySession) return nySession.evaluate(expression, frameId);
   if (!session || session.state.phase !== 'paused') throw new Error('Nothing is paused.');
-  const frame = frameId ?? session.state.frames[0]?.id;
+  const frame = frameId ?? session.state.selectedFrameId ?? session.state.frames[0]?.id;
   if (!frame) throw new Error('There is no frame to evaluate in.');
 
   const result = await send('Debugger.evaluateOnCallFrame', {
@@ -402,6 +459,19 @@ export async function evaluate(expression: string, frameId?: string): Promise<st
 }
 
 export async function stop(): Promise<void> {
+  launchGeneration++;
+  await stopCurrent();
+}
+
+async function stopCurrent(): Promise<void> {
+  const starting = startingNode;
+  startingNode = null;
+  try { starting?.kill(); } catch { /* already gone */ }
+  if (nySession) {
+    const current = nySession;
+    nySession = null;
+    await current.stop();
+  }
   if (!session) return;
   const { socket, pty } = session;
   session = null;

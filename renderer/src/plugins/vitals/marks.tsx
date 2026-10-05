@@ -73,7 +73,7 @@ export function Sparkline({
   max,
   height = 34,
   color = 'rgb(var(--color-accent))',
-  secondaryColor = 'rgb(var(--color-primary))',
+  secondaryColor = 'rgb(var(--color-accent-strong))',
   onHover,
   label,
 }: SparklineProps) {
@@ -121,7 +121,7 @@ export function Sparkline({
         {secondary && secondary.length > 1 && (
           <>
             <polygon points={area(secondary)} fill={secondaryColor} opacity={0.14} />
-            <polyline points={line(secondary)} fill="none" stroke={secondaryColor} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+            <polyline points={line(secondary)} fill="none" stroke={secondaryColor} strokeWidth={2} strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
           </>
         )}
         {values.length > 1 && (

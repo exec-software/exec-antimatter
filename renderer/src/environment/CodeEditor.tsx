@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { basicSetup } from 'codemirror';
 import { Compartment, EditorState, StateEffect, StateField, type Extension } from '@codemirror/state';
 import {
@@ -14,6 +14,7 @@ import { actions, breakpointsIn, pausedAt, useEnvironment, type OpenFile } from 
 import { editorAppearanceFor, languageFor } from './highlight';
 import { registerEditor } from './editorBridge';
 import { getAppearance, subscribeAppearance } from '../appearance';
+import { nyIntelligence } from './nyIntelligence';
 
 /**
  * The editor.
@@ -26,6 +27,7 @@ import { getAppearance, subscribeAppearance } from '../appearance';
 
 /** Breakpoints and the paused line arrive from outside the editor, so they come in as effects. */
 const setBreakpointLines = StateEffect.define<number[]>();
+const setVerifiedBreakpointLines = StateEffect.define<number[] | null>();
 const setPausedLine = StateEffect.define<number | null>();
 const setRevealedLine = StateEffect.define<number | null>();
 
@@ -36,37 +38,50 @@ const breakpointLines = StateField.define<number[]>({
     return value;
   },
 });
+const verifiedBreakpointLines = StateField.define<number[] | null>({
+  create: () => null,
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setVerifiedBreakpointLines)) return effect.value;
+    return value;
+  },
+});
 
 class DotMarker extends GutterMarker {
-  constructor(private readonly className: string, private readonly glyph: string) {
+  constructor(private readonly className: string, private readonly glyph: string, private readonly label?: string) {
     super();
   }
   toDOM() {
     const span = document.createElement('span');
     span.className = this.className;
     span.textContent = this.glyph;
+    if (this.label) { span.title = this.label; span.setAttribute('aria-label', this.label); }
     return span;
   }
 }
 
-const BREAKPOINT = new DotMarker('cm-breakpoint-dot', '●');
+const BREAKPOINT = new DotMarker('cm-breakpoint-dot', '●', 'Breakpoint');
+const PENDING_BREAKPOINT = new DotMarker('cm-breakpoint-dot', '○', 'Breakpoint pending or not executable');
 const SPACER = new DotMarker('cm-breakpoint-hover', '●');
 
 /** The column left of the line numbers: click it to set or clear a breakpoint. */
 const breakpointGutter = (toggle: (line: number) => void): Extension => [
   breakpointLines,
+  verifiedBreakpointLines,
   gutter({
     class: 'cm-breakpoint-gutter',
     // An element per line, so the whole column is a target and hovering it says so.
     renderEmptyElements: true,
     lineMarker: (view, line) => {
       const number = view.state.doc.lineAt(line.from).number;
-      return view.state.field(breakpointLines).includes(number) ? BREAKPOINT : null;
+      const requested = view.state.field(breakpointLines).includes(number);
+      const verified = view.state.field(verifiedBreakpointLines);
+      if (verified?.includes(number)) return BREAKPOINT;
+      return requested ? (verified === null ? BREAKPOINT : PENDING_BREAKPOINT) : null;
     },
     initialSpacer: () => SPACER,
     lineMarkerChange: (update) =>
       update.transactions.some((transaction) =>
-        transaction.effects.some((effect) => effect.is(setBreakpointLines))
+        transaction.effects.some((effect) => effect.is(setBreakpointLines) || effect.is(setVerifiedBreakpointLines))
       ),
     domEventHandlers: {
       mousedown: (view, line) => {
@@ -120,6 +135,7 @@ export function CodeEditor({ file }: Props) {
   /** Per-file editor state, so switching tabs keeps the cursor and the undo history. */
   const states = useRef(new Map<string, EditorState>());
   const appearance = useRef(new Compartment());
+  const [nyStatus, setNyStatus] = useState('Ny · Local snippets');
   /** The listener lives as long as the view, so it reads the current path rather than closing over one. */
   const activePath = useRef(file.path);
   activePath.current = file.path;
@@ -164,6 +180,11 @@ export function CodeEditor({ file }: Props) {
         basicSetup,
         appearance.current.of(editorAppearanceFor(getAppearance())),
         ...(language ? [language] : []),
+        ...(/\.ny$/i.test(content.path) ? [nyIntelligence(content.path, {
+          api: () => window.electronAPI.ny,
+          reveal: (path, line) => { void actions.reveal(path, line); },
+          onStatus: setNyStatus,
+        })] : []),
         keymap.of([
           indentWithTab,
           {
@@ -211,12 +232,16 @@ export function CodeEditor({ file }: Props) {
     editor.dispatch({
       changes: { from: 0, to: editor.state.doc.length, insert: file.text },
     });
-  }, [file.text]);
+  }, [file.path, file.text]);
 
   // Breakpoints for this file.
   useEffect(() => {
-    view.current?.dispatch({ effects: setBreakpointLines.of(breakpointsIn(file.path)) });
-  }, [state.breakpoints, file.path]);
+    const verifyNy = /\.(?:ny|nil)$/i.test(file.path) && state.debug.phase !== 'stopped';
+    view.current?.dispatch({ effects: [
+      setBreakpointLines.of(breakpointsIn(file.path)),
+      setVerifiedBreakpointLines.of(verifyNy ? state.debug.resolved.filter((breakpoint) => breakpoint.file === file.path).map((breakpoint) => breakpoint.line) : null),
+    ] });
+  }, [state.breakpoints, state.debug, file.path]);
 
   // Where execution is stopped, and scrolling there.
   useEffect(() => {
@@ -260,5 +285,8 @@ export function CodeEditor({ file }: Props) {
     );
   }
 
-  return <div ref={host} className="h-full min-h-0 overflow-hidden" />;
+  return <div className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div ref={host} className="min-h-0 flex-1 overflow-hidden" />
+    {/\.ny$/i.test(file.path) && <div className="shrink-0 truncate border-t border-line bg-surface-2 px-3 py-1 text-[10px] text-ink-3" title={`${nyStatus} · Ctrl+Space completion · F12 definition · Ctrl+Shift+M diagnostics`} role="status">{nyStatus}</div>}
+  </div>;
 }

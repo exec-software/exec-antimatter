@@ -38,8 +38,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') close();
 });
 
-// Poke the core and it runs hot: electrons hurry and turn teal, the orange side of the room
-// comes up. It changes nothing but the light — the point is that it reacts.
+// Poke the core and it runs hot: electrons hurry and the accent glow brightens. It changes nothing but the light — the point is that it reacts.
 document.getElementById('core')?.addEventListener('click', () => {
   document.body.classList.toggle('hot');
 });

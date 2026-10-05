@@ -50,7 +50,7 @@ if (!process.versions.electron) {
     await click('Mute mic'); assert.equal(await run('voiceSmoke.metrics.muted'), true);
     await click('Unmute');
     await run('voiceSmoke.narrate()'); await tick();
-    assert.equal(await run('voiceSmoke.metrics.muted'), true);
+    assert.equal(await run('voiceSmoke.metrics.muted'), false, 'Auto keeps echo-cancelled capture available for spoken interruption');
     assert.equal(await run('voiceSmoke.state().speaking'), true);
     await click('Interrupt & listen'); assert.equal(await run('voiceSmoke.metrics.muted'), false);
     await fs.writeFile(path.join(output, 'voice-listening.png'), (await window.webContents.capturePage()).toPNG());

@@ -57,6 +57,14 @@ test('live terminal appearance changes mutate only options.theme and unsubscribe
   assert.deepEqual(terminal.options.theme, terminalThemeFor(light));
 });
 
+test('accent-only changes recolor the terminal cursor and selection without reinterpreting ANSI output', () => {
+  const before = terminalThemeFor(dark);
+  const after = terminalThemeFor({ ...dark, secondaryAccent: '#aa8cf4' });
+  assert.notEqual(before.cursor, after.cursor);
+  assert.notEqual(before.selectionBackground, after.selectionBackground);
+  for (const role of ['background', 'foreground', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'brightRed', 'brightWhite'] as const) assert.equal(after[role], before[role]);
+});
+
 test('CodeMirror appearance reconfiguration updates dark facet without losing text, selection, or undo', () => {
   const compartment = new Compartment();
   let state = EditorState.create({

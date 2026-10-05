@@ -1,3 +1,5 @@
+import { thinkingParameters, thinkingSupport } from '../thinking';
+import { InferenceMeter } from './metrics';
 import { BaseProvider } from './base';
 import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
@@ -180,12 +182,16 @@ export class OpenAICompatibleProvider extends BaseProvider {
   private body(request: ChatRequest, stream: boolean): Record<string, unknown> {
     return {
       model: request.model,
+      ...thinkingParameters(this.config, request),
       messages: this.wireMessages(request.messages),
       // Only sent when asked for: beholdd v2 accepts temperature omitted or exactly 0, and
       // every other server applies its own default when the field is absent.
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-      max_tokens: request.maxTokens ?? 4096,
+      ...(thinkingSupport(this.config, request.model).mechanism === 'effort' && !['llama-cpp', 'ollama'].includes(this.config.kind ?? '')
+        ? { max_completion_tokens: request.maxTokens ?? 4096 } : { max_tokens: request.maxTokens ?? 4096 }),
       stream,
+      ...(stream && ['openai', 'llama-cpp', 'ollama', 'opencode-zen'].includes(this.config.kind ?? '')
+        ? { stream_options: { include_usage: true } } : {}),
       // Tools only, never tool_choice. beholdd v2 deserializes strictly and accepts exactly
       // model, messages, max_tokens, temperature, tools and stream; tool_choice made it reject
       // the whole request. Every server treats tools as auto-selectable when no choice is
@@ -382,8 +388,10 @@ export class OpenAICompatibleProvider extends BaseProvider {
     signal?: AbortSignal,
     connection?: PreparedProviderConnection | void
   ): Promise<StreamResult> {
+    const meter = new InferenceMeter(chatRequest.requestId ?? chatRequest.model, callback);
     const response = await this.post(this.body(chatRequest, true), signal, connection, onAlive);
 
+    const streamed = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') ?? false;
     const partials: PartialToolCall[] = [];
     let content = '';
     let reasoning = '';
@@ -399,6 +407,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
     /** Applies either a streamed delta or a complete message from a compatible server. */
     const applyPayload = (payload: any): void => {
+      meter.observe(payload, 'openai-chat', streamed);
       const error = responseError(payload);
       if (error) {
         throw new Error(
@@ -460,7 +469,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
       applyPayload(payload);
       // A whole completion arrived at once, so nothing was saved by capping it — but the reply
       // still asked for more than it is allowed, and the loop has to say so.
-      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel, toolCallsCutOff: cutOff };
+      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel, toolCallsCutOff: cutOff, metrics: meter.finish() };
     }
 
     const reader = response.body?.getReader();
@@ -556,6 +565,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
       finishReason: cutOff ? (finishReason ?? 'tool_calls') : finishReason,
       servedModel,
       toolCallsCutOff: cutOff,
+      metrics: meter.finish(),
     };
   }
 

@@ -294,7 +294,7 @@ export function VitalsPanel() {
           <Legend
             entries={[
               { color: 'rgb(var(--color-accent))', label: 'in', value: rate(at(history.rx)) },
-              { color: 'rgb(var(--color-primary))', label: 'out', value: rate(at(history.tx)) },
+              { color: 'rgb(var(--color-accent-strong))', label: 'out', value: rate(at(history.tx)) },
             ]}
           />
         </section>
@@ -333,7 +333,7 @@ export function VitalsPanel() {
           <Legend
             entries={[
               { color: 'rgb(var(--color-accent))', label: 'read', value: rate(at(history.diskRead)) },
-              { color: 'rgb(var(--color-primary))', label: 'write', value: rate(at(history.diskWrite)) },
+              { color: 'rgb(var(--color-accent-strong))', label: 'write', value: rate(at(history.diskWrite)) },
             ]}
           />
         </section>

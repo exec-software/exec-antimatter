@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { InferenceSource } from '../src/main/sourceStore';
 import { declareModel, removeDeclaredModel, updateModelMetadata } from '../src/main/modelCatalog';
+import { mergeProbedModels } from '../src/main/probe';
 
 const configured = (): InferenceSource => ({
   id: 'private-source',
@@ -54,6 +55,7 @@ test('metadata editing keeps model identity and declaration origin while allowin
   assert.deepEqual(next.models[1], {
     id: 'manual',
     name: 'Manual model',
+    nameCurated: true,
     quantization: 'Q8_0',
     contextWindow: 65_536,
     vision: true,
@@ -80,6 +82,7 @@ test('a partial metadata patch preserves existing values and their curated prove
   assert.deepEqual(renamed.models[1], {
     id: 'manual',
     name: 'Renamed only',
+    nameCurated: true,
     architecture: 'qwen3',
     contextWindow: 65_536,
     vision: false,
@@ -96,6 +99,7 @@ test('a partial metadata patch preserves existing values and their curated prove
   assert.deepEqual(unknown.models[1], {
     id: 'manual',
     name: 'Explicitly unknown',
+    nameCurated: true,
     architecture: 'qwen3',
     manuallyDeclared: true,
     contextWindowCurated: true,
@@ -109,4 +113,30 @@ test('removal is limited to explicitly declared entries', () => {
   const next = removeDeclaredModel(source, 'manual');
   assert.deepEqual(next.models.map((model) => model.id), ['server-model']);
   assert.equal(next.apiKey, 'stored-secret');
+});
+
+test('renamed discovered cards survive refresh and temporarily missing catalog entries', () => {
+  const renamed = updateModelMetadata(configured(), 'server-model', { name: 'My model' });
+  const refreshed = mergeProbedModels(renamed.models, [{ id: 'server-model', name: 'Server model' }]);
+  assert.equal(refreshed[0].name, 'My model');
+  assert.equal(refreshed[0].nameCurated, true);
+  const missing = mergeProbedModels(refreshed, [{ id: 'another-model', name: 'Another' }]);
+  assert.equal(missing.find((model) => model.id === 'server-model')?.name, 'My model');
+});
+
+test('hiding and restoring are source-scoped, survive discovery, and preserve model identity', () => {
+  const source = configured();
+  const hidden = updateModelMetadata(source, 'server-model', { name: 'Server model', hidden: true, deployment: 'distributed' });
+  assert.equal(source.models[0].hidden, undefined);
+  assert.equal(hidden.apiKey, source.apiKey);
+  const refreshed = mergeProbedModels(hidden.models, [{ id: 'server-model', name: 'Server model' }]);
+  assert.equal(refreshed[0].hidden, true);
+  assert.equal(refreshed[0].deployment, 'distributed');
+  const missing = mergeProbedModels(refreshed, [{ id: 'new', name: 'New' }]);
+  assert.equal(missing.find((model) => model.id === 'server-model')?.hidden, true);
+  const restored = updateModelMetadata({ ...hidden, models: missing }, 'server-model', { name: 'Server model', hidden: false });
+  assert.equal(restored.models[0].hidden, false);
+  assert.equal(restored.models[0].deployment, 'distributed');
+  assert.throws(() => updateModelMetadata(source, 'server-model', { name: 'Server model', deployment: 'other' as never }), /category/);
+  assert.throws(() => updateModelMetadata(source, 'server-model', { name: 'Server model', hidden: 'yes' as never }), /Hidden/);
 });

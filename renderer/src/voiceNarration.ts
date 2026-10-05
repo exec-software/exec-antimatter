@@ -114,13 +114,41 @@ function compactProse(masked: string, maximum: number): string {
 }
 
 /**
- * End offset of the first complete sentence, or -1. A terminator only counts when whitespace
- * or the end of the buffer follows it, so a decimal or an abbreviation mid-token is not a
- * boundary and a half-written sentence is never spoken.
+ * A streaming boundary needs following whitespace: a token ending in "3." may become "3.5"
+ * on the next delta. Leave the very last token for another delta or the completion pass.
  */
 function firstSentenceEnd(text: string): number {
-  const match = /[.!?\u2026]["')\]]*(?=\s|$)/.exec(text);
-  return match ? match.index + match[0].length : -1;
+  const boundaries = /[.!?\u2026]["')\]]*(?=\s)/g;
+  let match: RegExpExecArray | null;
+  while ((match = boundaries.exec(text))) {
+    const prefix = text.slice(0, match.index + 1);
+    if (/\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc)\.$/i.test(prefix) || /\b(?:[A-Za-z]\.)+$/.test(prefix)) continue;
+    return match.index + match[0].length;
+  }
+  return -1;
+}
+
+/** A long sentence can start speaking at a clause or word boundary without dropping its tail. */
+function streamingEnd(text: string): number {
+  // URLs, Markdown link targets and unfinished markup are not stable prose yet. Their raw
+  // punctuation must not become a spoken chunk before compactProse can remove them in full.
+  const unstable = /(?:!?\[[^\]\n]*(?:\]\([^)]*)?|<[^>\n]*|https?:\/\/\S*|www\.\S*)$/.exec(text);
+  const stable = unstable ? text.slice(0, unstable.index) : text;
+  const sentence = firstSentenceEnd(stable);
+  if (sentence >= 0 && stable.slice(0, sentence).trim().length <= COMMENTARY_LIMIT) return sentence;
+  const clause = /[,;:](?=\s)|\s[—–]\s/g;
+  let match: RegExpExecArray | null;
+  while ((match = clause.exec(stable))) {
+    const end = match.index + match[0].length;
+    const length = stable.slice(0, end).trim().length;
+    if (length >= 70 && length <= 180) return end;
+  }
+  if (stable.trim().length < 180) return -1;
+  // Trim only for measuring. Original offsets still account for masked code and whitespace.
+  const leading = stable.length - stable.trimStart().length;
+  const prefix = stable.slice(leading, leading + 181);
+  const boundary = prefix.lastIndexOf(' ');
+  return boundary >= 70 ? leading + boundary + 1 : -1;
 }
 
 function fresh(messageId: string): VoiceNarrationState {
@@ -130,7 +158,7 @@ function fresh(messageId: string): VoiceNarrationState {
 /**
  * Feed only the current voice-session response, never the loaded conversation history. Keep the
  * returned state even when playback is interrupted: cancelling speech must not replay old text.
- * While streaming, a tool anchor seals preceding commentary. Final prose waits for completion.
+ * Tool anchors, complete sentences and bounded clauses release answer prose during streaming.
  */
 export function nextVoiceNarration(previous: VoiceNarrationState | undefined, input: VoiceNarrationInput): VoiceNarrationUpdate {
   let state = previous?.messageId === input.messageId ? { ...previous } : fresh(input.messageId);
@@ -172,12 +200,8 @@ export function nextVoiceNarration(previous: VoiceNarrationState | undefined, in
     // by the rest of this delta, which is what makes it safe to speak now rather than later.
     while ((state.flushCount ?? 0) < MAX_STREAM_FLUSH) {
       const pending = masked.slice(state.consumedOffset);
-      const end = firstSentenceEnd(pending);
+      const end = streamingEnd(pending);
       if (end < 0) break;
-      // compactProse caps an utterance at COMMENTARY_LIMIT and ellipsizes the rest. Advancing
-      // past a sentence longer than that would retire text nobody ever heard, so leave it for
-      // the final pass, which is bounded by FINAL_LIMIT instead.
-      if (pending.slice(0, end).trim().length > COMMENTARY_LIMIT) break;
       if (emit('commentary', state.consumedOffset, state.consumedOffset + end, pending.slice(0, end), false)) {
         state.flushCount = (state.flushCount ?? 0) + 1;
       }

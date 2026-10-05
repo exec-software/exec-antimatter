@@ -25,7 +25,7 @@ import {
  */
 
 /**
- * Saturated enough to tell apart on the dark surfaces. Never the product orange, and never a red:
+ * Distinct identity hues on the dark surfaces, avoiding semantic error red:
  * a red mark beside a working agent reads as something gone wrong.
  */
 const PALETTE = ['#5aa7f2', '#3fbfa9', '#a58af5', '#ec7cb8', '#f0c24b', '#9ccc65', '#f5a97f', '#7fd0e6'];

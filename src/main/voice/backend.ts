@@ -1,5 +1,6 @@
 import type { ProviderConfig } from '../../api/types';
 import { boundedResponseJson } from '../../api/providers/httpBody';
+import { SpeechDecodeError, SpeechStreamDecoder, type SpeechPcmChunk } from './speechStream';
 
 export type VoiceInputMode = 'chat-audio' | 'transcriptions';
 export interface VoiceBackendOptions {
@@ -14,7 +15,7 @@ export interface VoiceBackendCapabilities {
   input: 'supported' | 'unsupported' | 'unknown';
   /** Route presence only, not proof the selected model has successfully generated speech. */
   speech: 'available' | 'unsupported' | 'unknown';
-  realtime: false;
+  realtime: boolean;
   notes: string[];
 }
 export const MAX_VOICE_AUDIO_BYTES = 8 * 1024 * 1024;
@@ -233,6 +234,65 @@ export async function synthesizeVoice(source: ProviderConfig, model: string, voi
   });
 }
 
+/** Emit playable PCM before synthesis finishes; never accumulate the complete speech response. */
+export async function synthesizeVoiceStream(source: ProviderConfig, model: string, voice: string, text: string,
+  onChunk: (chunk: SpeechPcmChunk) => void | Promise<void>, options: VoiceBackendOptions = {},
+): Promise<{ model: string; sampleRate: number; channels: number; frames: number }> {
+  const selected = named(model, 'speech model'); const speaker = named(voice, 'speech voice', 100);
+  const url = endpoint(source, 'audio/speech', options.allowRemote);
+  if (typeof text !== 'string' || !text.trim() || text.length > MAX_VOICE_SPEECH_TEXT) return fail('configuration', 'Speech requires 1–4000 characters of text.');
+  // Kokoros advertises native PCM streaming. Other compatible endpoints retain their WAV request
+  // contract, whose body can still be decoded incrementally when the server streams its response.
+  const nativePcm = isLocalVoiceSource(source) && /^(?:(?:user|builtin)\.)?kokoro-v1$/.test(selected);
+  return request(options, async (signal) => {
+    const response = await fetch(url, { method: 'POST', redirect: 'error', signal,
+      headers: { ...headers(source), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: selected, voice: speaker, input: text,
+        ...(nativePcm ? { response_format: 'pcm', stream_format: 'audio' } : { response_format: 'wav' }) }) });
+    await successful(response);
+    if (!response.body) return fail('response', 'The speech source returned no audio.');
+    const reader = response.body.getReader();
+    let complete = false;
+    const cancel = () => { void reader.cancel().catch(() => undefined); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const decoder = new SpeechStreamDecoder(response.headers);
+      while (true) {
+        if (signal.aborted) return fail('cancelled', 'Voice request cancelled.');
+        const part = await reader.read(); if (part.done) break;
+        // Keep callback backlog bounded even if fetch supplies a buffered response in one read.
+        for (let offset = 0; offset < part.value.byteLength; offset += 64 * 1024) {
+          for (const chunk of decoder.push(part.value.subarray(offset, offset + 64 * 1024))) {
+            if (signal.aborted) return fail('cancelled', 'Voice request cancelled.');
+            let stopDelivery!: () => void;
+            const stopped = new Promise<never>((_resolve, reject) => {
+              stopDelivery = () => reject(new VoiceBackendError('cancelled', 'Voice request cancelled.'));
+              signal.addEventListener('abort', stopDelivery, { once: true });
+              if (signal.aborted) stopDelivery();
+            });
+            try {
+              await Promise.race([Promise.resolve().then(() => {
+                if (signal.aborted) return fail('cancelled', 'Voice request cancelled.');
+                return onChunk(chunk);
+              }), stopped]);
+            } finally { signal.removeEventListener('abort', stopDelivery); }
+          }
+        }
+      }
+      if (signal.aborted) return fail('cancelled', 'Voice request cancelled.');
+      const result = decoder.finish(); complete = true;
+      return { model: selected, ...result };
+    } catch (error) {
+      if (error instanceof SpeechDecodeError) return fail('response', error.message);
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      if (!complete) await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  });
+}
+
 function inputCapability(model: Record<string, unknown>): VoiceBackendCapabilities['input'] {
   const modalities = record(model.modalities);
   if (typeof modalities?.audio === 'boolean') return modalities.audio ? 'supported' : 'unsupported';
@@ -243,16 +303,22 @@ function inputCapability(model: Record<string, unknown>): VoiceBackendCapabiliti
 }
 
 /** Read-only discovery never sends audio, invokes a completion, or loads a model. */
-export async function probeVoiceBackend(source: ProviderConfig, model: string, options: VoiceBackendOptions & { inputMode: VoiceInputMode }): Promise<VoiceBackendCapabilities> {
+export async function probeVoiceBackend(source: ProviderConfig, model: string, options: VoiceBackendOptions & { inputMode: VoiceInputMode | 'realtime' }): Promise<VoiceBackendCapabilities> {
   const selected = named(model, 'audio model');
   const modelsUrl = endpoint(source, 'models', options.allowRemote);
   const speechUrl = endpoint(source, 'audio/speech', options.allowRemote);
   return request({ ...options, timeoutMs: options.timeoutMs ?? 5000 }, async (signal) => {
-    const result: VoiceBackendCapabilities = { modelAvailable: false, input: 'unknown', speech: 'unknown', realtime: false, notes: ['This is turn-based voice, not a native realtime/full-duplex connection.'] };
+    const result: VoiceBackendCapabilities = { modelAvailable: false, input: 'unknown', speech: 'unknown', realtime: false, notes: [options.inputMode === 'realtime'
+      ? 'Streaming input sends audio while you speak. Connection readiness is checked when you start Live mode.'
+      : 'This input mode transcribes each recording after you pause. Replies can still play progressively.'] };
     const response = await fetch(modelsUrl, { headers: headers(source), signal, redirect: 'error' });
     const payload = record(await json(response));
     const match = Array.isArray(payload?.data) ? payload.data.map(record).find((entry) => entry?.id === selected) : undefined;
     result.modelAvailable = !!match;
+    if (options.inputMode === 'realtime' && match && /moonshine.*streaming/i.test(selected)) {
+      result.realtime = true;
+      result.notes.push('Moonshine Streaming supports English speech. Keep an audio chat model for other languages.');
+    }
     if (match) result.input = inputCapability(match);
     else result.notes.push('The selected model was not advertised by this source.');
     if (options.inputMode === 'transcriptions') {

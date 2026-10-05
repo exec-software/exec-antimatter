@@ -43,6 +43,10 @@ export interface LlamaVulkanConnection {
   apiKey: string;
 }
 
+export interface ManagedConnection extends LlamaVulkanConnection {
+  modelId: string;
+}
+
 /** Refuse a switch rather than terminating a managed source which is serving another turn. */
 export function managedSourceConflict(
   targetProviderId: string,
@@ -57,6 +61,15 @@ export function managedSourceConflict(
   return null;
 }
 
+export interface ManagedModel {
+  sourceId: string;
+  modelId: string;
+  modelPath: string;
+  preset: string;
+}
+let currentModel: ManagedModel | null = null;
+export const managedSourceId = (): string | null => currentModel?.sourceId ?? null;
+
 let child: ChildProcess | null = null;
 let ownedGroupPid: number | null = null;
 let currentApiKey: string | null = null;
@@ -67,8 +80,29 @@ let logs: string[] = [];
 let shuttingDown = false;
 let processGeneration = 0;
 
+/** The shared port is a connection only for the live process and model this app owns. */
+export function ownedConnection(sourceId: string, state: {
+  model: ManagedModel | null;
+  ready: boolean;
+  child: Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode'> | null;
+  groupPid: number | null;
+  groupAlive: boolean;
+  apiKey: string | null;
+}): ManagedConnection | null {
+  if (state.model?.sourceId !== sourceId || !state.ready || !state.apiKey || !state.child ||
+    state.groupPid === null || state.child.pid !== state.groupPid || !state.groupAlive ||
+    state.child.exitCode !== null || state.child.signalCode !== null) return null;
+  return { baseUrl: `http://${DEFAULT_HOST}:${DEFAULT_PORT}/v1`, apiKey: state.apiKey, modelId: state.model.modelId };
+}
+
+/** Main-process-only inspection access. Reading this never starts or adopts a listener. */
+export const connectionFor = (sourceId: string): ManagedConnection | null => ownedConnection(sourceId, {
+  model: currentModel, ready, child, groupPid: ownedGroupPid,
+  groupAlive: ownedGroupPid !== null && processGroupExists(ownedGroupPid), apiKey: currentApiKey,
+});
+
 /** A failed start must not poison later lifecycle requests. */
-class LifecycleQueue {
+export class LifecycleQueue {
   private tail: Promise<void> = Promise.resolve();
 
   run<T>(operation: () => Promise<T>): Promise<T> {
@@ -177,14 +211,14 @@ export function sourceConfig(env: NodeJS.ProcessEnv = process.env): InferenceSou
   };
 }
 
-export function isExpectedModelList(statusCode: number | undefined, body: string): boolean {
+export function isExpectedModelList(statusCode: number | undefined, body: string, modelId = MODEL_ID): boolean {
   if (!statusCode || statusCode < 200 || statusCode >= 300) return false;
   try {
     const parsed = JSON.parse(body) as { object?: unknown; data?: Array<{ id?: unknown }> };
     return (
       parsed?.object === 'list' &&
       Array.isArray(parsed.data) &&
-      parsed.data.some((model) => model && typeof model === 'object' && model.id === MODEL_ID)
+      parsed.data.some((model) => model && typeof model === 'object' && model.id === modelId)
     );
   } catch {
     return false;
@@ -222,7 +256,7 @@ function endpointAnswers(apiKey: string, timeoutMs = ENDPOINT_TIMEOUT_MS): Promi
           chunks.push(buffer);
         });
         response.once('end', () =>
-          finish(isExpectedModelList(response.statusCode, Buffer.concat(chunks).toString('utf8')))
+          finish(isExpectedModelList(response.statusCode, Buffer.concat(chunks).toString('utf8'), currentModel?.modelId ?? MODEL_ID))
         );
         response.once('error', () => finish(false));
       }
@@ -340,7 +374,7 @@ const publicStatus = (): LlamaVulkanStatus => {
   const running = ownedGroupPid !== null && processGroupExists(ownedGroupPid);
   let modelPath: string | null = null;
   try {
-    modelPath = configuredModelPath();
+    modelPath = currentModel?.modelPath ?? configuredModelPath();
   } catch {
     // Status and quit cleanup must remain available even when the launcher's environment is bad.
   }
@@ -360,7 +394,12 @@ const publicStatus = (): LlamaVulkanStatus => {
 
 export const status = (): LlamaVulkanStatus => publicStatus();
 
-async function startUnlocked(): Promise<LlamaVulkanConnection> {
+async function startUnlocked(selection?: ManagedModel): Promise<LlamaVulkanConnection> {
+  const modelPath = selection?.modelPath ?? configuredModelPath(process.env, true);
+  if (!modelPath || !isAbsolute(modelPath) || !existsSync(modelPath) || !statSync(modelPath).isFile()) throw new Error('The managed model file is unavailable.');
+  const requested: ManagedModel = selection ?? { sourceId: SOURCE_ID, modelId: MODEL_ID, modelPath, preset: renderPreset(modelPath) };
+  if (currentModel && (currentModel.sourceId !== requested.sourceId || currentModel.preset !== requested.preset)) await stopUnlocked();
+  currentModel = requested;
   if (shuttingDown) throw new Error(`${SOURCE_NAME} is shutting down`);
   const runningChild = child;
   if (runningChild && currentApiKey && (await confirmLiveEndpoint(runningChild, currentApiKey))) {
@@ -385,14 +424,13 @@ async function startUnlocked(): Promise<LlamaVulkanConnection> {
   const root = vendorRoot();
   const binary = join(root, 'runtime', 'llama-server');
   if (!existsSync(binary)) throw new Error(`${SOURCE_NAME} is not installed (expected ${binary})`);
-  const modelPath = configuredModelPath(process.env, true)!;
   const stateRoot = runtimeRoot();
   const cacheRoot = join(stateRoot, 'cache');
   const configRoot = join(stateRoot, 'config');
   ensurePrivateDirectory(stateRoot);
   ensurePrivateDirectory(cacheRoot);
   ensurePrivateDirectory(configRoot);
-  writePrivateFileAtomic(presetPath(), renderPreset(modelPath));
+  writePrivateFileAtomic(presetPath(), requested.preset);
 
   const apiKey = randomBytes(32).toString('hex');
   writePrivateFileAtomic(apiKeyPath(), `${apiKey}\n`);
@@ -485,7 +523,7 @@ async function startUnlocked(): Promise<LlamaVulkanConnection> {
   }
 
   ready = true;
-  appendLog(`${SOURCE_NAME} router is ready; ${MODEL_ID} remains unloaded until its first request`);
+  appendLog(`${SOURCE_NAME} router is ready; ${requested.modelId} remains unloaded until its first request`);
   return { baseUrl: `http://${DEFAULT_HOST}:${DEFAULT_PORT}/v1`, apiKey };
 }
 
@@ -509,7 +547,7 @@ async function stopUnlocked(): Promise<LlamaVulkanStatus> {
   return publicStatus();
 }
 
-export const start = (): Promise<LlamaVulkanConnection> => lifecycle.run(startUnlocked);
+export const start = (selection?: ManagedModel): Promise<LlamaVulkanConnection> => lifecycle.run(() => startUnlocked(selection));
 export const stop = (): Promise<LlamaVulkanStatus> => lifecycle.run(stopUnlocked);
 
 /** Full app exit only. Closing the window to the tray never calls this. */

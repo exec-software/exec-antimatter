@@ -75,8 +75,8 @@ export function AppearancePanel() {
       </div>
     </fieldset>
     <fieldset disabled={pending} className="mt-5">
-      <legend className="text-xs font-medium text-ink">Secondary accent</legend>
-      <p id="accent-help" className="mt-1 max-w-lg text-xs leading-5 text-ink-2">Personalize highlights and activity details. Orange stays the primary action color; the accent tone adapts for contrast.</p>
+      <legend className="text-xs font-medium text-ink">Accent color</legend>
+      <p id="accent-help" className="mt-1 max-w-lg text-xs leading-5 text-ink-2">Apply your color to buttons, focus rings, highlights, editor, terminal, and desktop windows. The tone adapts for contrast.</p>
       <div className="mt-3 flex flex-wrap gap-2" aria-label="Accent presets">
         {ACCENT_PRESETS.map((preset) => <button key={preset.color} type="button" aria-pressed={settings.secondaryAccent === preset.color}
           onClick={() => void update({ secondaryAccent: preset.color })}

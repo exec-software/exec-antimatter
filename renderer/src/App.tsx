@@ -14,6 +14,10 @@ import { SourceLoadingOverlay } from './components/status/SourceLoadingOverlay';
 import { useSourceReadiness } from './components/status/useSourceReadiness';
 import { SettingsPage } from './components/settings/SettingsPage';
 import type { SettingsTarget } from './components/settings/navigation';
+import { SetupWizard } from './components/setup/SetupWizard';
+import { InferenceDebugOverlay } from './components/developer/InferenceDebugOverlay';
+import { loadDebugOverlay, saveDebugOverlay, useInferenceMetrics } from './lib/inferenceMetrics';
+import type { AssistantSettings } from '../../src/api/setup';
 import { DeveloperPage } from './components/developer/DeveloperPage';
 import { ImportChatsPage } from './components/imports/ImportChatsPage';
 import type { ChatImportSource } from '../../src/api/chatImports';
@@ -183,6 +187,29 @@ const toRequestContent = (message: Message) =>
     .join('\n\n');
 
 export default function App() {
+  const [assistant, setAssistant] = useState<AssistantSettings>({ name: 'Antimatter', personality: '' });
+  const [showSetup, setShowSetup] = useState(false);
+  const [debugOverlay, setDebugOverlay] = useState(loadDebugOverlay);
+  const inferenceHistory = useInferenceMetrics();
+  const toggleDebugOverlay = () => setDebugOverlay((shown) => {
+    saveDebugOverlay(!shown);
+    return !shown;
+  });
+  useEffect(() => {
+    if (!window.electronAPI.setup) return;
+    let live = true;
+    let changed = false;
+    const unsubscribe = window.electronAPI.setup.onChanged?.((state) => {
+      changed = true;
+      if (live) setAssistant(state.assistant);
+    });
+    void window.electronAPI.setup.get().then((state) => {
+      if (!live) return;
+      if (!changed) setAssistant(state.assistant);
+      if (!changed) setShowSetup(state.showOnStartup);
+    }).catch((error) => console.error('Could not read setup:', error));
+    return () => { live = false; unsubscribe?.(); };
+  }, []);
   const [threads, setThreads] = useState<Thread[]>(() => [createNewThread(PROJECTS[0].id)]);
   const [activeThreadId, setActiveThreadId] = useState<string>(threads[0].id);
   /** What has been typed into each conversation and not sent, by thread id. */
@@ -1423,10 +1450,11 @@ export default function App() {
     workspace: activeThread?.directory || workspace,
     onSelect: (preview: ConversationPreview) => setPreviewSelection({ threadId: activeThreadId, preview }),
     onClear: () => setPreviewSelection(null),
-    suspended: !!restartPreparing || !!pendingDelete,
-  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete]);
+    suspended: !!restartPreparing || !!pendingDelete || showSetup,
+  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete, showSetup]);
   const conversationUi = useMemo(
     () => ({
+      assistantName: assistant.name,
       openSubagent: showSubagent,
       openPreview: showPreview,
       waitingOnAgents,
@@ -1434,7 +1462,7 @@ export default function App() {
       reasoning: reasoningStream.read,
       importedHistory: !!activeThread?.importedFrom,
     }),
-    [showPreview, showSubagent, waitingOnAgents, activeThread?.directory, activeThread?.importedFrom, workspace, reasoningStream.read]
+    [assistant.name, showPreview, showSubagent, waitingOnAgents, activeThread?.directory, activeThread?.importedFrom, workspace, reasoningStream.read]
   );
 
   const renderConversation = (thread: Thread) => {
@@ -1516,6 +1544,7 @@ export default function App() {
                   onClose={() => setPage(settingsReturnPage)}
                   onOpenMemory={() => setPage('memory')}
                   onOpenModels={() => setPage('hub')}
+                  onOpenSetup={() => setShowSetup(true)}
                   onVoiceConfigurationChanged={setVoiceConfiguration}
                 />
               ) : page === 'developer' ? (
@@ -1572,6 +1601,8 @@ export default function App() {
               ) : (
                 <>
                   <ChatHeader
+                    assistantName={assistant.name}
+                    debug={{ open: debugOverlay, onToggle: toggleDebugOverlay }}
                     stats={activeTurn.stats}
                     sessionStartedAt={sessionStartedAt}
                     error={activeTurn.error}
@@ -1697,7 +1728,7 @@ export default function App() {
                     }
                     streaming={activeThreadIsStreaming}
                     onStop={handleStopTurn}
-                    placeholder="Write a message for Antimatter"
+                    placeholder={`Write a message for ${assistant.name}`}
                     providers={providers}
                     providerId={resolvedProvider?.id ?? ''}
                     modelId={selectedModel?.id ?? ''}
@@ -1717,6 +1748,12 @@ export default function App() {
                   />
                 </>
               )}
+              {page === 'chat' && debugOverlay && <InferenceDebugOverlay
+                events={inferenceHistory[activeTurn.runId ?? [...(activeThread?.messages ?? [])].reverse().find((message) => message.role === 'assistant')?.id ?? ''] ?? []}
+                active={activeThreadIsStreaming}
+                sourceName={activeTurn.source?.name}
+                onClose={toggleDebugOverlay}
+              />}
             </main>
 
             <Dock anchor="right" layout={toolWindows} />
@@ -1751,7 +1788,7 @@ export default function App() {
             onCancel={() => setPendingDelete(null)}
           />
         )}
-        {sourceLoading && loadingSince !== null && (
+        {!showSetup && sourceLoading && loadingSince !== null && (
           <SourceLoadingOverlay
             sourceName={resolvedProvider?.name ?? 'The selected source'}
             modelId={selectedModel?.id ?? activeModelId ?? 'the model'}
@@ -1759,6 +1796,7 @@ export default function App() {
             since={loadingSince}
           />
         )}
+        {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); setPage('hub'); }} />}
         {restartPreparing && (
           <div
             className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"

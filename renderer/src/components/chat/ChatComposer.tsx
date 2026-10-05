@@ -345,12 +345,12 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                       ? 'Stop this turn'
                       : 'Send'
                 }
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-on-primary transition disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3 ${
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-3 ${
                   steering && canSend
-                    ? 'bg-primary hover:bg-primary-strong'
+                    ? 'bg-primary text-on-primary hover:bg-primary-strong'
                     : streaming
-                      ? 'bg-danger hover:brightness-110'
-                      : 'bg-primary hover:bg-primary-strong'
+                      ? 'bg-danger text-on-danger hover:brightness-110'
+                      : 'bg-primary text-on-primary hover:bg-primary-strong'
                 }`}
               >
                 {streaming && !(steering && canSend) ? (

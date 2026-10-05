@@ -1,5 +1,6 @@
 import type { Model, ModelDeclaration, ModelMetadataPatch } from '../api/types';
 import type { InferenceSource } from './sourceStore';
+import { isModelDeployment } from '../api/modelDeployment';
 
 const MAX_TEXT = 512;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -38,12 +39,16 @@ function metadata(input: ModelDeclaration | ModelMetadataPatch, fallbackName?: s
   const quantization = optionalText(input.quantization, 'Quantization');
   const context = contextWindow(input.contextWindow);
   const seesImages = vision(input.vision);
+  if (input.deployment !== undefined && input.deployment !== null && !isModelDeployment(input.deployment)) {
+    throw new Error('Model category must be Local, Distributed, or Provider.');
+  }
   return {
     name,
     ...(architecture ? { architecture } : {}),
     ...(quantization ? { quantization } : {}),
     ...(context !== undefined ? { contextWindow: context } : {}),
     ...(seesImages !== undefined ? { vision: seesImages } : {}),
+    ...(input.deployment ? { deployment: input.deployment } : {}),
   };
 }
 
@@ -73,6 +78,7 @@ export function updateModelMetadata(
   const index = source.models.findIndex((model) => model.id === id);
   if (index === -1) throw new Error(`Model "${id}" is not configured on ${source.name}.`);
   const current = source.models[index];
+  if (patch.hidden !== undefined && typeof patch.hidden !== 'boolean') throw new Error('Hidden must be true or false.');
   // This is a patch contract even though today's Library form submits every field. An omitted
   // optional field must not erase a value (or its provenance) when another caller changes only
   // the display name. `null` remains the deliberate way to clear an optional value.
@@ -82,11 +88,14 @@ export function updateModelMetadata(
     quantization: patch.quantization === undefined ? current.quantization : patch.quantization,
     contextWindow: patch.contextWindow === undefined ? current.contextWindow : patch.contextWindow,
     vision: patch.vision === undefined ? current.vision : patch.vision,
+    deployment: patch.deployment === undefined ? current.deployment : patch.deployment,
   });
   const next: Model = {
     id: current.id,
     ...nextMetadata,
     ...(current.manuallyDeclared ? { manuallyDeclared: true } : {}),
+    ...(current.nameCurated || patch.name.trim() !== current.name ? { nameCurated: true } : {}),
+    ...((patch.hidden ?? current.hidden) !== undefined ? { hidden: patch.hidden ?? current.hidden } : {}),
     // `null` is an explicit Library choice too: it means keep this fact unknown rather than
     // silently restoring the next value reported by the source.
     ...(current.contextWindowCurated || patch.contextWindow !== undefined ? { contextWindowCurated: true } : {}),

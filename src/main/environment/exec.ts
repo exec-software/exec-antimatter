@@ -40,6 +40,7 @@ export interface ExecEvents {
 let events: ExecEvents | null = null;
 let pty: typeof import('node-pty') | null = null;
 let running: { state: RunState; pty: IPty } | null = null;
+let launchGeneration = 0;
 
 export const connect = (handlers: ExecEvents): void => {
   events = handlers;
@@ -70,6 +71,9 @@ export function suggestCommand(relativePath: string, root: string): string {
   const has = (name: string) => existsSync(join(root, name));
 
   switch (extname(relativePath).toLowerCase()) {
+    case '.ny':
+    case '.nil':
+      return `ny run ${JSON.stringify(relativePath)}`;
     case '.js':
     case '.mjs':
     case '.cjs':
@@ -113,10 +117,12 @@ export function splitCommand(line: string): { command: string; args: string[] } 
 
 export const current = (): RunState | null => running?.state ?? null;
 
-export async function start(spec: RunSpec): Promise<RunState> {
-  if (running && !running.state.exit) stop();
-
-  const module = await ptyModule();
+export async function start(spec: RunSpec, loadPty: () => Promise<typeof import('node-pty')> = ptyModule): Promise<RunState> {
+  // Stop also invalidates a launch whose native module has not loaded yet.
+  stop();
+  const generation = launchGeneration;
+  const module = await loadPty();
+  if (generation !== launchGeneration) throw new Error('Run cancelled before the process started.');
   const id = randomUUID();
   const state: RunState = { id, spec, startedAt: Date.now(), pid: null, exit: null };
 
@@ -163,6 +169,7 @@ export function resize(cols: number, rows: number): void {
 }
 
 export function stop(): void {
+  launchGeneration++;
   if (!running || running.state.exit) return;
   try {
     running.pty.kill();

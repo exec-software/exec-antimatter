@@ -62,7 +62,9 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "selfsigned": "^5.5.0",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "@codemirror/autocomplete": "^6.20.3",
+    "@codemirror/lint": "^6.9.7"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",

@@ -234,18 +234,18 @@ test('an identical hand-written profile without the seed marker is not claimed a
   assert.equal(readFileSync(join(root, 'two-box.yaml'), 'utf8'), legacyTwoBox);
 });
 
-test('a profile declares which stack it belongs to, and an untagged one belongs to every filter', (t) => {
+test('profile categories migrate single to local and retain unclassified profiles for explicit assignment', (t) => {
   const root = scratch(t);
   writeFileSync(join(root, 'solo.yaml'), 'id: solo\nname: Solo\nmode: single\nroles:\n  default: m\n');
   writeFileSync(join(root, 'spread.yaml'), 'id: spread\nname: Spread\nmode: DISTRIBUTED\nroles:\n  default: m\n');
   writeFileSync(join(root, 'plain.yaml'), 'id: plain\nname: Plain\nroles:\n  default: m\n');
   writeFileSync(join(root, 'bogus.yaml'), 'id: bogus\nname: Bogus\nmode: sideways\nroles:\n  default: m\n');
 
-  assert.equal(profiles.find('solo')!.mode, 'single');
+  assert.equal(profiles.find('solo')!.mode, 'local');
   // Case is not a distinction anyone means to make.
   assert.equal(profiles.find('spread')!.mode, 'distributed');
   assert.equal(profiles.find('plain')!.mode, undefined);
-  // An unknown value is dropped rather than honoured: it must not hide the card.
+  // Unknown categories remain unclassified and can be assigned in the library.
   assert.equal(profiles.find('bogus')!.mode, undefined);
 });
 
@@ -271,6 +271,8 @@ test('tagging a stack adds the field when absent and clears it when set to null'
   writeFileSync(join(root, 'p.yaml'), 'id: p\nname: P\nroles:\n  default: m\n');
   assert.equal(profiles.setMode('p', 'distributed')!.mode, 'distributed');
   assert.equal(profiles.find('p')!.mode, 'distributed');
-  assert.equal(profiles.setMode('p', null)!.mode, undefined, 'clearing returns it to every filter');
+  assert.equal(profiles.setMode('p', 'provider')!.mode, 'provider');
+  assert.equal(profiles.setMode('p', 'local')!.mode, 'local');
+  assert.equal(profiles.setMode('p', null)!.mode, undefined, 'clearing returns it to inference from its bindings');
   assert.throws(() => profiles.rename('p', '   '), /1-200 characters/, 'a blank rename is refused, not silently applied');
 });

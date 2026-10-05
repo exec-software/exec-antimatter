@@ -5,6 +5,8 @@ export type ToolTier = 'read' | 'write' | 'danger';
 
 export type AccessMode = 'read' | 'ask' | 'full';
 
+export type ThinkingLevel = 'default' | 'off' | 'low' | 'medium' | 'high';
+
 export interface ToolCall {
   id: string;
   type: 'function';
@@ -42,6 +44,8 @@ export interface ChatRequest {
   threadId?: string;
   temperature?: number;
   maxTokens?: number;
+  /** Per-model preference; adapters only send controls supported by this source and model. */
+  thinkingLevel?: ThinkingLevel;
   tools?: ToolDefinition[];
   /** Defaults to 'ask' when the renderer doesn't say. */
   accessMode?: AccessMode;
@@ -55,6 +59,27 @@ export interface ChatRequest {
    * arrived the provider cancels the body, which closes the connection and stops the engine.
    */
   maxToolCalls?: number;
+}
+
+export interface InferenceMetrics {
+  phase: 'started' | 'streaming' | 'complete';
+  requestStartedAt: number;
+  /** Measured HTTP request lifetime, including connection, queue, and model loading delays. */
+  requestDurationMs: number;
+  /** First observed output fragment, including reasoning/tool output. Not server-side TTFT. */
+  firstTokenMs?: number;
+  firstTokenKind?: 'text' | 'reasoning' | 'tool';
+  /** All remaining fields are server-reported; missing means unavailable, never estimated. */
+  promptTokens?: number;
+  /** Tokens actually evaluated during prefill, excluding cached prompt tokens. */
+  prefillTokens?: number;
+  completionTokens?: number;
+  reasoningTokens?: number;
+  cachedPromptTokens?: number;
+  promptMs?: number;
+  decodeMs?: number;
+  promptTokensPerSecond?: number;
+  decodeTokensPerSecond?: number;
 }
 
 export interface StreamResult {
@@ -87,11 +112,16 @@ export interface StreamResult {
    * truncated, or the model reads the results it got back as the whole answer to what it asked.
    */
   toolCallsCutOff?: boolean;
+  metrics?: InferenceMetrics;
 }
 
 export interface Model {
   id: string;
   name: string;
+  /** Explicit display name survives a subsequent source refresh. */
+  nameCurated?: boolean;
+  deployment?: 'local' | 'distributed' | 'provider';
+  hidden?: boolean;
   /** User-curated architecture label, e.g. `qwen3moe` or `nemotron_h_moe`. */
   architecture?: string;
   /** User-curated storage/weight format, e.g. `Q4_K_M`, `Q8_0`, or `BF16`. */
@@ -121,6 +151,7 @@ export interface ModelDeclaration {
   quantization?: string;
   contextWindow?: number;
   vision?: boolean;
+  deployment?: 'local' | 'distributed' | 'provider';
 }
 
 /** Editable durable metadata. Null clears an optional value; the model id is immutable. */
@@ -130,6 +161,8 @@ export interface ModelMetadataPatch {
   quantization?: string | null;
   contextWindow?: number | null;
   vision?: boolean | null;
+  deployment?: 'local' | 'distributed' | 'provider' | null;
+  hidden?: boolean;
 }
 
 /**
@@ -178,12 +211,12 @@ export interface PublicProviderConfig extends Omit<ProviderConfig, 'apiKey'> {
 /**
  * One streamed fragment, in order.
  *
- * A frame carries either answer text or thinking, never both. Thinking rides in its own field
+ * A frame carries answer text, thinking, or an inference-metrics snapshot. Thinking rides in its own field
  * with `content: ''` rather than sharing one, so that a consumer written before this existed —
  * or one that simply does not want it — appends an empty string and shows the answer alone.
  * Silently rendering a model's deliberation as its reply is the failure worth designing against.
  */
-export type StreamCallback = (data: { id: string; content: string; reasoning?: string }) => void;
+export type StreamCallback = (data: { id: string; content: string; reasoning?: string; metrics?: InferenceMetrics }) => void;
 
 /**
  * Called whenever the server proves it is still there without having produced a token —

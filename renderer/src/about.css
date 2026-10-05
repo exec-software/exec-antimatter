@@ -4,7 +4,7 @@
   A frameless window whose page owns the whole surface. It is deliberately self-contained —
   no Tailwind bundle, no React — the same dependency-light care the recovery page takes.
   These Clay aliases are first-paint fallbacks; initializeAppearance applies the shared
-  theme and secondary accent before the window is displayed and on live changes.
+  theme and accent before the window is displayed and on live changes.
   The mark is the same atom the chat header spins while the model works; this is it at logo
   scale, and it runs hot when you poke it.
 */
@@ -23,8 +23,8 @@
   --ink-2: 156 152 147;
   --ink-3: 110 106 101;
 
-  --primary: 242 102 26;
-  --primary-strong: 255 127 51;
+  --primary: 51 183 166;
+  --primary-strong: 79 209 191;
 
   --accent: 51 183 166;
   --accent-strong: 79 209 191;
@@ -107,7 +107,7 @@ body {
   padding: 26px 0 20px;
 }
 
-/* Reactor light behind the mark: the pool's teal from one side, the app's orange from the
+/* Reactor light behind the mark: the chosen accent from one side, a stronger glow from the
    other. Both breathe slowly; the whole window remembers when the core runs hot. */
 .glow {
   position: absolute;
@@ -174,7 +174,7 @@ body.hot .glow-orange { opacity: 0.6; animation-duration: 3.2s; }
 }
 
 /* Poked: the electrons turn teal and hurry, like the chat header when tokens stream, and the
-   orange side of the room comes up. Poke again to let it settle. */
+   accent glow brightens. Poke again to let it settle. */
 body.hot .core {
   color: rgb(var(--primary-strong));
 }

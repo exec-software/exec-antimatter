@@ -116,7 +116,7 @@ test('assembles fragmented SSE tool calls and flushes an unterminated final fram
     )
   );
 
-  assert.deepEqual(streamed, ['h\u00e9']);
+  assert.deepEqual(streamed.filter(Boolean), ['h\u00e9']);
   assert.equal(result.content, 'h\u00e9');
   assert.deepEqual(result.toolCalls, [
     {
@@ -168,7 +168,7 @@ test('keeps usable output when one SSE frame is malformed', async () => {
     new OpenAICompatibleProvider(config).stream(request, ({ content: part }) => streamed.push(part))
   );
 
-  assert.deepEqual(streamed, ['Survived.']);
+  assert.deepEqual(streamed.filter(Boolean), ['Survived.']);
   assert.equal(result.content, 'Survived.');
 });
 
@@ -339,7 +339,7 @@ test('accepts a complete JSON message when a server ignores streaming', async ()
     new OpenAICompatibleProvider(config).stream(request, ({ content }) => streamed.push(content))
   );
 
-  assert.deepEqual(streamed, ['Done.']);
+  assert.deepEqual(streamed.filter(Boolean), ['Done.']);
   assert.equal(result.content, 'Done.');
   assert.deepEqual(result.toolCalls, [
     {

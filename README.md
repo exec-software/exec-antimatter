@@ -61,14 +61,22 @@ maintainer side.
 
 ## Features
 
+- Ny language support: syntax highlighting and snippets, SDK-backed completion, hover,
+  definitions and a searchable symbol outline, compiler checks, project creation, build/run,
+  a structured NIL inspector, and source debugging with breakpoints, stepping, call stacks
+  and locals. See [Ny language support](docs/ny-language-support.md).
+- Personalization and setup: give the main assistant a name and personality, use the first-run
+  wizard to configure your profile and download tested workloads, manage model cards under
+  Local / Distributed / Provider, and inspect per-request inference timings. See
+  [personalization and setup](docs/personalization-and-setup.md).
 - Composer spelling: right-click a misspelled word for native corrections or **Add to dictionary**.
   Corrections stay in the unsent draft; code and terminal inputs remain untouched. Checking uses
   the system/session language locally; Electron may download its language dictionaries on Linux
   or Windows. See [Electron's spellchecker documentation](https://www.electronjs.org/docs/latest/tutorial/spellchecker).
 - Appearance: **Settings → General → Appearance** offers the default dark theme and a matching
-  warm-neutral light theme, plus preset or custom secondary accent colors. Orange remains the
-  primary action color; accent tones adapt for readability. Preferences are saved locally and
-  apply immediately to the workspace, editor, terminal, About window, and desktop avatar.
+  warm-neutral light theme, plus preset or custom accent colors. Your accent applies to primary
+  actions, focus rings and highlights, with tones adapted for readability. Preferences are saved
+  locally and apply immediately to the workspace, editor, terminal, About, avatar and recovery windows.
 - Desktop avatar: drag the companion, its name, or its status area to move it around the desktop.
   Its position is remembered. The bottom icon bar keeps Open Antimatter, voice controls, and the
   avatar menu separate from the drag surface.
