@@ -1,4 +1,39 @@
-# Antimatter v3
+# Antimatter v9
+
+This source update adds Ny development tools, consistent accent colors, streaming Live voice,
+and guided model setup, and includes the latest resizable sidebar. The package compatibility
+version is 9.0.0. Updating these source pins does not publish installers or replace existing
+release artifacts.
+
+- **Ny workspace:** create starter projects, discover or select a coherent Ny SDK, edit with
+  highlighting and snippets, and use SDK completion, hover, definition lookup, and a searchable
+  symbol outline. Check, Build, Run, and Debug save modified files and use the real toolchain.
+  Source debugging adds breakpoints, stepping, call stacks, locals, and read-only evaluation.
+  Semantic navigation remains document-local in the current Ny SDK; debugging targets source-mapped
+  NIL in its VM.
+- **NIL inspector:** open compiled artifacts or inspect a successful build to browse functions,
+  instructions, constants, types, annotations, and source mappings without executing the module.
+  Mapped instructions link back to source files inside the selected project.
+- **Appearance and layout:** the chosen accent now reaches primary controls, the editor, terminal,
+  About window, desktop companion, and recovery screen. The sidebar supports drag and keyboard
+  resizing and remembers its width.
+- **Live voice:** streaming input provides partial captions, and compatible speech output begins
+  playback before the full response finishes. Interruption and bounded audio queues improve
+  responsiveness. Voice still requires explicitly configured, compatible local or remote services.
+- **Assistant and models:** configure the assistant's name and personality, supported thinking
+  levels, and user-managed model names and visibility. Local, Distributed, and Provider filters
+  separate the appropriate cards. First-run setup offers pinned, tested workload downloads and
+  runtime configuration, with provenance and hardware requirements documented.
+- **Diagnostics and delegation:** the inference overlay displays observed time to first token
+  and server-reported prefill/decode measurements. Child-agent scheduling respects the configured
+  request capacity so single-slot local servers can delegate work.
+
+See the [Ny guide](../docs/ny-language-support.md), [Live voice guide](../docs/live-voice.md),
+and [setup guide](../docs/personalization-and-setup.md) for capabilities and current limits.
+
+---
+
+# Antimatter v3 — previous source update
 
 The chat composer now explicitly enables native spell checking and offers spelling corrections,
 **Add to dictionary**, and standard editing actions on right-click. Corrections remain unsent
