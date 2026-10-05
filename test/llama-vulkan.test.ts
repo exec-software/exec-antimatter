@@ -6,6 +6,9 @@ import {
   BUNDLED_BEHOLDD_SOURCE_ID,
   SOURCE_ID,
   SOURCE_NAME,
+  LifecycleQueue,
+  ownedConnection,
+  connectionFor,
   configuredModelPath,
   isLiveCandidate,
   isExpectedModelList,
@@ -81,6 +84,26 @@ test('accepts readiness only from a model list containing the configured router 
   assert.equal(isExpectedModelList(200, JSON.stringify({ object: 'list', data: [{ id: 'other' }] })), false);
   assert.equal(isExpectedModelList(401, JSON.stringify({ object: 'list', data: [{ id: MODEL_ID }] })), false);
   assert.equal(isExpectedModelList(200, '<html>occupied</html>'), false);
+  assert.equal(isExpectedModelList(200, JSON.stringify({ object: 'list', data: [{ id: 'mimo-v26-flash-mxfp4' }] }), 'mimo-v26-flash-mxfp4'), true);
+  assert.equal(isExpectedModelList(200, JSON.stringify({ object: 'list', data: [{ id: MODEL_ID }] }), 'mimo-v26-flash-mxfp4'), false);
+});
+
+test('managed lifecycle transitions serialize and a failed transition does not poison the next', async () => {
+  const queue = new LifecycleQueue();
+  const events: string[] = [];
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => { finish = resolve; });
+  const first = queue.run(async () => { events.push('first-start'); await gate; events.push('first-end'); });
+  const second = queue.run(async () => { events.push('second-start'); throw new Error('unavailable model'); });
+  const rejection = assert.rejects(second, /unavailable model/);
+  const third = queue.run(async () => { events.push('third-start'); return 'ready'; });
+  await Promise.resolve();
+  assert.deepEqual(events, ['first-start']);
+  finish();
+  await first;
+  await rejection;
+  assert.equal(await third, 'ready');
+  assert.deepEqual(events, ['first-start', 'first-end', 'second-start', 'third-start']);
 });
 
 test('addresses and terminates the whole detached Unix process group', async () => {
@@ -118,4 +141,19 @@ test('managed source switches refuse to kill a provider with a request in flight
   );
   assert.equal(managedSourceConflict(SOURCE_ID, () => false), null);
   assert.equal(managedSourceConflict(BUNDLED_BEHOLDD_SOURCE_ID, () => false), null);
+});
+
+test('inspection exposes only the ready, owned, matching router connection', () => {
+  const state = {
+    model: { sourceId: 'workload-mimo', modelId: 'mimo', modelPath: '/models/mimo.gguf', preset: '[mimo]' },
+    ready: true, child: { pid: 1234, exitCode: null, signalCode: null }, groupPid: 1234, groupAlive: true, apiKey: 'ephemeral-key',
+  };
+  assert.deepEqual(ownedConnection('workload-mimo', state), { baseUrl: 'http://127.0.0.1:6769/v1', apiKey: 'ephemeral-key', modelId: 'mimo' });
+  assert.equal(ownedConnection('workload-other', state), null);
+  for (const patch of [
+    { ready: false }, { apiKey: null }, { child: null }, { groupPid: null }, { groupPid: 9999 },
+    { groupAlive: false }, { child: { pid: 1234, exitCode: 1, signalCode: null } },
+    { child: { pid: 1234, exitCode: null, signalCode: 'SIGTERM' as const } },
+  ]) assert.equal(ownedConnection('workload-mimo', { ...state, ...patch }), null);
+  assert.equal(connectionFor(SOURCE_ID), null, 'an unstarted router is never adopted by an inspection');
 });

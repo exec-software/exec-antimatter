@@ -1,4 +1,4 @@
-import type { AccessMode, ChatRequest, LivenessNote, Message, StreamCallback, StreamResult, ToolCall, ToolDefinition, ToolTier } from '../api/types';
+import type { AccessMode, ChatRequest, InferenceMetrics, LivenessNote, Message, StreamCallback, StreamResult, ToolCall, ToolDefinition, ToolTier } from '../api/types';
 import { DEFAULT_MAX_TOOL_CALLS, isToolArgumentObject, toolCallCap, toolCallForHistory } from '../api/toolArguments';
 import * as mcp from './mcp';
 import * as modelUse from './modelUse';
@@ -298,7 +298,15 @@ export interface Steering {
   rearm(): void;
 }
 
+export interface InferenceRoundMetrics {
+  round: number;
+  providerId: string;
+  model: string;
+  metrics: InferenceMetrics;
+}
+
 export interface ToolLoopOptions {
+  onMetrics?(event: InferenceRoundMetrics): void;
   provider: StreamingProvider;
   request: ChatRequest;
   runId: string;
@@ -974,6 +982,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       const result = await options.provider.stream(
         { ...options.request, messages, accessMode: liveMode, tools: undefined },
         (data) => {
+          if (data.metrics) options.onMetrics?.({ round: rounds + 1, providerId: options.request.providerId, model: options.request.model, metrics: data.metrics });
           if (data.reasoning) options.onReasoning?.(data.reasoning);
           if (!data.content) return;
           const chunk = started ? data.content : `${lead}${data.content}`;
@@ -984,6 +993,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         (note) => options.onAlive?.(note),
         options.signal
       );
+      if (result.metrics) options.onMetrics?.({ round: rounds + 1, providerId: options.request.providerId, model: options.request.model, metrics: result.metrics });
       if (result.content.trim()) {
         messages.push({ id: `report_answer_${rounds}`, role: 'assistant', content: result.content });
         checkpoint();
@@ -1222,6 +1232,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         // than the loop trimming a batch the engine has already been paid to finish.
         { ...options.request, messages, accessMode: liveMode, tools, maxToolCalls: maxCallsPerMessage },
         (data) => {
+          if (data.metrics) options.onMetrics?.({ round: round + 1, providerId: options.request.providerId, model: options.request.model, metrics: data.metrics });
           // Thinking arrives on its own frames and is not part of the answer being assembled.
           if (data.reasoning) options.onReasoning?.(data.reasoning);
           if (!data.content) return;
@@ -1239,6 +1250,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         // Either signal ends this stream; only the outer one ends the turn.
         streamSignal.signal
       );
+      if (result.metrics) options.onMetrics?.({ round: round + 1, providerId: options.request.providerId, model: options.request.model, metrics: result.metrics });
       servedModel ??= result.servedModel;
     } catch (error) {
       // Cut short to steer: keep what it managed to say, then go round again with the note.

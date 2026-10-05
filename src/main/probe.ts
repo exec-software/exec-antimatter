@@ -80,6 +80,9 @@ export function persistedModel(model: ProbedModel, previous?: Model): Model {
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(vision !== undefined ? { vision } : {}),
     ...(previous?.manuallyDeclared !== undefined ? { manuallyDeclared: previous.manuallyDeclared } : {}),
+    ...(previous?.nameCurated ? { nameCurated: true } : {}),
+    ...(previous?.deployment !== undefined ? { deployment: previous.deployment } : {}),
+    ...(previous?.hidden !== undefined ? { hidden: previous.hidden } : {}),
     ...(contextCurated ? { contextWindowCurated: true } : {}),
     ...(visionCurated ? { visionCurated: true } : {}),
   };
@@ -120,7 +123,8 @@ export function mergeProbedModels(configured: Model[], observed: ProbedModel[]):
    * straight back if the source lists it again.
    */
   const invested = (model: Model): boolean =>
-    model.manuallyDeclared === true || model.contextWindowCurated === true || model.visionCurated === true;
+    model.manuallyDeclared === true || model.contextWindowCurated === true || model.visionCurated === true ||
+    model.nameCurated === true || model.deployment !== undefined || model.hidden === true;
   const stale = (model: Model): boolean => prunable && !invested(model) && !byId.has(model.id);
   let changed = configured.some(stale);
   const models = configured.filter((model) => !stale(model)).map((model) => {
@@ -134,6 +138,9 @@ export function mergeProbedModels(configured: Model[], observed: ProbedModel[]):
       merged.contextWindow === model.contextWindow &&
       merged.vision === model.vision &&
       merged.manuallyDeclared === model.manuallyDeclared &&
+      merged.nameCurated === model.nameCurated &&
+      merged.deployment === model.deployment &&
+      merged.hidden === model.hidden &&
       merged.contextWindowCurated === model.contextWindowCurated &&
       merged.visionCurated === model.visionCurated
     ) {

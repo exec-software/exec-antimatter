@@ -89,11 +89,15 @@ function Variables() {
   const [expression, setExpression] = useState('');
   const [answer, setAnswer] = useState<string | null>(null);
   const paused = state.debug.phase === 'paused';
+  const selectedFrame = state.debug.frames.find((frame) => frame.id === state.debug.selectedFrameId) ?? state.debug.frames[0];
+  const nyFrame = /\.ny$/i.test(selectedFrame?.file ?? '');
+
+  useEffect(() => { setAnswer(null); }, [state.debug.selectedFrameId, paused]);
 
   const evaluate = async () => {
     if (!expression.trim()) return;
     try {
-      setAnswer(await window.electronAPI.environment.evaluate(expression, state.debug.frames[0]?.id));
+      setAnswer(await window.electronAPI.environment.evaluate(expression, selectedFrame?.id));
     } catch (error) {
       setAnswer((error as Error).message);
     }
@@ -135,7 +139,8 @@ function Variables() {
               if (event.key === 'Enter') void evaluate();
             }}
             disabled={!paused}
-            placeholder={paused ? 'evaluate in this frame' : 'paused only'}
+            placeholder={paused ? nyFrame ? 'inspect a name or member in this frame' : 'evaluate in this frame' : 'paused only'}
+            title={nyFrame ? 'Ny supports read-only name and member inspection' : 'Evaluate in the selected stack frame'}
             spellCheck={false}
             className="min-w-0 flex-1 rounded border border-line bg-surface-3 px-2 py-0.5 font-mono text-[11px] text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none disabled:opacity-50"
           />
@@ -163,16 +168,16 @@ function CallStack() {
         <button
           key={frame.id}
           type="button"
-          onClick={() => void actions.reveal(frame.file, frame.line)}
+          onClick={() => void actions.selectDebugFrame(frame.id)}
           className={`flex w-full min-w-0 items-baseline gap-2 border-b border-line-soft px-2 py-1 text-left font-mono text-[11px] transition hover:bg-surface-3/60 ${
-            index === 0 ? 'text-ink' : 'text-ink-2'
+            (state.debug.selectedFrameId ?? state.debug.frames[0]?.id) === frame.id ? 'bg-surface-3 text-ink' : 'text-ink-2'
           }`}
-          title={`${frame.file}:${frame.line}`}
+          title={frame.file ? `${frame.file}:${frame.line}` : 'This library frame has no source map'}
         >
           <span className="w-4 shrink-0 text-ink-3">{index}</span>
           <span className="min-w-0 flex-1 truncate">{frame.name}</span>
           <span className="shrink-0 truncate text-ink-3">
-            {frame.file.split('/').pop()}:{frame.line}
+            {frame.file ? `${frame.file.split('/').pop()}:${frame.line}` : 'source unavailable'}
           </span>
         </button>
       ))}

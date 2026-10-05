@@ -268,7 +268,7 @@ export function Avatar({ source }: Props) {
                     type="button"
                     onClick={() => void actions.scram()}
                     title="Drop the rods — stop this turn, keep what it wrote"
-                    className="flex items-center gap-1 rounded bg-danger px-2 py-0.5 text-[11px] font-semibold text-on-primary"
+                    className="flex items-center gap-1 rounded bg-danger px-2 py-0.5 text-[11px] font-semibold text-on-danger"
                   >
                     <Zap size={11} />
                     SCRAM

@@ -684,6 +684,69 @@ const turnRequest: ChatRequest = {
 
 const lastMessage = (messages: Message[]) => messages[messages.length - 1];
 
+test('a single inference slot queues three subagents and their parent without blocking dispatch', { timeout: 5000 }, async (t) => {
+  // One shared backend slot, as with llama-server --parallel 1. Tool execution happens after
+  // stream() releases that slot; waiting for agents must never reserve it for the parent.
+  let tail = Promise.resolve();
+  let active = 0;
+  let maximumActive = 0;
+  const singleSlot = (work: () => Promise<StreamResult>): Promise<StreamResult> => {
+    const result = tail.then(async () => {
+      active += 1;
+      maximumActive = Math.max(maximumActive, active);
+      try { return await work(); }
+      finally { active -= 1; }
+    });
+    tail = result.then(() => undefined, () => undefined);
+    return result;
+  };
+  const setup = world(t, (request, _signal, gate) => singleSlot(async () => {
+    await gate;
+    return oneStep(request, call('read', 'read_file', { path: 'README.md' }), 'Read README.md.');
+  }));
+  const chat = conversation(setup, 'full');
+  t.after(() => { setup.release(); chat.agents.stop(); });
+  const model = chatModel([
+    () => ({ content: '', toolCalls: ['explorer', 'code-reviewer', 'security-reviewer'].map((agent, index) =>
+      agentCall(`start-${index}`, 'start_agent', { agent, task: 'Read README.md.', title: agent })) }),
+    () => ({ content: '', toolCalls: [agentCall('wait', 'wait_for_agents', {})] }),
+    (messages) => {
+      const reports = lastMessage(messages).content ?? '';
+      for (const agent of ['Explorer', 'Code reviewer', 'Security reviewer']) assert.match(reports, new RegExp(`${agent} finished`));
+      return { content: 'All three agents finished on one inference slot.', toolCalls: [] };
+    },
+  ]);
+  const provider: StreamingProvider = {
+    stream: (request, callback, alive, signal) => singleSlot(() => model.provider.stream(request, callback, alive, signal)),
+  };
+  const turn = runToolLoop({
+    provider,
+    toolRuntime: chat.agents.runtime,
+    background: chat.agents.background,
+    request: turnRequest,
+    runId: 'reply-1',
+    mode: 'full',
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  await until(() => setup.requests.length === 3, 'all three agents to request the single slot');
+  assert.equal(chat.agents.background.running(), 3, 'dispatch does not depend on available inference slots');
+  assert.deepEqual(tasks.list().map((task) => task.state), ['running', 'running', 'running']);
+  assert.equal(active, 1, 'one agent is generating while the others are queued');
+  setup.release();
+
+  const result = await turn;
+  assert.equal(result.reason, 'finished');
+  assert.equal(result.content, 'All three agents finished on one inference slot.');
+  assert.deepEqual(tasks.list().map((task) => task.state), ['done', 'done', 'done']);
+  assert.equal(setup.ran.length, 3);
+  assert.equal(setup.requests.length, 6, 'each agent completed its tool round and final reply');
+  assert.equal(maximumActive, 1, 'parent and agent generations shared the same slot throughout');
+  assert.equal(active, 0);
+});
+
 test('the turn carries on while its agent works, and answers with the report', async (t) => {
   const setup = world(t, heldUntilReleased('Two findings: an unchecked path, and a missing tier.'));
   const chat = conversation(setup, 'full');

@@ -48,7 +48,7 @@ export class AppearanceSettingsStore {
 export const appearanceBackground = (settings: AppearanceSettings): string => settings.theme === 'light' ? '#f6f5f2' : '#141414';
 
 /** Identity is checked separately: same-origin preview pages are not app-owned windows. */
-export function isAppearancePage(url: string, entry: 'index.html' | 'about.html' | 'avatar.html', rendererDirectory: string, devServerUrl?: string): boolean {
+export function isAppearancePage(url: string, entry: 'index.html' | 'about.html' | 'avatar.html' | 'recovery.html', rendererDirectory: string, devServerUrl?: string): boolean {
   try {
     const actual = new URL(url);
     if (actual.username || actual.password) return false;
@@ -61,10 +61,10 @@ export function isAppearancePage(url: string, entry: 'index.html' | 'about.html'
   } catch { return false; }
 }
 
-export function mayReadAppearance(surface: 'main' | 'about' | 'avatar' | null, mainFrame: boolean, trustedPage: boolean): boolean {
+export function mayReadAppearance(surface: 'main' | 'about' | 'avatar' | 'recovery' | null, mainFrame: boolean, trustedPage: boolean): boolean {
   return surface !== null && mainFrame && trustedPage;
 }
 
-export function mayUpdateAppearance(surface: 'main' | 'about' | 'avatar' | null, mainFrame: boolean, trustedPage: boolean): boolean {
+export function mayUpdateAppearance(surface: 'main' | 'about' | 'avatar' | 'recovery' | null, mainFrame: boolean, trustedPage: boolean): boolean {
   return surface === 'main' && mainFrame && trustedPage;
 }

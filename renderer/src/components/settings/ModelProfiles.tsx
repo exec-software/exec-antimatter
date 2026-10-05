@@ -1,3 +1,5 @@
+import { ThinkingLevelField } from './ThinkingLevelField';
+import type { ThinkingLevel } from '../../../../src/api/types';
 import { useEffect, useState } from 'react';
 import { Check, ChevronDown, RotateCcw } from 'lucide-react';
 import type { ModelProfile, ProfileSource, ProviderConfig } from '../../types';
@@ -37,9 +39,11 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
   const [context, setContext] = useState('');
   const [output, setOutput] = useState('');
   const [toolCalls, setToolCalls] = useState('');
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('default');
 
   const apply = (next: ModelProfile) => {
     setProfile(next);
+    setThinkingLevel(next.thinkingLevel ?? 'default');
     setContext(String(next.contextTokens));
     setOutput(String(next.maxOutputTokens));
     setToolCalls(String(next.maxToolCallsPerMessage));
@@ -54,6 +58,7 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
   const save = async () =>
     apply(
       await window.electronAPI.profiles.set(source.id, modelId, {
+        thinkingLevel,
         contextTokens: Number(context) || undefined,
         maxOutputTokens: Number(output) || undefined,
         maxToolCallsPerMessage: Number(toolCalls) || undefined,
@@ -64,6 +69,7 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
 
   if (!profile) return null;
   const dirty =
+    thinkingLevel !== (profile.thinkingLevel ?? 'default') ||
     Number(context) !== profile.contextTokens ||
     Number(output) !== profile.maxOutputTokens ||
     Number(toolCalls) !== profile.maxToolCallsPerMessage;
@@ -95,6 +101,7 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
       {open && (
         <div className="border-t border-line px-2 py-2">
           <p className="mb-2 text-[10px] leading-relaxed text-ink-3">{SOURCE_HINT[profile.contextSource]}</p>
+          <div className="mb-3"><ThinkingLevelField source={source} modelId={modelId} value={thinkingLevel} onChange={setThinkingLevel} /></div>
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-[10px] uppercase tracking-wide text-ink-3">
               <span className="mb-1 block">Context</span>

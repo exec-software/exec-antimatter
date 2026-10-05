@@ -1,6 +1,7 @@
 import type { Message } from '../../types';
 import { MessageBody } from './MessageBody';
 import { PinToggle } from './PinToggle';
+import { useConversationUi } from './conversationUi';
 
 /**
  * One turn in the transcript.
@@ -22,6 +23,7 @@ interface Props {
 }
 
 export function ChatMessageBubble({ message, isActive, isPinned, onTogglePin }: Props) {
+  const { assistantName = 'Antimatter' } = useConversationUi();
   const isUser = message.role === 'user';
   const hasContent = message.content.length > 0 || (message.attachments?.length ?? 0) > 0;
 
@@ -45,7 +47,7 @@ export function ChatMessageBubble({ message, isActive, isPinned, onTogglePin }: 
   }
 
   return (
-    <article className="group relative min-w-0" aria-label="Antimatter response">
+    <article className="group relative min-w-0" aria-label={`${assistantName} response`}>
       <div className="min-w-0 text-sm leading-relaxed text-ink">
         <MessageBody message={message} isActive={isActive} />
       </div>

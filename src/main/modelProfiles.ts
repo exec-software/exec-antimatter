@@ -1,3 +1,5 @@
+import { isThinkingLevel } from '../api/thinking';
+import type { ThinkingLevel } from '../api/types';
 import { existsSync, readFileSync } from 'node:fs';
 import { DEFAULT_MAX_TOOL_CALLS, toolCallCap } from '../api/toolArguments';
 import { homedir } from 'node:os';
@@ -26,6 +28,7 @@ import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } f
 export type ProfileSource = 'override' | 'server' | 'known' | 'default';
 
 export interface ModelProfile {
+  thinkingLevel: ThinkingLevel;
   modelId: string;
   /** Optional model-specific standing brief, composed before Antimatter's safety grounding. */
   instructions?: string;
@@ -43,6 +46,7 @@ export interface ModelProfile {
 }
 
 export interface ProfileOverride {
+  thinkingLevel?: ThinkingLevel;
   instructions?: string;
   contextTokens?: number;
   maxOutputTokens?: number;
@@ -246,6 +250,7 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
   const output = overrideOutput ?? Math.min(fromKnownOutput ?? OUTPUT_CEILING, defaultOutput(contextTokens));
   return {
     modelId,
+    thinkingLevel: isThinkingLevel(override.thinkingLevel) ? override.thinkingLevel : 'default',
     instructions: typeof override.instructions === 'string' ? override.instructions.trim() : '',
     contextTokens,
     // An override is still bounded by the window: asking for more output than the model can
@@ -266,6 +271,7 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
 }
 
 export function setOverride(providerId: string, modelId: string, patch: ProfileOverride | null): void {
+  if (patch?.thinkingLevel !== undefined && !isThinkingLevel(patch.thinkingLevel)) throw new Error('Unknown thinking level.');
   const current = read();
   const overrides = { ...current.overrides };
   if (patch === null) delete overrides[key(providerId, modelId)];

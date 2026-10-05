@@ -7,7 +7,7 @@ export interface ThemePalette {
   line: string; lineSoft: string; ink: string; ink2: string; ink3: string;
   primary: string; primaryStrong: string; onPrimary: string;
   accent: string; accentStrong: string; onAccent: string;
-  danger: string; success: string; warning: string; info: string;
+  danger: string; onDanger: string; success: string; warning: string; info: string;
 }
 
 export const ACCENT_PRESETS = [
@@ -53,12 +53,10 @@ export function paletteFor(input: AppearanceSettings): ThemePalette {
   const base = light ? {
     surface: '#f6f5f2', surface2: '#fdfcf9', surface3: '#e9e7e2', surface0: '#f0eee9', raised: '#ffffff',
     line: '#d2cec6', lineSoft: '#e5e1da', ink: '#292723', ink2: '#615c55', ink3: '#6b645b',
-    primary: '#b13f0d', primaryStrong: '#9f370a', onPrimary: '#ffffff',
     danger: '#b63838', success: '#337146', warning: '#84600c', info: '#3266a0',
   } : {
     surface: clay.bg.page, surface2: clay.bg.surface, surface3: clay.bg['surface-alt'], surface0: clay.fg.inverse, raised: clay.bg.raised,
     line: clay.border.default, lineSoft: clay.border.muted, ink: clay.fg.default, ink2: clay.fg.muted, ink3: clay.fg.subtle,
-    primary: clay.primary.default, primaryStrong: clay.primary.hover, onPrimary: clay.fg.inverse,
     danger: clay.semantic.error, success: clay.semantic.success, warning: clay.semantic.warning, info: clay.semantic.info,
   };
   const backgrounds = [base.surface, base.surface2, base.surface3, base.surface0, base.raised];
@@ -66,7 +64,8 @@ export function paletteFor(input: AppearanceSettings): ThemePalette {
   const accentStrong = !light && settings.secondaryAccent === clay.accent.default ? clay.accent.hover
     : readableAccent(mix(accent, light ? '#000000' : '#ffffff', 0.16), backgrounds, light);
   const onAccent = contrastRatio(accent, '#ffffff') > contrastRatio(accent, '#0f0f0f') ? '#ffffff' : '#0f0f0f';
-  return { ...base, accent, accentStrong, onAccent };
+  const onDanger = contrastRatio(base.danger, '#ffffff') > contrastRatio(base.danger, '#0f0f0f') ? '#ffffff' : '#0f0f0f';
+  return { ...base, primary: accent, primaryStrong: accentStrong, onPrimary: onAccent, accent, accentStrong, onAccent, onDanger };
 }
 
 /** One palette drives Displacer roles, Tailwind aliases and the standalone About/avatar windows. */
@@ -77,7 +76,7 @@ export function themeVariables(settings: AppearanceSettings): Record<string, str
     line: p.line, 'line-soft': p.lineSoft, ink: p.ink, 'ink-2': p.ink2, 'ink-3': p.ink3,
     primary: p.primary, 'primary-strong': p.primaryStrong, 'on-primary': p.onPrimary,
     accent: p.accent, 'accent-strong': p.accentStrong, 'on-accent': p.onAccent,
-    danger: p.danger, success: p.success, warning: p.warning, info: p.info,
+    danger: p.danger, 'on-danger': p.onDanger, success: p.success, warning: p.warning, info: p.info,
   };
   const values: Record<string, string> = {
     '--ds-bg-page': p.surface, '--ds-bg-surface': p.surface2, '--ds-bg-surface-alt': p.surface3, '--ds-bg-raised': p.raised,

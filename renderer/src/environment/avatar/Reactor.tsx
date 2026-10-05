@@ -6,7 +6,7 @@ import type { CoreState } from './persona';
  * A containment ring, a core, and four control rods. The rods withdraw as it works, which is the
  * one piece of reactor behaviour that reads instantly even if you know nothing about reactors:
  * pulled out means going, pushed in means stopped. Everything else is colour — the teal of a
- * reactor pool at rest, the app's orange under load, red when something has tripped.
+ * reactor pool at rest, the action accent under load, red when something has tripped.
  */
 
 interface Props {

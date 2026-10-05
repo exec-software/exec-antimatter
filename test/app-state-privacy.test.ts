@@ -173,6 +173,7 @@ test('source and MCP stores migrate userData and replace files atomically at 060
     contextWindow: 131_072,
     vision: false,
     manuallyDeclared: true,
+    deployment: 'local',
   });
   const publicList = sourceStore.listPublic();
   assert.equal(publicList[0]?.credentialConfigured, true);

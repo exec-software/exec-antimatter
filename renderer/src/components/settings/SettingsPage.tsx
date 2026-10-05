@@ -3,6 +3,7 @@ import { ArrowUpRight, AudioLines, Cpu, Info, KeyRound, Plus, RefreshCw, Setting
 import type { ProviderConfig, SourceKind, SourceStoreInfo } from '../../types';
 import type { VoiceConfiguration } from '../../../../src/api/voice';
 import { AboutYouPanel } from './AboutYouPanel';
+import { AssistantPanel } from './AssistantPanel';
 import { AddSourceForm } from './AddSourceForm';
 import { BeholddPanel } from './BeholddPanel';
 import { HuggingFacePanel } from './HuggingFacePanel';
@@ -25,13 +26,14 @@ interface Props {
   onClose(): void;
   onOpenMemory(): void;
   onOpenModels(): void;
+  onOpenSetup?(): void;
   onVoiceConfigurationChanged(config: VoiceConfiguration): void;
 }
 
 const ICONS = { general: UserRound, models: Cpu, voice: AudioLines, devices: Smartphone, application: RefreshCw };
 const link = 'inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-ink-2 transition hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60';
 
-export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, onClose, onOpenMemory, onOpenModels, onVoiceConfigurationChanged }: Props) {
+export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, onClose, onOpenMemory, onOpenModels, onOpenSetup, onVoiceConfigurationChanged }: Props) {
   const section = target.section;
   const [visited, setVisited] = useState<Set<SettingsSection>>(() => new Set([section]));
   const [store, setStore] = useState<SourceStoreInfo | null>(null);
@@ -102,6 +104,10 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                   <AboutYouPanel onOpenMemory={onOpenMemory} />
                 </section>
                 <AvatarPanel active={section === 'general' && !showWhatsNew} />
+                <section className="mb-6 border-t border-line pt-6">
+                  <h3 className="mb-3 text-sm font-medium text-ink">Your assistant</h3>
+                  <AssistantPanel onOpenSetup={onOpenSetup} />
+                </section>
                 <ScreenCaptureSection />
               </>}</div>
               <div hidden={section !== 'models'}>{shown('models') && <>

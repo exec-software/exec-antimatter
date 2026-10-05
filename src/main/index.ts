@@ -1,5 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
+import { SetupStore } from './setup';
+import { renderAssistantIdentity } from '../api/setup';
 import type { AppearanceSettings } from '../api/appearance';
 import { ChatImportService } from './chatImports/service';
 import { installSpellingMenu } from './spellingMenu';
@@ -8,7 +10,9 @@ import { defaultVoiceSettings, VoiceSettingsStore, voiceSources } from './voice/
 import { VoiceGuidanceQueue } from './voice/guidance';
 import { restoreDeliveredVoiceHistory } from './voice/history';
 import { isVoiceAppUrl, mayCaptureVoice } from './voice/permissions';
-import { discoverLocalSpeechSource, transcribeVoice, synthesizeVoice, probeVoiceBackend } from './voice/backend';
+import { discoverLocalSpeechSource, transcribeVoice, synthesizeVoice, synthesizeVoiceStream, probeVoiceBackend } from './voice/backend';
+import { VoiceSpeechDelivery } from './voice/speechDelivery';
+import { RealtimeTranscription, discoverLocalTranscriptionSource } from './voice/realtime';
 import type { VoiceCommand, VoicePhase } from '../api/voice';
 import { openExternalTerminal } from './externalTerminal';
 import { DesktopAvatar } from './avatar/desktop';
@@ -18,9 +22,10 @@ import { withTerminal } from './terminalTools';
 import { ExtensionRegistry } from './extensions/registry';
 import { withSkills } from './extensions/tools';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, openSync, readSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'path';
+import { basename, dirname, join, relative, resolve } from 'path';
 import { insideWorkspace } from '../../mcp/workspace';
 import { ProviderManager } from '../api/providers';
 import type {
@@ -47,9 +52,16 @@ import { LiveAccess } from './liveAccess';
 import { AppEventBus } from './appEvents';
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
+import { WorkloadDeployments, isWorkloadSource } from './workloadDeployment';
+import { downloadWorkload, workloadById } from './workloads';
 import * as envDebug from './environment/debug';
 import * as envExec from './environment/exec';
 import * as envFiles from './environment/files';
+import { resolveNyToolchain } from './environment/ny';
+import { NyLanguageServer } from './environment/nyLanguageServer';
+import { inspectNyModule, nyModulePath } from './environment/nyInspector';
+import { buildNyFile, createNyProject, nySourcePath } from './environment/nyProjects';
+import type { NyDocument, NyLocation, NyStatus } from '../api/ny';
 import * as editLock from './editLock';
 import { isAllowedExternalUrl } from './externalLinks';
 import * as carbon from './carbon';
@@ -59,7 +71,7 @@ import { wireRecovery } from './recovery/wire';
 import * as mcp from './mcp';
 import { withMcpControl, withMcpWorkspace } from './mcpLease';
 import * as mcpStore from './mcpStore';
-import { ensurePrivateDirectory } from './privateState';
+import { ensurePrivateDirectory, writePrivateFileAtomic } from './privateState';
 import { fitToBudget, fitWithCompactionNotice, isCompactionNotice, promptBudget } from './context';
 import { standingContext, type ContextSnapshot, type MemoryAccess } from './memory/context';
 import { instructionAllowance } from './memory/instructions';
@@ -127,6 +139,7 @@ import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
 import { mergeProbedModels, persistedModel, probeSource } from './probe';
 import { devParentPid, watchDevParent } from './devParentWatch';
 import { readSourceReadiness, type SourceReadiness } from './sourceReadiness';
+import { inspectManagedSource, managedSourceReadiness } from './managedSourceInspection';
 import { refreshSource } from './sourceRefresh';
 import { isActiveStage, type ItemDraft, type ItemKind, type ItemStatus, type SnitchItem, type SnitchRelease } from './snitch/model';
 import { decodeIssueId, ownsSnitchTarget, Pipeline } from './snitch/pipeline';
@@ -173,6 +186,10 @@ if (devOwnerPid !== null) {
 let mainWindow: BrowserWindow | null = null;
 let desktopAvatar: DesktopAvatar | null = null;
 const appearanceStore = new AppearanceSettingsStore(join(app.getPath('userData'), 'appearance.json'));
+// Capture this before automatic source seeding or the renderer's first empty checkpoint.
+const existingConfiguration = existsSync(conversations.location()) ||
+  existsSync(join(app.getPath('userData'), 'sources.json')) || existsSync(join(homedir(), '.antimatter', 'user.json'));
+const setupStore = new SetupStore(join(app.getPath('userData'), 'setup.json'), () => existingConfiguration);
 const extensions = new ExtensionRegistry({
   storePath: join(app.getPath('userData'), 'extensions.json'),
   personalSkillsRoot: join(homedir(), '.antimatter', 'skills'),
@@ -194,21 +211,29 @@ const providerManager = new ProviderManager();
  * that source, not to app launch. Every other request retires it first so the same 30B checkpoint
  * cannot remain resident in both app-managed engines.
  */
-providerManager.usePrepareProvider(async (providerId) => {
-  const conflict = llamaVulkan.managedSourceConflict(providerId, (id) => providerManager.busy(id));
-  if (conflict) throw new Error(conflict);
-  if (providerId === llamaVulkan.SOURCE_ID) {
-    if (beholdd.status().ownership === 'app') await beholdd.stop();
-    // The key belongs only to this app-owned process lifetime. PreparedProviderConnection carries
-    // it directly to the request; never persist it or churn the provider registry on each turn.
-    return llamaVulkan.start();
-  }
-
-  if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
-  if (providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
-    const state = await beholdd.start({});
-    if (!state.ready) throw new Error('beholdd (bundled CPU) did not become ready');
-  }
+let preparation: Promise<unknown> = Promise.resolve();
+providerManager.usePrepareProvider((providerId) => {
+  // Serialize the check with the switch. Another chat may be reserving a different workload.
+  const next = preparation.then(async () => {
+    const activeSource = llamaVulkan.managedSourceId();
+    if (activeSource && activeSource !== providerId && providerManager.busy(activeSource)) {
+      throw new Error('The current local workload is serving a request. Wait for it to finish before switching sources.');
+    }
+    const managed = providerId === llamaVulkan.SOURCE_ID || isWorkloadSource(providerId);
+    if (managed) {
+      if (providerManager.busy(llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID)) throw new Error('Bundled CPU inference is busy. Wait for it to finish before switching workloads.');
+      const selection = isWorkloadSource(providerId) ? workloadDeployments.runtime(providerId) : undefined;
+      if (beholdd.status().ownership === 'app') await beholdd.stop();
+      return llamaVulkan.start(selection);
+    }
+    if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
+    if (providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
+      const state = await beholdd.start({});
+      if (!state.ready) throw new Error('beholdd (bundled CPU) did not become ready');
+    }
+  });
+  preparation = next.catch(() => undefined);
+  return next;
 });
 
 // Where the projects root is remembered. The projects themselves live wherever it points,
@@ -235,9 +260,12 @@ const send = (channel: string, payload: unknown) => {
 };
 
 let localSpeechSource: import('../api/types').ProviderConfig | null = null;
+let localTranscriptionSource: import('../api/types').ProviderConfig | null = null;
 let lastSpeechDiscovery = 0;
-const availableVoiceSources = () => [...providerManager.listProviders(), ...(localSpeechSource ? [localSpeechSource] : [])];
+const availableVoiceSources = () => [...providerManager.listProviders(), ...(localSpeechSource ? [localSpeechSource] : []), ...(localTranscriptionSource ? [localTranscriptionSource] : [])];
 const voiceSettings = new VoiceSettingsStore(join(app.getPath('userData'), 'voice.json'), availableVoiceSources);
+const speechDeliveries = new Map<string, VoiceSpeechDelivery>();
+const liveTranscriptions = new Map<string, { sessionId: string; senderId: number; transport: RealtimeTranscription }>();
 const voiceSession = new VoiceSession((state) => {
   send('voice:state', state);
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(!state.active);
@@ -309,6 +337,8 @@ const hub = new HubService({
   },
 });
 beholdd.usePreparedConfig(() => hub.registrar.prepareStart());
+const workloadDeployments = new WorkloadDeployments(app.getPath('userData'), hub.downloads, (sourceId) =>
+  !!sourceStore.find(sourceId)?.models.some((model) => model.id === sourceId.slice('workload-'.length)));
 
 /**
  * Updates from exec-lich's builds share: buildd's latest.json, installed through the release's own
@@ -356,7 +386,7 @@ function updateRestartBlockers(): string[] {
     orchestratorRetries: orchestration.retrying.length,
     recoveryBusy: recoveryShell.state().busy,
     liveTerminals: terminal.list().filter((session) => session.exit === null).length,
-    environmentRun: envExec.current()?.exit === null,
+    environmentRun: envExec.current()?.exit === null || !!nyBuildController,
     debuggerActive: envDebug.state().phase !== 'stopped',
     editBusy: editLock.busy(),
   }), ...(voiceSession.snapshot().active ? ['A live voice session is active.'] : [])];
@@ -843,10 +873,13 @@ ipcMain.handle(
 const inspectStoredSource = async (id: string, persist: boolean) => {
   const source = sourceStore.find(id);
   if (!source) throw new Error(`Inference source "${id}" is not configured.`);
-  const result = await refreshSource(source, persist, {
+  const deps = {
     probe: probeSource,
-    save: (next) => sourceStore.save(hub.withRegisteredModels(next)),
-  });
+    save: (next: InferenceSource) => sourceStore.save(hub.withRegisteredModels(next)),
+  };
+  const result = id === llamaVulkan.SOURCE_ID || isWorkloadSource(id)
+    ? await inspectManagedSource(source, persist, { ...deps, connectionFor: llamaVulkan.connectionFor })
+    : await refreshSource(source, persist, deps);
   if (result.saved) {
     providerManager.addConfig(result.saved);
     eyes.forget();
@@ -873,6 +906,9 @@ ipcMain.handle('providers:storeInfo', () => ({
 ipcMain.handle('providers:readiness', async (_event, id: string): Promise<SourceReadiness> => {
   const source = typeof id === 'string' ? sourceStore.find(id) : undefined;
   if (!source) return { state: 'unknown' };
+  if (id === llamaVulkan.SOURCE_ID || isWorkloadSource(id)) {
+    return managedSourceReadiness(id, { connectionFor: llamaVulkan.connectionFor, read: readSourceReadiness });
+  }
   return readSourceReadiness(source);
 });
 
@@ -947,6 +983,24 @@ ipcMain.handle('developer:set', (_event, next: unknown) => {
  * their notes again on their next turn instead of going on with the ones they started with.
  */
 const memoryChanged = () => send('memory:changed', { at: Date.now() });
+
+ipcMain.handle('setup:get', (event) => { requireMainFrame(event); return setupStore.get(); });
+ipcMain.handle('setup:assistant', (event, patch: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  const state = setupStore.updateAssistant(patch);
+  memoryStore.bumpRevision();
+  memoryChanged();
+  send('setup:changed', state);
+  return state;
+});
+ipcMain.handle('setup:complete', (event) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  const state = setupStore.complete();
+  send('setup:changed', state);
+  return state;
+});
 
 ipcMain.handle('memory:state', (_event, target: unknown) => pageState(target, mcpStore.workspace()));
 ipcMain.handle('memory:settings', (_event, patch: unknown) => {
@@ -1033,7 +1087,12 @@ ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
   rememberInteractiveTurn(request);
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
-  return provider.chat(request);
+  const profile = profileFor(request.providerId, request.model);
+  const brief = renderAssistantIdentity(setupStore.get().assistant);
+  const messages = brief ? [{ id: 'assistant-identity', role: 'system' as const,
+    content: mergeInstructions(brief, ...request.messages.filter((message) => message.role === 'system').map((message) => message.content)) ?? '' },
+    ...request.messages.filter((message) => message.role !== 'system')] : request.messages;
+  return provider.chat({ ...request, messages, thinkingLevel: profile.thinkingLevel });
 });
 
 /**
@@ -1476,6 +1535,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     const liveStanding = standingContext(workspace, memoryAccessForMode(effectiveMode), standingSnapshot, instructionAllowance(budget));
     standingSnapshot = liveStanding.snapshot;
     return mergeInstructions(
+    renderAssistantIdentity(setupStore.get().assistant),
     profile.instructions,
     request.messages.find((message) => message.role === 'system')?.content,
     liveStanding.snapshot.text,
@@ -1577,7 +1637,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
 
     const result = await runToolLoop({
       provider,
-      request: { ...request, messages, maxTokens: profile.maxOutputTokens, maxToolCalls: profile.maxToolCallsPerMessage },
+      request: { ...request, messages, maxTokens: profile.maxOutputTokens, maxToolCalls: profile.maxToolCallsPerMessage, thinkingLevel: profile.thinkingLevel },
       runId,
       mode,
       currentMode: () => runAccess.get(runId) ?? mode,
@@ -1641,6 +1701,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       // Its own channel rather than a field on stream-data: the renderer rebuilds the thread tree
       // for every content frame, and a reasoning model sends forty times as many of these.
       onReasoning: (content) => send('chat:reasoning', { id: runId, content }),
+      onMetrics: (event) => send('chat:metrics', { ...event, id: runId }),
       onTranscript: (messages) => {
         partialTranscript = messages;
         // Tool checkpoints are the recovery boundary. Persist them synchronously so an orderly
@@ -2013,6 +2074,7 @@ const orchestratorRunner = createRunner({
       instructions: profile.instructions,
       maxOutputTokens: profile.maxOutputTokens,
       maxToolCalls: profile.maxToolCallsPerMessage,
+      thinkingLevel: profile.thinkingLevel,
       budgetTokens: promptBudget(profile, []),
       budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
     };
@@ -2177,6 +2239,7 @@ const agentProvider = (providerName: string | null, model: string | null) => {
     sourceName: resolved.source.name,
     maxOutputTokens: profile.maxOutputTokens,
     maxToolCalls: profile.maxToolCallsPerMessage,
+    thinkingLevel: profile.thinkingLevel,
     budgetTokens: promptBudget(profile, []),
     budgetForTools: (tools: readonly ToolDefinition[]) => promptBudget(profile, tools),
   };
@@ -2255,8 +2318,8 @@ ipcMain.handle('profiles:rename', (_event, id: string, name: string) => {
 });
 ipcMain.handle('profiles:setMode', (_event, id: string, mode: unknown) => {
   if (typeof id !== 'string') throw new Error('Invalid profile.');
-  if (mode !== null && mode !== 'single' && mode !== 'distributed') throw new Error('Unknown profile mode.');
-  return profiles.setMode(id, mode as 'single' | 'distributed' | null);
+  if (mode !== null && mode !== 'local' && mode !== 'distributed' && mode !== 'provider') throw new Error('Unknown profile mode.');
+  return profiles.setMode(id, mode as 'local' | 'distributed' | 'provider' | null);
 });
 
 ipcMain.handle('routing:enabled', () => routing.enabled());
@@ -2450,6 +2513,10 @@ envDebug.connect({
 
 async function openEnvironment(directory: string | null): Promise<{ root: string; entries: envFiles.Entry[] }> {
   const target = directory || mcpStore.workspace();
+  if (envFiles.location() && resolve(target) !== envFiles.location()) {
+    nyBuildController?.abort(); nyLanguageService?.dispose(); nyLanguageService = null;
+    envExec.stop(); await envDebug.stop();
+  }
   const root = envFiles.useRoot(target);
 
   // Choosing a directory to work in is exactly the nomination the write guard waits for.
@@ -2490,13 +2557,17 @@ ipcMain.handle('env:stop', () => envExec.stop());
 ipcMain.handle('env:debuggable', (_event, path: string) => envDebug.debuggable(path));
 ipcMain.handle('env:debugStart', (_event, path: string, breakpoints: envDebug.Breakpoint[]) => {
   assertNotCommittingAutomaticRestart();
-  return envDebug.start({ file: envFiles.within(path), root: envFiles.location(), breakpoints });
+  const file = envFiles.within(path);
+  const nySdkPath = /\.(ny|nil)$/i.test(file) ? resolveNyToolchain(envFiles.location(), nyOptions()).sdkPath ?? nyOptions().sdkPath : undefined;
+  return envDebug.start({ file, root: envFiles.location(), breakpoints, nySdkPath });
 });
 ipcMain.handle('env:debugState', () => envDebug.state());
 ipcMain.handle('env:debugBreakpoints', (_event, breakpoints: envDebug.Breakpoint[]) =>
   envDebug.applyBreakpoints(breakpoints)
 );
 ipcMain.handle('env:debugResume', () => envDebug.resume());
+ipcMain.handle('env:debugPause', () => envDebug.pause());
+ipcMain.handle('env:debugSelectFrame', (_event, frameId: string) => envDebug.selectFrame(frameId));
 ipcMain.handle('env:debugStepOver', () => envDebug.stepOver());
 ipcMain.handle('env:debugStepInto', () => envDebug.stepInto());
 ipcMain.handle('env:debugStepOut', () => envDebug.stepOut());
@@ -2504,6 +2575,92 @@ ipcMain.handle('env:debugEval', (_event, expression: string, frameId?: string) =
   envDebug.evaluate(expression, frameId)
 );
 ipcMain.handle('env:debugStop', () => envDebug.stop());
+
+// Ny tool paths are application preferences, never executable commands read from a project file.
+const nySettingsPath = join(app.getPath('userData'), 'ny-tools.json');
+const nyOptions = () => {
+  let sdkPath: string | undefined;
+  if (existsSync(nySettingsPath)) {
+    const saved: unknown = JSON.parse(readFileSync(nySettingsPath, 'utf8'));
+    if (!saved || typeof saved !== 'object' || typeof (saved as { sdkPath?: unknown }).sdkPath !== 'string') throw new Error('Ny SDK settings could not be read. Select the SDK again.');
+    sdkPath = (saved as { sdkPath: string }).sdkPath || undefined;
+  }
+  return { sdkPath, appDirectory: app.getAppPath() };
+};
+let nyLanguageService: NyLanguageServer | null = null;
+let nyLanguageKey = '';
+let nyBuildController: AbortController | null = null;
+const nyRoot = () => envFiles.location() || mcpStore.workspace();
+const nyStatus = (): NyStatus => {
+  const options = nyOptions(); const tools = resolveNyToolchain(nyRoot(), options);
+  const available = !!tools.lsp;
+  return { available, sdkPath: tools.sdkPath, configuredPath: options.sdkPath ?? '', compiler: !!tools.compiler, interpreter: !!tools.interpreter,
+    debugger: !!tools.debugger, lsp: !!tools.lsp, message: available ? 'Ny language tools ready. Completion and navigation use the current document.' : tools.error || 'Select a Ny SDK to enable language tools.' };
+};
+const nyLanguage = (document: NyDocument) => {
+  const root = nyRoot(); nySourcePath(root, document?.path);
+  const options = nyOptions(); const key = JSON.stringify([root, options]);
+  if (!nyLanguageService || key !== nyLanguageKey) { nyLanguageService?.dispose(); nyLanguageService = new NyLanguageServer(root, options); nyLanguageKey = key; }
+  return nyLanguageService;
+};
+const nyBuild = async (path: string, mode: 'check' | 'build') => {
+  assertNotCommittingAutomaticRestart();
+  if (nyBuildController) throw new Error('A Ny build is already running. Cancel it before starting another.');
+  const controller = new AbortController(); nyBuildController = controller;
+  try { return await buildNyFile(nyRoot(), path, mode, nyOptions(), controller.signal); }
+  finally { if (nyBuildController === controller) nyBuildController = null; }
+};
+ipcMain.handle('ny:status', event => { requireMainFrame(event); return nyStatus(); });
+ipcMain.handle('ny:restart', event => {
+  requireMainFrame(event); nyLanguageService?.dispose(); nyLanguageService = null;
+  return nyStatus();
+});
+ipcMain.handle('ny:chooseSdk', async event => {
+  requireMainFrame(event);
+  const chosen = await dialog.showOpenDialog(mainWindow!, { title: 'Select Ny SDK or Ny repository', properties: ['openDirectory'] });
+  if (chosen.canceled || !chosen.filePaths[0]) return null;
+  const sdkPath = chosen.filePaths[0]; const tools = resolveNyToolchain(nyRoot(), { sdkPath });
+  if (!tools.compiler || !tools.interpreter || !tools.lsp || !tools.debugger) throw new Error('Choose a complete Ny SDK with nycompiler, nyinterpreter, nylsp, and nydebugger.');
+  writePrivateFileAtomic(nySettingsPath, JSON.stringify({ version: 1, sdkPath }, null, 2) + '\n');
+  nyLanguageService?.dispose(); nyLanguageService = null;
+  return nyStatus();
+});
+ipcMain.handle('ny:completion', async (event, document: NyDocument) => {
+  requireMainFrame(event); const result = await nyLanguage(document).query('completion', document);
+  return Array.isArray(result) ? result : (result && typeof result === 'object' && 'items' in result && Array.isArray(result.items) ? result.items : []);
+});
+ipcMain.handle('ny:hover', (event, document: NyDocument) => { requireMainFrame(event); return nyLanguage(document).query('hover', document); });
+ipcMain.handle('ny:symbols', (event, document: NyDocument) => { requireMainFrame(event); return nyLanguage(document).query('documentSymbol', document); });
+ipcMain.handle('ny:inspectNil', (event, path: string) => { requireMainFrame(event); return inspectNyModule(nyRoot(), path); });
+ipcMain.handle('ny:diagnostics', (event, document: NyDocument) => { requireMainFrame(event); return nyLanguage(document).diagnostics(document); });
+ipcMain.handle('ny:definition', async (event, document: NyDocument) => {
+  requireMainFrame(event); const result = await nyLanguage(document).query('definition', document);
+  return (Array.isArray(result) ? result : result ? [result] : []).flatMap((location: NyLocation) => {
+    try { const file = nySourcePath(nyRoot(), fileURLToPath(location.uri)); return [{ ...location, path: relative(realpathSync(nyRoot()), file).replace(/\\/g, '/') }]; }
+    catch { return []; }
+  });
+});
+ipcMain.handle('ny:check', (event, path: string) => { requireMainFrame(event); return nyBuild(path, 'check'); });
+ipcMain.handle('ny:build', (event, path: string) => { requireMainFrame(event); return nyBuild(path, 'build'); });
+ipcMain.handle('ny:cancel', event => { requireMainFrame(event); nyBuildController?.abort(); });
+ipcMain.handle('ny:run', async (event, path: string) => {
+  requireMainFrame(event); const root = nyRoot(); const tools = resolveNyToolchain(root, nyOptions());
+  if (!tools.interpreter) throw new Error('Select a Ny SDK containing nyinterpreter.');
+  if (typeof path === 'string' && /\.nil$/i.test(path)) {
+    assertNotCommittingAutomaticRestart();
+    return envExec.start({ command: tools.interpreter, args: [nyModulePath(root, path)], cwd: root, label: `NIL · ${path}` });
+  }
+  const result = await nyBuild(path, 'build');
+  if (!result.success || !result.artifact) throw new Error(result.output);
+  if (root !== nyRoot()) throw new Error('The project changed while compiling. Run again in the selected project.');
+  return envExec.start({ command: tools.interpreter, args: [result.artifact], cwd: root, label: `Ny · ${path}` });
+});
+ipcMain.handle('ny:createProject', async (event, name: string) => {
+  requireMainFrame(event);
+  const chosen = await dialog.showOpenDialog(mainWindow!, { title: 'Choose parent folder for the new Ny project', properties: ['openDirectory', 'createDirectory'] });
+  if (chosen.canceled || !chosen.filePaths[0]) return null;
+  return createNyProject(chosen.filePaths[0], name);
+});
 
 // Conversations: the threads themselves, what is selected, what is pinned, and anything typed
 // but not sent. Saved here rather than in the renderer's storage so a conversation survives a
@@ -3674,6 +3831,34 @@ ipcMain.handle('vitals:sample', () => sampler.sample());
 
 // Model Hub IPC handlers. Every queue mutation answers with the whole list; progress also arrives on
 // hub:downloads, so a page that missed an event is corrected by the next one.
+ipcMain.handle('workloads:list', (event) => { requireMainFrame(event); return workloadDeployments.list(); });
+ipcMain.handle('workloads:download', (event, id: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  downloadWorkload(hub.downloads, id);
+  return workloadDeployments.list();
+});
+ipcMain.handle('workloads:configure', (event, id: unknown, peers: string[]) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  const workload = workloadById(id);
+  if (providerManager.busy(`workload-${workload.id}`)) throw new Error('Wait for this workload’s active request to finish before changing its configuration.');
+  const { source, contextTokens } = workloadDeployments.configure(id, peers);
+  const existing = sourceStore.find(source.id);
+  // Reconfiguration changes hardware settings without discarding a user's card edits.
+  if (existing) {
+    source.createdAt = existing.createdAt;
+    source.models = source.models.map((model) => ({ ...model, ...existing.models.find((entry) => entry.id === model.id),
+      contextWindow: contextTokens, deployment: peers.length ? 'distributed' : 'local' }));
+  }
+  providerManager.addConfig(sourceStore.save(source));
+  modelProfiles.setOverride(source.id, workload.id, { contextTokens,
+    maxOutputTokens: Math.min(workload.maxOutputTokens, Math.floor(contextTokens / 4)),
+    maxToolCallsPerMessage: workload.maxToolCallsPerMessage });
+  send('providers:changed', { at: Date.now() });
+  return workloadDeployments.list();
+});
+
 ipcMain.handle('hub:state', () => hub.state());
 ipcMain.handle('hub:search', (_event, query: HubSearchQuery) => hub.search(query));
 ipcMain.handle('hub:model', (_event, repoId: string) => hub.model(repoId));
@@ -3777,11 +3962,12 @@ const requireMainFrame = (event: Electron.IpcMainInvokeEvent): void => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('This action is only available in the Antimatter window.');
 };
 const appearanceAuthority = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => {
-  const surface: 'main' | 'about' | 'avatar' | null = event.sender === mainWindow?.webContents ? 'main'
+  const surface: 'main' | 'about' | 'avatar' | 'recovery' | null = event.sender === mainWindow?.webContents
+    ? (isAppearancePage(event.senderFrame?.url ?? '', 'recovery.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL) ? 'recovery' : 'main')
     : event.sender === aboutWindow?.webContents ? 'about'
       : desktopAvatar?.ownsWebContents(event.sender) ? 'avatar' : null;
   const mainFrame = !event.sender.isDestroyed() && event.senderFrame !== null && event.senderFrame === event.sender.mainFrame;
-  const entry = surface === 'main' ? 'index.html' : surface === 'about' ? 'about.html' : 'avatar.html';
+  const entry = surface === 'main' ? 'index.html' : surface === 'about' ? 'about.html' : surface === 'recovery' ? 'recovery.html' : 'avatar.html';
   const trustedPage = mainFrame && isAppearancePage(event.senderFrame!.url, entry, join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL);
   return { surface, mainFrame, trustedPage };
 };
@@ -3794,7 +3980,8 @@ const applyAppearance = (settings: AppearanceSettings): void => {
   for (const window of [mainWindow, aboutWindow]) {
     if (!window || window.isDestroyed() || window.webContents.isDestroyed()) continue;
     window.setBackgroundColor(appearanceBackground(settings));
-    const entry = window === mainWindow ? 'index.html' : 'about.html';
+    const entry = window === mainWindow
+      ? (isAppearancePage(window.webContents.getURL(), 'recovery.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL) ? 'recovery.html' : 'index.html') : 'about.html';
     if (isAppearancePage(window.webContents.getURL(), entry, join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
       window.webContents.send('appearance:changed', settings);
     }
@@ -3819,10 +4006,12 @@ const requireVoiceFrame = (event: Electron.IpcMainInvokeEvent): void => {
 };
 ipcMain.handle('voice:get', async (event) => {
   requireVoiceFrame(event);
-  // Read-only discovery of the optional local Kokoro service; never load a model here.
+  // Read-only discovery of installed local voice models; never load a model here.
   if (Date.now() - lastSpeechDiscovery > 30_000) {
     lastSpeechDiscovery = Date.now();
-    localSpeechSource = await discoverLocalSpeechSource().catch(() => null);
+    [localSpeechSource, localTranscriptionSource] = await Promise.all([
+      discoverLocalSpeechSource().catch(() => null), discoverLocalTranscriptionSource().catch(() => null),
+    ]);
   }
   try {
     return { settings: voiceSettings.read(), sources: voiceSources(availableVoiceSources()), state: voiceSession.snapshot() };
@@ -3856,11 +4045,53 @@ ipcMain.handle('voice:update', (event, sessionId: string, status: { phase?: Voic
   requireVoiceFrame(event); voiceSession.update(sessionId, status);
 });
 ipcMain.handle('voice:cancel', (event, sessionId: string, requestId: string) => { requireVoiceFrame(event); voiceSession.cancel(sessionId, requestId); });
+ipcMain.handle('voice:beginTranscription', (event, sessionId: string, requestId: string) => {
+  requireVoiceFrame(event);
+  if (voiceSession.assert(sessionId).inputMode !== 'realtime') return { active: false };
+  // The input request owns the socket until cancellation, while this invoke resolves
+  // at readiness so the renderer can start capture without buffering a cold load.
+  let ready!: (result: { active: boolean }) => void;
+  let failed!: (error: unknown) => void;
+  const readiness = new Promise<{ active: boolean }>((resolve, reject) => { ready = resolve; failed = reject; });
+  void voiceSession.request(sessionId, requestId, 'input', async (settings, signal) => {
+    const transport = new RealtimeTranscription();
+    const entry = { sessionId, senderId: event.sender.id, transport };
+    liveTranscriptions.set(requestId, entry);
+    try {
+      await transport.start(sessionId, selectedVoiceSource(settings.inputSourceId), settings.inputModel, {
+        signal, allowRemote: settings.allowRemote,
+        onEvent: (update) => {
+          if (!signal.aborted && !event.sender.isDestroyed()) event.sender.send('voice:transcription', { ...update, requestId });
+        },
+      });
+      if (signal.aborted) throw new Error('Live transcription cancelled.');
+      ready({ active: true });
+      await transport.waitUntilClosed();
+    } finally {
+      transport.stop(sessionId);
+      if (liveTranscriptions.get(requestId) === entry) liveTranscriptions.delete(requestId);
+    }
+  }).catch(failed);
+  return readiness;
+});
+const ownedLiveTranscription = (event: Electron.IpcMainInvokeEvent, sessionId: string, requestId: string) => {
+  requireVoiceFrame(event); voiceSession.assert(sessionId);
+  const entry = liveTranscriptions.get(requestId);
+  if (!entry || entry.sessionId !== sessionId || entry.senderId !== event.sender.id) throw new Error('This live transcription request has ended.');
+  return entry.transport;
+};
+ipcMain.handle('voice:appendTranscription', (event, sessionId: string, requestId: string, pcmBase64: string) =>
+  ownedLiveTranscription(event, sessionId, requestId).append(sessionId, pcmBase64));
+ipcMain.handle('voice:commitTranscription', (event, sessionId: string, requestId: string) =>
+  ownedLiveTranscription(event, sessionId, requestId).commit(sessionId));
+ipcMain.handle('voice:clearTranscription', (event, sessionId: string, requestId: string) =>
+  ownedLiveTranscription(event, sessionId, requestId).clear(sessionId));
 ipcMain.handle('voice:transcribe', (event, sessionId: string, requestId: string, payload: { wavBase64?: unknown; sampleRate?: unknown }) => {
   requireVoiceFrame(event);
   if (!payload || typeof payload.wavBase64 !== 'string' || payload.wavBase64.length > 3_000_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload.wavBase64)) throw new Error('Invalid or oversized voice recording.');
   const audio = Buffer.from(payload.wavBase64, 'base64');
   return voiceSession.request(sessionId, requestId, 'input', async (settings, signal) => {
+    if (settings.inputMode === 'realtime') throw new Error('Use streaming transcription for this input model.');
     const result = await transcribeVoice(selectedVoiceSource(settings.inputSourceId), settings.inputModel, audio,
       { mode: settings.inputMode, signal, allowRemote: settings.allowRemote });
     return result.text;
@@ -3875,6 +4106,24 @@ ipcMain.handle('voice:synthesize', (event, sessionId: string, requestId: string,
       { signal, allowRemote: settings.allowRemote });
     return { audioBase64: Buffer.from(result.audio).toString('base64'), mimeType: result.mediaType };
   });
+});
+ipcMain.handle('voice:synthesizeStream', (event, sessionId: string, requestId: string, text: unknown) => {
+  requireVoiceFrame(event);
+  if (typeof text !== 'string' || !text.trim() || text.length > 4000) throw new Error('Speech text must contain 1–4,000 characters.');
+  return voiceSession.request(sessionId, requestId, 'speech', async (settings, signal) => {
+    if (!settings.speechEnabled) throw new Error('Spoken replies are disabled in Voice setup.');
+    const delivery = new VoiceSpeechDelivery(sessionId, requestId, event.sender.id, signal,
+      (chunk) => event.sender.send('voice:speechChunk', chunk));
+    speechDeliveries.set(requestId, delivery);
+    try {
+      await synthesizeVoiceStream(selectedVoiceSource(settings.speechSourceId), settings.speechModel, settings.speechVoice, text,
+        (chunk) => delivery.send(chunk), { signal, allowRemote: settings.allowRemote });
+    } finally { if (speechDeliveries.get(requestId) === delivery) speechDeliveries.delete(requestId); }
+  });
+});
+ipcMain.handle('voice:acknowledgeSpeechChunk', (event, sessionId: string, requestId: string, sequence: unknown) => {
+  requireVoiceFrame(event);
+  speechDeliveries.get(requestId)?.acknowledge(sessionId, requestId, event.sender.id, sequence);
 });
 ipcMain.handle('voice:guide', (event, sessionId: string, runId: string, utteranceId: string, text: string) => {
   requireVoiceFrame(event); voiceSession.assert(sessionId);
@@ -4241,6 +4490,7 @@ app.on('will-quit', (event) => {
   beholdd.stopOnQuit();
   terminal.shutdown();
   envExec.shutdown();
+  nyBuildController?.abort(); nyLanguageService?.dispose();
   void envDebug.stop();
   void mcp.shutdown();
 });

@@ -83,7 +83,7 @@ export function ConfirmDialog({ title, message, confirmLabel, tone = 'default', 
             onClick={onConfirm}
             className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
               tone === 'danger'
-                ? 'bg-danger text-on-primary hover:brightness-110'
+                ? 'bg-danger text-on-danger hover:brightness-110'
                 : 'bg-primary text-on-primary hover:bg-primary-strong'
             }`}
           >

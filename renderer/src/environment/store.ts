@@ -43,6 +43,7 @@ export interface EnvironmentState {
   breakpoints: Breakpoint[];
   command: string;
   run: RunState | null;
+  nyBuilding: boolean;
   debug: DebugState;
   /** Console output since the last run started, as raw terminal bytes. */
   outputEpoch: number;
@@ -61,6 +62,7 @@ const EMPTY: EnvironmentState = {
   breakpoints: [],
   command: '',
   run: null,
+  nyBuilding: false,
   debug: NO_DEBUG,
   outputEpoch: 0,
   busy: false,
@@ -69,6 +71,11 @@ const EMPTY: EnvironmentState = {
 
 let state = EMPTY;
 let wired = false;
+let workspaceVersion = 0;
+let openRequest = 0;
+let runRequest = 0;
+let nyBuildVersion = 0;
+const commands = new Map<string, string>();
 const listeners = new Set<() => void>();
 
 const emit = () => listeners.forEach((listener) => listener());
@@ -104,8 +111,8 @@ export const breakpointsIn = (path: string): number[] =>
 /** Where execution is stopped, when it is stopped in the file on screen. */
 export const pausedAt = (path: string): number | null => {
   if (state.debug.phase !== 'paused') return null;
-  const top = state.debug.frames[0];
-  return top && top.file === path ? top.line : null;
+  const frame = state.debug.frames.find((entry) => entry.id === state.debug.selectedFrameId) ?? state.debug.frames[0];
+  return frame && frame.file === path ? frame.line : null;
 };
 
 const BREAKPOINTS_KEY = 'antimatter.environment.breakpoints';
@@ -132,9 +139,12 @@ function saveBreakpoints(root: string, breakpoints: Breakpoint[]): void {
 export const actions = {
   /** Opens a directory as the environment. Null means "whatever the workspace already is". */
   async open(directory: string | null): Promise<void> {
+    const opening = ++openRequest;
     set({ busy: true, error: '' });
     try {
       const { root, entries } = await api().open(directory);
+      if (opening !== openRequest) return;
+      if (root !== state.root) { workspaceVersion++; runRequest++; nyBuildVersion++; }
       set({
         root,
         ready: true,
@@ -144,11 +154,13 @@ export const actions = {
         files: root === state.root ? state.files : [],
         activePath: root === state.root ? state.activePath : null,
         breakpoints: loadBreakpoints(root),
+        run: root === state.root ? state.run : null,
+        nyBuilding: root === state.root ? state.nyBuilding : false,
       });
     } catch (error) {
-      set({ error: readable(error) });
+      if (opening === openRequest) set({ error: readable(error) });
     } finally {
-      set({ busy: false });
+      if (opening === openRequest) set({ busy: false });
     }
   },
 
@@ -171,14 +183,17 @@ export const actions = {
   },
 
   async openFile(path: string): Promise<void> {
+    const version = workspaceVersion;
     const already = state.files.find((file) => file.path === path);
-    if (already) {
+    if (already && !/\.nil$/i.test(path)) {
       set({ activePath: path });
+      void actions.suggestCommand(path);
       return;
     }
 
     try {
       const content = await api().read(path);
+      if (version !== workspaceVersion) return;
       const file: OpenFile = {
         path: content.path,
         text: content.text,
@@ -186,10 +201,10 @@ export const actions = {
         modified: content.modified,
         binary: content.binary,
       };
-      set({ files: [...state.files, file], activePath: file.path, error: '' });
-      if (!state.command) void actions.suggestCommand(file.path);
+      set({ files: [...state.files.filter(entry => entry.path !== file.path), file], activePath: file.path, error: '' });
+      void actions.suggestCommand(file.path);
     } catch (error) {
-      set({ error: readable(error) });
+      if (version === workspaceVersion) set({ error: readable(error) });
     }
   },
 
@@ -199,12 +214,14 @@ export const actions = {
 
   select(path: string): void {
     set({ activePath: path, reveal: null });
+    void actions.suggestCommand(path);
   },
 
   /** Opens a file at a line — how the call stack and the assistant point at code. */
   async reveal(path: string, line: number): Promise<void> {
+    const version = workspaceVersion;
     await actions.openFile(path);
-    set({ activePath: path, reveal: { path, line } });
+    if (version === workspaceVersion && state.files.some(file => file.path === path)) set({ activePath: path, reveal: { path, line } });
   },
 
   clearReveal(): void {
@@ -222,9 +239,13 @@ export const actions = {
   async save(path?: string): Promise<boolean> {
     const file = path ? state.files.find((entry) => entry.path === path) : active();
     if (!file || file.binary) return false;
+    const root = state.root;
 
     try {
+      if (!await api().unchanged(file.path, file.modified)) throw new Error(`${file.path} changed on disk. Reopen it or reconcile the changes before saving.`);
+      if (root !== state.root) return false;
       const written = await api().write(file.path, file.text);
+      if (root !== state.root) return false;
       set({
         files: state.files.map((entry) =>
           entry.path === file.path ? { ...entry, saved: written.text, modified: written.modified } : entry
@@ -276,37 +297,70 @@ export const actions = {
   },
 
   setCommand(command: string): void {
+    if (state.activePath) commands.set(`${state.root}:${state.activePath}`, command);
     set({ command });
   },
 
   async suggestCommand(path: string): Promise<void> {
+    const root = state.root;
     try {
-      set({ command: await api().suggestCommand(path) });
+      const command = commands.get(`${root}:${path}`) ?? await api().suggestCommand(path);
+      if (state.root === root && state.activePath === path) set({ command });
     } catch {
       // A guess that fails is not worth reporting; the field is editable.
     }
   },
 
   /** Saves the open file first: running the previous version is a special kind of maddening. */
+  async saveAll(): Promise<boolean> {
+    const version = workspaceVersion;
+    for (const file of state.files.filter(isDirty)) {
+      if (version !== workspaceVersion || state.busy || !await actions.save(file.path)) return false;
+    }
+    return version === workspaceVersion && !state.busy;
+  },
+
   async run(): Promise<void> {
+    if (state.nyBuilding || state.busy) return;
+    const request = ++runRequest;
+    const version = workspaceVersion;
+    const root = state.root;
+    const command = state.command;
     const file = active();
-    if (file && isDirty(file)) await actions.save();
-    if (!state.command.trim()) {
+    if (!await actions.saveAll()) return;
+    if (version !== workspaceVersion || request !== runRequest || root !== state.root) return;
+    if (!command.trim()) {
       set({ error: 'There is no command to run. Type one in the toolbar.' });
       return;
     }
 
+    const ny = !!file && /\.(ny|nil)$/i.test(file.path) && command === `ny run ${JSON.stringify(file.path)}`;
+    const compilesNy = ny && /\.ny$/i.test(file!.path);
+    const current = () => version === workspaceVersion && request === runRequest && root === state.root;
+    const buildToken = compilesNy ? actions.setNyBuilding(true) : undefined;
     try {
       set({ outputEpoch: state.outputEpoch + 1, error: '' });
-      const run = await api().run(state.command, file?.path ?? state.command);
-      set({ run });
+      const run = ny ? await window.electronAPI.ny.run(file!.path) : await api().run(command, file?.path ?? command);
+      if (current()) set({ run });
     } catch (error) {
-      set({ error: readable(error) });
+      if (current()) set({ error: readable(error) });
+    } finally {
+      if (current() && compilesNy) actions.setNyBuilding(false, buildToken);
     }
   },
 
   async stop(): Promise<void> {
-    await api().stop();
+    runRequest++;
+    nyBuildVersion++;
+    set({ nyBuilding: false });
+    try { await Promise.all([window.electronAPI.ny.cancel(), api().stop()]); }
+    catch (error) { set({ error: readable(error) }); }
+  },
+
+  setNyBuilding(nyBuilding: boolean, token?: number): number {
+    if (nyBuilding) { nyBuildVersion++; set({ nyBuilding: true }); }
+    else if (token === undefined || token === nyBuildVersion) set({ nyBuilding: false });
+    return nyBuildVersion;
   },
 
   toggleBreakpoint(path: string, line: number): void {
@@ -318,29 +372,38 @@ export const actions = {
     set({ breakpoints: next });
     saveBreakpoints(state.root, next);
     // A live session takes them immediately; otherwise they are applied when one starts.
-    if (state.debug.phase !== 'stopped') void api().debugBreakpoints(next);
+    const version = workspaceVersion;
+    if (state.debug.phase !== 'stopped') void api().debugBreakpoints(next).catch((error) => {
+      if (version === workspaceVersion && state.debug.phase !== 'stopped') set({ error: readable(error) });
+    });
   },
 
   clearBreakpoints(): void {
     set({ breakpoints: [] });
     saveBreakpoints(state.root, []);
-    if (state.debug.phase !== 'stopped') void api().debugBreakpoints([]);
+    const version = workspaceVersion;
+    if (state.debug.phase !== 'stopped') void api().debugBreakpoints([]).catch((error) => {
+      if (version === workspaceVersion && state.debug.phase !== 'stopped') set({ error: readable(error) });
+    });
   },
 
   async debug(): Promise<void> {
+    if (state.busy || state.nyBuilding) return;
+    const version = workspaceVersion;
     const file = active();
     if (!file) {
       set({ error: 'Open a file to debug.' });
       return;
     }
-    if (isDirty(file)) await actions.save();
+    if (!await actions.saveAll()) return;
+    if (version !== workspaceVersion) return;
 
     try {
       set({ outputEpoch: state.outputEpoch + 1, error: '' });
       const debugState = await api().debugStart(file.path, state.breakpoints);
-      set({ debug: debugState });
+      if (version === workspaceVersion) set({ debug: debugState });
     } catch (error) {
-      set({ error: readable(error) });
+      if (version === workspaceVersion) set({ error: readable(error) });
     }
   },
 
@@ -354,6 +417,22 @@ export const actions = {
 
   async debugStop(): Promise<void> {
     await api().debugStop();
+  },
+
+  async debugPause(): Promise<void> {
+    try { set({ debug: await api().pause() }); }
+    catch (error) { set({ error: readable(error) }); }
+  },
+
+  async selectDebugFrame(frameId: string): Promise<void> {
+    try {
+      const debug = await api().selectFrame(frameId);
+      set({ debug });
+      const frame = debug.frames.find((entry) => entry.id === frameId);
+      if (frame?.file && !frame.file.startsWith('/') && !frame.file.startsWith('node:')) {
+        await actions.reveal(frame.file, frame.line);
+      }
+    } catch (error) { set({ error: readable(error) }); }
   },
 
   clearError(): void {
@@ -376,9 +455,9 @@ function wire(): void {
     set({ debug: next });
     // Stopping somewhere is only useful if you are shown where — but only for a file in this
     // tree. A frame inside Node's own module loader is not something to try to open.
-    const top = next.frames[0];
-    const ours = top?.file && !top.file.startsWith('/') && !top.file.startsWith('node:');
-    if (next.phase === 'paused' && ours) void actions.reveal(top.file, top.line);
+    const frame = next.frames.find((entry) => entry.id === next.selectedFrameId) ?? next.frames[0];
+    const ours = frame?.file && !frame.file.startsWith('/') && !frame.file.startsWith('node:');
+    if (next.phase === 'paused' && ours) void actions.reveal(frame.file, frame.line);
   });
 }
 

@@ -105,6 +105,59 @@ export function browserVoiceAudio(): VoiceAudioBackend {
         else { try { source.start(); } catch (error) { settle(error); } }
       });
     },
+    async playStream(chunks, signal, onLevel) {
+      if (signal.aborted) return;
+      const audio = audioContext();
+      await audio.resume();
+      const closed = () => audio.state === 'closed';
+      if (signal.aborted || closed()) return;
+      const analyser = audio.createAnalyser(); analyser.fftSize = 256; analyser.connect(audio.destination);
+      const values = new Float32Array(analyser.fftSize);
+      const nodes = new Set<AudioBufferSourceNode>();
+      let stopped = false;
+      let wake: (() => void) | undefined;
+      let nextTime = audio.currentTime + 0.025;
+      const timer = window.setInterval(() => { analyser.getFloatTimeDomainData(values); onLevel(rms(values)); }, 50);
+      const finish = () => {
+        if (stopped) return;
+        stopped = true; wake?.();
+        for (const node of nodes) { node.onended = null; try { node.stop(); node.disconnect(); } catch { /* Already ended. */ } }
+        nodes.clear(); window.clearInterval(timer); signal.removeEventListener('abort', finish);
+        analyser.disconnect(); if (playback === finish) playback = null; onLevel(0);
+      };
+      playback?.(); playback = finish; signal.addEventListener('abort', finish, { once: true });
+      const wait = () => new Promise<void>((resolve) => {
+        const tick = window.setTimeout(() => { if (wake === ready) wake = undefined; resolve(); }, 25);
+        const ready = () => { window.clearTimeout(tick); if (wake === ready) wake = undefined; resolve(); };
+        wake = ready;
+      });
+      try {
+        for await (const chunk of chunks) {
+          if (stopped || signal.aborted || closed()) break;
+          if (chunk.format !== 'pcm16le' || chunk.channels !== 1 || !Number.isInteger(chunk.sampleRate) ||
+              chunk.sampleRate < 8000 || chunk.sampleRate > 48000 || !chunk.audioBase64 || chunk.audioBase64.length > 21848) {
+            throw new Error('The speech service returned an unsupported PCM stream.');
+          }
+          const bytes = atob(chunk.audioBase64);
+          if (!bytes.length || bytes.length % 2 || bytes.length > 16384) throw new Error('The speech service returned invalid PCM samples.');
+          const frames = bytes.length / 2;
+          const buffer = audio.createBuffer(1, frames, chunk.sampleRate);
+          const samples = buffer.getChannelData(0);
+          for (let index = 0; index < frames; index++) {
+            const sample = bytes.charCodeAt(index * 2) | bytes.charCodeAt(index * 2 + 1) << 8;
+            samples[index] = (sample >= 0x8000 ? sample - 0x10000 : sample) / 32768;
+          }
+          const node = audio.createBufferSource(); node.buffer = buffer; node.connect(analyser); nodes.add(node);
+          node.onended = () => { nodes.delete(node); node.disconnect(); wake?.(); };
+          const start = Math.max(nextTime, audio.currentTime + (nodes.size === 1 ? 0.025 : 0));
+          nextTime = start + buffer.duration; node.start(start);
+          // Holding the iterator here also holds the IPC acknowledgement and the HTTP reader.
+          // Faster-than-playback synthesis never builds an unbounded audio queue in any process.
+          while (!stopped && nextTime - audio.currentTime > 2) await wait();
+        }
+        while (!stopped && nodes.size) await wait();
+      } finally { finish(); }
+    },
     stopPlayback() { playback?.(); },
     async close() {
       microphone?.stop(); playback?.();

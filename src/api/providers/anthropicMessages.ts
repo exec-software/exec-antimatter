@@ -1,3 +1,5 @@
+import { thinkingParameters } from '../thinking';
+import { InferenceMeter } from './metrics';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import type {
   ChatRequest,
@@ -329,6 +331,7 @@ export class AnthropicMessagesProvider extends BaseProvider {
       .join('\n\n');
     return {
       model: request.model,
+      ...thinkingParameters({ ...this.config, protocol: 'anthropic-messages' }, request),
       messages: this.wireMessages(request),
       ...(system ? { system } : {}),
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
@@ -399,6 +402,7 @@ export class AnthropicMessagesProvider extends BaseProvider {
     signal?: AbortSignal,
     connection?: PreparedNativeProviderConnection | void
   ): Promise<StreamResult> {
+    const meter = new InferenceMeter(request.requestId ?? request.model, callback);
     const response = await this.post(this.body(request, stream), signal, connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
     const accumulator = new MessageAccumulator(request.requestId ?? request.model, callback, toolCallCap(request.maxToolCalls));
@@ -416,13 +420,14 @@ export class AnthropicMessagesProvider extends BaseProvider {
       const error = apiError(payload);
       if (error) throw new Error(`${this.config.name} request failed: ${redactProviderSecrets(error, apiKey)}`);
       try {
+        meter.observe(payload, 'anthropic-messages', false);
         accumulator.absorbMessage(payload);
       } catch (caught) {
         throw new Error(
           `${this.config.name} request failed: ${redactProviderSecrets((caught as Error).message, apiKey)}`
         );
       }
-      const result = accumulator.result();
+      const result = { ...accumulator.result(), metrics: meter.finish() };
       this.rememberContent(request, accumulator, result);
       return result;
     }
@@ -441,6 +446,7 @@ export class AnthropicMessagesProvider extends BaseProvider {
       }
 
       try {
+        meter.observe(payload, 'anthropic-messages', true);
         if (accumulator.absorbEvent(payload)) {
           terminalEventReceived = true;
           break;
@@ -458,7 +464,7 @@ export class AnthropicMessagesProvider extends BaseProvider {
     if (!terminalEventReceived) {
       throw new Error(`${this.config.name} stream ended before its completion event.`);
     }
-    const result = accumulator.result();
+    const result = { ...accumulator.result(), metrics: meter.finish() };
     this.rememberContent(request, accumulator, result);
     return result;
   }

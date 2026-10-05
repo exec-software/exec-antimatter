@@ -6,6 +6,7 @@ import {
   CornerUpLeft,
   Octagon,
   Play,
+  Pause,
   RedoDot,
   Save,
   SkipForward,
@@ -32,17 +33,23 @@ export function Toolbar() {
   const [canDebug, setCanDebug] = useState(false);
 
   useEffect(() => {
+    let current = true;
     if (!file) {
       setCanDebug(false);
       return;
     }
-    window.electronAPI.environment.debuggable(file.path).then(setCanDebug).catch(() => setCanDebug(false));
-  }, [file?.path]);
+    window.electronAPI.environment.debuggable(file.path).then(value => { if (current) setCanDebug(value); }).catch(() => { if (current) setCanDebug(false); });
+    return () => { current = false; };
+  }, [state.root, file?.path]);
 
-  const running = !!state.run && !state.run.exit;
+  const running = state.nyBuilding || (!!state.run && !state.run.exit);
   const debugging = state.debug.phase !== 'stopped';
   const paused = state.debug.phase === 'paused';
   const dirty = file ? isDirty(file) : false;
+  const nyFile = !!file && /\.(ny|nil)$/i.test(file.path);
+  const nilFile = !!file && /\.nil$/i.test(file.path);
+  const nyCommand = nyFile ? `ny run ${JSON.stringify(file.path)}` : '';
+  const nyRunner = nyFile && state.command === nyCommand;
 
   const status = (() => {
     if (paused) {
@@ -50,6 +57,7 @@ export function Toolbar() {
       return top ? `paused — ${top.file}:${top.line} in ${top.name}` : 'paused';
     }
     if (debugging) return state.debug.phase === 'starting' ? 'attaching…' : 'debugging';
+    if (state.nyBuilding) return 'Compiling Ny…';
     if (running) return `running · pid ${state.run?.pid ?? '—'}`;
     if (state.run?.exit) {
       const { code, signal } = state.run.exit;
@@ -72,7 +80,7 @@ export function Toolbar() {
         <button
           type="button"
           onClick={() => void (debugging ? actions.debugStop() : actions.stop())}
-          className={`${primaryButton} bg-danger hover:bg-danger`}
+          className={`${primaryButton.replace('text-on-primary', 'text-on-danger')} bg-danger hover:bg-danger`}
           title="Stop"
         >
           <CircleStop size={12} />
@@ -88,13 +96,13 @@ export function Toolbar() {
       <button
         type="button"
         onClick={() => void actions.debug()}
-        disabled={!file || !canDebug || debugging}
+        disabled={!file || !canDebug || debugging || running || state.busy}
         title={
           !file
             ? 'Open a file first'
             : canDebug
               ? 'Run under the debugger, stopping at breakpoints'
-              : 'Stepping is wired for JavaScript only — run it instead; the output still comes back'
+              : 'Debugging supports Ny source, source-mapped NIL and JavaScript'
         }
         className={button}
       >
@@ -105,6 +113,9 @@ export function Toolbar() {
       <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
 
       {/* Stepping. Present but plainly dead until something is actually stopped. */}
+      <button type="button" onClick={() => void actions.debugPause()} disabled={state.debug.phase !== 'running'} title="Pause execution" className={button}>
+        <Pause size={12} />
+      </button>
       <button type="button" onClick={() => void actions.step('resume')} disabled={!paused} title="Continue" className={button}>
         <RedoDot size={12} />
       </button>
@@ -120,6 +131,10 @@ export function Toolbar() {
 
       <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
 
+      {nyRunner ? <div className="flex min-w-[140px] flex-1 items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-[11px] text-ink-2" title={nilFile ? 'Run this compiled artifact with the selected Ny SDK' : 'Compile fresh NIL with the selected Ny SDK, then run it'}>{nilFile ? 'Ny: run compiled NIL' : 'Ny: compile and run current file'}</span>
+        <button type="button" className={button} onClick={() => actions.setCommand('')} disabled={running || debugging}>Custom command</button>
+      </div> : <>
       <input
         value={state.command}
         onChange={(event) => actions.setCommand(event.target.value)}
@@ -131,6 +146,8 @@ export function Toolbar() {
         title="What Run executes, in the environment directory"
         className="min-w-[140px] flex-1 rounded-md border border-line bg-surface-3 px-2 py-1 font-mono text-[11px] text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none"
       />
+      {nyFile && <button type="button" className={button} onClick={() => actions.setCommand(nyCommand)} disabled={running || debugging}>Use Ny runner</button>}
+      </>}
 
       <button
         type="button"

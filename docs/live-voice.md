@@ -12,9 +12,11 @@ it does not interrupt an in-flight command or approve a permission request.
 
 ## Local test configuration
 
-- Audio input: the existing local source advertising `qwen3-omni-30b`, using **Audio chat**.
-  The installed Qwen3-Omni 30B Thinking model accepts audio but produces text, not speech.
-  See the [upstream Thinking model card](https://huggingface.co/Qwen/Qwen3-Omni-30B-A3B-Thinking).
+- Audio input: **Local live transcription (Moonshine)** at the local Lemonade service,
+  using **Realtime transcription** and `Moonshine-Medium-Streaming`. This English-only
+  streaming recognizer runs on CPU and produces interim captions while the user speaks.
+  Discovery advertises already-downloaded streaming models; it does not download or load them.
+  Qwen3-Omni remains available for image/audio understanding through its existing source.
 - Speech output: when installed and running, the local Lemonade service at
   `http://127.0.0.1:13305/api/v1` is discovered read-only as **Local speech (Kokoro)**.
   It uses `kokoro-v1`, voice `coral`. Discovery does not load a model, change chat sources,
@@ -30,11 +32,26 @@ is not proof of audio support; **Check saved input** is discovery, not an infere
 No browser cloud recognizer or operating-system speech fallback is used. Remote services require
 explicit opt-in and HTTPS, and their normal credentials remain in the main process.
 
-This initial implementation is **utterance-based, half-duplex voice**, not native streaming
-speech-to-speech. Audio is segmented by a pause or hold-to-talk release into mono 16 kHz WAV clips
-(20 seconds maximum each), then transcribed. Input requests are serialized. A three-utterance
-backlog pauses the mic until the user unmutes it. Loading a 30B model and sharing a GPU with a
-coding model may cause substantial latency; choose a smaller transcription model if needed.
+**Realtime transcription** sends bounded mono 16 kHz PCM chunks over a main-process WebSocket.
+Interim captions are replaceable hypotheses, never submitted user messages. A pause or
+hold-to-talk release closes the local utterance; native ASR segments are combined into one
+message. Committing waits for both the server acknowledgement and the active segment's final
+transcript. Model credentials stay in main, and changing conversations or stopping voice closes
+the socket. See the [restoration validation](model-provenance/single-box-restoration.md) for
+the synthetic accuracy and latency checks and their limits.
+
+**Audio chat** and **Transcriptions** remain available for other compatible input models.
+Those modes send complete WAV utterances (20 seconds maximum), serialize input requests, and
+pause the microphone if three utterances accumulate. CPU inference with a 30B multimodal model
+can be substantially slower than a dedicated speech recognizer.
+
+Speech output streams into playback as audio arrives. Local Kokoro uses its native PCM stream;
+other compatible speech sources use incremental WAV decoding when their server streams the
+response. Antimatter sends bounded PCM chunks to the renderer and waits for playback capacity
+before receiving more, so it does not need to buffer an entire spoken answer. Interrupt cancels
+the request and clears queued playback. Servers that buffer their own response still delay the
+first audio. Complete sentences and bounded clauses start narration while the answer is being
+written; consecutive phrases share a playback timeline with at most about two seconds queued.
 
 ## Talking while the agent works
 
@@ -47,9 +64,12 @@ coding model may cause substantial latency; choose a smaller transcription model
 5. **Interrupt & listen** stops speech and resumes listening. It does **not** stop coding.
    The chat’s ordinary Stop button remains the control for stopping the coding turn.
 
-During speech synthesis/playback, the microphone track is muted to prevent feedback. Use
-Interrupt or hold-to-talk to respond; automatic spoken barge-in is not yet implemented.
-Mute pauses capture; Stop ends the voice session and releases microphone tracks.
+In **Auto detect**, the browser keeps echo-cancelled capture available during playback. Sustained
+user speech interrupts the spoken response and retains the onset of the new utterance. Echo
+cancellation depends on the device and room; use **Hold to talk** if speaker bleed causes unwanted
+interruptions. Hold-to-talk pauses the microphone track during playback until the user presses
+the button or chooses **Interrupt & listen**. Interrupted narration is not replayed by later answer
+deltas. Mute pauses capture; Stop ends the session and releases microphone tracks.
 
 The selectable desktop avatar shows voice status and provides open, mute, interrupt, and stop
 controls. Voice can continue with the main window hidden **only while the avatar is visible**.

@@ -85,13 +85,16 @@ test('appearance page matching accepts only the exact packaged or development en
   assert.equal(isAppearancePage('http://127.0.0.1:4175/index.html?dev=1', 'index.html', directory, 'http://127.0.0.1:4175/'), true);
   assert.equal(isAppearancePage('http://127.0.0.1:4175/about.html', 'about.html', directory, 'http://127.0.0.1:4175/'), true);
   assert.equal(isAppearancePage('http://127.0.0.1:4175/avatar.html', 'avatar.html', directory, 'http://127.0.0.1:4175/'), true);
+  assert.equal(isAppearancePage('http://127.0.0.1:4175/recovery.html', 'recovery.html', directory, 'http://127.0.0.1:4175/'), true);
+  assert.equal(isAppearancePage(pathToFileURL(join(directory, 'recovery.html')).href, 'recovery.html', directory), true);
+  assert.equal(isAppearancePage(pathToFileURL(join(directory, 'recovery.html')).href, 'index.html', directory), false);
   assert.equal(isAppearancePage('http://127.0.0.1:4176/', 'index.html', directory, 'http://127.0.0.1:4175/'), false);
   assert.equal(isAppearancePage('http://127.0.0.1:4175/preview.html', 'index.html', directory, 'http://127.0.0.1:4175/'), false);
   assert.equal(isAppearancePage('http://user@127.0.0.1:4175/', 'index.html', directory, 'http://127.0.0.1:4175/'), false);
 });
 
 test('appearance read authority never grants preview or iframe access; only main can mutate', () => {
-  for (const surface of ['main', 'about', 'avatar'] as const) {
+  for (const surface of ['main', 'about', 'avatar', 'recovery'] as const) {
     assert.equal(mayReadAppearance(surface, true, true), true);
     assert.equal(mayUpdateAppearance(surface, true, true), surface === 'main');
     assert.equal(mayReadAppearance(surface, false, true), false);

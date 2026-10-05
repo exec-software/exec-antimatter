@@ -28,6 +28,9 @@ if (!process.versions.electron) {
   await fs.writeFile(path.join(output, 'preload-source.json'), JSON.stringify({ source: preloadSource ? path.resolve(preloadSource) : 'source-bundle' }));
   const html = (avatar) => `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'"><style>:root{--color-surface:20 20 20;color-scheme:dark}html,body{margin:0;width:100%;height:100%;${avatar ? 'background:transparent;' : ''}}body{background:${avatar ? 'transparent' : 'rgb(var(--color-surface))'}}</style></head><body><script type="module" src="fixture.js"></script></body></html>`;
   for (const name of ['index.html', 'about.html', 'avatar.html']) await fs.writeFile(path.join(output, name), html(name === 'avatar.html'));
+  // Exercise the recovery page's actual standalone stylesheet with the same appearance controller.
+  await fs.writeFile(path.join(output, 'recovery.html'), (await fs.readFile(path.join(root, 'renderer/src/recovery.html'), 'utf8'))
+    .replace('src="/recovery.ts"', 'src="./fixture.js"'));
   for (const name of ['config', 'cache', 'state', 'data', 'runtime', 'tmp']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
   console.log(`Native appearance bootstrap smoke output: ${output}`);
   const child = spawn(electron, ['--ozone-platform=headless', '--ozone-override-screen-size=1024,768', filename, '--fixture', output], {
@@ -53,9 +56,9 @@ if (!process.versions.electron) {
   store.update({ theme: 'light', secondaryAccent: '#aa88cc' });
   const authorize = (event, write = false) => {
     const surface = [...windows.entries()].find(([, window]) => window.webContents === event.sender)?.[0] ?? null;
-    const owned = ['main', 'about', 'avatar'].includes(surface) ? surface : null;
+    const owned = ['main', 'about', 'avatar', 'recovery'].includes(surface) ? surface : null;
     const top = !event.sender.isDestroyed() && event.senderFrame !== null && event.senderFrame === event.sender.mainFrame;
-    const entry = owned === 'about' ? 'about.html' : owned === 'avatar' ? 'avatar.html' : 'index.html';
+    const entry = owned === 'about' ? 'about.html' : owned === 'avatar' ? 'avatar.html' : owned === 'recovery' ? 'recovery.html' : 'index.html';
     const page = top && isAppearancePage(event.senderFrame.url, entry, output);
     return (write ? mayUpdateAppearance : mayReadAppearance)(owned, top, page);
   };
@@ -73,7 +76,7 @@ if (!process.versions.electron) {
     const saved = store.update(patch);
     nativeTheme.themeSource = saved.theme;
     for (const [surface, window] of windows) {
-      if (!['main', 'about', 'avatar'].includes(surface)) continue;
+      if (!['main', 'about', 'avatar', 'recovery'].includes(surface)) continue;
       if (surface !== 'avatar') window.setBackgroundColor(appearanceBackground(saved));
       window.webContents.send('appearance:changed', saved);
     }
@@ -118,15 +121,17 @@ if (!process.versions.electron) {
       throw new Error(`Timed out waiting for ${surface}: ${expression}`);
     };
     try {
-      for (const surface of ['main', 'about', 'avatar', 'preview']) {
+      for (const surface of ['main', 'about', 'avatar', 'recovery', 'preview']) {
         const window = create(surface);
         await window.loadFile(path.join(output, surface === 'main' || surface === 'preview' ? 'index.html' : `${surface}.html`));
         await waitFor(surface, 'Boolean(window.bootstrapSmoke)');
       }
-      for (const surface of ['main', 'about', 'avatar']) {
+      for (const surface of ['main', 'about', 'avatar', 'recovery']) {
         const before = await run(surface, 'bootstrapSmoke.before');
         assert.equal(before.surface, '246 245 242', `${surface} must use saved light vars before renderer initialization`);
         assert.equal(before.scheme, 'light');
+        assert.equal(before.primary, before.accent, `${surface} first-paint actions use the selected accent`);
+        if (surface === 'recovery') assert.equal(before.body, 'rgb(246, 245, 242)', 'standalone recovery CSS uses the saved palette');
         assert.equal(before.inlineSurface, '', 'only the author-origin preload fallback is active');
         assert.deepEqual(before.initial, { theme: 'light', secondaryAccent: '#aa88cc' });
         assert.equal(before.hasUpdate, surface !== 'avatar');
@@ -138,7 +143,7 @@ if (!process.versions.electron) {
       const avatarNormalPixel = pixel(await windows.get('avatar').webContents.capturePage());
       await run('avatar', 'document.documentElement.style.colorScheme=""');
       assert.equal(await run('preview', 'bootstrapSmoke.before.initial.theme'), 'dark', 'unknown windows receive only public defaults');
-      for (const surface of ['about', 'preview']) {
+      for (const surface of ['about', 'recovery', 'preview']) {
         assert.equal(await run(surface, 'electronAPI.appearance.update({theme:"dark"}).then(()=>false,()=>true)'), true);
       }
       assert.equal(await run('preview', 'electronAPI.appearance.get().then(()=>false,()=>true)'), true);
@@ -155,12 +160,14 @@ if (!process.versions.electron) {
         assert.deepEqual(firstPaints.get(surface), { r: 246, g: 245, b: 242, a: 255 }, `${surface} first paint must already be light`);
       }
       await fs.writeFile(path.join(output, 'preload-light-before-renderer.png'), firstImage.toPNG());
-      for (const surface of ['main', 'about', 'avatar']) await run(surface, 'bootstrapSmoke.start(); true');
+      for (const surface of ['main', 'about', 'avatar', 'recovery']) await run(surface, 'bootstrapSmoke.start(); true');
       await run('main', 'bootstrapSmoke.save({theme:"dark",secondaryAccent:"#629cf5"})');
-      for (const surface of ['main', 'about', 'avatar']) {
+      for (const surface of ['main', 'about', 'avatar', 'recovery']) {
         await waitFor(surface, 'bootstrapSmoke.read().surface === "20 20 20"');
         const after = await run(surface, 'bootstrapSmoke.read()');
         assert.equal(after.scheme, 'dark');
+        assert.equal(after.primary, after.accent, `${surface} actions follow the live accent`);
+        assert.equal(after.primary, '98 156 245');
         assert.equal(after.inlineSurface, '20 20 20', 'live inline styling supersedes the light preload fallback');
       }
       assert.deepEqual(new AppearanceSettingsStore(path.join(output, 'user-data', 'appearance.json')).get(), { theme: 'dark', secondaryAccent: '#629cf5' });
@@ -171,7 +178,7 @@ if (!process.versions.electron) {
       assert.deepEqual(errors, []);
       const report = { passed: true, realPreloads: true, preloadSource: JSON.parse(await fs.readFile(path.join(output, 'preload-source.json'), 'utf8')).source,
         savedLightBeforeRenderer: true, liveInlineOverride: true,
-        iframeDenied: true, previewDenied: true, aboutMutationDenied: true, avatarReadOnly: true,
+        iframeDenied: true, previewDenied: true, aboutMutationDenied: true, recoveryReadOnly: true, avatarReadOnly: true, sharedActionAccent: true,
         avatarCssTransparent: true, avatarCompositorPixels: { light: avatarLightPixel, normal: avatarNormalPixel, dark: avatarDarkPixel },
         syncReads, firstPaints: Object.fromEntries(firstPaints), realUserProfileTouched: false };
       await fs.writeFile(path.join(output, 'report.json'), `${JSON.stringify(report, null, 2)}\n`);

@@ -22,10 +22,16 @@ export function useVoiceSession(options: VoiceSessionOptions): VoiceSession {
       begin: (signal) => callbacks.adapter.begin?.(signal) ?? Promise.resolve(),
       end: () => callbacks.adapter.end?.(),
       transcribe: (audio, signal) => callbacks.adapter.transcribe(audio, signal),
+      ...(options.adapter.beginTranscription ? { beginTranscription: (signal, onEvent) =>
+        callbacks.adapter.beginTranscription?.(signal, onEvent) ?? Promise.resolve(null) } : {}),
       synthesize: async (text, signal) => {
         if (!callbacks.adapter.synthesize) throw new Error('Speech output is not configured. Configure a local TTS service to hear responses.');
         return callbacks.adapter.synthesize(text, signal);
       },
+      ...(options.adapter.synthesizeStream ? { synthesizeStream: (text: string, signal: AbortSignal) => {
+        if (!callbacks.adapter.synthesizeStream) throw new Error('Streaming speech output is unavailable.');
+        return callbacks.adapter.synthesizeStream(text, signal);
+      } } : {}),
     };
     const controller = new VoiceController({ adapter, audio: options.audio ?? browserVoiceAudio(),
       onTranscript: (text, id) => callbacks.onTranscript(text, id),

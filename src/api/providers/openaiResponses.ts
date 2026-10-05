@@ -1,3 +1,5 @@
+import { thinkingParameters } from '../thinking';
+import { InferenceMeter } from './metrics';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import type {
   ChatRequest,
@@ -346,6 +348,7 @@ export class OpenAIResponsesProvider extends BaseProvider {
       .join('\n\n');
     return {
       model: request.model,
+      ...thinkingParameters({ ...this.config, protocol: 'openai-responses' }, request),
       input: this.wireInput(request),
       // Antimatter owns the durable transcript. Keep provider-side storage off and ask reasoning
       // models for the opaque encrypted item needed to replay a stateless tool round faithfully.
@@ -420,6 +423,7 @@ export class OpenAIResponsesProvider extends BaseProvider {
     signal?: AbortSignal,
     connection?: PreparedNativeProviderConnection | void
   ): Promise<StreamResult> {
+    const meter = new InferenceMeter(request.requestId ?? request.model, callback);
     const response = await this.post(this.body(request, stream), signal, connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
     const accumulator = new ResponseAccumulator(request.requestId ?? request.model, callback, toolCallCap(request.maxToolCalls));
@@ -437,13 +441,14 @@ export class OpenAIResponsesProvider extends BaseProvider {
       const error = errorMessage(payload);
       if (error) throw new Error(`${this.config.name} request failed: ${redactProviderSecrets(error, apiKey)}`);
       try {
+        meter.observe(payload, 'openai-responses', false);
         accumulator.absorbResponse(payload);
       } catch (caught) {
         throw new Error(
           `${this.config.name} request failed: ${redactProviderSecrets((caught as Error).message, apiKey)}`
         );
       }
-      const result = accumulator.result();
+      const result = { ...accumulator.result(), metrics: meter.finish() };
       this.rememberOutput(request, accumulator, result);
       return result;
     }
@@ -467,6 +472,7 @@ export class OpenAIResponsesProvider extends BaseProvider {
       }
 
       try {
+        meter.observe(payload, 'openai-responses', true);
         if (accumulator.absorbEvent(payload)) {
           terminalEventReceived = true;
           break;
@@ -484,7 +490,7 @@ export class OpenAIResponsesProvider extends BaseProvider {
     if (!terminalEventReceived) {
       throw new Error(`${this.config.name} stream ended before its completion event.`);
     }
-    const result = accumulator.result();
+    const result = { ...accumulator.result(), metrics: meter.finish() };
     this.rememberOutput(request, accumulator, result);
     return result;
   }

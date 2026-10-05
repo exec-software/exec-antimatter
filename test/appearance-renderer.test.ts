@@ -9,10 +9,10 @@ import { getAppearance, initializeAppearance, saveAppearance, subscribeAppearanc
 import { AppearancePanel } from '../renderer/src/components/settings/AppearancePanel';
 import { AgentGlyph, agentColor } from '../renderer/src/components/chat/AgentGlyph';
 
-test('dark remains Displacer Clay by default while light uses the same orange/neutral design', () => {
+test('dark and light use Clay neutral surfaces with the selected accent for every primary action', () => {
   const dark = paletteFor(DEFAULT_APPEARANCE);
   assert.equal(dark.surface, colors.clay.bg.page);
-  assert.equal(dark.primary, colors.clay.primary.default);
+  assert.equal(dark.primary, dark.accent);
   assert.equal(dark.accent, colors.clay.accent.default);
   assert.equal(dark.accentStrong, colors.clay.accent.hover);
   const light = paletteFor({ ...DEFAULT_APPEARANCE, theme: 'light' });
@@ -26,7 +26,7 @@ test('dark remains Displacer Clay by default while light uses the same orange/ne
   }
 });
 
-test('presets and extreme custom accents stay readable without changing primary action or status colors', () => {
+test('presets and extreme custom accents recolor primary actions while preserving readable status colors', () => {
   for (const theme of ['dark', 'light'] as const) {
     const base = paletteFor({ ...DEFAULT_APPEARANCE, theme });
     for (const secondaryAccent of [...ACCENT_PRESETS.map((p) => p.color), '#000000', '#ffffff', '#eeeeee', '#333333', '#ff0000', '#0000ff', '#00ff00', '#ffff00']) {
@@ -35,9 +35,13 @@ test('presets and extreme custom accents stay readable without changing primary 
         assert.ok(contrastRatio(p.accent, bg) >= 4.5, `${theme} ${secondaryAccent} on ${bg}`);
         assert.ok(contrastRatio(p.accentStrong, bg) >= 4.5);
       }
-      for (const key of ['primary', 'primaryStrong', 'danger', 'success', 'warning', 'info'] as const) assert.equal(p[key], base[key]);
+      for (const key of ['danger', 'success', 'warning', 'info', 'onDanger'] as const) assert.equal(p[key], base[key]);
+      assert.equal(p.primary, p.accent);
+      assert.equal(p.primaryStrong, p.accentStrong);
+      assert.equal(p.onPrimary, p.onAccent);
       assert.ok(contrastRatio(p.onAccent, p.accent) >= 4.5);
-      for (const color of [p.primary, p.primaryStrong, p.danger]) assert.ok(contrastRatio(p.onPrimary, color) >= 4.5);
+      for (const color of [p.primary, p.primaryStrong]) assert.ok(contrastRatio(p.onPrimary, color) >= 4.5);
+      assert.ok(contrastRatio(p.onDanger, p.danger) >= 4.5);
     }
   }
 });
@@ -47,6 +51,9 @@ test('Displacer, Tailwind and auxiliary-window aliases agree and accept only nor
   assert.deepEqual(values, themeVariables({ ...DEFAULT_APPEARANCE, theme: 'light' }));
   assert.equal(values['--accent'], values['--color-accent']);
   assert.equal(values['--surface'], values['--color-surface']);
+  assert.equal(values['--primary'], values['--color-accent']);
+  assert.equal(values['--color-primary-strong'], values['--color-accent-strong']);
+  assert.equal(values['--ds-primary'], values['--ds-accent']);
   for (const [key, value] of Object.entries(values)) assert.match(value, key.startsWith('--ds-') ? /^#[0-9a-f]{6}$/ : /^\d+ \d+ \d+$/);
 });
 
@@ -142,7 +149,7 @@ test('appearance settings are discoverable, labelled, and default to dark withou
     assert.match(html, /Appearance/);
     assert.match(html, /aria-label="Dark theme"[^>]*checked=""/);
     assert.match(html, /aria-label="Light theme"/);
-    assert.match(html, /Secondary accent/);
+    assert.match(html, /Accent color/);
     assert.match(html, /aria-label="Accent hex value"/);
     assert.match(html, /Reset to dark &amp; teal/);
     assert.doesNotMatch(html, /System theme/);

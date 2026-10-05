@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 /*
-  "Clay" theme — flat, two-color (ZBrush-orange primary + customizable secondary accent),
+  "Clay" theme — flat neutral surfaces with one customizable accent,
   built for Antimatter and now Displacer's default theme (see Displacer's
   spec/themes/clay.md for the role mapping and contrast contract).
   These values are first-paint fallbacks. renderer/src/displacer.ts replaces them from the
@@ -39,8 +39,8 @@
   --color-ink-2: 156 152 147;
   --color-ink-3: 110 106 101;
 
-  --color-primary: 242 102 26;
-  --color-primary-strong: 255 127 51;
+  --color-primary: 51 183 166;
+  --color-primary-strong: 79 209 191;
 
   --color-accent: 51 183 166;
   --color-accent-strong: 79 209 191;
@@ -51,6 +51,7 @@
   --color-info: 94 168 232;
   --color-on-primary: 15 15 15;
   --color-on-accent: 15 15 15;
+  --color-on-danger: 15 15 15;
 }
 
 @layer base {
@@ -191,7 +192,7 @@
 
   Cherenkov is the floating assistant in the coding environment, and it is drawn as a reactor:
   a containment ring that turns while it works, a core that heats from the teal of a reactor
-  pool to the orange of the rest of the app, and control rods that withdraw as power comes up.
+  pool to the stronger action accent, and control rods that withdraw as power comes up.
   The animations are all transform and opacity so a busy core costs nothing to draw.
 */
 @keyframes core-spin {

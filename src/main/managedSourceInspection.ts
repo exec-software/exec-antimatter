@@ -1,0 +1,52 @@
+import type { InferenceSource } from './sourceStore';
+import type { ManagedConnection } from './llamaVulkan';
+import type { ProbeResult } from './probe';
+import type { WireProtocol } from '../api/types';
+import { refreshSource, type SourceRefreshResult } from './sourceRefresh';
+import type { SourceReadiness } from './sourceReadiness';
+
+interface ConnectionAccess {
+  connectionFor(sourceId: string): ManagedConnection | null;
+}
+
+const unavailable = (): ProbeResult => ({
+  ok: false, latencyMs: 0, models: [], error: 'Select this workload first, then test or refresh its connection.',
+});
+
+const unchanged = (before: ManagedConnection, after: ManagedConnection | null): boolean =>
+  !!after && before.apiKey === after.apiKey && before.baseUrl === after.baseUrl && before.modelId === after.modelId;
+
+/** Ephemeral router credentials are used only by the probe, never by the persistence path. */
+export async function inspectManagedSource(source: InferenceSource, persist: boolean, deps: ConnectionAccess & {
+  probe(baseUrl: string, apiKey?: string, protocol?: WireProtocol): Promise<ProbeResult>;
+  save(source: InferenceSource): InferenceSource;
+}): Promise<SourceRefreshResult> {
+  const connection = deps.connectionFor(source.id);
+  if (!connection) return { probe: unavailable(), saved: null };
+  return refreshSource(source, persist, {
+    save: (next) => {
+      if (!unchanged(connection, deps.connectionFor(source.id))) throw new Error('Select this workload first, then refresh its connection.');
+      return deps.save(next);
+    },
+    probe: async () => {
+      const observed = await deps.probe(connection.baseUrl, connection.apiKey, source.protocol);
+      // The router can switch while an observation is in flight. An answer from a retired
+      // generation must not populate a different workload's catalog, even on the same port.
+      if (!unchanged(connection, deps.connectionFor(source.id))) return unavailable();
+      if (!observed.ok) return observed;
+      const models = observed.models.filter((model) => model.id === connection.modelId);
+      if (!models.length) return { ...observed, ok: false, models: [], error: 'The configured workload model is unavailable. Select the workload again.' };
+      return { ...observed, models };
+    },
+  });
+}
+
+/** An inactive router may be started by a later request; it is not an unreachable source. */
+export async function managedSourceReadiness(sourceId: string, deps: ConnectionAccess & {
+  read(source: { baseUrl: string; apiKey: string }): Promise<SourceReadiness>;
+}): Promise<SourceReadiness> {
+  const connection = deps.connectionFor(sourceId);
+  if (!connection) return { state: 'unknown' };
+  const result = await deps.read(connection);
+  return unchanged(connection, deps.connectionFor(sourceId)) ? result : { state: 'unknown' };
+}

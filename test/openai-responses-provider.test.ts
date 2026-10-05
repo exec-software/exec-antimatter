@@ -289,7 +289,7 @@ test('accepts a non-stream JSON Response fallback with text and tool calls', asy
     () => new OpenAIResponsesProvider(config).stream(request, ({ content }) => streamed.push(content))
   );
 
-  assert.deepEqual(streamed, ['Calling.']);
+  assert.deepEqual(streamed.filter(Boolean), ['Calling.']);
   assert.equal(result.content, 'Calling.');
   assert.deepEqual(result.toolCalls, [
     {

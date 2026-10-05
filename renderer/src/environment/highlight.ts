@@ -9,6 +9,7 @@ import { json } from '@codemirror/lang-json';
 import { markdown } from '@codemirror/lang-markdown';
 import { python } from '@codemirror/lang-python';
 import { rust } from '@codemirror/lang-rust';
+import { ny } from './nyLanguage';
 import { paletteFor } from '../theme';
 
 /**
@@ -88,8 +89,8 @@ export function editorThemeFor(settings: Appearance) {
 }
 
 /**
- * Orange carries structure, the configurable secondary accent carries values, and neutral roles
- * keep punctuation and comments in the background. Function names retain their distinct blue hue.
+ * The shared accent carries structure and values; neutral roles keep punctuation and comments
+ * in the background. Syntax categories retain distinct hues where that helps reading code.
  */
 export function editorHighlightFor(settings: Appearance) {
   const { ink: INK, ink2: INK_2, ink3: INK_3, primary: PRIMARY,
@@ -126,6 +127,8 @@ export const editorAppearanceFor = (settings: Appearance) => [editorThemeFor(set
 export function languageFor(path: string): LanguageSupport | null {
   const extension = path.slice(path.lastIndexOf('.')).toLowerCase();
   switch (extension) {
+    case '.ny':
+      return ny();
     case '.js':
     case '.mjs':
     case '.cjs':
@@ -176,7 +179,7 @@ export function languageName(path: string): string {
     ts: 'TypeScript', tsx: 'TSX', py: 'Python', json: 'JSON', md: 'Markdown',
     html: 'HTML', css: 'CSS', scss: 'SCSS', rs: 'Rust', c: 'C', h: 'C', cpp: 'C++',
     hpp: 'C++', sh: 'Shell', yaml: 'YAML', yml: 'YAML', toml: 'TOML', sql: 'SQL',
-    go: 'Go', rb: 'Ruby', php: 'PHP', lua: 'Lua', txt: 'Text',
+    go: 'Go', rb: 'Ruby', php: 'PHP', lua: 'Lua', txt: 'Text', ny: 'Ny', nil: 'NIL',
   };
   return names[extension] ?? (extension && !path.slice(1).includes('.') ? 'Text' : extension.toUpperCase() || 'Text');
 }

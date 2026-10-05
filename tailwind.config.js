@@ -42,6 +42,7 @@ export default {
         info: withAlpha('--color-info'),
         'on-primary': withAlpha('--color-on-primary'),
         'on-accent': withAlpha('--color-on-accent'),
+        'on-danger': withAlpha('--color-on-danger'),
       },
     },
   },

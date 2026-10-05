@@ -2,7 +2,7 @@
 export interface VoiceSettings {
   inputSourceId: string;
   inputModel: string;
-  inputMode: 'chat-audio' | 'transcriptions';
+  inputMode: 'chat-audio' | 'transcriptions' | 'realtime';
   speechSourceId: string;
   speechModel: string;
   speechVoice: string;
@@ -33,6 +33,28 @@ export interface VoiceConfiguration {
   configurationError?: string;
 }
 export type VoiceCommand = 'open' | 'stop' | 'toggleMute' | 'interrupt';
+/** Bounded mono PCM16 little-endian audio; no credentials or model URLs cross IPC. */
+export interface VoicePcmChunk {
+  audioBase64: string;
+  sampleRate: number;
+  channels: 1;
+  format: 'pcm16le';
+}
+export interface VoiceSpeechEvent {
+  sessionId: string;
+  requestId: string;
+  sequence: number;
+  chunk: VoicePcmChunk;
+}
+export interface VoiceTranscriptionEvent {
+  sessionId: string;
+  requestId: string;
+  type: 'ready' | 'partial' | 'final' | 'speech-started' | 'speech-stopped' | 'error';
+  itemId?: string;
+  /** Partial text replaces the previous draft; only final text becomes a chat turn. */
+  text?: string;
+  message?: string;
+}
 export interface VoiceGuidance {
   id: string;
   text: string;

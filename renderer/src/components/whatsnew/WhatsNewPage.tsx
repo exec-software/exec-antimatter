@@ -21,7 +21,7 @@ export const changeLog: ChangeLogEntry[] = [
     version: 'v2',
     date: '2026-09-26',
     changes: [
-      'Dark and light themes with a customizable secondary accent; orange remains the primary action color and appearance is saved across restarts',
+      'Dark and light themes with one customizable accent for actions, focus, highlights, and companion windows; appearance is saved across restarts',
       'Live appearance updates across the workspace, About window, desktop companion, code editor, and terminal without restarting shells or discarding editor state',
       'Drag the desktop companion, its name, or status area to move it; compact icon controls stay clickable and the position is remembered',
       'Eight complete Model test prompts in Developer, from small command-line tools to full local applications, with exact-text copy and a manual selection fallback',

@@ -58,6 +58,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancel: (sessionId: string, requestId: string) => ipcRenderer.invoke('voice:cancel', sessionId, requestId),
     transcribe: (sessionId: string, requestId: string, payload: { wavBase64: string; sampleRate: number }) => ipcRenderer.invoke('voice:transcribe', sessionId, requestId, payload),
     synthesize: (sessionId: string, requestId: string, text: string) => ipcRenderer.invoke('voice:synthesize', sessionId, requestId, text),
+    synthesizeStream: (sessionId: string, requestId: string, text: string) => ipcRenderer.invoke('voice:synthesizeStream', sessionId, requestId, text),
+    acknowledgeSpeechChunk: (sessionId: string, requestId: string, sequence: number) => ipcRenderer.invoke('voice:acknowledgeSpeechChunk', sessionId, requestId, sequence),
+    onSpeechChunk: (callback: (chunk: import('../api/voice').VoiceSpeechEvent) => void) => subscribe('voice:speechChunk', callback),
+    beginTranscription: (sessionId: string, requestId: string) => ipcRenderer.invoke('voice:beginTranscription', sessionId, requestId),
+    appendTranscription: (sessionId: string, requestId: string, pcmBase64: string) => ipcRenderer.invoke('voice:appendTranscription', sessionId, requestId, pcmBase64),
+    commitTranscription: (sessionId: string, requestId: string) => ipcRenderer.invoke('voice:commitTranscription', sessionId, requestId),
+    clearTranscription: (sessionId: string, requestId: string) => ipcRenderer.invoke('voice:clearTranscription', sessionId, requestId),
+    onTranscription: (callback: (event: import('../api/voice').VoiceTranscriptionEvent) => void) => subscribe('voice:transcription', callback),
     guide: (sessionId: string, runId: string, utteranceId: string, text: string) => ipcRenderer.invoke('voice:guide', sessionId, runId, utteranceId, text),
     onCommand: (callback: (command: import('../api/voice').VoiceCommand) => void) => subscribe('voice:command', callback),
     onState: (callback: (state: import('../api/voice').VoiceState) => void) => subscribe('voice:state', callback),
@@ -122,6 +130,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   developer: {
     get: (): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:get'),
     set: (next: DeveloperSettings): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:set', next),
+  },
+  workloads: {
+    list: () => ipcRenderer.invoke('workloads:list'),
+    download: (id: string) => ipcRenderer.invoke('workloads:download', id),
+    configure: (id: string, peers: string[]) => ipcRenderer.invoke('workloads:configure', id, peers),
+  },
+  setup: {
+    get: () => ipcRenderer.invoke('setup:get'),
+    updateAssistant: (patch: Partial<import('../api/setup').AssistantSettings>) => ipcRenderer.invoke('setup:assistant', patch),
+    complete: () => ipcRenderer.invoke('setup:complete'),
+    onChanged: (callback: (state: import('../api/setup').SetupState) => void) => subscribe('setup:changed', callback),
   },
 
   // Notes kept between conversations, and a project's own instructions. A target names another
@@ -340,6 +359,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     debugState: () => ipcRenderer.invoke('env:debugState'),
     debugBreakpoints: (breakpoints: unknown[]) => ipcRenderer.invoke('env:debugBreakpoints', breakpoints),
     resume: () => ipcRenderer.invoke('env:debugResume'),
+    pause: () => ipcRenderer.invoke('env:debugPause'),
+    selectFrame: (frameId: string) => ipcRenderer.invoke('env:debugSelectFrame', frameId),
     stepOver: () => ipcRenderer.invoke('env:debugStepOver'),
     stepInto: () => ipcRenderer.invoke('env:debugStepInto'),
     stepOut: () => ipcRenderer.invoke('env:debugStepOut'),
@@ -348,6 +369,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // Per-model context window and output ceiling
+  ny: {
+    status: () => ipcRenderer.invoke('ny:status'),
+    restart: () => ipcRenderer.invoke('ny:restart'),
+    chooseSdk: () => ipcRenderer.invoke('ny:chooseSdk'),
+    completion: (document: import('../api/ny').NyDocument) => ipcRenderer.invoke('ny:completion', document),
+    hover: (document: import('../api/ny').NyDocument) => ipcRenderer.invoke('ny:hover', document),
+    symbols: (document: import('../api/ny').NyDocument) => ipcRenderer.invoke('ny:symbols', document),
+    inspectNil: (path: string) => ipcRenderer.invoke('ny:inspectNil', path),
+    definition: (document: import('../api/ny').NyDocument) => ipcRenderer.invoke('ny:definition', document),
+    diagnostics: (document: import('../api/ny').NyDocument) => ipcRenderer.invoke('ny:diagnostics', document),
+    check: (path: string) => ipcRenderer.invoke('ny:check', path),
+    build: (path: string) => ipcRenderer.invoke('ny:build', path),
+    run: (path: string) => ipcRenderer.invoke('ny:run', path),
+    cancel: () => ipcRenderer.invoke('ny:cancel'),
+    createProject: (name: string) => ipcRenderer.invoke('ny:createProject', name),
+  },
+
   profiles: {
     get: (providerId: string, modelId: string) => ipcRenderer.invoke('profiles:get', providerId, modelId),
     set: (providerId: string, modelId: string, patch: unknown) =>
@@ -443,6 +481,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Listen for stream data coming from main process
   onStreamData: (callback: (data: { id: string; content: string }) => void) =>
     subscribe('chat:stream-data', callback),
+  onInferenceMetrics: (callback: (data: { id: string; round: number; providerId: string; model: string; metrics: import('../api/types').InferenceMetrics }) => void) =>
+    subscribe('chat:metrics', callback),
 
   // The model's thinking, which is not its answer and does not belong in the transcript. On a
   // reasoning model this is most of the turn, and the only evidence for minutes that it is working.
@@ -499,7 +539,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectProfile: (id: string | null) => ipcRenderer.invoke('profiles:select', id),
   profilesLocation: () => ipcRenderer.invoke('profiles:location'),
   renameProfile: (id: string, name: string) => ipcRenderer.invoke('profiles:rename', id, name),
-  setProfileMode: (id: string, mode: 'single' | 'distributed' | null) => ipcRenderer.invoke('profiles:setMode', id, mode),
+  setProfileMode: (id: string, mode: 'local' | 'distributed' | 'provider' | null) => ipcRenderer.invoke('profiles:setMode', id, mode),
   onAgentsChanged: (callback: (change: { at: number }) => void) => subscribe('agents:changed', callback),
   onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
   onAgentContent: (callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void) =>

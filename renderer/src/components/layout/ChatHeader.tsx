@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Gauge, Layers, PanelRight, Timer, Waves } from 'lucide-react';
+import { Activity, Gauge, Layers, PanelRight, Timer, Waves } from 'lucide-react';
 import { formatElapsedMilliseconds, formatElapsedSeconds } from '../../lib/duration';
 import { isBundledCpuSource } from '../../lib/inferenceUx';
 import { estimateTokens } from '../../lib/telemetry';
@@ -20,6 +20,8 @@ interface Props {
   source: ProviderConfig | null;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
+  assistantName?: string;
+  debug?: { open: boolean; onToggle(): void };
   /** The panel beside the transcript: whether it is showing, and whether there is room for it. */
   panel?: { open: boolean; available: boolean; onToggle: () => void };
 }
@@ -71,7 +73,7 @@ const toldBefore = (memory: ContextReport['memory']): string => {
   return parts.length ? `Given before it started: ${parts.join(', ')}. ` : '';
 };
 
-export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode, panel }: Props) {
+export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -127,7 +129,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
         <div className="flex min-w-0 flex-1 items-center gap-x-3 overflow-hidden whitespace-nowrap">
           <AtomIndicator phase={stats.phase} size={24} />
           <h1 className="min-w-[72px] max-w-[260px] shrink truncate text-sm font-medium text-ink" title={thread?.title}>
-            {thread?.title ?? 'Antimatter'}
+            {thread?.title ?? assistantName}
           </h1>
           <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line" />
           <span
@@ -195,6 +197,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
           {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {debug && <button type="button" onClick={debug.onToggle} aria-pressed={debug.open} aria-label="Toggle inference debug overlay" title="Inference timings" className={`rounded-md p-1.5 transition ${debug.open ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:bg-surface-3 hover:text-ink'}`}><Activity size={15} /></button>}
           <ViewModeSwitch value={viewMode} onChange={onChangeViewMode} />
           {panel && (
             <button

@@ -44,7 +44,7 @@ export function validateAppearancePatch(value: unknown): Partial<AppearanceSetti
     patch.theme = input.theme;
   }
   if (Object.hasOwn(input, 'secondaryAccent')) {
-    if (!isHex(input.secondaryAccent)) throw new Error('The secondary accent must be a six-digit hex color.');
+    if (!isHex(input.secondaryAccent)) throw new Error('The accent must be a six-digit hex color.');
     patch.secondaryAccent = input.secondaryAccent.toLowerCase();
   }
   return patch;

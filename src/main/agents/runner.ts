@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AccessMode, ToolDefinition } from '../../api/types';
+import type { AccessMode, ThinkingLevel, ToolDefinition } from '../../api/types';
 import * as carbon from '../carbon';
 import * as mcp from '../mcp';
 import { fitToBudget } from '../context';
@@ -34,6 +34,7 @@ export interface ProviderChoice {
   /** Model-specific standing brief from the central Model Library. */
   instructions?: string;
   maxOutputTokens: number;
+  thinkingLevel?: ThinkingLevel;
   /** From the model's profile: the widest batch one of its replies may ask for. */
   maxToolCalls?: number;
   /** What is left of the window for the prompt, so a long run can be trimmed back into it. */
@@ -327,6 +328,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
         requestId: sessionId,
         threadId: sessionId,
         maxTokens: choice.maxOutputTokens,
+        thinkingLevel: choice.thinkingLevel,
         maxToolCalls: choice.maxToolCalls,
         accessMode: mode,
         useTools: true,

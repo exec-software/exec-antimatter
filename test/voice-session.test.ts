@@ -15,6 +15,15 @@ const settings = (): VoiceSettings => ({ inputSourceId: 'local', inputModel: 'qw
   speechSourceId: 'speech', speechModel: 'kokoro-v1', speechVoice: 'coral', speechEnabled: true, allowRemote: false });
 const source = (extra: Partial<ProviderConfig> = {}): ProviderConfig => ({ id: 'local', name: 'Local models', baseUrl: 'http://127.0.0.1:6767/v1',
   apiKey: 'private-credential', models: [{ id: 'qwen3-omni-30b', name: 'Omni' }], supportsStreaming: true, ...extra });
+test('voice defaults prefer an installed local streaming recognizer and preserve saved endpoint selection', () => {
+  const streaming = source({ id: 'asr', models: [{ id: 'Moonshine-Small-Streaming', name: 'Moonshine' }] });
+  assert.equal(defaultVoiceSettings([source()]).inputMode, 'chat-audio');
+  const defaults = defaultVoiceSettings([source(), streaming]);
+  assert.equal(defaults.inputSourceId, 'asr'); assert.equal(defaults.inputMode, 'realtime');
+  assert.equal(validateVoiceSettings({ ...settings(), inputMode: 'realtime' }).inputMode, 'realtime');
+  assert.equal(validateVoiceSettings(settings()).inputMode, 'chat-audio');
+  assert.equal(defaultVoiceSettings([source(), { ...streaming, baseUrl: 'https://remote.example/v1' }]).inputMode, 'chat-audio');
+});
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -174,7 +183,7 @@ test('voice settings validate explicit remote consent and discard unknown fields
   assert.equal(validateVoiceSettings({ ...settings(), allowRemote: 'true' }).allowRemote, false, 'truthy text is not consent');
   assert.equal(validateVoiceSettings({ ...settings(), allowRemote: true }).allowRemote, true);
   assert.deepEqual(validateVoiceSettings({ ...settings(), apiKey: 'private', extra: 'ignored' }), settings());
-  for (const input of [null, [], {}, { ...settings(), inputMode: 'realtime' }, { ...settings(), speechEnabled: 'true' },
+  for (const input of [null, [], {}, { ...settings(), inputMode: 'invalid' }, { ...settings(), speechEnabled: 'true' },
     { ...settings(), inputModel: 'x'.repeat(301) }, { ...settings(), speechVoice: 'evil\nvoice' }, { ...settings(), inputSourceId: 'bad\x7f' }]) {
     assert.throws(() => validateVoiceSettings(input), /Invalid/);
   }

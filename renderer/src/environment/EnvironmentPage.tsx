@@ -1,9 +1,12 @@
 import { useState } from 'react';
-import { ArrowLeft, FileCode2, X } from 'lucide-react';
+import { ArrowLeft, FileCode2, ListTree, X } from 'lucide-react';
 import { beginDrag } from '../plugins/drag';
 import { CodeEditor } from './CodeEditor';
 import { ConsolePane } from './ConsolePane';
 import { Toolbar } from './Toolbar';
+import { NyProjectPanel } from './NyProjectPanel';
+import { NilInspector } from './NilInspector';
+import { NyOutline } from './NyOutline';
 import { actions, isDirty, useEnvironment } from './store';
 
 /**
@@ -23,6 +26,7 @@ interface Props {
 export function EnvironmentPage({ onLeave }: Props) {
   const state = useEnvironment();
   const [consoleHeight, setConsoleHeight] = useState(200);
+  const [outline, setOutline] = useState(true);
 
   const file = state.files.find((entry) => entry.path === state.activePath) ?? null;
 
@@ -81,6 +85,10 @@ export function EnvironmentPage({ onLeave }: Props) {
       </div>
 
       <Toolbar />
+      <NyProjectPanel />
+      {file && /\.ny$/i.test(file.path) && <div className="flex shrink-0 justify-end border-b border-line-soft bg-surface px-2 py-1">
+        <button type="button" aria-pressed={outline} onClick={() => setOutline(!outline)} className={`inline-flex items-center gap-1 text-[10px] ${outline ? 'text-primary' : 'text-ink-3'} hover:text-ink`}><ListTree size={12} />Outline</button>
+      </div>}
 
       {state.error && (
         <button
@@ -92,11 +100,14 @@ export function EnvironmentPage({ onLeave }: Props) {
         </button>
       )}
 
-      <div className="min-h-0 flex-1 overflow-hidden bg-surface">
+      <div className="flex min-h-0 flex-1 overflow-hidden bg-surface">
         {file ? (
-          <CodeEditor key={file.path} file={file} />
+          /\.nil$/i.test(file.path) ? <NilInspector key={`${state.root}:${file.path}`} path={file.path} refreshKey={file.modified} onReveal={(path, line) => void actions.reveal(path, line)} /> : <>
+            <div className="min-w-0 flex-1"><CodeEditor key={state.root} file={file} /></div>
+            {outline && /\.ny$/i.test(file.path) && <div className="w-56 max-w-[35%] shrink-0 border-l border-line"><NyOutline key={state.root} file={file} onReveal={(path, line) => void actions.reveal(path, line)} /></div>}
+          </>
         ) : (
-          <div className="flex h-full items-center justify-center px-6 text-center">
+          <div className="flex h-full flex-1 items-center justify-center px-6 text-center">
             <div className="max-w-sm">
               <p className="wordmark text-lg text-ink">Environment</p>
               <p className="mt-2 text-xs leading-relaxed text-ink-3">

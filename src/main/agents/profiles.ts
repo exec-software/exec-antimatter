@@ -28,10 +28,10 @@ export interface RoleBinding {
 }
 
 /**
- * Which stack a profile belongs to. Absent means "shows under every filter": a profile that
- * vanishes from a list it used to appear in reads as data loss, so tagging is opt-in.
+ * Which catalog category a profile belongs to. Untagged profiles can be inferred from their
+ * configured role bindings; they never match every category implicitly.
  */
-export type ProfileMode = 'single' | 'distributed';
+export type ProfileMode = 'local' | 'distributed' | 'provider';
 
 export interface OrchestrationProfile {
   id: string;
@@ -103,7 +103,8 @@ function parse(path: string, builtin: boolean): OrchestrationProfile | null {
       return null;
     }
     const declared = asString(raw.mode).toLowerCase();
-    const mode = declared === 'single' || declared === 'distributed' ? (declared as ProfileMode) : undefined;
+    const mode = declared === 'single' ? 'local' :
+      declared === 'local' || declared === 'distributed' || declared === 'provider' ? declared : undefined;
     return { id, name: asString(raw.name, id), description: asString(raw.description), ...(mode ? { mode } : {}), roles, path, builtin };
   } catch (error) {
     console.error(`[profiles] skipping ${path}:`, error);
@@ -170,11 +171,11 @@ export function rename(id: string, name: string): OrchestrationProfile | null {
   return parse(profile.path, profile.builtin);
 }
 
-/** Tag which stack a profile belongs to, for the Single/Distributed filter. */
+/** Tag which catalog category a profile belongs to. */
 export function setMode(id: string, mode: ProfileMode | null): OrchestrationProfile | null {
   const profile = find(assertId(id));
   if (!profile) return null;
-  if (mode && mode !== 'single' && mode !== 'distributed') throw new Error('Unknown profile mode.');
+  if (mode && mode !== 'local' && mode !== 'distributed' && mode !== 'provider') throw new Error('Unknown profile mode.');
   setScalar(profile.path, 'mode', mode ?? '');
   return parse(profile.path, profile.builtin);
 }
@@ -276,6 +277,7 @@ const LEGACY_CODER_MEDIA_TWO_BOX: StoredProfile = {
 const STARTERS: StoredProfile[] = [
   {
     id: 'two-box',
+    mode: 'distributed',
     name: 'Two boxes',
     description: 'Nemotron Super and the omni model on Beholder, coder on mimic — both GPUs working at once.',
     roles: {
@@ -302,6 +304,7 @@ const STARTERS: StoredProfile[] = [
   },
   {
     id: 'one-box',
+    mode: 'local',
     name: 'Single box',
     description: 'Everything on this machine — DeepSeek V4 Flash on the GPU, Omni in system RAM.',
     roles: {
@@ -387,6 +390,15 @@ export function ensureSeeded(): OrchestrationProfile[] {
       : []
   );
   migrateUnmodifiedStarters(seeded);
+  // Tag older, otherwise untouched starter files without rewriting comments or user edits.
+  for (const starter of STARTERS) {
+    if (!seeded.has(starter.id)) continue;
+    const current = find(starter.id);
+    if (current && !current.mode && current.name === starter.name && current.description === starter.description &&
+      JSON.stringify(current.roles) === JSON.stringify(starter.roles)) {
+      setMode(current.id, starter.mode!);
+    }
+  }
   const present = new Set(list().map((profile) => profile.id));
 
   const offered = STARTERS.filter((starter) => !seeded.has(starter.id));

@@ -9,6 +9,8 @@ const host = window as unknown as {
 const bridge = host.electronAPI?.appearance ?? host.desktopAvatar?.appearance;
 const read = () => ({
   surface: getComputedStyle(document.documentElement).getPropertyValue('--color-surface').trim(),
+  primary: getComputedStyle(document.documentElement).getPropertyValue('--color-primary').trim(),
+  accent: getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim(),
   scheme: getComputedStyle(document.documentElement).colorScheme,
   body: getComputedStyle(document.body).backgroundColor,
   inlineSurface: document.documentElement.style.getPropertyValue('--color-surface'),

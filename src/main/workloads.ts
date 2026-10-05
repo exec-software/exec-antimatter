@@ -1,0 +1,99 @@
+import { isAbsolute } from 'node:path';
+import type { Workload, WorkloadView } from '../api/workloads';
+import type { DownloadManager } from './hub/downloads';
+
+/** Source and hashes are reviewed catalog data, never renderer-supplied download paths. */
+export const WORKLOADS: readonly Workload[] = [
+  {
+    id: 'qwen3-coder-30b-q8', name: 'Qwen3-Coder 30B',
+    description: 'A practical starting point for local coding, editing, and tools. The same Q8 checkpoint as the Antimatter installer.',
+    engine: 'llama.cpp Vulkan',
+    hardware: '30.25 GiB download. GPU offload adapts to available memory; leave room for the OS and context. A 16–24 GiB GPU uses CPU spill.',
+    evidence: 'Existing Antimatter installer and Beholdd serving gates cover this exact checkpoint. Performance depends on hardware; this is not a new benchmark.',
+    evidenceRefs: ['releases/model-manifest.json', 'releases/linux-x86_64/beholdd.streaming.yaml', 'https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct'],
+    repoId: 'lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF', revision: 'e9eb3e611bdcd5842e021c014b392c70746da574',
+    variantKey: 'Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf', quantization: 'Q8_0',
+    files: [{ path: 'Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf', size: 32483934528, sha256: 'a4a0207f4653bfece73d9818c83acf714f5593525fe3aab7026347fd73090fcc' }],
+    contextTokens: 32768, maxOutputTokens: 8192, maxToolCallsPerMessage: 16, requiresPeers: false,
+  },
+  {
+    id: 'deepseek-v4-flash-0731-q2', name: 'DeepSeek V4 Flash 0731',
+    description: 'The established single large GPU generalist, using the UD-Q2_K_XL checkpoint.',
+    engine: 'llama.cpp Vulkan b11223',
+    hardware: '90.18 GiB download. The recorded setup uses a 96 GiB GPU memory allocation, 131,072 context tokens, and one slot. Smaller machines need another setup.',
+    evidence: 'Pinned files match the local DeepSeek download metadata; runtime settings match the existing llama-deepseek service and one-box orchestration profile. No new inference benchmark was run.',
+    evidenceRefs: ['src/main/agents/profiles.ts', 'https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF/tree/fbbb5b93fb787c21338159b0af3318bb3f4d9768/UD-Q2_K_XL'],
+    repoId: 'unsloth/DeepSeek-V4-Flash-0731-GGUF', revision: 'fbbb5b93fb787c21338159b0af3318bb3f4d9768',
+    variantKey: 'UD-Q2_K_XL/DeepSeek-V4-Flash-0731-UD-Q2_K_XL', quantization: 'UD-Q2_K_XL',
+    files: [
+      { path: 'UD-Q2_K_XL/DeepSeek-V4-Flash-0731-UD-Q2_K_XL-00001-of-00003.gguf', size: 5257664, sha256: 'de65c5bb660817b95cc281bf54935f9d1bcc3b22535f2eae63b35a14c7c5724b' },
+      { path: 'UD-Q2_K_XL/DeepSeek-V4-Flash-0731-UD-Q2_K_XL-00002-of-00003.gguf', size: 49437013568, sha256: 'c8728a298862cd8736782e2e4056e5e3e03c415ba552a38173264494e41ef327' },
+      { path: 'UD-Q2_K_XL/DeepSeek-V4-Flash-0731-UD-Q2_K_XL-00003-of-00003.gguf', size: 47390237120, sha256: 'a4bae0788c025c1b2388754592c98fefa1372981748ac9875039bf6a30e6eeb4' },
+    ],
+    contextTokens: 131072, maxOutputTokens: 16384, maxToolCallsPerMessage: 16, requiresPeers: false,
+  },
+  {
+    id: 'mimo-v26-flash-mxfp4', name: 'MiMo V2.6 Flash RL',
+    description: 'The large reasoning workload used across multiple machines. Download the exact MXFP4 file set, then connect the GPU peers for your setup.',
+    engine: 'llama.cpp Vulkan with matching RPC peers',
+    hardware: '155.87 GiB download. Requires combined memory beyond one 96 GiB GPU; configure your own peers. All peers must run the same llama.cpp build.',
+    evidence: 'Existing Antimatter session measurements informed the reply and tool-batch limits. Beholdd’s independent decode gate compared this filename/quantization with a two-machine llama.cpp run; native Beholdd serving is not claimed.',
+    evidenceRefs: ['src/main/modelProfiles.ts', 'src/main/recipes.ts', 'https://huggingface.co/ggml-org/MiMo-V2.6-Flash-RL-GGUF/tree/a5d1269fdcf9c3346934411f700038e9cd9d5102'],
+    repoId: 'ggml-org/MiMo-V2.6-Flash-RL-GGUF', revision: 'a5d1269fdcf9c3346934411f700038e9cd9d5102',
+    variantKey: 'MiMo-V2.6-Flash-RL-MXFP4', quantization: 'MXFP4',
+    files: [
+      { path: 'MiMo-V2.6-Flash-RL-MXFP4-00001-of-00002.gguf', size: 5948640, sha256: 'a34f63df32086bba7a14aa8a2f6c2f111f6e626ad7b10be18957e42d14d84738' },
+      { path: 'MiMo-V2.6-Flash-RL-MXFP4-00002-of-00002.gguf', size: 167363516512, sha256: '10b74ff85577de18b336718c19905a50bcbccfee9cae7b9edd446667084f623c' },
+    ],
+    contextTokens: 131072, maxOutputTokens: 16384, maxToolCallsPerMessage: 16, requiresPeers: true,
+  },
+];
+
+export function workloadById(value: unknown): Workload {
+  const workload = typeof value === 'string' ? WORKLOADS.find((entry) => entry.id === value) : undefined;
+  if (!workload) throw new Error('Choose a workload from the catalog.');
+  return structuredClone(workload);
+}
+
+export function listWorkloads(downloads: Pick<DownloadManager, 'list'>): WorkloadView[] {
+  const records = downloads.list();
+  return WORKLOADS.map((source) => {
+    const workload = structuredClone(source);
+    const record = records.find((item) => item.repoId === workload.repoId && item.revision === workload.revision && item.variantKey === workload.variantKey);
+    return { ...workload, bytes: workload.files.reduce((sum, file) => sum + file.size, 0), download: record ? {
+      id: record.id, state: record.state, bytesDone: record.bytesDone, error: record.error, path: record.path,
+    } : null };
+  });
+}
+
+/** Uses the same resumable, SHA-256-verified transfer queue as Discover. No inference starts. */
+export function downloadWorkload(downloads: Pick<DownloadManager, 'enqueue' | 'list'>, id: unknown): WorkloadView[] {
+  const workload = workloadById(id);
+  downloads.enqueue({ repoId: workload.repoId, revision: workload.revision, variant: {
+    key: workload.variantKey, label: workload.quantization, quant: workload.quantization,
+    files: workload.files, bytes: workload.files.reduce((sum, file) => sum + file.size, 0),
+    shards: workload.files.length, role: 'model', complete: true,
+  } });
+  return listWorkloads(downloads);
+}
+
+/** Only trusted catalog values become options; paths and RPC targets cannot inject INI fields. */
+export function renderWorkloadPreset(id: unknown, modelPath: string, peers: string[] = []): string {
+  const workload = workloadById(id);
+  if (!isAbsolute(modelPath) || /[\u0000-\u001f\u007f]/.test(modelPath)) throw new Error('Choose an absolute model path.');
+  if (!Array.isArray(peers) || peers.length > 8 || peers.some((peer) => typeof peer !== 'string' || !/^(?:[a-zA-Z0-9][a-zA-Z0-9.-]*|\[[a-fA-F0-9:]+\]):\d{1,5}$/.test(peer) || Number(peer.slice(peer.lastIndexOf(':') + 1)) < 1 || Number(peer.slice(peer.lastIndexOf(':') + 1)) > 65535)) {
+    throw new Error('RPC peers must be host:port addresses.');
+  }
+  if (workload.requiresPeers && peers.length === 0) throw new Error('MiMo needs configured RPC peers for this workload.');
+  return [`[${workload.id}]`, `model = ${modelPath}`, `ctx-size = ${workload.contextTokens}`, 'parallel = 1',
+    'load-on-startup = false', ...(peers.length ? [`rpc = ${peers.join(',')}`] : []),
+    // Match the configured context floor to the profile; auto-fit may lower GPU offload,
+    // but cannot silently give a smaller window than the prompt builder budgets for.
+    `fit-ctx = ${workload.contextTokens}`,
+    // An explicit device list excludes every unlisted device, including RPC GPUs. Let
+    // llama.cpp discover local and remote devices when peers are configured.
+    ...(workload.id === 'qwen3-coder-30b-q8'
+      ? ['fit = on', ...(peers.length === 0 ? ['device = Vulkan0'] : [])]
+      : ['n-gpu-layers = 999']), '',
+  ].join('\n');
+}
