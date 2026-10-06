@@ -11,6 +11,7 @@ export interface ThemePalette {
 }
 
 export const ACCENT_PRESETS = [
+  { name: 'Classic orange', color: colors.clay.primary.default },
   { name: 'Reactor teal', color: '#33b7a6' },
   { name: 'Cobalt', color: '#629cf5' },
   { name: 'Violet', color: '#aa8cf4' },
