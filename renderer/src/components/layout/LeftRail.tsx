@@ -16,6 +16,7 @@ interface Props {
   activeThreadId: string | null;
   search: string;
   page: AppPage;
+  botChatEnabled?: boolean;
   onSearchChange: (value: string) => void;
   onSelectThread: (id: string) => void;
   onSelectProject: (id: string) => void;
@@ -162,6 +163,7 @@ export function LeftRail({
   onOpenUpdates,
   onOpenToolWindow,
   isToolWindowOpen,
+  botChatEnabled = false,
   ...sidebarProps
 }: Props) {
   const pageRow = (target: AppPage) =>
@@ -254,6 +256,9 @@ export function LeftRail({
               <MessagesSquare size={14} className={pageIcon('chat')} />
               Chats
             </button>
+            {botChatEnabled && <button onClick={() => onChangePage('bot-chat')} aria-label="Bot chat" className={pageRow('bot-chat')} title="Public channels across projects on this computer">
+              <MessagesSquare size={14} className={pageIcon('bot-chat')} />Bot chat<span className="ml-auto text-[9px] text-primary">Experimental</span>
+            </button>}
             <button
               onClick={() => onOpenToolWindow(AGENTS_WINDOW)}
               title="The agents installed, and what each is for"

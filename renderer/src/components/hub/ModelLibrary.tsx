@@ -24,6 +24,7 @@ import { unloadUnavailableReason, useResidency } from '../../lib/useResidency';
 import type { Model, ModelMetadataPatch, ModelProfile, ProviderConfig, ResidentModel } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { LoadedModels } from './LoadedModels';
+import { ModelRuntimeProfiles } from './ModelRuntimeProfiles';
 import { bytes } from './presentation';
 import { DEPLOYMENT_LABELS, MODEL_DEPLOYMENTS, modelDeployment, type ModelDeployment } from '../../../../src/api/modelDeployment';
 import { filterLibraryEntries, profileDeployment } from './libraryFilters';
@@ -228,6 +229,7 @@ export function ModelCard({
 }) {
   const [open, setOpen] = useState(false);
   const [profile, setProfile] = useState<ModelProfile | null>(null);
+  const [engineProfilesOpen, setEngineProfilesOpen] = useState(false);
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [profileLoadFailed, setProfileLoadFailed] = useState(false);
@@ -495,6 +497,9 @@ export function ModelCard({
             <SlidersHorizontal size={11} />
             {open ? 'Close settings' : 'Edit settings'}
           </button>
+          {typeof window !== 'undefined' && window.electronAPI?.modelRuntimeProfiles && <button type="button" onClick={() => setEngineProfilesOpen((value) => !value)} aria-expanded={engineProfilesOpen} className={button}>
+            <Server size={11} />{engineProfilesOpen ? 'Close engine profiles' : 'Engine profiles'}
+          </button>}
           <button type="button" onClick={() => { setRenameDraft(model.name || model.id); setRenaming(true); setMetadataError(''); }} className={button}>
             <Pencil size={11} /> Rename
           </button>
@@ -511,6 +516,7 @@ export function ModelCard({
         {metadataError && <p role="alert" className="mt-2 text-[10px] text-danger">{metadataError}</p>}
       </div>
 
+      {engineProfilesOpen && <ModelRuntimeProfiles sourceId={source.id} modelId={model.id} api={window.electronAPI.modelRuntimeProfiles} />}
       {open && (
         <div className="border-t border-line bg-surface-3/35 p-3.5">
           <div>
@@ -578,6 +584,7 @@ export function ModelCard({
           </label>
           <p className="mt-1 text-[10px] leading-relaxed text-ink-3">
             Shared by chat, routed agents, recovery, and orchestrated runs that use this exact source and model.
+            {' '}An active engine profile can temporarily cap context and reply length without changing these saved preferences.
           </p>
 
           <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">

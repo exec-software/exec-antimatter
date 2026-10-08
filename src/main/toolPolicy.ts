@@ -45,6 +45,11 @@ const READ_TOOLS = new Set([
   'recall',
   'read_skill',
   'read_pull_request',
+  'list_connected_chats',
+  'read_chat',
+  'list_bot_chat_channels',
+  'list_bot_chat_participants',
+  'read_bot_chat',
 
   // Beholder servers, when they are enabled.
   'audio_list_voices',
@@ -146,6 +151,8 @@ const OWN_TOOLS = new Set([
 const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot', 'preview_read', 'preview_capture']);
 const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent']);
 const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
+const CONVERSATION_TOOLS = new Set(['list_connected_chats', 'read_chat', 'send_chat_message']);
+const BOT_CHAT_TOOLS = new Set(['list_bot_chat_channels', 'list_bot_chat_participants', 'read_bot_chat', 'post_bot_chat_message']);
 /**
  * Changing the notes later conversations are given. That is not the project, so it does not wait
  * for a nominated workspace, but it is a change all the same: read-only permissions refuse it and
@@ -188,6 +195,8 @@ const expectedServer = (toolName: string): string | null => {
   if (PREVIEW_TOOLS.has(toolName)) return 'antimatter.preview';
   if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
   if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
+  if (CONVERSATION_TOOLS.has(toolName)) return 'antimatter.conversations';
+  if (BOT_CHAT_TOOLS.has(toolName)) return 'antimatter.bot-chat';
   if (toolName === 'read_skill') return 'antimatter.skills';
   if (toolName === 'read_pull_request') return 'antimatter.pull-requests';
   const prefix = toolName.split('_', 1)[0];
@@ -209,6 +218,7 @@ const policyServer = (toolName: string, serverId?: string): string =>
 export const tierOf = (toolName: string, serverId?: string): ToolTier => {
   if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return 'danger';
   if (READ_TOOLS.has(toolName)) return 'read';
+  if (toolName === 'send_chat_message' || toolName === 'post_bot_chat_message') return 'write';
   return WRITE_TOOLS.has(toolName) || MEMORY_WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
 };
 
@@ -218,6 +228,9 @@ export const tierOf = (toolName: string, serverId?: string): ToolTier => {
  * effects yet.
  */
 export const allowedUnattended = (toolName: string, serverId?: string): boolean => {
+  // A persistent chat connection belongs to its two interactive conversations. It never
+  // grants scheduled work, orchestration, or a delegated worker access to either history.
+  if (CONVERSATION_TOOLS.has(toolName) || BOT_CHAT_TOOLS.has(toolName)) return false;
   if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return false;
   return (
     READ_TOOLS.has(toolName) ||
@@ -421,6 +434,19 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
   const trusted = isTrustedTool(toolName, effectiveServer);
   const tier = tierOf(toolName, effectiveServer);
 
+  // Only the app-owned, source-bound runtime can validate a person's exact chat connection.
+  // A third-party server advertising the same name must not gain even per-call authority.
+  if (CONVERSATION_TOOLS.has(toolName)) {
+    if (!trusted || !workspaceConfirmed) return 'deny';
+    return toolName === 'send_chat_message' && mode === 'read' ? 'deny' : 'allow';
+  }
+  // A public-channel opt-in is checked by the interactive runtime on every call. It grants
+  // neither unattended access nor a way for another server to impersonate this capability.
+  if (BOT_CHAT_TOOLS.has(toolName)) {
+    if (!trusted) return 'deny';
+    return toolName === 'post_bot_chat_message' && mode === 'read' ? 'deny' : 'allow';
+  }
+
   // A configured server may choose any advertised name. A collision with `read_file` must not
   // inherit the bundled server's read-only or unattended authority; a person can still approve
   // the unknown capability in an interactive Ask/Full turn after choosing the workspace.
@@ -458,6 +484,14 @@ export const denialReason = (
   workspace?: string,
   args?: Record<string, unknown>
 ) => {
+  if (BOT_CHAT_TOOLS.has(toolName)) {
+    return 'Refused: public Bot chat requires the user to enable the experiment and an active interactive chat. ' +
+      'Read only cannot post public messages. Models cannot enable or moderate Bot chat.';
+  }
+  if (CONVERSATION_TOOLS.has(toolName)) {
+    return 'Refused: chat coordination requires an active, user-connected chat in this workspace. ' +
+      'Sending a chat message also requires Ask first or Full access; Read only cannot send messages.';
+  }
   if (MEMORY_WRITE_TOOLS.has(toolName)) {
     return (
       `Refused: ${toolName} changes the notes later conversations are given, and permissions are set to Read only. ` +

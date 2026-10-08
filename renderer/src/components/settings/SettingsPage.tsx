@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, AudioLines, Cpu, Info, KeyRound, Plus, RefreshCw, Settings as SettingsIcon, Smartphone, Sparkles, UserRound, X } from 'lucide-react';
+import { ArrowUpRight, AudioLines, Cpu, FlaskConical, Info, KeyRound, Plus, RefreshCw, Settings as SettingsIcon, Smartphone, Sparkles, UserRound, X } from 'lucide-react';
 import type { ProviderConfig, SourceKind, SourceStoreInfo } from '../../types';
 import type { VoiceConfiguration } from '../../../../src/api/voice';
 import { AboutYouPanel } from './AboutYouPanel';
@@ -16,6 +16,7 @@ import { AppearancePanel } from './AppearancePanel';
 import { VoicePreferencesPanel } from './VoicePreferencesPanel';
 import { ScreenCaptureSection } from './ScreenCaptureSection';
 import { SettingsDisclosure } from './SettingsDisclosure';
+import { BotChatSettings } from './BotChatSettings';
 import { matchingSource, SETTINGS_SECTIONS, type SettingsSection, type SettingsTarget } from './navigation';
 
 interface Props {
@@ -27,13 +28,14 @@ interface Props {
   onOpenMemory(): void;
   onOpenModels(): void;
   onOpenSetup?(): void;
+  onOpenBotChat?(): void;
   onVoiceConfigurationChanged(config: VoiceConfiguration): void;
 }
 
-const ICONS = { general: UserRound, models: Cpu, voice: AudioLines, devices: Smartphone, application: RefreshCw };
+const ICONS = { general: UserRound, models: Cpu, voice: AudioLines, devices: Smartphone, application: RefreshCw, experimental: FlaskConical };
 const link = 'inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-ink-2 transition hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60';
 
-export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, onClose, onOpenMemory, onOpenModels, onOpenSetup, onVoiceConfigurationChanged }: Props) {
+export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, onClose, onOpenMemory, onOpenModels, onOpenSetup, onOpenBotChat, onVoiceConfigurationChanged }: Props) {
   const section = target.section;
   const [visited, setVisited] = useState<Set<SettingsSection>>(() => new Set([section]));
   const [store, setStore] = useState<SourceStoreInfo | null>(null);
@@ -135,6 +137,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 </details>
               </>}</div>
               <div hidden={section !== 'voice'}>{shown('voice') && <VoicePreferencesPanel active={section === 'voice' && !showWhatsNew} onSaved={onVoiceConfigurationChanged} />}</div>
+              <div hidden={section !== 'experimental'}>{shown('experimental') && <BotChatSettings onOpen={onOpenBotChat} />}</div>
               {/* A hidden QR must not remain a live pairing offer. This category intentionally unmounts. */}
               {section === 'devices' && !showWhatsNew && <><p className="mb-4 text-xs leading-5 text-ink-2">Chats and tools run on this computer. A pairing code closes when you leave this section.</p><RemoteConnectionsPanel /></>}
               <div hidden={section !== 'application'}>{shown('application') && <>

@@ -811,6 +811,11 @@ export function snapshot(): ConversationsSnapshot {
   return clone(readV2());
 }
 
+/** Public-channel identity needs no access to a chat's transcript, tools, or drafts. */
+export function chatMetadata(): Pick<ConversationThread, 'id' | 'title' | 'directory'>[] {
+  return readV2().threads.map(({ id, title, directory }) => ({ id, title, directory }));
+}
+
 export function hasRemoteEffect(effect: Pick<RemoteConversationEffect, 'id' | 'payloadHash'>): boolean {
   return remoteEffect(effect) !== null;
 }

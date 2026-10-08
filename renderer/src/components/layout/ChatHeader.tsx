@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, Gauge, Layers, PanelRight, Timer, Waves } from 'lucide-react';
+import { Activity, Gauge, Layers, Link2, PanelRight, Timer, Waves } from 'lucide-react';
 import { formatElapsedMilliseconds, formatElapsedSeconds } from '../../lib/duration';
 import { isBundledCpuSource } from '../../lib/inferenceUx';
 import { estimateTokens } from '../../lib/telemetry';
@@ -22,6 +22,7 @@ interface Props {
   onChangeViewMode: (mode: ViewMode) => void;
   assistantName?: string;
   debug?: { open: boolean; onToggle(): void };
+  coordination?: { open: boolean; pending: number; onToggle(): void };
   /** The panel beside the transcript: whether it is showing, and whether there is room for it. */
   panel?: { open: boolean; available: boolean; onToggle: () => void };
 }
@@ -73,7 +74,7 @@ const toldBefore = (memory: ContextReport['memory']): string => {
   return parts.length ? `Given before it started: ${parts.join(', ')}. ` : '';
 };
 
-export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug }: Props) {
+export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -197,6 +198,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
           {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {coordination && <button type="button" onClick={coordination.onToggle} aria-pressed={coordination.open} aria-label={`Connected chats${coordination.pending ? `, ${coordination.pending} queued notes` : ''}`} title="Connect chats in the same working folder and review agent notes" className={`inline-flex items-center gap-1 rounded-md p-1.5 transition ${coordination.open ? 'bg-primary/15 text-primary' : 'text-ink-3 hover:bg-surface-3 hover:text-ink'}`}><Link2 size={15} />{coordination.pending > 0 && <span className="rounded bg-primary px-1 text-[10px] font-medium text-on-primary">{coordination.pending > 99 ? '99+' : coordination.pending}</span>}</button>}
           {debug && <button type="button" onClick={debug.onToggle} aria-pressed={debug.open} aria-label="Toggle inference debug overlay" title="Inference timings" className={`rounded-md p-1.5 transition ${debug.open ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:bg-surface-3 hover:text-ink'}`}><Activity size={15} /></button>}
           <ViewModeSwitch value={viewMode} onChange={onChangeViewMode} />
           {panel && (

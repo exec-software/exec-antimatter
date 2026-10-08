@@ -4,6 +4,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'voice', label: 'Voice', description: 'Audio input and spoken replies for pair programming.' },
   { id: 'devices', label: 'Remote devices', description: 'Pair a phone with this computer and manage its access.' },
   { id: 'application', label: 'Updates & about', description: 'Application updates, release notes, and build information.' },
+  { id: 'experimental', label: 'Experimental', description: 'Optional features that are still being developed. Each starts off until you enable it.' },
 ] as const;
 
 export type SettingsSection = typeof SETTINGS_SECTIONS[number]['id'];

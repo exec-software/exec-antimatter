@@ -10,6 +10,9 @@ import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatCom
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { ChatCoordinationPanel } from './components/ChatCoordinationPanel';
+import { BotChatPage, type PublicBotChatDraft } from './components/botChat/BotChatPage';
+import { useBotChatState } from './lib/useBotChat';
 import { SourceLoadingOverlay } from './components/status/SourceLoadingOverlay';
 import { useSourceReadiness } from './components/status/useSourceReadiness';
 import { SettingsPage } from './components/settings/SettingsPage';
@@ -82,6 +85,7 @@ import type {
   PinnedConversation,
   Project,
   ProviderConfig,
+  StoredConversations,
   Thread,
   ToolActivity,
   ViewMode,
@@ -238,6 +242,8 @@ export default function App() {
   const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+  const { state: publicBotChat } = useBotChatState(window.electronAPI.botChat, true);
+  const publicBotChatDrafts = useState<Record<string, PublicBotChatDraft>>({});
   const [importSource, setImportSource] = useState<ChatImportSource>('claude');
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget>({ section: 'general' });
@@ -262,6 +268,11 @@ export default function App() {
   const [workspaceConfirmed, setWorkspaceConfirmed] = useState(true);
   /** The panel beside the transcript: outputs, subagents and sources. A per-machine preference. */
   const [panelOpen, setPanelOpen] = useState(loadPanelOpen);
+  const [coordinationOpen, setCoordinationOpen] = useState(false);
+  const [coordinationPending, setCoordinationPending] = useState({ threadId: '', count: 0 });
+  const updateCoordinationPending = useCallback((threadId: string, count: number) => {
+    setCoordinationPending((current) => current.threadId === threadId && current.count === count ? current : { threadId, count });
+  }, []);
   /** The subagent whose run is open in that panel's place, if any. */
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
   /** The selected resource in the dockable Preview tool panel. */
@@ -299,10 +310,12 @@ export default function App() {
   const composerRef = useRef<ChatComposerHandle>(null);
   const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
   const turnsRef = useRef(turns);
+  const pendingDispatchRef = useRef(new Map<string, { cancelled: boolean }>());
   const accessUpdateSequenceRef = useRef(new Map<string, number>());
   const conversationSnapshotRef = useRef({ revision: conversationRevision, threads, activeThreadId, pinned, drafts });
   const hydratedRef = useRef(hydrated);
   const conversationCheckpointRef = useRef<BoundedCheckpoint | null>(null);
+  const lastConversationSaveRef = useRef<Promise<StoredConversations> | null>(null);
   conversationSnapshotRef.current = { revision: conversationRevision, threads, activeThreadId, pinned, drafts };
   hydratedRef.current = hydrated;
   turnsRef.current = turns;
@@ -324,9 +337,11 @@ export default function App() {
   if (!conversationCheckpointRef.current) {
     conversationCheckpointRef.current = createBoundedCheckpoint(
       () => {
-        const sent = conversationSnapshotRef.current.threads;
-        window.electronAPI.conversations
-          .save(conversationSnapshotRef.current)
+        const base = conversationSnapshotRef.current;
+        const snapshot = withLiveDraft(base, base.activeThreadId, composerRef.current?.currentDraft() ?? null);
+        const sent = snapshot.threads;
+        const saving = window.electronAPI.conversations
+          .save(snapshot)
           .then((saved) => {
             const savedRevision = saved.revision ?? 0;
             // Several bounded checkpoints can be in flight at once. Never let an older response
@@ -335,8 +350,14 @@ export default function App() {
             // And the per-thread revisions the store assigned to what was just sent, without
             // which the next checkpoint conflicts with this one. See lib/conversationSync.
             setThreads((current) => adoptThreadRevisions(current, sent, saved.threads ?? []));
-          })
-          .catch((error) => console.error('Could not save conversations:', error));
+            // Explicit collaboration checkpoints can run before React renders these revisions.
+            const latest = conversationSnapshotRef.current;
+            conversationSnapshotRef.current = { ...latest, revision: Math.max(latest.revision, savedRevision),
+              threads: adoptThreadRevisions(latest.threads, sent, saved.threads ?? []) };
+            return saved;
+          });
+        lastConversationSaveRef.current = saving;
+        void saving.catch((error) => console.error('Could not save conversations:', error));
       },
       { quietMs: CONVERSATION_SAVE_QUIET_MS, maxWaitMs: CONVERSATION_SAVE_MAX_WAIT_MS },
       {
@@ -346,6 +367,23 @@ export default function App() {
       }
     );
   }
+
+  const checkpointForCoordination = useCallback(async (threadId: string) => {
+    if (!hydratedRef.current) throw new Error('Conversations are still loading. Try again shortly.');
+    if (restartPreparingRef.current) throw new Error('Antimatter is preparing to restart.');
+    conversationCheckpointRef.current?.cancel();
+    // Absorb a pending checkpoint before reading its revision for the explicit write.
+    await lastConversationSaveRef.current?.catch(() => undefined);
+    const expected = conversationSnapshotRef.current.threads.find((thread) => thread.id === threadId);
+    if (!expected) throw new Error('This chat is no longer available.');
+    conversationCheckpointRef.current?.flush(true);
+    const saved = await lastConversationSaveRef.current;
+    const persisted = saved?.threads.find((thread) => thread.id === threadId);
+    const latest = conversationSnapshotRef.current.threads.find((thread) => thread.id === threadId);
+    if (!persisted || !latest || (persisted.directory ?? null) !== (expected.directory ?? null) || (latest.directory ?? null) !== (expected.directory ?? null)) {
+      throw new Error('The chat’s working folder changed while saving. Review it and try again.');
+    }
+  }, []);
 
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
   const conversationModel = useMemo(
@@ -1004,11 +1042,18 @@ export default function App() {
     changeTurns((current) =>
       beginTurn(current, activeThreadId, { runId: assistantMessageId, source: selectedProvider, startedAt: sentAt })
     );
+    const dispatch = { cancelled: false };
+    pendingDispatchRef.current.set(assistantMessageId, dispatch);
     void (async () => {
       let failed = false;
       try {
+        // Host policy needs the explicit folder even for a brand new or newly moved chat.
+        if (window.electronAPI.chatCoordination) await checkpointForCoordination(request.threadId);
+        if (dispatch.cancelled) return;
+        pendingDispatchRef.current.delete(assistantMessageId);
         await window.electronAPI.chat.startStream(request);
       } catch (err) {
+        if (dispatch.cancelled) return;
         failed = true;
         console.error('Stream failed:', err);
         const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
@@ -1037,6 +1082,7 @@ export default function App() {
           })
         );
       } finally {
+        pendingDispatchRef.current.delete(assistantMessageId);
         const finishedAt = Date.now();
         // A response owns its conversation's controls until it settles. `endTurn` matches on the
         // run, so an older completion unwinding late cannot release the run that replaced it.
@@ -1201,6 +1247,12 @@ export default function App() {
   /** Stops this conversation's turn. What it wrote stays; the main process closes the stream. */
   const handleStopTurn = () => {
     const runId = runOf(turnsRef.current, activeThreadId);
+    const pending = runId ? pendingDispatchRef.current.get(runId) : undefined;
+    if (runId && pending) {
+      pending.cancelled = true;
+      changeTurns((current) => endTurn(current, runId, { failed: false, finishedAt: Date.now() }));
+      return;
+    }
     if (runId) window.electronAPI.chat.cancel(runId).catch(console.error);
   };
 
@@ -1504,6 +1556,7 @@ export default function App() {
           activeThreadId={activeThreadId}
           search={threadSearch}
           page={page}
+          botChatEnabled={!!publicBotChat?.enabled}
           onSearchChange={setThreadSearch}
           onSelectThread={handleSelectThread}
           onSelectProject={handleSelectProject}
@@ -1545,8 +1598,12 @@ export default function App() {
                   onOpenMemory={() => setPage('memory')}
                   onOpenModels={() => setPage('hub')}
                   onOpenSetup={() => setShowSetup(true)}
+                  onOpenBotChat={() => setPage('bot-chat')}
                   onVoiceConfigurationChanged={setVoiceConfiguration}
                 />
+              ) : page === 'bot-chat' ? (
+                <BotChatPage draftState={publicBotChatDrafts} onClose={() => setPage('chat')} onOpenSettings={() => openSettings({ section: 'experimental' })}
+                  onOpenThread={(id) => { if (!threads.some((thread) => thread.id === id)) return false; handleSelectThread(id); return true; }} />
               ) : page === 'developer' ? (
                 <DeveloperPage onClose={() => setPage('chat')} />
               ) : page === 'imports' ? (
@@ -1602,6 +1659,11 @@ export default function App() {
                 <>
                   <ChatHeader
                     assistantName={assistant.name}
+                    coordination={activeThread && window.electronAPI.chatCoordination ? {
+                      open: coordinationOpen,
+                      pending: coordinationPending.threadId === activeThread.id ? coordinationPending.count : 0,
+                      onToggle: () => setCoordinationOpen((current) => !current),
+                    } : undefined}
                     debug={{ open: debugOverlay, onToggle: toggleDebugOverlay }}
                     stats={activeTurn.stats}
                     sessionStartedAt={sessionStartedAt}
@@ -1635,7 +1697,7 @@ export default function App() {
                         free for it. A run opened from the transcript shows even with the panel
                         hidden, over the transcript, until it is closed.
                       */}
-                      {activeThread && viewMode === 'transcript' && !emptyState && (panelShown || openSubagentId) && (
+                      {activeThread && !coordinationOpen && viewMode === 'transcript' && !emptyState && (panelShown || openSubagentId) && (
                         <div className="pointer-events-none absolute bottom-3 right-4 top-3 flex flex-col items-end">
                           {openSubagentId ? (
                             <SubagentSheet
@@ -1660,6 +1722,16 @@ export default function App() {
                           )}
                         </div>
                       )}
+                      {activeThread && <ChatCoordinationPanel
+                        api={window.electronAPI.chatCoordination}
+                        threadId={activeThread.id} threadTitle={activeThread.title} workspaceKey={activeThread.directory ?? ''}
+                        open={coordinationOpen} running={activeThreadIsStreaming}
+                        canContinue={hydrated && !!resolvedProvider && !!selectedModel && !sourceLoading && !sourceUnreachable && !restartPreparing}
+                        beforeLoad={checkpointForCoordination} onPendingChange={updateCoordinationPending}
+                        onOpenThread={(id) => { if (threads.some((thread) => thread.id === id)) handleSelectThread(id); }}
+                        onContinue={() => handleSubmit('Continue with the notes from connected chats.', [])}
+                        onClose={() => setCoordinationOpen(false)}
+                      />}
                   </div>
 
                   {activeTurn.steer && activeTurn.steer.runId === activeTurn.runId && (

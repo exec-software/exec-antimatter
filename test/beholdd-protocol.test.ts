@@ -109,9 +109,38 @@ test('native probe rejects redirects and oversized bodies even without a content
   await assert.rejects(probeNativeBeholdd(url), /64 KiB/);
 });
 
-test('probe deadline covers a stalled response body, not only headers', async (t) => {
+test('probe deadline covers a stalled response body, not only headers', { timeout: 2_000 }, async (t) => {
   const url = await endpoint(t, (_request, response) => {
     response.writeHead(200); response.write('{');
   });
   await assert.rejects(probeNativeBeholdd(url, { timeoutMs: 50 }), /did not answer in time/);
+});
+
+test('probe deadline directly cancels a body even when fetch ignores abort and cleanup never settles', { timeout: 2_000 }, async (t) => {
+  let cancelled = false;
+  let requestSignal: AbortSignal | null | undefined;
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    requestSignal = options.signal;
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{')); },
+      cancel() { cancelled = true; return new Promise<void>(() => {}); },
+    }));
+  });
+  await assert.rejects(probeNativeBeholdd('http://127.0.0.1/v1', { timeoutMs: 25 }), /did not answer in time/);
+  assert.equal(requestSignal?.aborted, true);
+  assert.equal(cancelled, true);
+});
+
+test('rejected bodies do not wait for transport cancellation to settle', { timeout: 2_000 }, async (t) => {
+  let response: Response;
+  const stalled = (status: number, headers: Record<string, string> = {}) => new Response(new ReadableStream({
+    cancel() { return new Promise<void>(() => {}); },
+  }), { status, headers });
+  t.mock.method(globalThis, 'fetch', async () => response);
+  response = stalled(404);
+  assert.equal(await probeNativeBeholdd('http://127.0.0.1/v1'), null);
+  response = stalled(503);
+  await assert.rejects(probeNativeBeholdd('http://127.0.0.1/v1'), /HTTP 503/);
+  response = stalled(200, { 'content-length': '100000' });
+  await assert.rejects(probeNativeBeholdd('http://127.0.0.1/v1'), /64 KiB/);
 });
