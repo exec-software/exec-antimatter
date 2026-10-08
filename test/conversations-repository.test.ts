@@ -158,6 +158,23 @@ test('typed operations advance store and thread revisions and reject stale write
   assert.deepEqual(changes.map((change) => change.revision), [1, 2, 3, 4, 5, 6, 7]);
 });
 
+test('public-channel identity projection omits private content and cannot mutate stored chats', (t) => {
+  fixture(t);
+  conversations.save({
+    threads: [{ id: 'public-participant', title: 'Shared work', createdAt: 1,
+      directory: '/project', providerId: 'private-provider', accessMode: 'full',
+      messages: [{ id: 'secret', role: 'user', content: 'private transcript',
+        attachments: [{ id: 'a', name: 'secret.txt', size: 12, content: 'secret bytes' }],
+        meta: { createdAt: 1 } }] }],
+    drafts: { 'public-participant': { text: 'private draft', attachments: [] } },
+  });
+  const identity = conversations.chatMetadata();
+  assert.deepEqual(identity, [{ id: 'public-participant', title: 'Shared work', directory: '/project' }]);
+  identity[0].title = 'Changed outside the store';
+  assert.equal(conversations.snapshot().threads[0].title, 'Shared work');
+  assert.equal(conversations.snapshot().threads[0].messages[0].content, 'private transcript');
+});
+
 test('failure, pin, rename and delete are atomic revisioned mutations', (t) => {
   const path = fixture(t);
   let thread = conversations.createThread({ id: 'thread', projectId: 'inbox', createdAt: 1 }, 0);

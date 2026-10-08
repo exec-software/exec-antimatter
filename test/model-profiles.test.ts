@@ -4,13 +4,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { resolve, setOverride, useConfigPath } from '../src/main/modelProfiles';
+import { resolve, setOverride, useConfigPath, withEngineContext } from '../src/main/modelProfiles';
+import { promptBudget } from '../src/main/context';
 
 const scratch = (t: { after(fn: () => unknown): void }) => {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-model-profiles-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   useConfigPath(join(root, 'model-profiles.json'));
 };
+
+test('a smaller engine profile leaves room for project prompts and restores the original reply budget', (t) => {
+  scratch(t);
+  const modelId = 'DeepSeek-V4-Flash-0731-UD-Q2_K_XL';
+  setOverride('deepseek', modelId, { contextTokens: 131072, maxOutputTokens: 32768, thinkingLevel: 'high' });
+  const original = resolve({ providerId: 'deepseek', modelId, serverContextTokens: 131072 });
+  const orchestration = withEngineContext(original, 32768);
+  assert.equal(orchestration.contextTokens, 32768);
+  assert.equal(orchestration.maxOutputTokens, 8192);
+  assert.ok(promptBudget(orchestration, []) > 20000, 'output must not reserve the entire smaller context window');
+  assert.equal(orchestration.thinkingLevel, original.thinkingLevel);
+  const saved = resolve({ providerId: 'deepseek', modelId, serverContextTokens: 131072 });
+  assert.deepEqual(saved, original, 'applying a runtime cap never rewrites model preferences');
+  assert.deepEqual(withEngineContext(saved, 131072), original, 'Straight shot restores its complete original budget');
+});
 
 test('the published window table answers for a model no server has been asked about', (t) => {
   scratch(t);

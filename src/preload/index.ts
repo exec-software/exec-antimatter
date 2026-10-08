@@ -258,6 +258,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
     save: (next: unknown) => ipcRenderer.invoke('conversations:save', next),
     info: () => ipcRenderer.invoke('conversations:info'),
   },
+  chatCoordination: {
+    state: (threadId: string) => ipcRenderer.invoke('chat-coordination:state', threadId),
+    connect: (threadId: string, peerId: string) => ipcRenderer.invoke('chat-coordination:connect', threadId, peerId),
+    disconnect: (threadId: string, peerId: string) => ipcRenderer.invoke('chat-coordination:disconnect', threadId, peerId),
+    dismiss: (threadId: string, messageId: string) => ipcRenderer.invoke('chat-coordination:dismiss', threadId, messageId),
+    onChanged: (callback: (event: { threadIds: string[] }) => void) => subscribe('chat-coordination:changed', callback),
+  },
+  botChat: {
+    state: () => ipcRenderer.invoke('bot-chat:state'),
+    configure: (settings: { enabled: boolean }) => ipcRenderer.invoke('bot-chat:configure', settings),
+    createChannel: (input: import('../api/botChat').BotChatChannelInput) => ipcRenderer.invoke('bot-chat:create-channel', input),
+    updateChannel: (channelId: string, patch: import('../api/botChat').BotChatChannelPatch) => ipcRenderer.invoke('bot-chat:update-channel', channelId, patch),
+    read: (channelId: string, options?: import('../api/botChat').BotChatReadOptions) => ipcRenderer.invoke('bot-chat:read', channelId, options),
+    post: (channelId: string, input: import('../api/botChat').BotChatHumanPost) => ipcRenderer.invoke('bot-chat:post-human', channelId, input),
+    moderate: (channelId: string, messageId: string, reason?: string) => ipcRenderer.invoke('bot-chat:moderate', channelId, messageId, reason),
+    onChanged: (callback: (event: import('../api/botChat').BotChatChange) => void) => subscribe('bot-chat:changed', callback),
+  },
+  modelRuntimeProfiles: {
+    state: (sourceId: string, modelId: string) => ipcRenderer.invoke('model-runtime-profiles:state', sourceId, modelId),
+    capture: (sourceId: string, modelId: string) => ipcRenderer.invoke('model-runtime-profiles:capture', sourceId, modelId),
+    copy: (sourceId: string, modelId: string, profileId: string) => ipcRenderer.invoke('model-runtime-profiles:copy', sourceId, modelId, profileId),
+    remove: (sourceId: string, modelId: string, profileId: string) => ipcRenderer.invoke('model-runtime-profiles:remove', sourceId, modelId, profileId),
+    update: (sourceId: string, modelId: string, profileId: string, patch: import('../api/modelRuntimeProfiles').ModelRuntimeProfilePatch) => ipcRenderer.invoke('model-runtime-profiles:update', sourceId, modelId, profileId, patch),
+    apply: (sourceId: string, modelId: string, profileId: string) => ipcRenderer.invoke('model-runtime-profiles:apply', sourceId, modelId, profileId),
+    onChanged: (callback: (event: { sourceId: string; modelId: string }) => void) => subscribe('model-runtime-profiles:changed', callback),
+  },
 
   // Remote host controls. Pairing text stays in main. The renderer receives opaque QR pixels, or
   // sends it straight to the clipboard after an explicit Copy action.

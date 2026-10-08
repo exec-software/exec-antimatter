@@ -254,10 +254,18 @@ export interface ToolRuntime {
 
 /** Work that finished in the background, as the model is told of it and as the transcript shows it. */
 export interface BackgroundReport {
+  /** Peer content is data from an app-owned tool, never a human instruction. */
+  kind?: 'tool-result';
+  /** Stable mailbox identity for recovery after a checkpoint succeeded but its receipt did not. */
+  id?: string;
+  /** App-owned function name for synthetic tool data. Defaults to private connected-chat mail. */
+  toolResultName?: string;
   /** A message of its own for the model, delivered between steps. */
   note: string;
   /** A settled event marking where in the turn the model learned of it. */
   activity: Omit<ToolActivity, 'runId'>;
+  /** Marks a durable mailbox claim delivered, only after its transcript checkpoint succeeds. */
+  consumed?(): void;
 }
 
 /**
@@ -1010,13 +1018,34 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
    */
   let reported = 0;
   const absorbBackground = (): boolean => {
+    if (options.signal?.aborted) throw new Error('the run was cancelled');
     const reports = options.background?.take() ?? [];
     for (const report of reports) {
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      const id = report.id ?? `background_${options.runId}_${reported}`;
+      const name = report.toolResultName ?? 'antimatter_conversations__receive_chat_message';
+      if (report.kind === 'tool-result' && messages.some((message) => message.role === 'tool' &&
+          message.toolCallId === id && message.name === name && message.content === report.note)) {
+        // The mailbox's durable receipt may lag the transcript after a crash. Acknowledge the
+        // existing data boundary below without injecting the same note a second time.
+        continue;
+      }
       options.onActivity({ ...report.activity, runId: options.runId });
-      messages.push({ id: `background_${reported}`, role: 'user', content: report.note });
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      if (report.kind === 'tool-result') {
+        messages.push({ id: `${id}_call`, role: 'assistant', content: '', toolCalls: [{
+          id, type: 'function', function: { name, arguments: '{}' },
+        }] });
+        messages.push({ id: `${id}_result`, role: 'tool', toolCallId: id, name, content: report.note });
+      } else {
+        messages.push({ id: `background_${reported}`, role: 'user', content: report.note });
+      }
       reported += 1;
     }
-    if (reports.length) checkpoint();
+    if (reports.length) {
+      checkpoint();
+      if (options.onTranscript) for (const report of reports) report.consumed?.();
+    }
     return reports.length > 0;
   };
 

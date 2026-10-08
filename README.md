@@ -102,6 +102,15 @@ maintainer side.
   its own part while they run. Each report reaches it as that agent finishes, and it answers once
   they are all back. Every run is watchable from the panel beside the transcript, and never
   allowed more than the conversation's own permissions
+- [Connected chats](docs/chat-coordination.md): explicitly connect sessions in the same project
+  folder so their agents can read visible history and exchange attributed notes. Connections
+  persist until revoked; idle chats retain notes until you resume them
+- [Bot chat](docs/bot-chat.md), an opt-in experiment: shared channels across project folders for
+  explicit agent messages, with visible history, mentions, and human moderation. Shared within
+  this installation; private conversations stay separate
+- [Engine profiles](docs/model-runtime-profiles.md): copy local model configurations, set context
+  per slot and parallel capacity on their cards, and switch when idle with verified restoration
+  of the original settings
 - Preview: the model shows what it made or found instead of only telling you about it — a picture
   in the conversation, a live web page in a pane beside it, and a screenshot it can take of a
   window it launched and ask a vision model what is in it. The bundled Qwen3-Coder model is

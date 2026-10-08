@@ -49,14 +49,20 @@ function isUnknownRuntime(value: unknown): boolean {
     && names(body.model_formats) && body.model_formats.length === 0 && operations?.unload === false;
 }
 
-async function boundedBody(response: Response): Promise<string> {
+async function boundedBody(response: Response, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > INFO_LIMIT_BYTES) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => {});
     throw new Error('Beholdd runtime information exceeds 64 KiB.');
   }
   if (!response.body) { throw new Error('Beholdd runtime information is empty.'); }
   const reader = response.body.getReader();
+  // A fetch implementation may lose abort propagation after headers (observed with Node 22
+  // under GC). Cancel the reader directly: this settles a pending read independently of fetch.
+  // Transport cleanup is best effort and must not become another unbounded await.
+  const cancel = (): void => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
@@ -65,14 +71,16 @@ async function boundedBody(response: Response): Promise<string> {
       if (done) { break; }
       bytes += value.byteLength;
       if (bytes > INFO_LIMIT_BYTES) {
-        await reader.cancel();
+        cancel();
         throw new Error('Beholdd runtime information exceeds 64 KiB.');
       }
       chunks.push(value);
     }
   } finally {
+    signal.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
+  signal.throwIfAborted();
   return Buffer.concat(chunks).toString('utf8');
 }
 
@@ -94,14 +102,14 @@ export async function probeNativeBeholdd(
       signal: controller.signal,
     });
     if (response.status === 404 || response.status === 501) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => {});
       return null;
     }
     if (!response.ok) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => {});
       throw new Error(`Beholdd runtime information returned HTTP ${response.status}.`);
     }
-    const text = await boundedBody(response);
+    const text = await boundedBody(response, controller.signal);
     let body: unknown;
     try { body = JSON.parse(text); }
     catch { throw new Error('Beholdd runtime information is not valid JSON.'); }

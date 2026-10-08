@@ -121,6 +121,7 @@ export type ViewMode = 'transcript' | 'atlas' | 'research' | 'code';
 
 export type AppPage =
   | 'chat'
+  | 'bot-chat'
   | 'settings'
   | 'developer'
   | 'imports'
@@ -1399,6 +1400,9 @@ declare global {
         closePage(): Promise<void>;
       };
       chatImports: import('../../../src/api/chatImports').ChatImportsAPI;
+      chatCoordination: import('../../../src/api/chatCoordination').ChatCoordinationAPI;
+      botChat: import('../../../src/api/botChat').BotChatAPI;
+      modelRuntimeProfiles: import('../../../src/api/modelRuntimeProfiles').ModelRuntimeProfilesAPI;
       conversations: {
         load(): Promise<StoredConversations>;
         removeTranscript(threadId: string): Promise<void>;

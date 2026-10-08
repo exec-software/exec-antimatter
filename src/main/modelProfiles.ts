@@ -54,6 +54,15 @@ export interface ProfileOverride {
   compaction?: 'summarize' | 'drop';
 }
 
+/** A smaller engine allocation must leave prompt space as well as fit the completion itself. */
+export function withEngineContext(profile: ModelProfile, contextLimit: number | null): ModelProfile {
+  if (!contextLimit || profile.contextTokens <= contextLimit) return profile;
+  const outputLimit = Math.max(1, Math.floor(contextLimit / 4));
+  return { ...profile, contextTokens: contextLimit, contextSource: 'server',
+    maxOutputTokens: Math.min(profile.maxOutputTokens, outputLimit),
+    ...(profile.maxOutputTokens > outputLimit ? { outputSource: 'server' as const } : {}) };
+}
+
 interface StoreFile {
   version: 1;
   /** Keyed `<providerId>::<modelId>`, so the same model name on two servers stays separate. */
