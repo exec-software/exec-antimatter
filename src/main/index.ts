@@ -1847,6 +1847,24 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
         // app exit cannot restore an older transcript and repeat already completed side effects.
         rememberInteractiveTranscript(messages);
       },
+      // Every round, so the header's context meter tracks the climb instead of only the cliff.
+      // No carbon note: this is a reading, not an event, and one per round would bury the log.
+      onContext: (event) => {
+        send('chat:context', {
+          runId,
+          modelId: request.model,
+          contextTokens: profile.contextTokens,
+          contextSource: profile.contextSource,
+          maxOutputTokens: profile.maxOutputTokens,
+          budgetTokens: event.budgetTokens ?? promptBudget(profile, event.tools),
+          estimatedTokens: event.estimatedTokens,
+          compacted: (initialGenericCompaction ? 0 : fit.compacted) + event.totalCompacted,
+          summarized: initiallySummarized,
+          overflowTokens: event.overflowTokens ?? 0,
+          minimumRecentMet: event.minimumRecentMet ?? true,
+          memory: standing.snapshot.summary,
+        });
+      },
       onCompaction: (event) => {
         noteCarbon(
           `Rolling context compaction folded ${event.compacted} message(s) at round ${event.round + 1}; ` +

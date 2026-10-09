@@ -407,6 +407,14 @@ export interface ToolLoopOptions {
   onTranscript?(messages: Message[]): void;
   /** A rolling-window fit removed history; `noticePersisted` says whether its marker fit too. */
   onCompaction?(event: ToolLoopCompaction): void;
+  /**
+   * The current prompt fit, once per round, whether or not anything was compacted.
+   *
+   * `onCompaction` only fires when history was actually dropped, so a meter fed from it alone
+   * sits still through the whole climb and then jumps at the cliff — which is the moment it was
+   * supposed to give warning of. This reports every round so the approach is visible.
+   */
+  onContext?(event: ToolLoopContextReport): void;
   /** A steer message was taken up, so the transcript can show where it landed. */
   onSteer?(note: string): void;
   /**
@@ -459,6 +467,18 @@ export interface ToolLoopCompaction {
   budgetTokens?: number;
   overflowTokens?: number;
   minimumRecentMet?: boolean;
+}
+
+/** A per-round fit snapshot. Same numbers the compaction event carries, without the drop. */
+export interface ToolLoopContextReport {
+  round: number;
+  estimatedTokens: number;
+  /** How many messages the durable marker already stands for, before this round's drop. */
+  totalCompacted: number;
+  budgetTokens?: number;
+  overflowTokens?: number;
+  minimumRecentMet?: boolean;
+  tools: readonly ToolDefinition[];
 }
 
 export interface ToolLoopResult {
@@ -1239,6 +1259,27 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         messages.push(...next);
         checkpoint();
         if (compaction) options.onCompaction?.(compaction);
+      }
+
+      // Every round, after any compaction has settled, so the meter reflects the prompt this
+      // round will actually send rather than the one the turn opened with. Reuses the numbers
+      // already computed above; the only extra work is counting the settled transcript.
+      if (options.onContext) {
+        const settled = conversationTokens(messages);
+        const priorCompacted = messages
+          .filter((message) => isCompactionNotice(message))
+          .reduce((total, message) => total + noticeCount(message), 0);
+        options.onContext({
+          round,
+          estimatedTokens: settled,
+          totalCompacted: priorCompacted,
+          budgetTokens: fit?.budgetTokens,
+          overflowTokens: fit?.budgetTokens === undefined
+            ? fit?.overflowTokens
+            : Math.max(0, settled - fit.budgetTokens),
+          minimumRecentMet: fit?.minimumRecentMet,
+          tools: tools ?? [],
+        });
       }
     }
 
