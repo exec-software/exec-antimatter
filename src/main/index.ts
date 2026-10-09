@@ -59,6 +59,7 @@ import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
 import { WorkloadDeployments, isWorkloadSource } from './workloadDeployment';
 import { InferenceServers } from './inferenceServers';
+import { hostname } from 'node:os';
 import { listNodes } from './nodes';
 import { assertInferenceServerAction } from '../api/inferenceServers';
 import { downloadWorkload, workloadById } from './workloads';
@@ -160,6 +161,7 @@ import * as terminal from './terminal';
 import * as transcriptCache from './transcripts';
 import type { InferenceSource } from './sourceStore';
 import { Sampler } from './vitals/sampler';
+import * as vitalsSources from './vitals/sources';
 
 // Disable GPU acceleration for performance
 app.disableHardwareAcceleration();
@@ -1158,7 +1160,22 @@ ipcMain.handle('model-workloads:storeInfo', () => ({ path: modelProfiles.storeLo
  */
 ipcMain.handle('nodes:list', (event) => {
   requireMainFrame(event);
-  return listNodes({ recipes: () => recipes.list(), probe: (host, port) => recipes.peerAnswers(host, port) });
+  return listNodes({
+    recipes: () => recipes.list(),
+    probe: (host, port) => recipes.peerAnswers(host, port),
+    // Local capacity comes from the driver, via the same sysfs/nvidia-smi readings the Vitals
+    // panel uses. Several accelerators sum, and a device that publishes nothing stays unknown
+    // rather than counting as zero free.
+    localMemory: async () => {
+      const readings = await vitalsSources.gpus();
+      const known = readings.filter((gpu) => gpu.memoryTotal !== null);
+      if (!known.length) return { free: null, total: null };
+      const total = known.reduce((sum, gpu) => sum + (gpu.memoryTotal ?? 0), 0);
+      const used = known.reduce((sum, gpu) => sum + (gpu.memoryUsed ?? 0), 0);
+      return { free: Math.max(0, total - used), total };
+    },
+    localName: () => hostname(),
+  });
 });
 ipcMain.handle('nodes:storeInfo', (event) => { requireMainFrame(event); return { path: recipes.location() }; });
 ipcMain.handle('model-workloads:list', (event, providerId: string, modelId: string) => {

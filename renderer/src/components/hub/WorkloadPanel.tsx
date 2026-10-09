@@ -116,8 +116,8 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
       </legend>
       {nodes === null ? <p role="status" className="text-[10px] text-ink-3">Probing boxes…</p>
         : !nodes.length ? <p className="text-[10px] leading-relaxed text-ink-3">
-          No boxes are declared. Recipes under <code className="text-ink-2">~/.antimatter/recipes</code> name
-          the peers a model needs; boxes listed there appear here.
+          Only this machine. Recipes under <code className="text-ink-2">~/.antimatter/recipes</code> name
+          the peers a model needs; boxes listed there appear here too.
         </p>
         : <>
           <ul className="space-y-1">
@@ -134,8 +134,15 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
                   }} />
                   <span className={chosen ? 'text-ink' : 'text-ink-2'}>{node.name}</span>
                   <span className="font-mono text-[10px] text-ink-3">{node.key}</span>
-                  <span className={`ml-auto text-[10px] ${node.reachable ? 'text-success' : 'text-ink-3'}`}>
-                    {node.reachable ? 'answering' : node.startable ? 'down · startable' : 'down'}
+                  {/* Capacity is only ever shown for this box, where it is read from the
+                      driver. A remote probe is a TCP connect and measures nothing. */}
+                  <span className="ml-auto text-[10px] tabular-nums text-ink-3">
+                    {node.memoryTotal !== null
+                      ? `${((node.memoryFree ?? 0) / 1024 ** 3).toFixed(0)} of ${(node.memoryTotal / 1024 ** 3).toFixed(0)} GiB free`
+                      : node.local ? 'capacity unknown' : ''}
+                  </span>
+                  <span className={`text-[10px] ${node.reachable ? 'text-success' : 'text-ink-3'}`}>
+                    {node.local ? 'this machine' : node.reachable ? 'answering' : node.startable ? 'down · startable' : 'down'}
                   </span>
                 </label>
               </li>;

@@ -27,6 +27,18 @@ export interface InferenceNode {
   recipes: string[];
   /** Model ids those recipes apply to. */
   models: string[];
+  /** True for the machine Antimatter is running on, which needs no recipe to exist. */
+  local: boolean;
+  /**
+   * Free and total accelerator memory in bytes, when known.
+   *
+   * Only ever populated for the local box, read straight from the driver. A remote peer's entry
+   * reports `null`: `peerAnswers` is a TCP connect, which proves a port is open and says nothing
+   * about capacity. Reporting a remote figure needs an agent on that box — see ADR 0001 stage 5 —
+   * and inventing one from a probe would be a number nobody measured.
+   */
+  memoryFree: number | null;
+  memoryTotal: number | null;
 }
 
 export interface NodesAPI {
