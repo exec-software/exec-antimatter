@@ -126,6 +126,44 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | 4 | Distribution as a workload property, with a node list | 1, 3 | **done** |
 | 5 | Node agent: liveness, capacity, inventory, inter-box trust | 4 | **done** — read-only; transfer and engine control are a separate decision |
 
+## Where this was left — 2026-10-09
+
+All five stages are implemented, pushed to `master`, and unverified on hardware. Typecheck clean,
+`node scripts/test.mjs` 1395 pass / 0 fail / 5 pre-existing skips, renderer builds.
+
+**The next session starts with testing, not code.** Nothing is half-written and nothing is waiting
+on a decision; what has not happened is a person using any of it.
+
+What has been exercised and what has not:
+
+- Stages 1–4 have unit coverage and have never been driven through the UI by hand.
+- **The v1 → v2 store migration has not run yet on this machine**, and that is the single most
+  valuable thing to test first. `~/.antimatter/model-profiles.json` is still `version: 1` with two
+  real overrides — `npu-gpt-oss-20b::gpt-oss-20b-FLM` and
+  `local-gpt-oss-20b-vulkan::gpt-oss-20b-vulkan`. Migration is lazy, on the first `adopt()` that
+  writes, so merely launching the app has not triggered it. It runs once, so the v1 file is
+  already copied aside as `~/.antimatter/model-profiles.v1-before-adr0001.json` — nothing reads
+  that name, and restoring it makes the migration testable again. What to check afterwards is the
+  migration contract below: each override becomes that model's single workload named `Default`,
+  marked default, settings byte-identical.
+- Stage 5's pairing and report path is covered end to end over real TLS on loopback, including a
+  wrong-pin rejection. It has **never run between two machines.** The interface list excludes
+  loopback on purpose, so a live pairing needs Antimatter running on the second box with the agent
+  turned on there. Until that happens, the remote half is tested code and untested deployment.
+
+Known-good machine state at the handoff: `llama-coder` on 8086 serving 2 × 262,144 (`maxctx2`,
+q8_0 KV), `llama-omni` on 8081 serving 2 × 16,384, Antimatter running from source under Vite with
+the node agent wired in and **off**. `~/.config/antimatter/node-agent/` exists, mode 0700, empty —
+which is what an agent nobody has enabled should leave behind.
+
+One thing the author said they would do and had not yet: rename the orchestration profiles
+(`Default` and `Orchestrated`) now that the hierarchy exists to rename them into — under it they
+want to be coder *workloads* on the Qwen3-Coder model, with the orchestration profile named for
+the workflow it describes.
+
+If testing turns something up, it goes in the stage table above as a regression against the stage
+that owns it, not in this section. This section is only the state of play.
+
 **Next action:** nothing is blocking. Two things remain deliberately out of scope and are
 recorded under **Stage 5: what was built** below — telling another box to fetch weights, and
 starting an engine on one. Both need a *write* scope on the node protocol, which is a separate
