@@ -717,7 +717,8 @@ export interface OrchestrationProfileInfo {
   description: string;
   /** Absent means the profile requires a category before it appears under a filter. Tagging is opt-in. */
   mode?: 'local' | 'distributed' | 'provider';
-  roles: Record<string, { provider: string | null; model: string }>;
+  /** `workload` names which of the model's workloads the slot runs under; null means its default. */
+  roles: Record<string, { provider: string | null; model: string; workload: string | null }>;
   path: string;
   builtin: boolean;
 }
@@ -1570,6 +1571,12 @@ declare global {
       profilesLocation(): Promise<string>;
       renameProfile(id: string, name: string): Promise<OrchestrationProfileInfo | null>;
       setProfileMode(id: string, mode: 'local' | 'distributed' | 'provider' | null): Promise<OrchestrationProfileInfo | null>;
+      saveProfile(input: {
+        id: string; name: string; description?: string;
+        mode?: 'local' | 'distributed' | 'provider';
+        roles: Record<string, { provider: string | null; model: string; workload?: string | null }>;
+      }): Promise<OrchestrationProfileInfo>;
+      removeProfile(id: string): Promise<OrchestrationProfileInfo[]>;
       onAgentsChanged(callback: (change: { at: number }) => void): () => void;
       onEnvironmentOutput(callback: (chunk: { data: string; source: 'run' | 'debug' }) => void): () => void;
       onEnvironmentExit(callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;

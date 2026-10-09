@@ -1,6 +1,6 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
-- **Status:** accepted; stages 1, 1b and 2 implemented
+- **Status:** accepted; stages 1, 1b, 2 and 3 implemented
 - **Date:** 2026-10-09
 - **Design detail:** [model-workloads-and-orchestration.md](../model-workloads-and-orchestration.md)
 - **Supersedes:** nothing. First ADR in this repository; `docs/adr/` is established by it.
@@ -119,22 +119,40 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | 1 | Workload store: 1..many named per model, one default; IPC split; migration | — | **done** |
 | 1b | Workload selection: `workloadId` in the chat choice, resolution honours it | 1 | **done** |
 | 2 | Models page: model list + workload view; Agent routing section removed | 1 | **done** |
-| 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | not started |
-| 4 | Distribution as a workload property, with a node list | 1, 3 | not started |
+| 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | **done** |
+| 4 | Distribution as a workload property, with a node list | 1, 3 | **not started** |
 | 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | not started |
 
-**Next action:** stage 3, orchestration profiles v2. Workloads exist and launch; orchestration
-profiles still bind bare `(provider, model)` pairs and cannot name a workload.
+**Next action:** stage 4, distribution as a workload property.
 
-1. Extend the role binding to carry an optional `workload`, keeping the short `role: model-id`
-   form working — the YAML is hand-edited and must stay so.
-2. `bindingFor` resolves to `(provider, model, workload)`; agent dispatch passes the workload
-   through to `profileFor`, which already accepts one.
-3. Build the create/edit UI in the Orchestration profiles section: name, description, and a slot
-   table whose rows pick a model and then one of its workloads.
-4. Loading a profile also sets the chat model from its `default` slot — Q4, decided. "All in one
-   is fine. We can always adjust it later."
-5. Surface `description` on the profile card; it exists in the YAML and nothing shows it.
+1. Extend `WorkloadSettings` with the boxes a workload may use. A workload, not a source, is the
+   right home: the same checkpoint is local in one workload and striped in another, which
+   `local-deepseek-v4-flash` and `stripe-deepseek` express today only by being two unrelated
+   source entries.
+2. A node list in the workload editor. It must read a **configured** list and claim no liveness
+   it cannot observe — there is nothing to poll until stage 5 exists.
+3. Derive `mode` (local/distributed/provider) from a workload's boxes rather than the profile
+   tag, which is Q5.
+
+**What stage 3 landed:**
+
+- `RoleBinding` carries `workload: string | null`. The short `role: model-id` form still means
+  "whichever source serves this, on its default workload", because these files are hand-edited
+  and version with the project. A malformed workload id degrades to null rather than failing the
+  profile — a typo should not take a whole workflow out.
+- `serialized()` writes `workload` through, and keeps the short form where it says everything.
+  A test caught this: without it every profile saved from the UI silently lost its workloads.
+- `agentProvider` and `resolveProvider` take a workload, so a bound slot resolves under it. An
+  agent that pins its own model does **not** inherit the role's workload: that workload belongs
+  to a model it is not using.
+- `orchestration:save` and `orchestration:remove`. Save validates the source, the model and the
+  workload all exist, because an unresolvable binding otherwise surfaces at dispatch on whichever
+  agent happened to be first. It refuses to rewrite a built-in, since `save()` re-serialises and
+  would drop a hand-written file's comments.
+- `OrchestrationEditor.tsx` — name, description, category, and a slot table whose rows pick a
+  model and then one of its workloads, with workloads fetched per model on demand.
+- Loading a profile adopts its `default` slot as the chat model (Q4, all-in-one). Role chips show
+  the workload. Built-in profiles get Rename but not Edit slots.
 
 **What stage 2 landed:**
 
