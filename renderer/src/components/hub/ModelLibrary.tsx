@@ -28,6 +28,7 @@ import { ModelRuntimeProfiles } from './ModelRuntimeProfiles';
 import { bytes } from './presentation';
 import { DEPLOYMENT_LABELS, MODEL_DEPLOYMENTS, modelDeployment, type ModelDeployment } from '../../../../src/api/modelDeployment';
 import { filterLibraryEntries, profileDeployment } from './libraryFilters';
+import { WorkloadPanel } from './WorkloadPanel';
 import { ThinkingLevelField } from '../settings/ThinkingLevelField';
 import type { ThinkingLevel } from '../../../../src/api/types';
 
@@ -35,7 +36,8 @@ interface Props {
   providers: ProviderConfig[];
   providerId: string;
   modelId: string;
-  onUseModel(providerId: string, modelId: string): void;
+  /** `workloadId` launches one of the model's workloads; omitted uses the model's default. */
+  onUseModel(providerId: string, modelId: string, workloadId?: string): void;
   onOpenSettings(): void;
   title?: string;
   description?: string;
@@ -210,6 +212,8 @@ export function ModelCard({
   model,
   selected,
   onUse,
+  inspecting,
+  onInspect,
   actionLabel,
   selectedLabel,
   resident,
@@ -220,6 +224,10 @@ export function ModelCard({
   model: Model;
   selected: boolean;
   onUse(): void;
+  /** Whether this card's workloads are the ones showing below the grid. */
+  inspecting?: boolean;
+  /** Show this model's workloads below the grid. Not a chat selection. */
+  onInspect?(): void;
   actionLabel: string;
   selectedLabel: string;
   /** Present while this model is held in memory, even when unloading is unsupported. */
@@ -400,7 +408,9 @@ export function ModelCard({
   return (
     <article
       data-model={`${source.id}:${model.id}`}
-      className={`rounded-xl border bg-surface-2 transition ${selected ? 'border-primary/60 ring-1 ring-primary/20' : 'border-line'}`}
+      className={`rounded-xl border bg-surface-2 transition ${
+        selected ? 'border-primary/60 ring-1 ring-primary/20' : inspecting ? 'border-accent/60' : 'border-line'
+      }`}
     >
       <div className="p-3.5">
         <div className="flex min-w-0 items-start gap-3">
@@ -409,9 +419,17 @@ export function ModelCard({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-2">
-              <h3 className="truncate text-sm font-medium text-ink" title={model.id}>
-                {model.name || model.id}
-              </h3>
+              {onInspect ? (
+                <button type="button" onClick={onInspect} aria-expanded={!!inspecting}
+                  title={`Show workloads for ${model.name || model.id}`}
+                  className="truncate text-left text-sm font-medium text-ink hover:text-primary">
+                  {model.name || model.id}
+                </button>
+              ) : (
+                <h3 className="truncate text-sm font-medium text-ink" title={model.id}>
+                  {model.name || model.id}
+                </h3>
+              )}
               {selected && (
                 <span className="flex shrink-0 items-center gap-1 rounded-full bg-primary/15 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-primary">
                   <Check size={9} /> Selected
@@ -668,6 +686,22 @@ export function ModelLibrary({
 }: Props) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
+  /**
+   * Which model the workload panel is showing. Separate from the chat selection: looking at a
+   * model's workloads must not change which model answers the next message.
+   */
+  const [inspecting, setInspecting] = useState<{ sourceId: string; modelId: string } | null>(null);
+  const [activeWorkloadId, setActiveWorkloadId] = useState<string | undefined>(undefined);
+
+  // The chat selection owns which workload is live, so read it rather than inferring one.
+  useEffect(() => {
+    let cancelled = false;
+    const sync = () => void window.electronAPI.model.get()
+      .then((choice) => { if (!cancelled) setActiveWorkloadId(choice?.workloadId); })
+      .catch(() => { if (!cancelled) setActiveWorkloadId(undefined); });
+    sync();
+    return () => { cancelled = true; };
+  }, [providerId, modelId]);
   const { profiles, profileId, error: profileError, selectProfile, renameProfile, setProfileMode } = useOrchestrationProfiles();
   const [category, setCategory] = useState<ModelDeployment>(() => {
     const source = providers.find((entry) => entry.id === providerId);
@@ -755,6 +789,11 @@ export function ModelLibrary({
   const visibleProfiles = profiles.filter((profile) => profileDeployment(profile, providers) === category);
   const unclassifiedProfiles = profiles.filter((profile) => profileDeployment(profile, providers) === null);
 
+  // A card can vanish under the panel — a source removed, a model hidden — so resolve it from
+  // the live list each render rather than trusting the stored pair.
+  const inspectingEntry = inspecting
+    ? entries.find((entry) => entry.source.id === inspecting.sourceId && entry.model.id === inspecting.modelId) ?? null
+    : null;
   const pageCount = Math.max(1, Math.ceil(entries.length / MODELS_PER_PAGE));
   const currentPage = Math.min(page, pageCount - 1);
   const visibleEntries = entries.slice(currentPage * MODELS_PER_PAGE, (currentPage + 1) * MODELS_PER_PAGE);
@@ -822,6 +861,11 @@ export function ModelLibrary({
                   model={model}
                   selected={source.id === providerId && model.id === modelId}
                   onUse={() => onUseModel(source.id, model.id)}
+                  inspecting={inspecting?.sourceId === source.id && inspecting.modelId === model.id}
+                  onInspect={() => setInspecting((current) =>
+                    current?.sourceId === source.id && current.modelId === model.id
+                      ? null
+                      : { sourceId: source.id, modelId: model.id })}
                   actionLabel={actionLabel}
                   selectedLabel={selectedLabel}
                   resident={residency.find(source.id, model.id)}
@@ -856,13 +900,32 @@ export function ModelLibrary({
           </div>
         )}
 
+        {/* ADR 0001: a model's workloads, bound to whichever card is being inspected. This is
+            what used to read as "the profiles under this model" and genuinely was not. */}
+        {inspectingEntry && (
+          <div className="-mx-4 mt-6">
+            <WorkloadPanel
+              source={inspectingEntry.source}
+              model={{ id: inspectingEntry.model.id, name: inspectingEntry.model.name || inspectingEntry.model.id }}
+              activeWorkloadId={activeWorkloadId}
+              isChatModel={inspectingEntry.source.id === providerId && inspectingEntry.model.id === modelId}
+              onLaunch={(workloadId) => {
+                setActiveWorkloadId(workloadId);
+                onUseModel(inspectingEntry.source.id, inspectingEntry.model.id, workloadId);
+              }}
+            />
+          </div>
+        )}
+
         <section className="mt-7 border-t border-line pt-5">
           <div className="flex items-start gap-2">
             <Layers3 size={15} className="mt-0.5 shrink-0 text-accent" />
             <div>
-              <h2 className="text-sm font-medium text-ink">Agent routing</h2>
+              <h2 className="text-sm font-medium text-ink">Orchestration profiles</h2>
               <p className="mt-0.5 text-[11px] leading-relaxed text-ink-3">
-                Routing profiles assign models to background-agent roles. They are global and do not replace the chat model selected above.
+                A whole workflow: each assigns models to agent roles, one level up from the
+                workloads above. Loading one applies its assignments; with none loaded, agents run
+                on the chat model.
               </p>
             </div>
           </div>

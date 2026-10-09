@@ -1,6 +1,6 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
-- **Status:** accepted; stage 1 and workload selection implemented
+- **Status:** accepted; stages 1, 1b and 2 implemented
 - **Date:** 2026-10-09
 - **Design detail:** [model-workloads-and-orchestration.md](../model-workloads-and-orchestration.md)
 - **Supersedes:** nothing. First ADR in this repository; `docs/adr/` is established by it.
@@ -118,22 +118,43 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | 0 | This ADR and the design doc | — | **done** |
 | 1 | Workload store: 1..many named per model, one default; IPC split; migration | — | **done** |
 | 1b | Workload selection: `workloadId` in the chat choice, resolution honours it | 1 | **done** |
-| 2 | Models page: model list + workload view; Agent routing section removed | 1 | **not started** |
+| 2 | Models page: model list + workload view; Agent routing section removed | 1 | **done** |
 | 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | not started |
 | 4 | Distribution as a workload property, with a node list | 1, 3 | not started |
 | 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | not started |
 
-**Next action:** stage 2, the UI. The store, the IPC and selection are all in place; nothing surfaces the new level yet.
+**Next action:** stage 3, orchestration profiles v2. Workloads exist and launch; orchestration
+profiles still bind bare `(provider, model)` pairs and cannot name a workload.
 
-1. `ModelLibrary.tsx`: on selecting a model card, render a workload list beneath it from
-   `modelWorkloads.list`, with create / rename / describe / set-default / remove and a settings
-   editor per workload. `ModelProfiles.tsx` is the existing editor to lift, and it currently
-   edits only the default workload.
-2. Remove the **Agent routing** section from beneath the model list and move orchestration
-   profiles into their own section on the same page, one level up from workloads.
-3. Drop orchestration from the settings sidebar once the Models page carries it.
-4. Each workload row needs a **Launch** action calling `model.set(providerId, modelId, workloadId)`.
-   The plumbing exists and is tested; only the control is missing.
+1. Extend the role binding to carry an optional `workload`, keeping the short `role: model-id`
+   form working — the YAML is hand-edited and must stay so.
+2. `bindingFor` resolves to `(provider, model, workload)`; agent dispatch passes the workload
+   through to `profileFor`, which already accepts one.
+3. Build the create/edit UI in the Orchestration profiles section: name, description, and a slot
+   table whose rows pick a model and then one of its workloads.
+4. Loading a profile also sets the chat model from its `default` slot — Q4, decided. "All in one
+   is fine. We can always adjust it later."
+5. Surface `description` on the profile card; it exists in the YAML and nothing shows it.
+
+**What stage 2 landed:**
+
+- `renderer/src/components/hub/WorkloadPanel.tsx` — a model's workloads with Launch, New, Edit,
+  Make default and Remove, plus an inline editor for window, reply ceiling, tool calls, thinking,
+  compaction and the standing brief. Deliberately no slot count: that is the server's, in
+  Settings.
+- `ModelCard` gains `inspecting`/`onInspect`; the model name is now the affordance that opens the
+  panel. Inspecting is page state, separate from the chat selection, so looking at a model's
+  workloads cannot change which model answers next. A selected card keeps the primary ring; an
+  inspected one gets an accent edge.
+- The panel renders between the model grid and the orchestration section, resolved from the live
+  entry list each render so a card that vanishes takes the panel with it.
+- **Agent routing** is renamed **Orchestration profiles** and re-described as one level up from
+  the workloads above, which is the misreading this ADR exists to fix.
+- `onUseModel` carries an optional `workloadId` through `HubPage`, `App.handleSelectModel` and
+  `saveModelChoice`, so Launch is a real selection.
+
+Step 4 of the old plan — dropping orchestration from the settings sidebar — was a no-op:
+`SETTINGS_SECTIONS` never had an orchestration entry. The UI only ever lived in the Model Library.
 
 **What stage 1b landed:** `ModelChoice` gains an optional `workloadId`, validated on read and
 write so garbage degrades to the default rather than being stored. `resolve()` takes a
