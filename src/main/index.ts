@@ -961,12 +961,17 @@ const lastUsed = createLastUsedModel(modelChoice.read());
 
 // The model chat opens on, remembered once per install rather than once per renderer origin.
 ipcMain.handle('model:get', () => modelChoice.read());
-ipcMain.handle('model:set', async (_event, providerId: string, modelId: string) => {
+ipcMain.handle('model:set', async (_event, providerId: string, modelId: string, workloadId?: unknown) => {
   assertNotCommittingAutomaticRestart();
   // Selecting the compatibility source starts only its lightweight router. Its preset keeps the
   // checkpoint unloaded until the first completion, while selecting anything else retires it.
   await providerManager.prepare(providerId);
-  const saved = modelChoice.save({ providerId, modelId });
+  // Launching a workload that has since been deleted selects the model and falls back to its
+  // default, rather than refusing a model the person can see in front of them.
+  const workload = typeof workloadId === 'string' && modelProfiles.hasWorkload(providerId, modelId, workloadId)
+    ? workloadId
+    : undefined;
+  const saved = modelChoice.save({ providerId, modelId, ...(workload ? { workloadId: workload } : {}) });
   lastUsed.select(saved.providerId, saved.modelId);
   return saved;
 });
@@ -1109,14 +1114,28 @@ ipcMain.handle('memory:open-instructions', async (_event, target: unknown, path:
  * the probe when the source was added — is the authority; everything else is a fallback the UI
  * labels as such.
  */
-function savedProfileFor(providerId: string, modelId: string) {
+function savedProfileFor(providerId: string, modelId: string, workloadId?: string) {
   const source = providerManager.listProviders().find((entry) => entry.id === providerId);
   const reported = source?.models.find((model) => model.id === modelId)?.contextWindow ?? null;
-  return modelProfiles.resolve({ providerId, modelId, serverContextTokens: reported });
+  return modelProfiles.resolve({ providerId, modelId, serverContextTokens: reported, workloadId });
 }
-function profileFor(providerId: string, modelId: string) {
+
+/**
+ * The profile a turn runs under. Without an explicit workload it uses the one the current chat
+ * selection named, so launching `coding 32k` governs the next turn without being a stored
+ * property of the model — see ADR 0001.
+ */
+function profileFor(providerId: string, modelId: string, workloadId?: string) {
   assertRuntimeProfileReady(providerId);
-  return modelProfiles.withEngineContext(savedProfileFor(providerId, modelId), runtimeProfiles?.contextLimit(providerId, modelId) ?? null);
+  const chosen = workloadId ?? selectedWorkloadFor(providerId, modelId);
+  return modelProfiles.withEngineContext(savedProfileFor(providerId, modelId, chosen), runtimeProfiles?.contextLimit(providerId, modelId) ?? null);
+}
+
+/** The workload the live selection names for this exact model, when it still exists. */
+function selectedWorkloadFor(providerId: string, modelId: string): string | undefined {
+  const choice = modelChoice.read();
+  if (!choice?.workloadId || choice.providerId !== providerId || choice.modelId !== modelId) return undefined;
+  return modelProfiles.hasWorkload(providerId, modelId, choice.workloadId) ? choice.workloadId : undefined;
 }
 
 // Editors round-trip saved preferences. Exposing an engine's temporary cap here would make an

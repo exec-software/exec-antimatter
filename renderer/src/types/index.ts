@@ -1186,6 +1186,8 @@ export interface StreamData {
 export interface ModelChoice {
   providerId: string;
   modelId: string;
+  /** Which of the model's workloads this choice runs under; absent means its default. */
+  workloadId?: string;
 }
 
 // The recovery shell: the fallback page the window becomes when the normal UI is down. Its state
@@ -1239,7 +1241,7 @@ declare global {
       };
       model: {
         get(): Promise<ModelChoice | null>;
-        set(providerId: string, modelId: string): Promise<ModelChoice>;
+        set(providerId: string, modelId: string, workloadId?: string): Promise<ModelChoice>;
       };
       developer: {
         get(): Promise<DeveloperSettings>;

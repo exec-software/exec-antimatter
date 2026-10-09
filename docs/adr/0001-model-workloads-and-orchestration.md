@@ -1,6 +1,6 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
-- **Status:** accepted; stage 1 implemented
+- **Status:** accepted; stage 1 and workload selection implemented
 - **Date:** 2026-10-09
 - **Design detail:** [model-workloads-and-orchestration.md](../model-workloads-and-orchestration.md)
 - **Supersedes:** nothing. First ADR in this repository; `docs/adr/` is established by it.
@@ -35,6 +35,31 @@ A third force: the difference between those two names is not prompt settings at 
 `--ctx-size` and `--parallel` in a systemd unit, switched by a `coder-mode` script that exists
 only because the served window and the window recorded in `sources.json` must agree and nothing
 enforces it.
+
+## What a workload is, in the author's words
+
+Worth recording verbatim in substance, because it is the clearest statement of the intent and it
+settled two open questions at once.
+
+A workload is a **modular unit that can be assigned**. Names are the author's labels and carry no
+mechanism: `Default` was simply what one of them was called, and a DeepSeek workload tailored to
+image generation sits beside it as a peer. Taking a hypothetical Omni that could code, see and
+hear equally well, that one model would own `image`, `audio`, `coding 32k` and `coding 64k`.
+
+Two things follow:
+
+1. **Each is launchable on its own.** "If all I want is a single Omni running 32k, run that." So a
+   workload is selected, not configured-and-left — which answers Q6.
+2. **The new section composes several.** An orchestration profile is for the *more than one* case:
+   `coding 32k` from Omni in one slot, an audio workload from another model in another. Loading
+   the profile loads them all.
+
+And on subagents: *"I think that's more server based, so maybe that goes to settings."* That
+answers Q1 — a workload does not carry serving configuration. Slot count belongs with the
+inference servers in Settings, because it is a property of the process, not of a way of using it.
+
+Note that `coding 32k` and `coding 64k` need no server change: a server serves a maximum and a
+workload chooses how much of it to use. Both are valid against one server holding 262,144.
 
 ## Decision
 
@@ -92,12 +117,13 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | --- | --- | --- | --- |
 | 0 | This ADR and the design doc | — | **done** |
 | 1 | Workload store: 1..many named per model, one default; IPC split; migration | — | **done** |
+| 1b | Workload selection: `workloadId` in the chat choice, resolution honours it | 1 | **done** |
 | 2 | Models page: model list + workload view; Agent routing section removed | 1 | **not started** |
 | 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | not started |
 | 4 | Distribution as a workload property, with a node list | 1, 3 | not started |
 | 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | not started |
 
-**Next action:** stage 2. The store and IPC are in place; nothing surfaces the new level yet.
+**Next action:** stage 2, the UI. The store, the IPC and selection are all in place; nothing surfaces the new level yet.
 
 1. `ModelLibrary.tsx`: on selecting a model card, render a workload list beneath it from
    `modelWorkloads.list`, with create / rename / describe / set-default / remove and a settings
@@ -106,8 +132,16 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 2. Remove the **Agent routing** section from beneath the model list and move orchestration
    profiles into their own section on the same page, one level up from workloads.
 3. Drop orchestration from the settings sidebar once the Models page carries it.
-4. A workload needs a launch action. Stage 1 deliberately resolves the *default* workload, so
-   until launching exists a non-default workload is editable but not selectable — see Q6.
+4. Each workload row needs a **Launch** action calling `model.set(providerId, modelId, workloadId)`.
+   The plumbing exists and is tested; only the control is missing.
+
+**What stage 1b landed:** `ModelChoice` gains an optional `workloadId`, validated on read and
+write so garbage degrades to the default rather than being stored. `resolve()` takes a
+`workloadId` and falls back to the model's default when it names one that is gone, so deleting a
+workload cannot break a conversation that used it. `profileFor` reads the live selection, and
+`model:set` accepts a third argument. `hasWorkload` exists for callers that need to say a chosen
+workload is missing rather than quietly differ. Two tests cover resolution by name, fallback on
+deletion, cross-model isolation, and malformed-id rejection.
 
 **What stage 1 landed** (commit on master, 2026-10-09):
 
@@ -145,24 +179,12 @@ Resolved while implementing:
 
 ## Open questions
 
-Blocking stage 2:
-
-- **Q6 — what does launching a workload do?** Stage 1 resolves the default workload, so a
-  non-default one has no effect yet. The options are a persisted active workload per model, or a
-  workload id carried in the chat model selection alongside `providerId`/`modelId`. The second
-  is more correct — it is a selection, not a setting — and touches `modelChoice`, agent dispatch
-  and orchestration bindings.
-
 Blocking stage 3 or later, safe to defer:
 
-- **Q1 — does a workload carry serving configuration** (slot count, window, KV cache type) or only
-  prompt-side settings? Carrying it would retire the `coder-mode` script and the hand-kept
-  agreement between served and recorded windows, but makes Antimatter responsible for restarting
-  servers it did not spawn — today it only manages `llamaVulkan` and `beholdd`, not external
-  systemd units. Middle path on the table: a workload *records* its expected serving
-  configuration and warns on disagreement without acting.
-- **Q2 — what happens when a launched workload's server is configured differently?** Refuse, warn,
-  or reconfigure. Q1 in concrete form.
+- **Q2 — should a workload warn when it wants more window than the server serves?** Q1 settled
+  that a workload holds no serving configuration, so a workload asking for 64k against a server
+  serving 32k is resolvable — `withEngineContext` already clamps it — but silently. Warning is
+  cheap and would have caught the kind of drift `coder-mode` exists to prevent.
 - **Q4 — does loading an orchestration profile also set the chat model** from its `default` slot?
   It makes "load a workflow" one action, at the cost of silently changing which model answers next.
 - **Q5 — where does `mode` (local/distributed/provider) come from** once distribution is a

@@ -312,10 +312,15 @@ export interface ResolveInput {
   modelId: string;
   /** What the source reported for this model when it was last probed, if anything. */
   serverContextTokens?: number | null;
+  /**
+   * Which workload to resolve. Absent, or naming one that is gone, falls back to the model's
+   * default — a conversation whose workload was deleted keeps answering rather than breaking.
+   */
+  workloadId?: string;
 }
 
-export function resolve({ providerId, modelId, serverContextTokens }: ResolveInput): ModelProfile {
-  const override = defaultSettings(providerId, modelId);
+export function resolve({ providerId, modelId, serverContextTokens, workloadId }: ResolveInput): ModelProfile {
+  const override = settingsFor(providerId, modelId, workloadId);
   const fromServer = positive(serverContextTokens);
   const fromKnown = knownContext(modelId);
 
@@ -365,10 +370,17 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
  * with the work that introduces launching — until then this keeps behaviour identical to the
  * single-override store it replaced.
  */
-function defaultSettings(providerId: string, modelId: string): WorkloadSettings {
+function settingsFor(providerId: string, modelId: string, workloadId?: string): WorkloadSettings {
   const stored = read().models[key(providerId, modelId)];
-  return stored?.workloads[stored.defaultId]?.settings ?? {};
+  if (!stored) return {};
+  return (workloadId ? stored.workloads[workloadId] : undefined)?.settings
+    ?? stored.workloads[stored.defaultId]?.settings
+    ?? {};
 }
+
+/** Whether a chosen workload still exists, so a caller can say so rather than silently differ. */
+export const hasWorkload = (providerId: string, modelId: string, workloadId: string): boolean =>
+  !!read().models[key(providerId, modelId)]?.workloads[workloadId];
 
 /** Merge into the default workload, creating it when the model has none yet. */
 export function setOverride(providerId: string, modelId: string, patch: ProfileOverride | null): void {

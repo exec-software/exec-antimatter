@@ -17,6 +17,16 @@ export interface ModelChoice {
   providerId: string;
   /** Empty when the source was picked before it listed any model. */
   modelId: string;
+  /**
+   * Which of the model's workloads this choice runs under, when one was picked deliberately.
+   *
+   * Absent means "whatever the model's default workload is", which is every choice made before
+   * ADR 0001 and every choice made by picking a bare model. It is part of the selection rather
+   * than a stored property of the model because launching a workload is a choice, not a setting:
+   * the same model can be running `coding 32k` in one conversation's history and `image` in the
+   * next, and neither should overwrite the other.
+   */
+  workloadId?: string;
 }
 
 interface StoreFile extends ModelChoice {
@@ -44,7 +54,7 @@ export function read(): ModelChoice | null {
   if (ownsDirectory) migratePrivateFile(configPath);
   try {
     const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as Partial<StoreFile> | null;
-    cache = parsed?.version === 1 && isChoice(parsed) ? { providerId: parsed.providerId, modelId: parsed.modelId } : null;
+    cache = parsed?.version === 1 && isChoice(parsed) ? choice(parsed) : null;
   } catch (error) {
     console.error('[model] unreadable choice, starting without one:', error);
     cache = null;
@@ -52,11 +62,20 @@ export function read(): ModelChoice | null {
   return cache;
 }
 
-export function save(choice: ModelChoice): ModelChoice {
-  if (!isChoice(choice)) throw new Error('A model choice needs the source it is on.');
-  const next: StoreFile = { version: 1, providerId: choice.providerId, modelId: choice.modelId };
+/** A workload id that survived validation, or nothing. Garbage degrades to the default. */
+const workloadOf = (value: unknown): string | undefined =>
+  typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value) ? value : undefined;
+
+const choice = (value: ModelChoice): ModelChoice => {
+  const workloadId = workloadOf(value.workloadId);
+  return { providerId: value.providerId, modelId: value.modelId, ...(workloadId ? { workloadId } : {}) };
+};
+
+export function save(value: ModelChoice): ModelChoice {
+  if (!isChoice(value)) throw new Error('A model choice needs the source it is on.');
+  const next: StoreFile = { version: 1, ...choice(value) };
   writePrivateFileAtomic(configPath, `${JSON.stringify(next, null, 2)}\n`);
-  cache = { providerId: next.providerId, modelId: next.modelId };
+  cache = choice(next);
   return cache;
 }
 

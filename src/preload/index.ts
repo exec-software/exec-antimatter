@@ -114,9 +114,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // The model chat opens on
   model: {
-    get: (): Promise<{ providerId: string; modelId: string } | null> => ipcRenderer.invoke('model:get'),
-    set: (providerId: string, modelId: string): Promise<{ providerId: string; modelId: string }> =>
-      ipcRenderer.invoke('model:set', providerId, modelId),
+    get: (): Promise<{ providerId: string; modelId: string; workloadId?: string } | null> => ipcRenderer.invoke('model:get'),
+    // `workloadId` launches one of the model's workloads; omitted uses the model's default.
+    set: (providerId: string, modelId: string, workloadId?: string): Promise<{ providerId: string; modelId: string; workloadId?: string }> =>
+      ipcRenderer.invoke('model:set', providerId, modelId, workloadId),
   },
 
   // What local engines are currently holding in memory, and freeing it.
