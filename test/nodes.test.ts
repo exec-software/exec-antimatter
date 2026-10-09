@@ -22,11 +22,13 @@ test('two recipes naming one box collapse into a single node keeping both reason
     now: () => 1234,
   });
 
-  assert.equal(nodes.length, 2, 'the shared peer is one node, not two');
-  // Reachable first: a roster reads as "what can I use right now".
-  assert.deepEqual(nodes.map((node) => node.key), ['10.0.0.220:50052', '10.0.0.221:50052']);
+  // This machine is always present and always first, with no recipe needed.
+  assert.equal(nodes.length, 3, 'the shared peer is one node, not two, plus this machine');
+  assert.deepEqual(nodes.map((node) => node.key), ['local', '10.0.0.220:50052', '10.0.0.221:50052']);
+  assert.equal(nodes[0].local, true);
+  assert.equal(nodes[0].reachable, true, 'the box you are sitting at is never the uncertain one');
 
-  const [shared] = nodes;
+  const shared = nodes[1];
   assert.deepEqual(shared.recipes, ['MiMo across both boxes', 'GLM striped']);
   assert.deepEqual(shared.models, ['mimo-v26-flash', 'glm-5.3']);
   assert.equal(shared.reachable, true);
@@ -35,8 +37,8 @@ test('two recipes naming one box collapse into a single node keeping both reason
   // recipe declares the same peer without a start command.
   assert.equal(shared.startable, true);
 
-  assert.equal(nodes[1].reachable, false);
-  assert.equal(nodes[1].startable, false);
+  assert.equal(nodes[2].reachable, false);
+  assert.equal(nodes[2].startable, false);
 });
 
 test('a probe that throws is a box that is not answering', async () => {
@@ -44,13 +46,45 @@ test('a probe that throws is a box that is not answering', async () => {
     recipes: () => [recipe('r', 'R', ['m'], [peer('flaky', 'nowhere.invalid', 50052)])],
     probe: async () => { throw new Error('ENOTFOUND'); },
   });
-  assert.equal(nodes.length, 1);
-  assert.equal(nodes[0].reachable, false);
-  assert.ok(nodes[0].probedAt !== null, 'it was probed, and the answer was no');
+  assert.equal(nodes.length, 2, 'this machine plus the flaky peer');
+  assert.equal(nodes[1].reachable, false);
+  assert.ok(nodes[1].probedAt !== null, 'it was probed, and the answer was no');
 });
 
-test('no recipes means no boxes rather than an error', async () => {
-  assert.deepEqual(await listNodes({ recipes: () => [], probe: async () => true }), []);
+test('with no recipes the roster is just this machine, with its real capacity', async () => {
+  const nodes = await listNodes({
+    recipes: () => [],
+    probe: async () => true,
+    localMemory: async () => ({ free: 11 * 1024 ** 3, total: 96 * 1024 ** 3 }),
+    localName: () => 'exec-kobold',
+  });
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].key, 'local');
+  assert.equal(nodes[0].name, 'exec-kobold');
+  assert.equal(nodes[0].memoryTotal, 96 * 1024 ** 3);
+  assert.equal(nodes[0].memoryFree, 11 * 1024 ** 3);
+});
+
+test('a remote box reports no capacity, because a TCP probe measures none', async () => {
+  const nodes = await listNodes({
+    recipes: () => [recipe('r', 'R', ['m'], [peer('mimic', '10.0.0.220', 50052)])],
+    probe: async () => true,
+    localMemory: async () => ({ free: 1, total: 2 }),
+  });
+  const remote = nodes.find((node) => !node.local)!;
+  assert.equal(remote.reachable, true, 'the port answered');
+  assert.equal(remote.memoryTotal, null, 'which says nothing at all about its capacity');
+  assert.equal(remote.memoryFree, null);
+});
+
+test('an unreadable local reading is unknown, never zero free', async () => {
+  const nodes = await listNodes({
+    recipes: () => [],
+    probe: async () => true,
+    localMemory: async () => { throw new Error('no driver'); },
+  });
+  assert.equal(nodes[0].memoryTotal, null);
+  assert.equal(nodes[0].memoryFree, null);
 });
 
 test('a node key is a host:port and nothing that could become a runtime flag', () => {

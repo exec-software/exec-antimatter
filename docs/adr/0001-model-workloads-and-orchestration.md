@@ -1,6 +1,6 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
-- **Status:** accepted; stages 1–4 implemented, stage 5 not started
+- **Status:** accepted; stages 1–4 implemented. Stage 5 partially: local capacity only, by design — see below
 - **Date:** 2026-10-09
 - **Design detail:** [model-workloads-and-orchestration.md](../model-workloads-and-orchestration.md)
 - **Supersedes:** nothing. First ADR in this repository; `docs/adr/` is established by it.
@@ -121,10 +121,11 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | 2 | Models page: model list + workload view; Agent routing section removed | 1 | **done** |
 | 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | **done** |
 | 4 | Distribution as a workload property, with a node list | 1, 3 | **done** |
-| 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | not started |
+| 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | **partial** — local capacity done; the agent is deliberately not built |
 
-**Next action:** stage 5, the node agent. This is the one stage that is its own project, and
-the only one that needs anything built outside this repository's existing shape.
+**Next action:** the remote half of stage 5, which needs a decision before it needs code. See
+**Stage 5: what was built and what was not** below. This is the one stage that is its own
+project, and the only one that needs anything built outside this repository's existing shape.
 
 What stages 1–4 already give it: a roster of boxes with liveness (`src/main/nodes.ts` over
 recipe peers), a workload that records which boxes it expects, and `recipes.ensurePeers`, which
@@ -247,6 +248,44 @@ Resolved while implementing:
   `{provider, model}` resolves to that model's `Default` workload.
 - A model with no override gets no workload rows; the effective profile stays what
   `savedProfileFor` computes from catalog and server facts today.
+
+## Stage 5: what was built, and what was deliberately not
+
+**Built.** The local box is always in the roster, with real accelerator capacity read from the
+driver through the same `vitals/sources.ts` readings the Vitals panel uses — `mem_info_vram_*`
+from amdgpu sysfs, or `nvidia-smi`. Several devices sum; one that publishes nothing stays
+*unknown* rather than counting as zero free. It sorts first, because the box you are sitting at
+is never the uncertain one. That makes stage 4's Distribution section mean something today
+without any new network surface.
+
+**Not built: the remote agent.** A remote entry reports `memoryFree: null` and
+`memoryTotal: null` on purpose. `recipes.peerAnswers` is a TCP connect — it proves a port is open
+and says nothing whatever about capacity — and reporting a figure derived from that would be a
+number nobody measured, which this project refuses elsewhere for the same reason (see the
+served-window note in `model-provenance/qwen3-omni.md`).
+
+Finishing it means standing up a daemon on other people's machines, and the pieces are not
+equally safe to improvise:
+
+| piece | state |
+| --- | --- |
+| capacity + weight inventory | needs an endpoint that answers questions, not a port that opens |
+| **authentication between boxes** | **must be designed, not improvised** |
+| weight transfer | reuse the hub download queue: already resumable and SHA-256 verified |
+| applying a workload's boxes | runs into the slot-count question — Antimatter restarts engines it spawned, not external systemd units |
+
+The authentication row is why this stops here rather than shipping something that looks finished.
+An agent that answers "how much memory have you got and which checkpoints do you hold" to
+whoever asks is an inventory of a private machine exposed on a LAN; one that accepts "fetch these
+weights" is worse. The existing phone pairing — `remoteIpc`, a pairing code the person approves,
+revocable devices — is the model to follow, and following it is a design decision for the
+project's author rather than something to infer from a stage table. The honest status of a daemon
+written on inference in a single pass is *untrusted*, and shipping it under a "done" tick would
+be the kind of claim the rest of this repository is careful not to make.
+
+What exists already and should be reused rather than rebuilt: `recipes.ensurePeers` probes a peer
+and can run a configured command to bring it up, `nodes.ts` merges and ranks the roster, the hub
+queue does verified resumable transfer, and the pairing flow does inter-device trust.
 
 ## A naming collision worth fixing separately
 
