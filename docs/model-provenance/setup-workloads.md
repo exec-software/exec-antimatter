@@ -1,6 +1,6 @@
 # Setup workload catalog
 
-The catalog in `src/main/workloads.ts` freezes three GGUF downloads and records the scope of
+The catalog in `src/main/workloads.ts` freezes four GGUF downloads and records the scope of
 the evidence behind their settings. The term **prepared workload** does not mean certified
 on every supported machine. This implementation pass did not download weights or run inference.
 
@@ -12,6 +12,7 @@ come from the main-process catalog. The renderer supplies only a catalog ID.
 | Workload | Frozen revision | Payload | Runtime |
 | --- | --- | ---: | --- |
 | Qwen3-Coder 30B A3B Instruct Q8_0 | `e9eb3e611bdcd5842e021c014b392c70746da574` | 32,483,934,528 bytes | llama.cpp Vulkan |
+| Qwen3-Omni 30B A3B Thinking Q8_0 | `6807f126832efa5bce2969fec85a80594e21df9d` | 33,809,513,856 bytes | llama.cpp Vulkan with `mmproj` |
 | DeepSeek V4 Flash 0731 UD-Q2_K_XL | `fbbb5b93fb787c21338159b0af3318bb3f4d9768` | 96,832,508,352 bytes | llama.cpp Vulkan |
 | MiMo V2.6 Flash RL MXFP4 | `a5d1269fdcf9c3346934411f700038e9cd9d5102` | 167,369,465,152 bytes | llama.cpp Vulkan across configured RPC peers |
 
@@ -30,6 +31,30 @@ This is a conservative prepared preset, not a claim
 that the Q8 weights fit entirely on a 16 or 24 GiB card; those machines need CPU spill and
 enough host memory. The existing native Beholdd CPU streaming installer profile remains
 separate; this workload does not automatically fall back to that engine.
+
+## Multimodal workload
+
+Qwen3-Omni reuses the pins already recorded in [its provenance note](qwen3-omni.md): revision
+`6807f126832efa5bce2969fec85a80594e21df9d`, the `Q8_0` weights at 32,484,493,632 bytes, and the
+`Q8_0` projector at 1,325,020,224 bytes, with the SHA-256 identities taken from the downloaded
+files on the verified box rather than copied from the model card.
+
+This is the catalog's first entry whose weights are not the whole workload. The hub groups an
+`mmproj` file as a `projector` variant rather than a model shard, so the catalog carries it as a
+separate `projector` pin with its own variant key. Both pieces are enqueued as independent
+resumable records, each SHA-256 verified; `listWorkloads` reports the weaker of the two states, so
+the card reads `ready` only when both files have been verified. Setup then checks both against
+their pinned size and hash before writing a preset, and emits `mmproj =` beside `model =`. The
+reason for that strictness is that the failure mode is quiet: llama-server starts without a
+projector, answers text normally, and reports `modalities.vision: false`.
+
+The preset pins `ctx-size` and `fit-ctx` to the checkpoint's own 65,536 tokens, which is what
+`qwen3vlmoe.context_length` declares, rather than the 131,072 the global Beholdd config serves to
+everything. Offload uses adaptive `fit = on` like the other 30B entry, so a smaller card spills to
+CPU rather than refusing to load. The provenance note records that the pinned b11223 Vulkan build
+carries the `qwen3vlmoe`, `qwen3vl_merger`, and `qwen3a` symbols this checkpoint needs; that
+symbol check, and the serving of the media roles, is the evidence here. The model publishes no
+agentic coding result and was not adopted as a coder.
 
 ## DeepSeek
 
@@ -64,7 +89,12 @@ context space. Configuration is lazy: selecting the model starts its runtime.
 ## Verification boundaries
 
 The catalog tests check complete shard grouping, trusted IDs, frozen installer identity,
-exact revision matching, settings bounds, and rejection of injected preset fields. Setup
+exact revision matching, settings bounds, and rejection of injected preset fields. For the
+multimodal entry they also check that the projector groups as its own complete `projector`
+variant, that both files are enqueued against the one reviewed revision, that the combined
+download state is the weaker of its parts, that a projector workload cannot be configured without
+its projector, that a text-only workload cannot be handed one, and that the projector path is held
+to the same absolute-path and injection rules as the model path. Setup
 tests cover private atomic persistence, resumed first launch, preservation of existing
 installations, and write failures. Target-hardware inference and multi-host peer validation
 remain separate runtime checks; a successful download alone is not a model capability test.
