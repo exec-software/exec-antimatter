@@ -480,6 +480,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     stop: () => ipcRenderer.invoke('beholdd:stop'),
   },
 
+  // The app-owned inference servers as one list, so a wedged engine can be recovered without
+  // guessing which model selection happens to own the port.
+  inferenceServers: {
+    list: () => ipcRenderer.invoke('inference-servers:list'),
+    start: (id: import('../api/inferenceServers').InferenceServerId) =>
+      ipcRenderer.invoke('inference-servers:start', id),
+    stop: (id: import('../api/inferenceServers').InferenceServerId, options?: { force?: boolean }) =>
+      ipcRenderer.invoke('inference-servers:stop', id, options),
+    restart: (id: import('../api/inferenceServers').InferenceServerId, options?: { force?: boolean }) =>
+      ipcRenderer.invoke('inference-servers:restart', id, options),
+  },
+
   // Workspace
   workspace: {
     chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke('workspace:choose-directory'),

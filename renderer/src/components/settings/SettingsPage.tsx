@@ -6,6 +6,7 @@ import { AboutYouPanel } from './AboutYouPanel';
 import { AssistantPanel } from './AssistantPanel';
 import { AddSourceForm } from './AddSourceForm';
 import { BeholddPanel } from './BeholddPanel';
+import { InferenceServersPanel } from './InferenceServersPanel';
 import { HuggingFacePanel } from './HuggingFacePanel';
 import { UpdatesPanel } from './UpdatesPanel';
 import { WhatsNewPage } from '../whatsnew/WhatsNewPage';
@@ -43,6 +44,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
   const [aboutError, setAboutError] = useState('');
   const [prefill, setPrefill] = useState<{ kind: SourceKind; baseUrl: string } | null>(null);
   const [adding, setAdding] = useState(target.detail === 'add-source' || sources.length === 0);
+  const [serversOpen, setServersOpen] = useState(target.detail === 'servers');
   const [engineOpen, setEngineOpen] = useState(target.detail === 'engine');
   const [downloadsOpen, setDownloadsOpen] = useState(target.detail === 'downloads');
   const [sourceNotice, setSourceNotice] = useState('');
@@ -54,6 +56,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
   useEffect(() => {
     setVisited((current) => new Set([...current, section]));
     scroll.current?.scrollTo(0, 0);
+    if (target.detail === 'servers') setServersOpen(true);
     if (target.detail === 'engine') setEngineOpen(true);
     if (target.detail === 'downloads') setDownloadsOpen(true);
     if (target.detail === 'add-source') setAdding(true);
@@ -126,6 +129,9 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                     <AddSourceForm key={prefill?.baseUrl ?? 'blank'} prefill={prefill} onAdded={() => { setPrefill(null); setAdding(false); onSourcesChanged(); }} />
                   </div></div>
                 </section>
+                <SettingsDisclosure id="servers" title="Inference servers" description="Stop or restart the local servers Antimatter starts, including the router that serves prepared workloads." open={serversOpen} onToggle={() => setServersOpen((open) => !open)}>
+                  <InferenceServersPanel active={section === 'models' && serversOpen && !showWhatsNew} />
+                </SettingsDisclosure>
                 <SettingsDisclosure id="downloads" title="Model downloads" description="Hugging Face account, access token, and download folder." open={downloadsOpen} onToggle={() => setDownloadsOpen((open) => !open)}><HuggingFacePanel /></SettingsDisclosure>
                 <SettingsDisclosure id="engine" title="Local engine" description="Start, stop, or configure the bundled beholdd server. Inspect its logs here." open={engineOpen} onToggle={() => setEngineOpen((open) => !open)}>
                   <BeholddPanel active={section === 'models' && engineOpen && !showWhatsNew} onUseAsSource={useLocalSource} />
