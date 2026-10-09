@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Pencil, Play, Plus, Star, Trash2, X } from 'lucide-react';
+import { Check, Network, Pencil, Play, Plus, Star, Trash2, X } from 'lucide-react';
 import type { ModelWorkload, ModelWorkloadsView, WorkloadSettings } from '../../../../src/api/modelWorkloads';
+import type { InferenceNode } from '../../../../src/api/nodes';
 import { thinkingSupport } from '../../../../src/api/thinking';
 import type { ModelProfile, ProviderConfig, ThinkingLevel } from '../../types';
 
@@ -37,6 +38,7 @@ function summarise(settings: WorkloadSettings, resolved: ModelProfile | null): s
   if (settings.thinkingLevel && settings.thinkingLevel !== 'default') parts.push(`thinking ${settings.thinkingLevel}`);
   if (settings.compaction === 'drop') parts.push('drop on overflow');
   if (settings.instructions?.trim()) parts.push('own brief');
+  if (settings.nodes?.length) parts.push(`${settings.nodes.length} box${settings.nodes.length > 1 ? 'es' : ''}`);
   return parts.join(' · ');
 }
 
@@ -56,7 +58,18 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
   const [name, setName] = useState(workload.name);
   const [description, setDescription] = useState(workload.description);
   const [settings, setSettings] = useState<WorkloadSettings>(workload.settings);
+  const [nodes, setNodes] = useState<InferenceNode[] | null>(null);
   const support = thinkingSupport(source, workload.id);
+
+  // Probed on open rather than with the panel: each unreachable box costs a timeout, and a
+  // roster nobody is looking at should not be paying for that.
+  useEffect(() => {
+    let cancelled = false;
+    void window.electronAPI.nodes.list()
+      .then((found) => { if (!cancelled) setNodes(found); })
+      .catch(() => { if (!cancelled) setNodes([]); });
+    return () => { cancelled = true; };
+  }, []);
 
   const numeric = (key: typeof NUMERIC[number]['key'], raw: string) => {
     const next = { ...settings };
@@ -97,6 +110,44 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
           <option value="drop">Drop it</option>
         </select></label>
     </div>
+    <fieldset className="rounded border border-line p-2.5">
+      <legend className="flex items-center gap-1.5 px-1 text-[10px] font-medium text-ink-2">
+        <Network size={11} />Distribution
+      </legend>
+      {nodes === null ? <p role="status" className="text-[10px] text-ink-3">Probing boxes…</p>
+        : !nodes.length ? <p className="text-[10px] leading-relaxed text-ink-3">
+          No boxes are declared. Recipes under <code className="text-ink-2">~/.antimatter/recipes</code> name
+          the peers a model needs; boxes listed there appear here.
+        </p>
+        : <>
+          <ul className="space-y-1">
+            {nodes.map((node) => {
+              const chosen = settings.nodes?.includes(node.key) ?? false;
+              return <li key={node.key}>
+                <label className="flex items-center gap-2 text-[11px]">
+                  <input type="checkbox" checked={chosen} disabled={busy} onChange={(event) => {
+                    const current = new Set(settings.nodes ?? []);
+                    if (event.target.checked) current.add(node.key); else current.delete(node.key);
+                    const next = { ...settings };
+                    if (current.size) next.nodes = [...current]; else delete next.nodes;
+                    setSettings(next);
+                  }} />
+                  <span className={chosen ? 'text-ink' : 'text-ink-2'}>{node.name}</span>
+                  <span className="font-mono text-[10px] text-ink-3">{node.key}</span>
+                  <span className={`ml-auto text-[10px] ${node.reachable ? 'text-success' : 'text-ink-3'}`}>
+                    {node.reachable ? 'answering' : node.startable ? 'down · startable' : 'down'}
+                  </span>
+                </label>
+              </li>;
+            })}
+          </ul>
+          <p className="mt-2 text-[10px] leading-relaxed text-ink-3">
+            Recorded, not applied. The runtime takes its RPC peers on the command line, so
+            selecting boxes here says what this workload expects and reports whether they answer —
+            it does not reconfigure a server.
+          </p>
+        </>}
+    </fieldset>
     <label className="block"><span className="mb-1 block text-[10px] font-medium text-ink-2">Standing brief</span>
       <textarea className={`${field} resize-y`} rows={3} disabled={busy} value={settings.instructions ?? ''}
         onChange={(event) => setSettings({ ...settings, instructions: event.target.value })}

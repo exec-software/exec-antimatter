@@ -1,6 +1,6 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
-- **Status:** accepted; stages 1, 1b, 2 and 3 implemented
+- **Status:** accepted; stages 1–4 implemented, stage 5 not started
 - **Date:** 2026-10-09
 - **Design detail:** [model-workloads-and-orchestration.md](../model-workloads-and-orchestration.md)
 - **Supersedes:** nothing. First ADR in this repository; `docs/adr/` is established by it.
@@ -120,19 +120,51 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | 1b | Workload selection: `workloadId` in the chat choice, resolution honours it | 1 | **done** |
 | 2 | Models page: model list + workload view; Agent routing section removed | 1 | **done** |
 | 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | **done** |
-| 4 | Distribution as a workload property, with a node list | 1, 3 | **not started** |
+| 4 | Distribution as a workload property, with a node list | 1, 3 | **done** |
 | 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | not started |
 
-**Next action:** stage 4, distribution as a workload property.
+**Next action:** stage 5, the node agent. This is the one stage that is its own project, and
+the only one that needs anything built outside this repository's existing shape.
 
-1. Extend `WorkloadSettings` with the boxes a workload may use. A workload, not a source, is the
-   right home: the same checkpoint is local in one workload and striped in another, which
-   `local-deepseek-v4-flash` and `stripe-deepseek` express today only by being two unrelated
-   source entries.
-2. A node list in the workload editor. It must read a **configured** list and claim no liveness
-   it cannot observe — there is nothing to poll until stage 5 exists.
-3. Derive `mode` (local/distributed/provider) from a workload's boxes rather than the profile
-   tag, which is Q5.
+What stages 1–4 already give it: a roster of boxes with liveness (`src/main/nodes.ts` over
+recipe peers), a workload that records which boxes it expects, and `recipes.ensurePeers`, which
+already probes a peer and can run a configured command to bring it up.
+
+What is genuinely missing, in dependency order:
+
+1. **Capacity reporting.** A box's free VRAM and which weights it already holds. Nothing reports
+   this; the roster can only say whether a port answers.
+2. **An agent protocol.** `peerAnswers` is a TCP connect, which proves a port is open and nothing
+   else. Capacity and inventory need something that answers questions.
+3. **Authentication between boxes.** Not optional and not to be improvised. The existing device
+   pairing for phones (`remoteIpc`, pairing codes, revocable devices) is the model to follow
+   rather than a new scheme.
+4. **Weight transfer.** Resumable and verified. The hub download queue already does exactly this
+   for Hugging Face, including SHA-256 verification and resume, and is the right thing to reuse.
+5. **Applying a workload's boxes.** Only once the above exist can selecting boxes do more than
+   record them — and it still runs into the same question as slot count: Antimatter restarts
+   engines it spawned, not external systemd units.
+
+**What stage 4 landed:**
+
+- `src/api/nodes.ts`, `src/main/nodes.ts` — the roster, read from the peers that **recipes
+  already declare** rather than from a new store. Recipes exist because a model that does not fit
+  one machine is the same request with a precondition; they carry host, port, an optional start
+  command and a probe. Two recipes naming one box collapse to one node keeping both reasons.
+- `nodes:list` probes every box in parallel, so a roster of four down boxes costs one timeout
+  rather than four. `nodes:storeInfo` points at the recipes directory.
+- `WorkloadSettings.nodes` — `host:port` keys, validated by the same rule as a preset's RPC
+  target so a stored value can never become an injected runtime flag. Capped at 16, deduplicated.
+- A Distribution section in the workload editor listing boxes with live status
+  (`answering` / `down · startable` / `down`), and saying plainly that selection is **recorded,
+  not applied**: the runtime takes RPC peers on the command line, so this reports rather than
+  reconfigures.
+- 5 tests: roster merging, probe-throws-is-down, empty roster, key validation, and workload node
+  storage including injection and cap rejection.
+
+Q5 is still open in substance: `mode` could now be derived from a workload's boxes, but
+`profileDeployment` continues to derive a profile's category from its bindings and nothing reads
+`WorkloadSettings.nodes` for that yet.
 
 **What stage 3 landed:**
 
@@ -215,6 +247,20 @@ Resolved while implementing:
   `{provider, model}` resolves to that model's `Default` workload.
 - A model with no override gets no workload rows; the effective profile stays what
   `savedProfileFor` computes from catalog and server facts today.
+
+## A naming collision worth fixing separately
+
+`workload` now means two things in this repository, which is the same mistake as `profiles:`
+and should not be left to settle:
+
+- `src/api/workloads.ts` + `src/main/workloads.ts` — the **prepared download catalog**: pinned,
+  SHA-256-verified checkpoints offered by the setup wizard and the Models → Workloads tab.
+- `src/api/modelWorkloads.ts` — ADR 0001's **named way of using a model**.
+
+They are unrelated. The catalog ones are downloads; these are configurations. Renaming the
+catalog to something like *prepared downloads* would touch the setup wizard, its docs and its
+tests, so it is deliberately not bundled into this ADR — but it is a real follow-up, and the
+longer both names persist the more likely someone reads one for the other.
 
 ## Open questions
 

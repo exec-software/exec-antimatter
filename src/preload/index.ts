@@ -431,6 +431,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('model-workloads:setDefault', providerId, modelId, id),
   },
 
+  // ADR 0001 stage 4: the boxes a workload may declare, read from the recipes that name them.
+  nodes: {
+    list: () => ipcRenderer.invoke('nodes:list'),
+    storeInfo: () => ipcRenderer.invoke('nodes:storeInfo'),
+  },
+
   // Terminal sessions. The pty lives in the main process; this is just the wire to it.
   terminal: {
     openExternal: (directory: string) => ipcRenderer.invoke('terminal:openExternal', directory),
