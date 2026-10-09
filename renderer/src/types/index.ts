@@ -1429,6 +1429,7 @@ declare global {
       };
       // ADR 0001: per-model workloads. `resolve`/`setDefaultSettings` act on the default
       // workload, which is what the single per-model override used to be.
+      nodes: import('../../../src/api/nodes').NodesAPI;
       modelWorkloads: {
         resolve(providerId: string, modelId: string): Promise<ModelProfile>;
         setDefaultSettings(providerId: string, modelId: string, patch: ProfileOverride | null): Promise<ModelProfile>;

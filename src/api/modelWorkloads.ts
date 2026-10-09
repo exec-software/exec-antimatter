@@ -1,3 +1,4 @@
+import { assertNodeKey } from './nodes';
 import { isThinkingLevel } from './thinking';
 import type { ThinkingLevel } from './types';
 
@@ -17,6 +18,19 @@ export interface WorkloadSettings {
   maxOutputTokens?: number;
   maxToolCallsPerMessage?: number;
   compaction?: 'summarize' | 'drop';
+  /**
+   * The boxes this workload expects to run across, as `host:port` keys — ADR 0001 stage 4.
+   *
+   * Distribution belongs to a workload rather than to a source because the same checkpoint is
+   * local in one workload and striped in another; today that difference is expressed only by
+   * having two unrelated source entries.
+   *
+   * This **records and reports**. Selecting boxes does not reconfigure a server: the runtime
+   * takes its RPC peers on the command line, and restarting servers Antimatter did not spawn is
+   * out of scope for the same reason a workload carries no slot count. The UI shows whether the
+   * declared boxes are answering; making a server adopt them needs the node agent.
+   */
+  nodes?: string[];
 }
 
 export interface ModelWorkload {
@@ -67,7 +81,7 @@ export const assertWorkloadDescription = (value: unknown): string =>
   text(value ?? '', WORKLOAD_DESCRIPTION_LIMIT, 'description');
 
 const NUMERIC = ['contextTokens', 'maxOutputTokens', 'maxToolCallsPerMessage'] as const;
-const KEYS = ['thinkingLevel', 'instructions', ...NUMERIC, 'compaction'] as const;
+const KEYS = ['thinkingLevel', 'instructions', ...NUMERIC, 'compaction', 'nodes'] as const;
 
 /**
  * Settings are validated here rather than at the store so the same rules apply to a renderer
@@ -105,6 +119,14 @@ export function assertWorkloadSettings(value: unknown): WorkloadSettings {
   if (Object.hasOwn(input, 'compaction')) {
     if (input.compaction !== 'summarize' && input.compaction !== 'drop') throw new Error('Unknown compaction mode.');
     settings.compaction = input.compaction;
+  }
+  if (Object.hasOwn(input, 'nodes')) {
+    if (!Array.isArray(input.nodes)) throw new Error('Workload nodes must be a list.');
+    if (input.nodes.length > 16) throw new Error('Keep a workload to 16 nodes or fewer.');
+    // Same rule as a preset's RPC target: a node is a host:port and nothing else, so a stored
+    // value can never become an injected runtime flag.
+    const keys = input.nodes.map((node) => assertNodeKey(node));
+    settings.nodes = [...new Set(keys)];
   }
   return settings;
 }

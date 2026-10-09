@@ -59,6 +59,7 @@ import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
 import { WorkloadDeployments, isWorkloadSource } from './workloadDeployment';
 import { InferenceServers } from './inferenceServers';
+import { listNodes } from './nodes';
 import { assertInferenceServerAction } from '../api/inferenceServers';
 import { downloadWorkload, workloadById } from './workloads';
 import * as envDebug from './environment/debug';
@@ -1150,6 +1151,16 @@ ipcMain.handle('model-workloads:setDefaultSettings', (_event, providerId: string
   return savedProfileFor(providerId, modelId);
 });
 ipcMain.handle('model-workloads:storeInfo', () => ({ path: modelProfiles.storeLocation() }));
+
+/**
+ * The declared boxes, from the recipes that already name them — ADR 0001 stage 4. Probing is one
+ * connection per node in parallel, so an unreachable roster costs one timeout rather than several.
+ */
+ipcMain.handle('nodes:list', (event) => {
+  requireMainFrame(event);
+  return listNodes({ recipes: () => recipes.list(), probe: (host, port) => recipes.peerAnswers(host, port) });
+});
+ipcMain.handle('nodes:storeInfo', (event) => { requireMainFrame(event); return { path: recipes.location() }; });
 ipcMain.handle('model-workloads:list', (event, providerId: string, modelId: string) => {
   requireMainFrame(event);
   return modelProfiles.listWorkloads(providerId, modelId);

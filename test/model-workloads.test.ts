@@ -265,3 +265,24 @@ test('a model choice carries its workload and rejects a malformed one', (t) => {
     assert.equal(saved.workloadId, undefined, `rejected ${JSON.stringify(bad)}`);
   }
 });
+
+test('a workload records the boxes it expects, validated as host:port', (t) => {
+  scratch(t);
+  createWorkload('local', 'mimo', { name: 'Striped', settings: { nodes: ['10.0.0.220:50052', '10.0.0.221:50052'] } });
+  assert.deepEqual(listWorkloads('local', 'mimo').workloads[0].settings.nodes,
+    ['10.0.0.220:50052', '10.0.0.221:50052']);
+
+  // Duplicates collapse: the list is a set of boxes, not an ordering.
+  assert.deepEqual(assertWorkloadSettings({ nodes: ['a:1', 'a:1', 'b:2'] }).nodes, ['a:1', 'b:2']);
+  // The same rule as a preset's RPC target, so a stored value can never become an injected flag.
+  assert.throws(() => assertWorkloadSettings({ nodes: ['host:50052\nrpc = elsewhere:1'] }), /host:port/);
+  assert.throws(() => assertWorkloadSettings({ nodes: ['10.0.0.220'] }), /host:port/);
+  assert.throws(() => assertWorkloadSettings({ nodes: 'mimic:50052' }), /must be a list/);
+  assert.throws(() => assertWorkloadSettings({ nodes: Array.from({ length: 17 }, (_, i) => `h:${i + 1}`) }), /16 nodes/);
+
+  // Distribution is a workload property, so the same model is local in one and striped in another.
+  createWorkload('local', 'mimo', { name: 'Local only' });
+  const view = listWorkloads('local', 'mimo');
+  assert.equal(view.workloads[1].settings.nodes, undefined);
+  assert.equal(view.workloads[0].settings.nodes?.length, 2);
+});
