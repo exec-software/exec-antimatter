@@ -3,12 +3,18 @@ import { DEFAULT_ASSISTANT, type AssistantSettings } from '../../../../src/api/s
 import type { Person } from '../../types';
 import { AssistantFields, setupError } from '../settings/AssistantPanel';
 import { WorkloadCatalog } from './WorkloadCatalog';
+import { SetupExtras } from './SetupExtras';
 
 const EMPTY_PERSON: Person = { name: '', pronouns: '', about: '', updatedAt: 0 };
-const titles = ['About you', 'Your assistant', 'Your models'];
+const titles = ['About you', 'Your assistant', 'Your models', 'Finishing touches'];
+const LAST = titles.length - 1;
 const field = 'w-full rounded-md border border-line bg-surface-3 px-3 py-2 text-sm text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none';
 
-export function SetupWizard({ onClose, onOpenModels }: { onClose(): void; onOpenModels(): void }) {
+export function SetupWizard({ onClose, onOpenModels, onOpenRemoteSettings }: {
+  onClose(): void;
+  onOpenModels(): void;
+  onOpenRemoteSettings(): void;
+}) {
   const [step, setStep] = useState(0);
   const [person, setPerson] = useState<Person>({ ...EMPTY_PERSON });
   const [savedPerson, setSavedPerson] = useState<Person>({ ...EMPTY_PERSON });
@@ -51,9 +57,16 @@ export function SetupWizard({ onClose, onOpenModels }: { onClose(): void; onOpen
     setBusy(true); setError('');
     try {
       await saveCurrent();
-      if (step === 2) { await window.electronAPI.setup.complete(); onClose(); }
+      if (step === LAST) { await window.electronAPI.setup.complete(); onClose(); }
       else setStep(step + 1);
     } catch (cause) { setError(setupError(cause)); }
+    finally { setBusy(false); }
+  };
+  /** Leaving the wizard for a Settings section still counts as having run setup. */
+  const finishThen = async (go: () => void) => {
+    setBusy(true); setError('');
+    try { await window.electronAPI.setup.complete(); onClose(); go(); }
+    catch (cause) { setError(setupError(cause)); }
     finally { setBusy(false); }
   };
   const skip = async (openModels = false) => {
@@ -75,7 +88,7 @@ export function SetupWizard({ onClose, onOpenModels }: { onClose(): void; onOpen
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
       }}>
       <div className="border-b border-line px-6 py-5">
-        <p className="text-xs font-medium text-accent">Make Antimatter yours · {step + 1} of 3</p>
+        <p className="text-xs font-medium text-accent">Make Antimatter yours · {step + 1} of {titles.length}</p>
         <h2 ref={title} tabIndex={-1} id="setup-title" className="mt-1 text-xl font-semibold text-ink outline-none">{titles[step]}</h2>
         <p className="mt-1 text-xs text-ink-3">You can revisit setup from Settings. Existing choices are loaded for you.</p>
       </div>
@@ -87,12 +100,14 @@ export function SetupWizard({ onClose, onOpenModels }: { onClose(): void; onOpen
           <label className="block"><span className="mb-1 block text-xs font-medium text-ink">Pronouns</span><input className={field} value={person.pronouns} maxLength={40} disabled={busy} onChange={(event) => setPerson({ ...person, pronouns: event.target.value })} placeholder="For example, they/them" /></label>
           <label className="block"><span className="mb-1 block text-xs font-medium text-ink">About you</span><textarea className={`${field} resize-y`} value={person.about} rows={4} maxLength={2000} disabled={busy} onChange={(event) => setPerson({ ...person, about: event.target.value })} placeholder="Your work, interests, and how you like to collaborate." /></label>
           <p className="text-xs text-ink-3">Saved locally and included in prompts sent to your selected model.</p>
-        </div> : step === 1 ? <AssistantFields value={assistant} onChange={setAssistant} disabled={busy} /> : <WorkloadCatalog onOpenModels={() => void skip(true)} />}
+        </div> : step === 1 ? <AssistantFields value={assistant} onChange={setAssistant} disabled={busy} />
+          : step === 2 ? <WorkloadCatalog onOpenModels={() => void skip(true)} />
+            : <SetupExtras disabled={busy} onOpenRemoteSettings={() => { void finishThen(onOpenRemoteSettings); }} />}
       </div>
       <div className="flex items-center gap-2 border-t border-line px-6 py-4">
         <button type="button" disabled={busy} onClick={() => void skip()} className="mr-auto text-xs text-ink-3 hover:text-ink disabled:opacity-50">Skip setup</button>
         {step > 0 && <button type="button" disabled={busy} onClick={() => setStep(step - 1)} className="rounded-md border border-line px-3 py-2 text-xs text-ink-2 disabled:opacity-50">Back</button>}
-        <button type="button" disabled={busy || !loaded || (step === 1 && !assistant.name.trim())} onClick={() => void next()} className="rounded-md bg-primary px-4 py-2 text-xs font-medium text-on-primary disabled:opacity-50">{busy ? 'Saving…' : step === 2 ? 'Finish setup' : 'Save and continue'}</button>
+        <button type="button" disabled={busy || !loaded || (step === 1 && !assistant.name.trim())} onClick={() => void next()} className="rounded-md bg-primary px-4 py-2 text-xs font-medium text-on-primary disabled:opacity-50">{busy ? 'Saving…' : step === LAST ? 'Finish setup' : 'Save and continue'}</button>
       </div>
     </div>
   </div>;
