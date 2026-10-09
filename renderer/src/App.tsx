@@ -1648,6 +1648,7 @@ export default function App() {
                     setPage('chat');
                   }}
                   onOpenSettings={(target) => openSettings(target ?? { section: 'models' })}
+                  onOpenSetup={() => setShowSetup(true)}
                   onUseModel={(providerId, modelId) => {
                     if (modelSelection) modelSelection.onSelect(providerId, modelId);
                     else handleSelectModel(providerId, modelId);
@@ -1868,7 +1869,7 @@ export default function App() {
             since={loadingSince}
           />
         )}
-        {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); setPage('hub'); }} />}
+        {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); setPage('hub'); }} onOpenRemoteSettings={() => { setShowSetup(false); openSettings({ section: 'devices' }); }} />}
         {restartPreparing && (
           <div
             className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"

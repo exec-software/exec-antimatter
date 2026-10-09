@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, Cable, Heart, KeyRound, Lock, PackageSearch, Search, Server, TriangleAlert, X } from 'lucide-react';
+import { ArrowDownToLine, Cable, Heart, KeyRound, Lock, PackageSearch, Search, Server, TriangleAlert, Wand2, X } from 'lucide-react';
 import type {
   HubAccount,
   HubDownload,
@@ -17,6 +17,7 @@ import type { SettingsTarget } from '../settings/navigation';
 import { DownloadCard } from './DownloadCard';
 import { ModelDetailPanel } from './ModelDetailPanel';
 import { ModelLibrary } from './ModelLibrary';
+import { WorkloadCatalog } from '../setup/WorkloadCatalog';
 import {
   BUNDLED_ARCHITECTURES,
   bytes,
@@ -37,6 +38,8 @@ interface Props {
   onOpenSettings(target?: SettingsTarget): void;
   /** Selects a model in the chat picker and goes back to the conversation. */
   onUseModel(providerId: string, modelId: string): void;
+  /** Reopens the first-run wizard, which shares this catalog as its model step. */
+  onOpenSetup(): void;
   selection?: {
     title: string;
     description?: string;
@@ -64,7 +67,7 @@ const control =
 const button =
   'flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:opacity-40';
 
-type Tab = 'library' | 'browse' | 'downloads' | 'connections';
+type Tab = 'library' | 'workloads' | 'browse' | 'downloads' | 'connections';
 type Confirming = { kind: 'cancel' | 'remove'; record: HubDownload } | null;
 
 function ResultRow({ model, selected, onSelect }: { model: HubModelSummary; selected: boolean; onSelect(): void }) {
@@ -110,7 +113,7 @@ function ResultRow({ model, selected, onSelect }: { model: HubModelSummary; sele
   );
 }
 
-export function HubPage({ providers, providerId, modelId, onClose, onOpenSettings, onUseModel, selection }: Props) {
+export function HubPage({ providers, providerId, modelId, onClose, onOpenSettings, onUseModel, onOpenSetup, selection }: Props) {
   const downloads = useHubDownloads();
   const [tab, setTab] = useState<Tab>('library');
   const [state, setState] = useState<HubState | null>(null);
@@ -270,7 +273,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
         ) : null}
 
         <div className="ml-auto flex items-center gap-1 rounded-lg border border-line bg-surface-3 p-0.5 text-[11px]">
-          {(['library', 'browse', 'downloads', 'connections'] as const).map((value) => (
+          {(['library', 'workloads', 'browse', 'downloads', 'connections'] as const).map((value) => (
             <button
               key={value}
               type="button"
@@ -280,11 +283,13 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
             >
               {value === 'library'
                 ? 'Library'
-                : value === 'browse'
-                  ? 'Discover'
-                  : value === 'connections'
-                    ? 'Sources'
-                    : `Downloads${inProgress.length ? ` · ${inProgress.length}` : downloads.length ? ` · ${downloads.length}` : ''}`}
+                : value === 'workloads'
+                  ? 'Workloads'
+                  : value === 'browse'
+                    ? 'Discover'
+                    : value === 'connections'
+                      ? 'Sources'
+                      : `Downloads${inProgress.length ? ` · ${inProgress.length}` : downloads.length ? ` · ${downloads.length}` : ''}`}
             </button>
           ))}
         </div>
@@ -306,6 +311,23 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
           actionLabel={selection?.actionLabel}
           selectedLabel={selection?.selectedLabel}
         />
+      ) : tab === 'workloads' ? (
+        <div className="flex-1 overflow-y-auto px-4 py-4">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-64 flex-1">
+              <h2 className="text-sm font-medium text-ink">Prepared workloads</h2>
+              <p className="mt-1 text-xs leading-5 text-ink-2">
+                Verified local setups: one download, then one click to create the model card and
+                its runtime preset. Each card names the hardware it was recorded on.
+              </p>
+            </div>
+            <button type="button" onClick={onOpenSetup} className={button}>
+              <Wand2 size={12} />
+              Run setup wizard
+            </button>
+          </div>
+          <WorkloadCatalog onOpenServers={() => onOpenSettings({ section: 'models', detail: 'servers' })} />
+        </div>
       ) : tab === 'browse' ? (
         <>
           <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
