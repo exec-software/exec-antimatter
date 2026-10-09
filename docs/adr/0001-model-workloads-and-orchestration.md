@@ -1,6 +1,8 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
-- **Status:** accepted; stages 1–4 implemented. Stage 5 partially: local capacity only, by design — see below
+- **Status:** accepted; stages 1–5 implemented. Stage 5 is read-only by design: capacity and
+  inventory are published and authenticated; weight transfer and engine control are not — see
+  **Stage 5: what was built** below
 - **Date:** 2026-10-09
 - **Design detail:** [model-workloads-and-orchestration.md](../model-workloads-and-orchestration.md)
 - **Supersedes:** nothing. First ADR in this repository; `docs/adr/` is established by it.
@@ -105,9 +107,10 @@ Accepted costs:
 - Stage 4 ships a UI with nothing behind it until stage 5. It must therefore read a static list of
   configured boxes before it polls anything, and must not imply liveness it cannot observe.
 
-Deliberately deferred: the node agent (stage 5) is its own project — protocol, inter-box
-authentication, resumable and verified weight transfer, and a liveness model that cannot wedge the
-UI when a box is down.
+Stage 5 shipped the read half of the node agent: protocol, inter-box authentication, pinned TLS,
+and a liveness model that cannot wedge the UI when a box is down. Verified weight transfer and
+engine control stayed out, because they need a write scope rather than more code — see
+**Stage 5: what was built**.
 
 ## Progress and resumption state
 
@@ -121,30 +124,21 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | 2 | Models page: model list + workload view; Agent routing section removed | 1 | **done** |
 | 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | **done** |
 | 4 | Distribution as a workload property, with a node list | 1, 3 | **done** |
-| 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | **partial** — local capacity done; the agent is deliberately not built |
+| 5 | Node agent: liveness, capacity, inventory, inter-box trust | 4 | **done** — read-only; transfer and engine control are a separate decision |
 
-**Next action:** the remote half of stage 5, which needs a decision before it needs code. See
-**Stage 5: what was built and what was not** below. This is the one stage that is its own
-project, and the only one that needs anything built outside this repository's existing shape.
+**Next action:** nothing is blocking. Two things remain deliberately out of scope and are
+recorded under **Stage 5: what was built** below — telling another box to fetch weights, and
+starting an engine on one. Both need a *write* scope on the node protocol, which is a separate
+decision from publishing capacity and is not a thing to grant by inference.
 
-What stages 1–4 already give it: a roster of boxes with liveness (`src/main/nodes.ts` over
-recipe peers), a workload that records which boxes it expects, and `recipes.ensurePeers`, which
-already probes a peer and can run a configured command to bring it up.
+The open follow-ups, in the order they would be picked up:
 
-What is genuinely missing, in dependency order:
-
-1. **Capacity reporting.** A box's free VRAM and which weights it already holds. Nothing reports
-   this; the roster can only say whether a port answers.
-2. **An agent protocol.** `peerAnswers` is a TCP connect, which proves a port is open and nothing
-   else. Capacity and inventory need something that answers questions.
-3. **Authentication between boxes.** Not optional and not to be improvised. The existing device
-   pairing for phones (`remoteIpc`, pairing codes, revocable devices) is the model to follow
-   rather than a new scheme.
-4. **Weight transfer.** Resumable and verified. The hub download queue already does exactly this
-   for Hugging Face, including SHA-256 verification and resume, and is the right thing to reuse.
-5. **Applying a workload's boxes.** Only once the above exist can selecting boxes do more than
-   record them — and it still runs into the same question as slot count: Antimatter restarts
-   engines it spawned, not external systemd units.
+1. **The `workload` naming collision** (section below). It is the same mistake as `profiles:` and
+   the longer both names persist the more likely someone reads one for the other.
+2. **Q2 — warn when a workload wants more window than its server serves.** `withEngineContext`
+   clamps silently today, and the Distribution section is now the natural place to say so, since
+   it already reports what a box actually has.
+3. **A write scope, if it is wanted.** See the two rows below for what each buys and costs.
 
 **What stage 4 landed:**
 
@@ -249,43 +243,81 @@ Resolved while implementing:
 - A model with no override gets no workload rows; the effective profile stays what
   `savedProfileFor` computes from catalog and server facts today.
 
-## Stage 5: what was built, and what was deliberately not
+## Stage 5: what was built
 
-**Built.** The local box is always in the roster, with real accelerator capacity read from the
-driver through the same `vitals/sources.ts` readings the Vitals panel uses — `mem_info_vram_*`
+**The box you are sitting at.** Always in the roster, with real accelerator capacity read from
+the driver through the same `vitals/sources.ts` readings the Vitals panel uses — `mem_info_vram_*`
 from amdgpu sysfs, or `nvidia-smi`. Several devices sum; one that publishes nothing stays
-*unknown* rather than counting as zero free. It sorts first, because the box you are sitting at
-is never the uncertain one. That makes stage 4's Distribution section mean something today
-without any new network surface.
+*unknown* rather than counting as zero free. It sorts first, because the box you are sitting at is
+never the uncertain one.
 
-**Not built: the remote agent.** A remote entry reports `memoryFree: null` and
-`memoryTotal: null` on purpose. `recipes.peerAnswers` is a TCP connect — it proves a port is open
-and says nothing whatever about capacity — and reporting a figure derived from that would be a
-number nobody measured, which this project refuses elsewhere for the same reason (see the
-served-window note in `model-provenance/qwen3-omni.md`).
+**Other boxes.** A node agent, off until someone turns it on, in `src/main/nodeAgent/`:
 
-Finishing it means standing up a daemon on other people's machines, and the pieces are not
-equally safe to improvise:
+- `src/api/nodeAgent.ts` — the protocol (`antimatter-node-1`), its two IPC halves, the pairing
+  code grammar, and `NODE_SCOPES`. There is exactly one scope, `inventory`, and it is read-only.
+  An unknown scope is **refused at the exchange rather than stored**, so an agent built today
+  cannot be talked into recording a grant it has no code to enforce.
+- `trust.ts` — which controllers this box answers. The primitives are the ones
+  `remote/pairingStore.ts` established for phones, unchanged: a 32-byte host secret sealed by the
+  OS keyring, bearers persisted only as an HMAC keyed by it, constant-time comparison, offers that
+  live in memory, and an atomic private write. It is a separate file and class because the thing
+  trusted is different — a machine asking one read-only question, not a person holding an access
+  ceiling over chat and files — and because revoking a phone and dropping a box should not be the
+  same list.
+- `server.ts` — two routes. `POST /v1/pair` consumes a live one-time offer; `GET /v1/report`
+  answers capacity and inventory to a bearer. Nothing lists anything before pairing and nothing
+  changes anything on the machine, so the agent is read-only *by construction* rather than by
+  permission: the worst a stolen credential buys is one box's memory figures and checkpoint names.
+- `peers.ts` — the other direction: boxes this controller has paired with, keyed `host:port` so a
+  paired box and a workload's recorded box are the same string. The bearer is sealed and never
+  crosses into the renderer; `list()` returns a view without it.
+- `client.ts` — TLS with the certificate **pinned, not trusted**. A self-signed leaf cannot be
+  validated by a chain, so the connection is made with verification off and then checked against
+  the SHA-256 the pairing code carried, *before a single byte of the request — bearer included —
+  is written*. A box whose certificate has changed is refused rather than re-paired silently.
+  Every field of a report is treated as input from a machine this one does not control: lengths
+  capped, non-finite and negative numbers dropped to null, unrecognised protocol refused outright.
+- `src/main/nodes.ts` — a report attaches to a box's roster row **by host, not by port**: an agent
+  listens on its own port while `--rpc` listens on another, and memory is a property of the
+  machine rather than of either port. So the row keeps the RPC address a workload records while
+  carrying the capacity the agent measured. A paired box no recipe mentions gets its own row. A
+  report that never arrives leaves `agentError` set and the figures `null`.
+- `InferenceNode` gains `capacityFrom: 'driver' | 'agent' | null`, so the UI never implies a
+  provenance it does not have. The Distribution section shows *not measured* for a box with
+  nothing on it, *capacity unknown* for one that is paired but silent, and a figure only where
+  something measured it.
+- `InferenceNodesPanel` under Settings → Models & providers → Inference nodes, both halves: this
+  box answering (interface, port, pairing code, trusted controllers with revoke) and the boxes it
+  uses (paste a code, forget). It unmounts when collapsed, because a pairing code must not outlive
+  the screen that showed it.
+- 15 tests in `test/node-agent.test.ts`, including a real TLS pair-and-report against a listener
+  on `127.0.0.1` and a rejection of a wrong pin, plus a hostile-report case.
 
-| piece | state |
+**Trust model, stated once.** The agent mints a short-lived offer; the person carries its one-time
+code to the other box out of band; the exchange returns a bearer the agent keeps only as a keyed
+hash. The code is spent the moment its secret checks out — including when what follows is a
+refusal — so holding the secret does not buy repeated attempts at different asks. A controller is
+revocable from the agent, which is the half that owns the machine being described. What an
+unauthenticated caller can learn is exactly what a TCP connect already revealed: nothing.
+
+### Deliberately not built
+
+| piece | why not |
 | --- | --- |
-| capacity + weight inventory | needs an endpoint that answers questions, not a port that opens |
-| **authentication between boxes** | **must be designed, not improvised** |
-| weight transfer | reuse the hub download queue: already resumable and SHA-256 verified |
-| applying a workload's boxes | runs into the slot-count question — Antimatter restarts engines it spawned, not external systemd units |
+| telling a box to fetch weights | needs a **write** scope. The hub queue already does resumable SHA-256-verified transfer on each box, so a person opening Antimatter there and clicking download gets the same result with no new authority; the report now tells them which box is missing which checkpoint, which was the useful part |
+| starting an engine on a box | needs a write scope *and* runs into the slot-count question: Antimatter restarts engines it spawned, not external systemd units. `recipes.ensurePeers` already runs a person's own configured command, which is the safer shape |
 
-The authentication row is why this stops here rather than shipping something that looks finished.
-An agent that answers "how much memory have you got and which checkpoints do you hold" to
-whoever asks is an inventory of a private machine exposed on a LAN; one that accepts "fetch these
-weights" is worse. The existing phone pairing — `remoteIpc`, a pairing code the person approves,
-revocable devices — is the model to follow, and following it is a design decision for the
-project's author rather than something to infer from a stage table. The honest status of a daemon
-written on inference in a single pass is *untrusted*, and shipping it under a "done" tick would
-be the kind of claim the rest of this repository is careful not to make.
+Publishing capacity and accepting commands are different decisions, and the second was not the one
+taken. An agent that accepts "fetch these weights" is a materially larger thing to get right than
+one that answers "how much memory have you got", and nothing above it in the stack needs it yet.
 
-What exists already and should be reused rather than rebuilt: `recipes.ensurePeers` probes a peer
-and can run a configured command to bring it up, `nodes.ts` merges and ranks the roster, the hub
-queue does verified resumable transfer, and the pairing flow does inter-device trust.
+Selecting boxes on a workload is therefore still **recorded, not applied** — the runtime takes its
+RPC peers on the command line — but it now reports what those boxes actually have rather than only
+whether a port is open.
+
+Q5 remains open in substance: `mode` could be derived from a workload's boxes, but
+`profileDeployment` continues to derive a profile's category from its bindings and nothing reads
+`WorkloadSettings.nodes` for that yet.
 
 ## A naming collision worth fixing separately
 
@@ -308,7 +340,11 @@ Blocking stage 3 or later, safe to defer:
 - **Q2 — should a workload warn when it wants more window than the server serves?** Q1 settled
   that a workload holds no serving configuration, so a workload asking for 64k against a server
   serving 32k is resolvable — `withEngineContext` already clamps it — but silently. Warning is
-  cheap and would have caught the kind of drift `coder-mode` exists to prevent.
+  cheap and would have caught the kind of drift `coder-mode` exists to prevent. Stage 5 makes the
+  Distribution section the obvious place for it, since it already reports measured capacity.
+- **Q7 — should the node protocol ever accept a command?** Opened by stage 5 rather than answered
+  by it. Publishing capacity needed one read-only scope; fetching weights or starting an engine
+  needs a write scope, and the two are different decisions about someone's machine.
 - **Q4 — does loading an orchestration profile also set the chat model** from its `default` slot?
   It makes "load a workflow" one action, at the cost of silently changing which model answers next.
 - **Q5 — where does `mode` (local/distributed/provider) come from** once distribution is a

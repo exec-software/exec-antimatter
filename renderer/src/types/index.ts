@@ -1430,6 +1430,7 @@ declare global {
       // ADR 0001: per-model workloads. `resolve`/`setDefaultSettings` act on the default
       // workload, which is what the single per-model override used to be.
       nodes: import('../../../src/api/nodes').NodesAPI;
+      nodeAgent: import('../../../src/api/nodeAgent').NodeAgentAPI;
       modelWorkloads: {
         resolve(providerId: string, modelId: string): Promise<ModelProfile>;
         setDefaultSettings(providerId: string, modelId: string, patch: ProfileOverride | null): Promise<ModelProfile>;
@@ -1584,6 +1585,7 @@ declare global {
       onDebugState(callback: (state: DebugState) => void): () => void;
       onWorkspaceChanged(callback: (change: { workspace: string; confirmed: boolean }) => void): () => void;
       onRemoteChanged(callback: (state: RemoteHostState) => void): () => void;
+      onNodeAgentChanged(callback: (status: import('../../../src/api/nodeAgent').NodeAgentStatus) => void): () => void;
       onRemotePairingInvalidated(callback: (event: { offerId: string }) => void): () => void;
       onConversationsChanged(callback: (event: {
         change: { kind: string; revision: number; threadId?: string; threadRevision?: number };
