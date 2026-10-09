@@ -97,7 +97,7 @@ export interface RunOverrides {
 
 export interface RunnerDeps {
   /** Resolves the agent's preferred source and model, falling back to whatever chat would use. */
-  resolveProvider(providerName: string | null, model: string | null): ProviderChoice | null;
+  resolveProvider(providerName: string | null, model: string | null, workload?: string | null): ProviderChoice | null;
   /** The workspace to use when neither the task nor the agent names one. */
   defaultWorkspace(): string;
   /** Whether that inherited workspace is one a person actually nominated. */
@@ -216,8 +216,12 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   let choice: ProviderChoice | null;
   try {
     const inherits = !binding && !agent.provider && !agent.model ? overrides.parentModel : undefined;
+    // The workload travels with the binding that chose the model. An agent pinning its own
+    // model is a more specific statement than a role, so it does not inherit the role's
+    // workload either — that workload belongs to a model it is not using.
     choice = deps.resolveProvider(binding?.provider ?? agent.provider ?? inherits?.providerId ?? null,
-      binding?.model ?? agent.model ?? inherits?.model ?? null);
+      binding?.model ?? agent.model ?? inherits?.model ?? null,
+      binding && !agent.provider && !agent.model ? binding.workload : null);
   } catch (error) {
     const unavailable = (error as Error).message || String(error);
     tasks.settle(task.id, { ok: false, error: unavailable });

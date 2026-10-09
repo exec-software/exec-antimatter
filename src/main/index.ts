@@ -2423,7 +2423,11 @@ ipcMain.handle('orchestrator:workflow', () => {
  * workspace, so it works one task at a time (see agents/runner.ts). Everything the UI needs to
  * answer "who is busy, and what happened" comes out of the queue and the carbons.
  */
-const agentProvider = (providerName: string | null, model: string | null) => {
+/**
+ * `workload` comes from an orchestration profile's role binding — ADR 0001 stage 3 — so a slot
+ * can name not just which model answers but which of its workloads it answers under.
+ */
+const agentProvider = (providerName: string | null, model: string | null, workload?: string | null) => {
   const configs = providerManager.listProviders();
   let resolved;
   try {
@@ -2439,7 +2443,7 @@ const agentProvider = (providerName: string | null, model: string | null) => {
   const provider = providerManager.getProvider(resolved.source.id);
   if (!provider) throw new Error(`Inference source "${resolved.source.name}" is configured but unavailable.`);
 
-  const profile = profileFor(resolved.source.id, resolved.model);
+  const profile = profileFor(resolved.source.id, resolved.model, workload ?? undefined);
   return {
     provider,
     providerId: resolved.source.id,
@@ -2529,6 +2533,65 @@ ipcMain.handle('orchestration:setMode', (_event, id: string, mode: unknown) => {
   if (typeof id !== 'string') throw new Error('Invalid profile.');
   if (mode !== null && mode !== 'local' && mode !== 'distributed' && mode !== 'provider') throw new Error('Unknown profile mode.');
   return profiles.setMode(id, mode as 'local' | 'distributed' | 'provider' | null);
+});
+
+/**
+ * Create or replace a profile from the editor — ADR 0001 stage 3.
+ *
+ * `save()` re-serialises from parsed fields, which is right for a profile this app wrote and
+ * destructive for one a person hand-wrote: it would drop their comments. So a built-in-shaped
+ * rewrite is refused here unless the profile is one we generated or is new. Rename and category
+ * keep their surgical single-field edits for exactly that reason.
+ */
+ipcMain.handle('orchestration:save', (event, input: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid profile.');
+  const draft = input as { id?: unknown; name?: unknown; description?: unknown; mode?: unknown; roles?: unknown };
+  const id = profiles.assertId(typeof draft.id === 'string' ? draft.id : '');
+  if (typeof draft.name !== 'string' || !draft.name.trim()) throw new Error('Choose a profile name.');
+  if (draft.name.length > 80) throw new Error('Keep the profile name under 80 characters.');
+  const description = typeof draft.description === 'string' ? draft.description.trim() : '';
+  if (description.length > 500) throw new Error('Keep the profile description under 500 characters.');
+  if (draft.mode !== undefined && draft.mode !== 'local' && draft.mode !== 'distributed' && draft.mode !== 'provider') {
+    throw new Error('Unknown profile mode.');
+  }
+  if (!draft.roles || typeof draft.roles !== 'object' || Array.isArray(draft.roles)) throw new Error('A profile needs its roles.');
+
+  const roles: Record<string, { provider: string | null; model: string; workload?: string | null }> = {};
+  for (const [role, value] of Object.entries(draft.roles as Record<string, unknown>)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(role)) throw new Error(`"${role}" is not a usable role name.`);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Role "${role}" needs a model.`);
+    const entry = value as { provider?: unknown; model?: unknown; workload?: unknown };
+    if (typeof entry.model !== 'string' || !entry.model.trim()) throw new Error(`Role "${role}" needs a model.`);
+    const provider = typeof entry.provider === 'string' && entry.provider ? entry.provider : null;
+    // An unknown source or model would resolve to nothing at dispatch, which the runner reports
+    // on the agent that happened to be first. Refuse it here, where the person can see it.
+    const source = provider ? providerManager.listProviders().find((candidate) => candidate.id === provider) : null;
+    if (provider && !source) throw new Error(`Role "${role}" names a source that is not configured.`);
+    if (source && !source.models.some((candidate) => candidate.id === entry.model)) {
+      throw new Error(`Role "${role}": ${source.name} does not serve "${entry.model}".`);
+    }
+    const workload = typeof entry.workload === 'string' && entry.workload ? entry.workload : null;
+    if (workload && source && !modelProfiles.hasWorkload(source.id, entry.model, workload)) {
+      throw new Error(`Role "${role}": "${entry.model}" has no workload "${workload}".`);
+    }
+    roles[role] = { provider, model: entry.model.trim(), ...(workload ? { workload } : {}) };
+  }
+  if (!roles.default) throw new Error('A profile needs a default role, or some agent would have no model.');
+
+  const existing = profiles.find(id);
+  if (existing?.builtin) throw new Error('That profile is built in; copy it under a new name instead.');
+  return profiles.save({ id, name: draft.name.trim(), description,
+    ...(draft.mode ? { mode: draft.mode as 'local' | 'distributed' | 'provider' } : {}), roles });
+});
+
+ipcMain.handle('orchestration:remove', (event, id: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  if (typeof id !== 'string') throw new Error('Invalid profile.');
+  profiles.remove(id);
+  return profiles.list();
 });
 
 ipcMain.handle('routing:enabled', () => routing.enabled());

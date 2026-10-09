@@ -42,15 +42,25 @@ test('a profile with no default role is refused rather than failing at dispatch'
   assert.equal(profiles.find('holey'), null, 'a role table with a hole in it must not load');
 });
 
-test('the short form binds a model and the long form pins its source', (t) => {
+test('the short form binds a model and the long form pins its source and workload', (t) => {
   const root = scratch(t);
   writeFileSync(
     join(root, 'mixed.yaml'),
-    'id: mixed\nname: Mixed\nroles:\n  default: plain-model\n  code:\n    provider: gpu\n    model: pinned-model\n'
+    'id: mixed\nname: Mixed\nroles:\n' +
+      '  default: plain-model\n' +
+      '  code:\n    provider: gpu\n    model: pinned-model\n' +
+      '  image:\n    provider: gpu\n    model: omni\n    workload: coding-32k\n' +
+      '  audio:\n    model: omni\n    workload: Not An Id\n'
   );
   const loaded = profiles.find('mixed')!;
-  assert.deepEqual(loaded.roles.default, { provider: null, model: 'plain-model' });
-  assert.deepEqual(loaded.roles.code, { provider: 'gpu', model: 'pinned-model' });
+  // The short form still means "whichever source serves this, on its default workload".
+  assert.deepEqual(loaded.roles.default, { provider: null, model: 'plain-model', workload: null });
+  assert.deepEqual(loaded.roles.code, { provider: 'gpu', model: 'pinned-model', workload: null });
+  // ADR 0001 stage 3: a slot may name which of the model's workloads it runs under.
+  assert.deepEqual(loaded.roles.image, { provider: 'gpu', model: 'omni', workload: 'coding-32k' });
+  // A malformed workload resolves to the model's default rather than failing the profile: the
+  // files are hand-edited, and a typo should not take a whole workflow out.
+  assert.deepEqual(loaded.roles.audio, { provider: null, model: 'omni', workload: null });
 });
 
 test('the selection survives a restart, and a deleted profile reads as a straight run', (t) => {
@@ -275,4 +285,55 @@ test('tagging a stack adds the field when absent and clears it when set to null'
   assert.equal(profiles.setMode('p', 'local')!.mode, 'local');
   assert.equal(profiles.setMode('p', null)!.mode, undefined, 'clearing returns it to inference from its bindings');
   assert.throws(() => profiles.rename('p', '   '), /1-200 characters/, 'a blank rename is refused, not silently applied');
+});
+
+test('a saved profile round-trips its slots, including the workload each names', (t) => {
+  scratch(t);
+  const saved = profiles.save({
+    id: 'single-box',
+    name: 'Single box',
+    description: 'Coder thinks, Omni sees.',
+    mode: 'local',
+    roles: {
+      default: { provider: 'local-coder', model: 'qwen3-coder-30b', workload: 'orchestrated' },
+      code: { provider: 'local-coder', model: 'qwen3-coder-30b', workload: 'orchestrated' },
+      // A slot may leave the workload out and mean the model's default.
+      image: { provider: 'local-omni', model: 'qwen3-omni-30b' },
+    },
+  });
+
+  assert.equal(saved.name, 'Single box');
+  assert.equal(saved.description, 'Coder thinks, Omni sees.');
+  assert.equal(saved.mode, 'local');
+  assert.deepEqual(saved.roles.default, { provider: 'local-coder', model: 'qwen3-coder-30b', workload: 'orchestrated' });
+  assert.deepEqual(saved.roles.image, { provider: 'local-omni', model: 'qwen3-omni-30b', workload: null });
+
+  // Re-reading from disk must give the same thing: the YAML is the format of record.
+  const reread = profiles.find('single-box')!;
+  assert.deepEqual(reread.roles, saved.roles);
+  assert.equal(reread.builtin, false, 'a saved profile is the person’s, not a built-in');
+
+  // The same model in two roles under one workload is the point of the level.
+  assert.equal(reread.roles.code.model, reread.roles.default.model);
+  assert.equal(reread.roles.code.workload, 'orchestrated');
+});
+
+test('a binding carries its workload to the agent that matched the role', (t) => {
+  scratch(t);
+  const profile = profiles.save({
+    id: 'mixed',
+    name: 'Mixed',
+    description: '',
+    roles: {
+      default: { provider: 'local-coder', model: 'coder', workload: 'wide' },
+      image: { provider: 'local-omni', model: 'omni', workload: 'image' },
+    },
+  });
+
+  // bindingFor matches the agent's own tags, first tag naming a role wins.
+  assert.equal(profiles.bindingFor({ tags: ['image'] }, profile).workload, 'image');
+  assert.equal(profiles.bindingFor({ tags: ['image'] }, profile).model, 'omni');
+  // An agent matching nothing gets `default`, workload included.
+  assert.equal(profiles.bindingFor({ tags: ['research'] }, profile).workload, 'wide');
+  assert.equal(profiles.bindingFor({ tags: [] }, profile).workload, 'wide');
 });

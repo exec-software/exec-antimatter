@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useOrchestrationProfiles } from '../../lib/useOrchestrationProfiles';
 import { unloadUnavailableReason, useResidency } from '../../lib/useResidency';
-import type { Model, ModelMetadataPatch, ModelProfile, ProviderConfig, ResidentModel } from '../../types';
+import type { Model, ModelMetadataPatch, ModelProfile, OrchestrationProfileInfo, ProviderConfig, ResidentModel } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { LoadedModels } from './LoadedModels';
 import { ModelRuntimeProfiles } from './ModelRuntimeProfiles';
@@ -29,6 +29,7 @@ import { bytes } from './presentation';
 import { DEPLOYMENT_LABELS, MODEL_DEPLOYMENTS, modelDeployment, type ModelDeployment } from '../../../../src/api/modelDeployment';
 import { filterLibraryEntries, profileDeployment } from './libraryFilters';
 import { WorkloadPanel } from './WorkloadPanel';
+import { OrchestrationEditor } from './OrchestrationEditor';
 import { ThinkingLevelField } from '../settings/ThinkingLevelField';
 import type { ThinkingLevel } from '../../../../src/api/types';
 
@@ -692,6 +693,8 @@ export function ModelLibrary({
    */
   const [inspecting, setInspecting] = useState<{ sourceId: string; modelId: string } | null>(null);
   const [activeWorkloadId, setActiveWorkloadId] = useState<string | undefined>(undefined);
+  /** `new` while creating, a profile id while editing that one, null when neither. */
+  const [editingProfile, setEditingProfile] = useState<string | null>(null);
 
   // The chat selection owns which workload is live, so read it rather than inferring one.
   useEffect(() => {
@@ -702,7 +705,7 @@ export function ModelLibrary({
     sync();
     return () => { cancelled = true; };
   }, [providerId, modelId]);
-  const { profiles, profileId, error: profileError, selectProfile, renameProfile, setProfileMode } = useOrchestrationProfiles();
+  const { profiles, profileId, error: profileError, selectProfile, refreshProfiles, renameProfile, setProfileMode } = useOrchestrationProfiles();
   const [category, setCategory] = useState<ModelDeployment>(() => {
     const source = providers.find((entry) => entry.id === providerId);
     const model = source?.models.find((entry) => entry.id === modelId);
@@ -794,6 +797,24 @@ export function ModelLibrary({
   const inspectingEntry = inspecting
     ? entries.find((entry) => entry.source.id === inspecting.sourceId && entry.model.id === inspecting.modelId) ?? null
     : null;
+  /**
+   * Loading a profile applies its role table *and* adopts its `default` slot as the chat model —
+   * Q4 in ADR 0001, decided as all-in-one. A slot naming a model no source serves still selects
+   * the profile: the role table is the profile's point, and the runner reports an unresolvable
+   * binding far better than silently declining to load.
+   */
+  const loadProfile = async (profile: OrchestrationProfileInfo) => {
+    await selectProfile(profile.id);
+    const binding = profile.roles.default;
+    if (!binding) return;
+    const source = providers.find((candidate) => binding.provider
+      ? candidate.id === binding.provider
+      : candidate.models.some((model) => model.id === binding.model));
+    if (!source?.models.some((model) => model.id === binding.model)) return;
+    setActiveWorkloadId(binding.workload ?? undefined);
+    onUseModel(source.id, binding.model, binding.workload ?? undefined);
+  };
+
   const pageCount = Math.max(1, Math.ceil(entries.length / MODELS_PER_PAGE));
   const currentPage = Math.min(page, pageCount - 1);
   const visibleEntries = entries.slice(currentPage * MODELS_PER_PAGE, (currentPage + 1) * MODELS_PER_PAGE);
@@ -929,23 +950,31 @@ export function ModelLibrary({
               </p>
             </div>
           </div>
-          <button type="button" onClick={() => void selectProfile(null)} aria-pressed={profileId === null} className={`${button} mt-3`}>
-            {profileId === null && <Check size={11} />} Straight routing
-          </button>
-          <p className="mt-1 text-[10px] text-ink-3">Agents inherit the chat source when no routing profile is selected.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => void selectProfile(null)} aria-pressed={profileId === null} className={button}>
+              {profileId === null && <Check size={11} />} Straight run
+            </button>
+            <button type="button" onClick={() => setEditingProfile(editingProfile === 'new' ? null : 'new')} className={button}>
+              <Plus size={11} />{editingProfile === 'new' ? 'Close' : 'New profile'}
+            </button>
+          </div>
+          <p className="mt-1 text-[10px] text-ink-3">With none loaded, agents run on the chat model.</p>
+          {editingProfile === 'new' && <OrchestrationEditor providers={providers}
+            onCancel={() => setEditingProfile(null)}
+            onDone={() => { setEditingProfile(null); void refreshProfiles(); }} />}
           {profileError && <p role="alert" className="mt-2 text-[11px] text-danger">{profileError}</p>}
           <div className="mt-3 grid grid-cols-1 gap-2 lg:grid-cols-2">
             {visibleProfiles.map((profile) => (
               <article key={profile.id} data-profile={profile.id} className={`rounded-lg border p-3 ${profileId === profile.id ? 'border-accent/60 bg-accent/10' : 'border-line bg-surface-2'}`}>
-                <button type="button" onClick={() => void selectProfile(profile.id)} aria-pressed={profileId === profile.id} className="w-full text-left">
+                <button type="button" onClick={() => void loadProfile(profile)} aria-pressed={profileId === profile.id} className="w-full text-left">
                   <span className="flex items-center gap-2 text-xs font-medium text-ink">
                     {profile.name}{profileId === profile.id && <Check size={12} className="ml-auto text-accent" />}
                   </span>
                   <span className="mt-1 block text-[10px] text-ink-3">{profile.description}</span>
                   <span className="mt-2 flex flex-wrap gap-1">
                     {Object.entries(profile.roles).map(([role, binding]) => (
-                      <span key={role} className="rounded bg-surface-3 px-1.5 py-0.5 text-[9px] text-ink-3" title={`${role}: ${binding.provider ?? 'any source'} / ${binding.model}`}>
-                        {role} · {binding.model}
+                      <span key={role} className="rounded bg-surface-3 px-1.5 py-0.5 text-[9px] text-ink-3" title={`${role}: ${binding.provider ?? 'any source'} / ${binding.model}${binding.workload ? ` / ${binding.workload}` : ' / default workload'}`}>
+                        {role} · {binding.model}{binding.workload ? ` · ${binding.workload}` : ''}
                       </span>
                     ))}
                   </span>
@@ -958,6 +987,14 @@ export function ModelLibrary({
                   <button type="button" onClick={() => { setRenamingProfile(profile.id); setRenameDraft(profile.name); }} className={button}>
                     <Pencil size={11} /> Rename
                   </button>
+                  {/* `save()` re-serialises from parsed fields, which would drop a hand-written
+                      file's comments, so slot editing is offered only for generated profiles. */}
+                  {!profile.builtin && (
+                    <button type="button" className={button}
+                      onClick={() => setEditingProfile(editingProfile === profile.id ? null : profile.id)}>
+                      {editingProfile === profile.id ? 'Close' : 'Edit slots'}
+                    </button>
+                  )}
                 </div>
                 {renamingProfile === profile.id && <form className="mt-2 flex gap-2" onSubmit={(event) => {
                   event.preventDefault(); void renameProfile(profile.id, renameDraft).then((saved) => { if (saved) setRenamingProfile(null); });
@@ -968,6 +1005,9 @@ export function ModelLibrary({
                   <button type="submit" disabled={!renameDraft.trim()} className={button}>Save</button>
                   <button type="button" onClick={() => setRenamingProfile(null)} className={button}>Cancel</button>
                 </form>}
+                {editingProfile === profile.id && <OrchestrationEditor providers={providers} existing={profile}
+                  onCancel={() => setEditingProfile(null)}
+                  onDone={() => { setEditingProfile(null); void refreshProfiles(); }} />}
               </article>
             ))}
           </div>

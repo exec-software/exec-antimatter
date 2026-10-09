@@ -13,12 +13,25 @@ export function useOrchestrationProfiles(): {
   profileId: string | null;
   error: string;
   selectProfile(id: string | null): Promise<void>;
+  /** Re-read the list after an edit that rewrote a file. */
+  refreshProfiles(): Promise<void>;
   renameProfile(id: string, name: string): Promise<boolean>;
   setProfileMode(id: string, mode: 'local' | 'distributed' | 'provider' | null): Promise<void>;
 } {
   const [profiles, setProfiles] = useState<OrchestrationProfileInfo[]>([]);
   const [profileId, setProfileId] = useState<string | null>(null);
   const [error, setError] = useState('');
+
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const result = await window.electronAPI.listProfiles();
+      setProfiles(result.profiles);
+      setProfileId(result.selectedId);
+      setError('');
+    } catch (cause) {
+      setError(`Could not read orchestration profiles: ${(cause as Error).message}`);
+    }
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -29,7 +42,7 @@ export function useOrchestrationProfiles(): {
         setProfiles(result.profiles);
         setProfileId(result.selectedId);
       })
-      .catch((error) => { if (live) setError(`Could not read routing profiles: ${(error as Error).message}`); });
+      .catch((error) => { if (live) setError(`Could not read orchestration profiles: ${(error as Error).message}`); });
     return () => {
       live = false;
     };
@@ -75,5 +88,5 @@ export function useOrchestrationProfiles(): {
     }
   }, [replace]);
 
-  return { profiles, profileId, error, selectProfile, renameProfile, setProfileMode };
+  return { profiles, profileId, error, selectProfile, refreshProfiles, renameProfile, setProfileMode };
 }

@@ -590,6 +590,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   profilesLocation: () => ipcRenderer.invoke('orchestration:location'),
   renameProfile: (id: string, name: string) => ipcRenderer.invoke('orchestration:rename', id, name),
   setProfileMode: (id: string, mode: 'local' | 'distributed' | 'provider' | null) => ipcRenderer.invoke('orchestration:setMode', id, mode),
+  saveProfile: (input: unknown) => ipcRenderer.invoke('orchestration:save', input),
+  removeProfile: (id: string) => ipcRenderer.invoke('orchestration:remove', id),
   onAgentsChanged: (callback: (change: { at: number }) => void) => subscribe('agents:changed', callback),
   onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
   onAgentContent: (callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void) =>

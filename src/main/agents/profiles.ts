@@ -25,6 +25,14 @@ export interface RoleBinding {
   /** Source id. Null means "whichever connected source serves this model". */
   provider: string | null;
   model: string;
+  /**
+   * Which of that model's workloads the slot runs under — ADR 0001's middle level.
+   *
+   * Null means the model's default workload, which is every binding written before workloads
+   * existed. Naming one is what lets a profile put the same model in two roles under different
+   * briefs and limits: `coding 32k` in one slot and `image` in another.
+   */
+  workload: string | null;
 }
 
 /**
@@ -48,7 +56,15 @@ export interface OrchestrationProfile {
   builtin: boolean;
 }
 
-type StoredProfile = Omit<OrchestrationProfile, 'path' | 'builtin'>;
+/**
+ * The authoring shape for a profile this app writes out as YAML. `workload` is optional here so
+ * a starter can name a model and mean its default, exactly as a hand-written file may. Parsing
+ * fills it in, so `RoleBinding` stays explicit for everything that reads a profile.
+ */
+type StoredRole = Omit<RoleBinding, 'workload'> & { workload?: string | null };
+type StoredProfile = Omit<OrchestrationProfile, 'path' | 'builtin' | 'roles'> & {
+  roles: Record<string, StoredRole>;
+};
 
 export const DEFAULT_ROLE = 'default';
 
@@ -77,16 +93,22 @@ function asRoles(value: unknown): Record<string, RoleBinding> {
   const roles: Record<string, RoleBinding> = {};
   for (const [role, binding] of Object.entries(value as Record<string, unknown>)) {
     if (!binding) continue;
-    // `role: model-id` is the short form; the long form pins the source too.
+    // `role: model-id` is the short form; the long form pins the source and the workload too.
+    // The short form stays supported because these files are hand-edited and version with the
+    // project — a UI that could only round-trip its own writes would be a regression.
     if (typeof binding === 'string') {
       const model = asString(binding);
-      if (model) roles[role] = { provider: null, model };
+      if (model) roles[role] = { provider: null, model, workload: null };
       continue;
     }
     if (typeof binding !== 'object') continue;
     const entry = binding as Record<string, unknown>;
     const model = asString(entry.model);
-    if (model) roles[role] = { provider: asString(entry.provider) || null, model };
+    // A workload id follows the same rule as everywhere else; anything else is dropped rather
+    // than carried, so a typo resolves to the model's default instead of failing the profile.
+    const named = asString(entry.workload);
+    const workload = /^[a-z0-9][a-z0-9-]{0,63}$/.test(named) ? named : null;
+    if (model) roles[role] = { provider: asString(entry.provider) || null, model, workload };
   }
   return roles;
 }
@@ -126,7 +148,13 @@ export const find = (id: string): OrchestrationProfile | null => list().find((pr
 function serialized(profile: StoredProfile): string {
   const roles: Record<string, unknown> = {};
   for (const [role, binding] of Object.entries(profile.roles)) {
-    roles[role] = binding.provider ? { provider: binding.provider, model: binding.model } : binding.model;
+    // Keep the short form where it says everything: a bare model id means "whichever source
+    // serves this, on its default workload", and writing the long form for that would make
+    // every generated file noisier than the hand-written ones it sits beside.
+    roles[role] = binding.provider || binding.workload
+      ? { ...(binding.provider ? { provider: binding.provider } : {}), model: binding.model,
+          ...(binding.workload ? { workload: binding.workload } : {}) }
+      : binding.model;
   }
   return dump(
     { id: profile.id, name: profile.name || profile.id, description: profile.description,
