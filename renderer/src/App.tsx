@@ -1672,6 +1672,7 @@ export default function App() {
                     context={activeTurn.context}
                     thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
                     source={activeTurn.runId ? activeTurn.source : resolvedProvider ?? null}
+                    modelId={selectedModel?.id ?? ''}
                     viewMode={viewMode}
                     onChangeViewMode={handleChangeViewMode}
                     panel={

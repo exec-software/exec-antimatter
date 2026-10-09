@@ -7,6 +7,7 @@ import type { ContextReport, ProviderConfig, StreamStats, ViewMode } from '../..
 import { AtomIndicator } from '../status/AtomIndicator';
 import { CarbonBadge } from '../chat/CarbonBadge';
 import { ViewModeSwitch } from './ViewModeSwitch';
+import { ThinkingControl } from './ThinkingControl';
 
 interface Props {
   stats: StreamStats;
@@ -18,6 +19,8 @@ interface Props {
   thread: { id: string; title: string } | null;
   /** The source handling the current turn, used only for honest performance guidance. */
   source: ProviderConfig | null;
+  /** The model the next request will use, for the thinking control. */
+  modelId?: string;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
   assistantName?: string;
@@ -74,7 +77,7 @@ const toldBefore = (memory: ContextReport['memory']): string => {
   return parts.length ? `Given before it started: ${parts.join(', ')}. ` : '';
 };
 
-export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
+export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, modelId, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -187,6 +190,14 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
               <Layers size={13} className={context.compacted > 0 ? 'text-primary' : 'text-ink-3'} />
               {thousands(context.estimatedTokens)}
               <span className="text-ink-3">/ {thousands(context.contextTokens)}</span>
+              {/* Share of the prompt budget, which is the number compaction actually acts on:
+                  the window less the reserved reply and tool definitions. */}
+              {context.budgetTokens > 0 && (() => {
+                const used = Math.min(999, Math.round((context.estimatedTokens / context.budgetTokens) * 100));
+                return <span className={used >= 90 ? 'text-danger' : used >= 75 ? 'text-primary' : 'text-ink-3'}>
+                  · {used}%
+                </span>;
+              })()}
               {context.compacted > 0 && (
                 <span className="text-primary">· {context.compacted} compacted</span>
               )}
@@ -195,6 +206,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
               )}
             </span>
           )}
+          <ThinkingControl source={source} modelId={modelId ?? context?.modelId ?? ''} />
           {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
         </div>
         <div className="flex shrink-0 items-center gap-2">
