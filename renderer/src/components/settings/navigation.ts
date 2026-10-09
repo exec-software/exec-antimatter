@@ -10,7 +10,7 @@ export const SETTINGS_SECTIONS = [
 export type SettingsSection = typeof SETTINGS_SECTIONS[number]['id'];
 export interface SettingsTarget {
   section: SettingsSection;
-  detail?: 'add-source' | 'engine' | 'downloads';
+  detail?: 'add-source' | 'engine' | 'downloads' | 'servers';
 }
 
 /** Only genuinely equivalent configured endpoints suppress another "Use as source" form. */

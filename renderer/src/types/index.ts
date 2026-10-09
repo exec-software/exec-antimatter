@@ -1511,6 +1511,7 @@ declare global {
         restart(options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus>;
         stop(): Promise<BeholddStatus>;
       };
+      inferenceServers: import('../../../src/api/inferenceServers').InferenceServersAPI;
       workspace: {
         chooseDirectory(): Promise<string | null>;
         chooseFile(options?: { title?: string }): Promise<string | null>;

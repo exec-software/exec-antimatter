@@ -58,6 +58,8 @@ import { AppEventBus } from './appEvents';
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
 import { WorkloadDeployments, isWorkloadSource } from './workloadDeployment';
+import { InferenceServers } from './inferenceServers';
+import { assertInferenceServerAction } from '../api/inferenceServers';
 import { downloadWorkload, workloadById } from './workloads';
 import * as envDebug from './environment/debug';
 import * as envExec from './environment/exec';
@@ -347,6 +349,37 @@ const hub = new HubService({
 beholdd.usePreparedConfig(() => hub.registrar.prepareStart());
 const workloadDeployments = new WorkloadDeployments(app.getPath('userData'), hub.downloads, (sourceId) =>
   !!sourceStore.find(sourceId)?.models.some((model) => model.id === sourceId.slice('workload-'.length)));
+
+/**
+ * One list of the inference servers this app owns, so a wedged engine can be stopped and
+ * restarted without hunting for the model that happens to be selected. The router keeps whatever
+ * workload it is bound to; the next turn asks it to prepare again and re-reads its credentials.
+ */
+const inferenceServers = new InferenceServers({
+  beholdd: {
+    inspectStatus: () => beholdd.inspectStatus(),
+    start: (options) => beholdd.start(options),
+    stop: () => beholdd.stop(),
+    restart: (options) => beholdd.restart(options),
+  },
+  router: {
+    status: () => llamaVulkan.status(),
+    start: (selection) => llamaVulkan.start(selection),
+    stop: () => llamaVulkan.stop(),
+    managedSourceId: () => llamaVulkan.managedSourceId(),
+    compatibilitySourceId: llamaVulkan.SOURCE_ID,
+    selectionFor: (sourceId) => (isWorkloadSource(sourceId) ? workloadDeployments.runtime(sourceId) : undefined),
+    // A missing or malformed compatibility checkpoint means "nothing to start", never a
+    // thrown status: this panel has to render while the engine it describes is broken.
+    hasPackagedModel: () => {
+      try { return llamaVulkan.configuredModelPath(process.env, true) !== null; }
+      catch { return false; }
+    },
+  },
+  beholddSourceId: llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID,
+  busy: (sourceId) => providerManager.busy(sourceId),
+  sourceName: (sourceId) => sourceStore.find(sourceId)?.name ?? null,
+});
 
 /**
  * Updates from exec-lich's builds share: buildd's latest.json, installed through the release's own
@@ -4115,6 +4148,25 @@ ipcMain.handle('beholdd:restart', (_event, options: { configPath?: string; host?
   beholdd.restart(options ?? {})
 );
 ipcMain.handle('beholdd:stop', () => beholdd.stop());
+
+// The app-owned inference servers, as one list with stop/restart. `force` is the renderer's
+// explicit choice to abandon an in-flight turn, never a default.
+ipcMain.handle('inference-servers:list', (event) => { requireMainFrame(event); return inferenceServers.list(); });
+ipcMain.handle('inference-servers:start', (event, id: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  return inferenceServers.start(id);
+});
+ipcMain.handle('inference-servers:stop', (event, id: unknown, options: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  return inferenceServers.stop(id, assertInferenceServerAction(options).force);
+});
+ipcMain.handle('inference-servers:restart', (event, id: unknown, options: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  return inferenceServers.restart(id, assertInferenceServerAction(options).force);
+});
 
 // Terminal IPC handlers. Sessions live in the main process and outlive the panel, so hiding the
 // tool window detaches from a running shell rather than killing it.
