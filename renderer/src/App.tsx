@@ -136,8 +136,8 @@ const takeLegacyModelChoice = (): ModelChoice | null => {
   }
 };
 
-const saveModelChoice = (providerId: string, modelId: string) => {
-  window.electronAPI.model.set(providerId, modelId).catch((error) => console.error('Could not remember the model:', error));
+const saveModelChoice = (providerId: string, modelId: string, workloadId?: string) => {
+  window.electronAPI.model.set(providerId, modelId, workloadId).catch((error) => console.error('Could not remember the model:', error));
 };
 
 const loadModelChoice = async (): Promise<ModelChoice | null> => {
@@ -1277,10 +1277,12 @@ export default function App() {
     requestAnimationFrame(() => composerRef.current?.focus());
   };
 
-  const handleSelectModel = (providerId: string, modelId: string) => {
+  const handleSelectModel = (providerId: string, modelId: string, workloadId?: string) => {
     setActiveProviderId(providerId);
     setActiveModelId(modelId);
-    saveModelChoice(providerId, modelId);
+    // A bare model selection clears any launched workload, so the model's default applies
+    // rather than a workload left over from a different launch.
+    saveModelChoice(providerId, modelId, workloadId);
     changeTurns((current) => noteError(current, activeThreadId, ''));
     // The open conversation follows the picker, so its next message uses this model.
     setThreads((prev) =>
@@ -1649,9 +1651,9 @@ export default function App() {
                   }}
                   onOpenSettings={(target) => openSettings(target ?? { section: 'models' })}
                   onOpenSetup={() => setShowSetup(true)}
-                  onUseModel={(providerId, modelId) => {
+                  onUseModel={(providerId, modelId, workloadId) => {
                     if (modelSelection) modelSelection.onSelect(providerId, modelId);
-                    else handleSelectModel(providerId, modelId);
+                    else handleSelectModel(providerId, modelId, workloadId);
                     setModelSelection(null);
                     setPage('chat');
                   }}

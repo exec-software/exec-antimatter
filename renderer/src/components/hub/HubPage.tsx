@@ -36,8 +36,11 @@ interface Props {
   modelId: string;
   onClose(): void;
   onOpenSettings(target?: SettingsTarget): void;
-  /** Selects a model in the chat picker and goes back to the conversation. */
-  onUseModel(providerId: string, modelId: string): void;
+  /**
+   * Selects a model in the chat picker and goes back to the conversation. `workloadId` launches
+   * one of that model's workloads; omitted uses its default.
+   */
+  onUseModel(providerId: string, modelId: string, workloadId?: string): void;
   /** Reopens the first-run wizard, which shares this catalog as its model step. */
   onOpenSetup(): void;
   selection?: {
