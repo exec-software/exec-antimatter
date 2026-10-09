@@ -1781,3 +1781,54 @@ test('the same call three times inside one reply is a careless batch, not a stal
   assert.equal(result.content, 'Carried on.');
   assert.equal(f.ran.length, 3, 'the calls still run; only the verdict on them changed');
 });
+
+test('the context meter is fed every round, not only when history is dropped', async () => {
+  // Two rounds: a tool call, then the reply. Nothing is ever compacted, so `onCompaction`
+  // stays silent - which is exactly the case where the old meter sat still for a whole turn.
+  const f = fixture([
+    { content: '', toolCalls: [call] },
+    { content: 'Done.', toolCalls: [] },
+  ]);
+  const messages: ChatRequest['messages'] = [
+    { id: 'system', role: 'system', content: 'system' },
+    { id: 'task', role: 'user', content: 'Do the work.' },
+  ];
+  const reports: Array<{ round: number; estimated: number; budget?: number; compacted: number; tools: number }> = [];
+  const compactions: number[] = [];
+
+  await runToolLoop({
+    provider: f.provider,
+    toolRuntime: f.runtime,
+    request: { ...request, messages },
+    runId: 'run',
+    mode: 'full',
+    // A generous budget: this fit never drops anything.
+    fit: (conversation) => fitToBudget(conversation, 1_000_000),
+    onContext: (event) =>
+      reports.push({
+        round: event.round,
+        estimated: event.estimatedTokens,
+        budget: event.budgetTokens,
+        compacted: event.totalCompacted,
+        tools: event.tools.length,
+      }),
+    onCompaction: (event) => compactions.push(event.compacted),
+    onContent: () => undefined,
+    onActivity: () => undefined,
+    requestApproval: async () => true,
+  });
+
+  assert.deepEqual(compactions, [], 'nothing was compacted, so the old signal never fired');
+  assert.ok(reports.length >= 2, `expected a report per round, got ${reports.length}`);
+  assert.deepEqual(reports.map((report) => report.round).slice(0, 2), [0, 1]);
+  // The whole point: the estimate grows as the turn's own tool results accumulate.
+  assert.ok(
+    reports[reports.length - 1].estimated > reports[0].estimated,
+    `the estimate must climb across rounds, saw ${reports.map((r) => r.estimated).join(' -> ')}`
+  );
+  // Nothing was dropped, so the meter must not claim any compaction.
+  assert.deepEqual([...new Set(reports.map((report) => report.compacted))], [0]);
+  // The live toolset travels with the reading, as it does with a compaction event.
+  assert.ok(reports.every((report) => report.tools === 1));
+  assert.ok(reports.every((report) => (report.budget ?? 0) > 0));
+});
