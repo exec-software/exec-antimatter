@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import type { Workload, WorkloadView } from '../api/workloads';
+import type { Workload, WorkloadFile, WorkloadView } from '../api/workloads';
 import type { DownloadManager } from './hub/downloads';
 
 /** Source and hashes are reviewed catalog data, never renderer-supplied download paths. */
@@ -15,6 +15,25 @@ export const WORKLOADS: readonly Workload[] = [
     variantKey: 'Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf', quantization: 'Q8_0',
     files: [{ path: 'Qwen3-Coder-30B-A3B-Instruct-Q8_0.gguf', size: 32483934528, sha256: 'a4a0207f4653bfece73d9818c83acf714f5593525fe3aab7026347fd73090fcc' }],
     contextTokens: 32768, maxOutputTokens: 8192, maxToolCallsPerMessage: 16, requiresPeers: false,
+  },
+  {
+    id: 'qwen3-omni-30b-q8', name: 'Qwen3-Omni 30B',
+    description: 'The 30B perception workload: reads screenshots and hears recordings on the loopback. Pair it with a coder; it is not the better coder itself.',
+    engine: 'llama.cpp Vulkan',
+    hardware: '31.49 GiB download, weights plus projector. Recorded on a 96 GiB GPU allocation; GPU offload adapts to available memory and spills to CPU on smaller cards.',
+    evidence: 'Revision, both file sizes, and both SHA-256 identities are the ones recorded from the downloaded files on the verified box. The projector declares both a vision and an audio encoder, and the pinned b11223 Vulkan build carries the qwen3vlmoe, qwen3vl_merger, and qwen3a symbols it needs. Serving its media roles is what was checked; it publishes no agentic coding result.',
+    evidenceRefs: ['docs/model-provenance/qwen3-omni.md', 'src/main/agents/profiles.ts', 'https://huggingface.co/ggml-org/Qwen3-Omni-30B-A3B-Thinking-GGUF/tree/6807f126832efa5bce2969fec85a80594e21df9d'],
+    repoId: 'ggml-org/Qwen3-Omni-30B-A3B-Thinking-GGUF', revision: '6807f126832efa5bce2969fec85a80594e21df9d',
+    variantKey: 'Qwen3-Omni-30B-A3B-Thinking-Q8_0.gguf', quantization: 'Q8_0',
+    files: [{ path: 'Qwen3-Omni-30B-A3B-Thinking-Q8_0.gguf', size: 32484493632, sha256: 'a146426ed58329962e3f9b582123d1e06dad64cb2454728d7be883bc7a5658c7' }],
+    projector: { variantKey: 'mmproj-Qwen3-Omni-30B-A3B-Thinking-Q8_0.gguf', file: {
+      path: 'mmproj-Qwen3-Omni-30B-A3B-Thinking-Q8_0.gguf', size: 1325020224,
+      sha256: '2bd5459571f8230a0c251d3d0dd36267753f0800ed145449a34f220a31f93898',
+    } },
+    modalities: ['images', 'audio'],
+    // The checkpoint declares 65,536 tokens. Serving a larger window than the weights were
+    // converted for is what the provenance note warns against, so the preset pins the real one.
+    contextTokens: 65536, maxOutputTokens: 8192, maxToolCallsPerMessage: 16, requiresPeers: false,
   },
   {
     id: 'deepseek-v4-flash-0731-q2', name: 'DeepSeek V4 Flash 0731',
@@ -49,24 +68,50 @@ export const WORKLOADS: readonly Workload[] = [
   },
 ];
 
+/** Weights and projector together: what a complete, verified workload has on disk. */
+export const workloadFiles = (workload: Workload): WorkloadFile[] =>
+  workload.projector ? [...workload.files, workload.projector.file] : [...workload.files];
+
+export const workloadBytes = (workload: Workload): number =>
+  workloadFiles(workload).reduce((sum, file) => sum + file.size, 0);
+
 export function workloadById(value: unknown): Workload {
   const workload = typeof value === 'string' ? WORKLOADS.find((entry) => entry.id === value) : undefined;
   if (!workload) throw new Error('Choose a workload from the catalog.');
   return structuredClone(workload);
 }
 
+/** Order matters: the weakest state of the parts is the state of the whole. */
+const STATES = ['failed', 'paused', 'queued', 'downloading', 'ready'] as const;
+
 export function listWorkloads(downloads: Pick<DownloadManager, 'list'>): WorkloadView[] {
   const records = downloads.list();
   return WORKLOADS.map((source) => {
     const workload = structuredClone(source);
-    const record = records.find((item) => item.repoId === workload.repoId && item.revision === workload.revision && item.variantKey === workload.variantKey);
-    return { ...workload, bytes: workload.files.reduce((sum, file) => sum + file.size, 0), download: record ? {
-      id: record.id, state: record.state, bytesDone: record.bytesDone, error: record.error, path: record.path,
-    } : null };
+    const keys = [workload.variantKey, ...(workload.projector ? [workload.projector.variantKey] : [])];
+    const matched = keys.map((key) => records.find((item) => item.repoId === workload.repoId &&
+      item.revision === workload.revision && item.variantKey === key));
+    const present = matched.filter((record): record is NonNullable<typeof record> => record !== undefined);
+    // A projector workload is only as ready as its weakest part. Report nothing until at least
+    // one part is queued, and never report `ready` while the other file is still missing.
+    const download = present.length === 0 ? null : {
+      id: present[0].id,
+      state: present.length === keys.length
+        ? STATES[Math.min(...present.map((record) => STATES.indexOf(record.state)))]
+        : 'downloading' as const,
+      bytesDone: present.reduce((sum, record) => sum + record.bytesDone, 0),
+      error: present.find((record) => record.error)?.error ?? null,
+      path: present[0].path,
+    };
+    return { ...workload, bytes: workloadBytes(workload), download };
   });
 }
 
-/** Uses the same resumable, SHA-256-verified transfer queue as Discover. No inference starts. */
+/**
+ * Uses the same resumable, SHA-256-verified transfer queue as Discover. No inference starts.
+ * A projector is its own queue record, matching how the hub groups an `mmproj` file, so it
+ * resumes and verifies independently of the weights it belongs to.
+ */
 export function downloadWorkload(downloads: Pick<DownloadManager, 'enqueue' | 'list'>, id: unknown): WorkloadView[] {
   const workload = workloadById(id);
   downloads.enqueue({ repoId: workload.repoId, revision: workload.revision, variant: {
@@ -74,25 +119,44 @@ export function downloadWorkload(downloads: Pick<DownloadManager, 'enqueue' | 'l
     files: workload.files, bytes: workload.files.reduce((sum, file) => sum + file.size, 0),
     shards: workload.files.length, role: 'model', complete: true,
   } });
+  if (workload.projector) {
+    downloads.enqueue({ repoId: workload.repoId, revision: workload.revision, variant: {
+      key: workload.projector.variantKey, label: `mmproj ${workload.quantization}`, quant: workload.quantization,
+      files: [workload.projector.file], bytes: workload.projector.file.size,
+      shards: 1, role: 'projector', complete: true,
+    } });
+  }
   return listWorkloads(downloads);
 }
 
 /** Only trusted catalog values become options; paths and RPC targets cannot inject INI fields. */
-export function renderWorkloadPreset(id: unknown, modelPath: string, peers: string[] = []): string {
+export function renderWorkloadPreset(id: unknown, modelPath: string, peers: string[] = [], projectorPath?: string): string {
   const workload = workloadById(id);
   if (!isAbsolute(modelPath) || /[\u0000-\u001f\u007f]/.test(modelPath)) throw new Error('Choose an absolute model path.');
+  // A projector path is held to the same rule as the model path, and a workload that has no
+  // projector may not be given one: an unexpected `mmproj` is a caller mistake, not an option.
+  if (workload.projector) {
+    if (projectorPath === undefined) throw new Error('This workload needs its projector file path.');
+    if (!isAbsolute(projectorPath) || /[\u0000-\u001f\u007f]/.test(projectorPath)) throw new Error('Choose an absolute projector path.');
+  } else if (projectorPath !== undefined) {
+    throw new Error('This workload has no projector file.');
+  }
   if (!Array.isArray(peers) || peers.length > 8 || peers.some((peer) => typeof peer !== 'string' || !/^(?:[a-zA-Z0-9][a-zA-Z0-9.-]*|\[[a-fA-F0-9:]+\]):\d{1,5}$/.test(peer) || Number(peer.slice(peer.lastIndexOf(':') + 1)) < 1 || Number(peer.slice(peer.lastIndexOf(':') + 1)) > 65535)) {
     throw new Error('RPC peers must be host:port addresses.');
   }
   if (workload.requiresPeers && peers.length === 0) throw new Error('MiMo needs configured RPC peers for this workload.');
-  return [`[${workload.id}]`, `model = ${modelPath}`, `ctx-size = ${workload.contextTokens}`, 'parallel = 1',
+  return [`[${workload.id}]`, `model = ${modelPath}`,
+    ...(projectorPath ? [`mmproj = ${projectorPath}`] : []),
+    `ctx-size = ${workload.contextTokens}`, 'parallel = 1',
     'load-on-startup = false', ...(peers.length ? [`rpc = ${peers.join(',')}`] : []),
     // Match the configured context floor to the profile; auto-fit may lower GPU offload,
     // but cannot silently give a smaller window than the prompt builder budgets for.
     `fit-ctx = ${workload.contextTokens}`,
     // An explicit device list excludes every unlisted device, including RPC GPUs. Let
     // llama.cpp discover local and remote devices when peers are configured.
-    ...(workload.id === 'qwen3-coder-30b-q8'
+    // The two 30B workloads fit adaptively so a smaller card can spill to CPU rather than
+    // fail outright. The large checkpoints are only ever run on memory sized for them.
+    ...(workload.id === 'qwen3-coder-30b-q8' || workload.id === 'qwen3-omni-30b-q8'
       ? ['fit = on', ...(peers.length === 0 ? ['device = Vulkan0'] : [])]
       : ['n-gpu-layers = 999']), '',
   ].join('\n');

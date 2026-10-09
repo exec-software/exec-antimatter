@@ -28,7 +28,9 @@ export class WorkloadDeployments {
         if (!deployment || typeof deployment !== 'object' || Array.isArray(deployment) || !Array.isArray(deployment.peers)) throw new Error('Invalid deployment.');
         // The same catalog and peer rules apply after restart as during initial setup. Do not
         // pass malformed stored values to the renderer or turn them into runtime options.
-        renderWorkloadPreset(workloadById(id).id, '/validated-model.gguf', deployment.peers);
+        const stored = workloadById(id);
+        renderWorkloadPreset(stored.id, '/validated-model.gguf', deployment.peers,
+          stored.projector ? '/validated-mmproj.gguf' : undefined);
       }
       return parsed.deployments;
     } catch {
@@ -45,24 +47,36 @@ export class WorkloadDeployments {
     }));
   }
 
-  private modelPath(id: string): string {
+  /**
+   * Every pinned file must be present, verified, and still the right size on disk before a
+   * preset is written. A projector is checked exactly as strictly as the weights: serving a
+   * media model without it reports no vision support rather than failing, which is worse.
+   */
+  private resolvedFiles(id: string): { model: string; projector?: string } {
     const workload = workloadById(id);
-    const record = this.downloads.list().find((entry) => entry.repoId === workload.repoId &&
-      entry.revision === workload.revision && entry.variantKey === workload.variantKey && entry.state === 'ready');
-    if (!record) throw new Error('Finish downloading and verifying this workload before setting it up.');
-    for (const file of workload.files) {
-      const saved = record.files.find((entry) => entry.path === file.path);
-      if (!saved?.done || saved.sha256 !== file.sha256 || saved.size !== file.size) throw new Error('This workload has an unverified model shard.');
-      const path = snapshotPath(record.root, workload.repoId, workload.revision, file.path);
-      if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size !== file.size) throw new Error('A workload model shard is missing or changed. Download it again.');
-    }
-    return snapshotPath(record.root, workload.repoId, workload.revision, workload.files[0].path);
+    const records = this.downloads.list();
+    const resolve = (variantKey: string, files: typeof workload.files): string => {
+      const record = records.find((entry) => entry.repoId === workload.repoId &&
+        entry.revision === workload.revision && entry.variantKey === variantKey && entry.state === 'ready');
+      if (!record) throw new Error('Finish downloading and verifying this workload before setting it up.');
+      for (const file of files) {
+        const saved = record.files.find((entry) => entry.path === file.path);
+        if (!saved?.done || saved.sha256 !== file.sha256 || saved.size !== file.size) throw new Error('This workload has an unverified model shard.');
+        const path = snapshotPath(record.root, workload.repoId, workload.revision, file.path);
+        if (!existsSync(path) || !statSync(path).isFile() || statSync(path).size !== file.size) throw new Error('A workload model shard is missing or changed. Download it again.');
+      }
+      return snapshotPath(record.root, workload.repoId, workload.revision, files[0].path);
+    };
+    const model = resolve(workload.variantKey, workload.files);
+    return workload.projector
+      ? { model, projector: resolve(workload.projector.variantKey, [workload.projector.file]) }
+      : { model };
   }
 
   configure(value: unknown, peers: string[]): { source: InferenceSource; contextTokens: number } {
     const workload = workloadById(value);
-    const path = this.modelPath(workload.id);
-    const preset = renderWorkloadPreset(workload.id, path, peers);
+    const paths = this.resolvedFiles(workload.id);
+    const preset = renderWorkloadPreset(workload.id, paths.model, peers, paths.projector);
     const deployments = this.read();
     deployments[workload.id] = { peers: [...peers] };
     writePrivateFileAtomic(join(this.file.slice(0, -'.json'.length), `${workload.id}.ini`), `version = 1\n\n${preset}`);
@@ -82,8 +96,8 @@ export class WorkloadDeployments {
     const workload = workloadById(id);
     const deployment = this.read()[id];
     if (!deployment) throw new Error('Set up this workload from the setup wizard first.');
-    const modelPath = this.modelPath(id);
-    return { sourceId, modelId: id, modelPath,
-      preset: `version = 1\n\n${renderWorkloadPreset(workload.id, modelPath, deployment.peers)}` };
+    const paths = this.resolvedFiles(id);
+    return { sourceId, modelId: id, modelPath: paths.model,
+      preset: `version = 1\n\n${renderWorkloadPreset(workload.id, paths.model, deployment.peers, paths.projector)}` };
   }
 }
