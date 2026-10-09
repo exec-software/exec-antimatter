@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron';
 import { REMOTE_IPC } from '../api/remoteIpc';
+import { NODE_AGENT_IPC } from '../api/nodeAgent';
 import packageMetadata from '../../package.json';
 import { createAboutInfo } from '../api/about';
 import { normalizeAppearance, type AppearanceSettings } from '../api/appearance';
@@ -437,6 +438,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     storeInfo: () => ipcRenderer.invoke('nodes:storeInfo'),
   },
 
+  // ADR 0001 stage 5: this box answering as an inference node, and the boxes it has paired with.
+  // A pairing code carries a one-time bearer, so it is written and parsed in main; the renderer
+  // only ever asks for it to be copied.
+  nodeAgent: {
+    status: () => ipcRenderer.invoke(NODE_AGENT_IPC.status),
+    configure: (patch: { enabled?: boolean; address?: string | null; port?: number }) =>
+      ipcRenderer.invoke(NODE_AGENT_IPC.configure, patch),
+    createPairingOffer: () => ipcRenderer.invoke(NODE_AGENT_IPC.createPairingOffer),
+    copyPairingCode: (offerId: string) => ipcRenderer.invoke(NODE_AGENT_IPC.copyPairingCode, offerId),
+    cancelPairingOffer: (offerId: string) => ipcRenderer.invoke(NODE_AGENT_IPC.cancelPairingOffer, offerId),
+    revokeController: (controllerId: string) => ipcRenderer.invoke(NODE_AGENT_IPC.revokeController, controllerId),
+    listPaired: () => ipcRenderer.invoke(NODE_AGENT_IPC.listPaired),
+    pair: (code: string) => ipcRenderer.invoke(NODE_AGENT_IPC.pair, code),
+    forget: (key: string) => ipcRenderer.invoke(NODE_AGENT_IPC.forget, key),
+  },
+
   // Terminal sessions. The pty lives in the main process; this is just the wire to it.
   terminal: {
     openExternal: (directory: string) => ipcRenderer.invoke('terminal:openExternal', directory),
@@ -613,6 +630,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onWorkspaceChanged: (callback: (change: { workspace: string; confirmed: boolean }) => void) =>
     subscribe('mcp:workspace-changed', callback),
   onRemoteChanged: (callback: (state: unknown) => void) => subscribe('remote:changed', callback),
+  /** Fires when another box pairs with this one, or its listener changes state. */
+  onNodeAgentChanged: (callback: (status: unknown) => void) => subscribe('node-agent:state', callback),
   onRemotePairingInvalidated: (callback: (event: { offerId: string }) => void) =>
     subscribe('remote:pairing-invalidated', callback),
   onConversationsChanged: (callback: (event: unknown) => void) => subscribe('conversations:changed', callback),

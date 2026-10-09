@@ -119,6 +119,10 @@ import { previewableUrl } from './preview/targets';
 import { boundPreviewImage, type ImagePreviewRequest } from './preview/workspace';
 import { RemoteWorkspaceHost, type RemoteBootstrapContext } from './remote/host';
 import { registerRemoteIpcHandlers } from './remote/ipc';
+import { NodeAgent } from './nodeAgent/server';
+import { NodePeerStore } from './nodeAgent/peers';
+import { pairWithNode, requestReport } from './nodeAgent/client';
+import { NODE_AGENT_IPC, parseNodePairingCode } from '../api/nodeAgent';
 import { inferRemoteProjectName } from './remote/projects';
 import { RemoteProtocolError, type JsonValue, type RemoteCommand, type RemoteCommandReceipt } from './remote/protocol';
 import type { PublicDeviceRecord } from './remote/pairingStore';
@@ -213,6 +217,8 @@ let tray: Tray | null = null;
 let quitting = false;
 let desktopReady = false;
 let remoteHost: RemoteWorkspaceHost | null = null;
+let nodeAgent: NodeAgent | null = null;
+let nodePeers: NodePeerStore | null = null;
 let remotePowerBlocker: number | null = null;
 // safeStorage is unavailable while Electron is still importing the main module. Populate this
 // registry inside app.whenReady(), before the renderer can ask for its source list.
@@ -1163,6 +1169,21 @@ ipcMain.handle('nodes:list', (event) => {
   return listNodes({
     recipes: () => recipes.list(),
     probe: (host, port) => recipes.peerAnswers(host, port),
+    // Paired boxes, and what they say about themselves. A report that never arrives leaves the
+    // row saying so; it never becomes a capacity figure.
+    paired: () => nodePeers?.list().map((peer) => ({ key: peer.key, name: peer.name, endpoint: peer.endpoint })) ?? [],
+    report: async (key) => {
+      const target = requireNodePeers().target(key);
+      if (!target) throw new Error('That box is no longer paired.');
+      try {
+        const report = await requestReport(target, target.credential);
+        requireNodePeers().touch(key);
+        return report;
+      } catch (cause) {
+        requireNodePeers().fail(key, cause);
+        throw cause;
+      }
+    },
     // Local capacity comes from the driver, via the same sysfs/nvidia-smi readings the Vitals
     // panel uses. Several accelerators sum, and a device that publishes nothing stays unknown
     // rather than counting as zero free.
@@ -3926,6 +3947,106 @@ function updateRemotePowerPolicy(state: { running: boolean; keepAwake: boolean }
   }
 }
 
+function requireNodePeers(): NodePeerStore {
+  if (!nodePeers) throw new Error('Inference nodes are still starting.');
+  return nodePeers;
+}
+
+function requireNodeAgent(): NodeAgent {
+  if (!nodeAgent) throw new Error('The node agent is still starting.');
+  return nodeAgent;
+}
+
+/**
+ * The two halves of ADR 0001 stage 5, both off until someone turns them on.
+ *
+ * The agent answers questions about this box; the peer store holds the boxes this one has been
+ * paired with. They share a directory and a keyring protector but not a file, so revoking a
+ * controller here cannot disturb a pairing made in the other direction.
+ */
+function createNodeAgent(): { agent: NodeAgent; peers: NodePeerStore } {
+  const protector = createRemoteSafeStorageProtector(safeStorage);
+  const agent = new NodeAgent({
+    userData: app.getPath('userData'),
+    appVersion: app.getVersion(),
+    protector,
+    readings: {
+      // The same driver readings the Vitals panel shows, per device, with an absent figure left
+      // absent rather than counted as zero free.
+      accelerators: async () => (await vitalsSources.gpus()).map((gpu) => ({
+        name: gpu.name,
+        memoryFree: gpu.memoryTotal === null || gpu.memoryUsed === null ? null : Math.max(0, gpu.memoryTotal - gpu.memoryUsed),
+        memoryTotal: gpu.memoryTotal,
+      })),
+      // Only checkpoints the download queue has verified on disk. A partial transfer is not an
+      // inventory item: a controller placing work by it would be placing it on half a model.
+      checkpoints: async () => workloadDeployments.list()
+        .filter((workload) => workload.download?.state === 'ready')
+        .map((workload) => ({ id: workload.id, name: workload.name, bytes: workload.bytes })),
+    },
+    onState: (status) => {
+      try {
+        send('node-agent:state', status);
+      } catch (error) {
+        console.warn('[node-agent] could not publish state:', error);
+      }
+    },
+  });
+  const peers = new NodePeerStore({ path: join(app.getPath('userData'), 'node-agent', 'peers.json'), protector });
+  return { agent, peers };
+}
+
+const nodeOfferId = (value: unknown): string => {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(value)) throw new Error('Invalid pairing offer identifier.');
+  return value;
+};
+
+ipcMain.handle(NODE_AGENT_IPC.status, (event) => { requireMainFrame(event); return requireNodeAgent().status(); });
+ipcMain.handle(NODE_AGENT_IPC.configure, (event, patch: unknown) => {
+  requireMainFrame(event);
+  const input = (patch ?? {}) as Record<string, unknown>;
+  return requireNodeAgent().configure({
+    ...(input.enabled === undefined ? {} : { enabled: !!input.enabled }),
+    ...(input.address === undefined ? {} : { address: input.address === null ? null : String(input.address) }),
+    ...(input.port === undefined ? {} : { port: Number(input.port) }),
+  });
+});
+ipcMain.handle(NODE_AGENT_IPC.createPairingOffer, (event) => { requireMainFrame(event); return requireNodeAgent().createPairingOffer(); });
+ipcMain.handle(NODE_AGENT_IPC.copyPairingCode, (event, offerId: unknown) => {
+  requireMainFrame(event);
+  const code = requireNodeAgent().pairingCode(nodeOfferId(offerId));
+  if (!code) return false;
+  // The code holds a one-time bearer. It reaches the clipboard only on an explicit copy, and
+  // never the renderer.
+  clipboard.writeText(code);
+  return true;
+});
+ipcMain.handle(NODE_AGENT_IPC.cancelPairingOffer, (event, offerId: unknown) => {
+  requireMainFrame(event);
+  return requireNodeAgent().cancelPairingOffer(nodeOfferId(offerId));
+});
+ipcMain.handle(NODE_AGENT_IPC.revokeController, (event, controllerId: unknown) => {
+  requireMainFrame(event);
+  return requireNodeAgent().revokeController(String(controllerId ?? ''));
+});
+ipcMain.handle(NODE_AGENT_IPC.listPaired, (event) => { requireMainFrame(event); return requireNodePeers().list(); });
+ipcMain.handle(NODE_AGENT_IPC.pair, async (event, code: unknown) => {
+  requireMainFrame(event);
+  // Parsing happens here and not in the renderer: the code carries a bearer, and a window that
+  // has never held one cannot leak it.
+  const parsedCode = parseNodePairingCode(code);
+  if (parsedCode.expiresAt <= Date.now()) throw new Error('That pairing code has expired. Create a new one on the other box.');
+  const pairing = await pairWithNode(parsedCode, hostname(), app.getVersion());
+  return requireNodePeers().remember({
+    endpoint: parsedCode.endpoint,
+    certificatePin: parsedCode.certificatePin,
+    nodeId: pairing.nodeId,
+    name: pairing.name,
+    credential: pairing.credential,
+  });
+});
+ipcMain.handle(NODE_AGENT_IPC.forget, (event, key: unknown) => { requireMainFrame(event); return requireNodePeers().forget(key); });
+
 function createRemoteWorkspaceHost(): RemoteWorkspaceHost {
   return new RemoteWorkspaceHost({
     userData: app.getPath('userData'),
@@ -4761,6 +4882,16 @@ if (primaryInstance) {
     } catch (error) {
       console.error('[remote] host initialization failed:', error);
     }
+    try {
+      const nodes = createNodeAgent();
+      nodeAgent = nodes.agent;
+      nodePeers = nodes.peers;
+      // Never throws: a box that cannot bind its agent is a box that does not answer, not a box
+      // that will not start.
+      await nodeAgent.initialize();
+    } catch (error) {
+      console.error('[node-agent] initialization failed:', error);
+    }
     desktopReady = true;
     desktopAvatar = new DesktopAvatar({
       dataDirectory: app.getPath('userData'), mainDirectory: __dirname,
@@ -4877,6 +5008,8 @@ app.on('will-quit', (event) => {
   hub.shutdown();
   automaticRestartCoordinator?.stop();
   updates.stop();
+  // The listener and, more importantly, any pairing material still in memory.
+  void nodeAgent?.stop();
   void orchestrator.stop();
   beholdd.stopOnQuit();
   terminal.shutdown();

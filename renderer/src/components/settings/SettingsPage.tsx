@@ -7,6 +7,7 @@ import { AssistantPanel } from './AssistantPanel';
 import { AddSourceForm } from './AddSourceForm';
 import { BeholddPanel } from './BeholddPanel';
 import { InferenceServersPanel } from './InferenceServersPanel';
+import { InferenceNodesPanel } from './InferenceNodesPanel';
 import { HuggingFacePanel } from './HuggingFacePanel';
 import { UpdatesPanel } from './UpdatesPanel';
 import { WhatsNewPage } from '../whatsnew/WhatsNewPage';
@@ -47,6 +48,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
   const [serversOpen, setServersOpen] = useState(target.detail === 'servers');
   const [engineOpen, setEngineOpen] = useState(target.detail === 'engine');
   const [downloadsOpen, setDownloadsOpen] = useState(target.detail === 'downloads');
+  const [nodesOpen, setNodesOpen] = useState(target.detail === 'nodes');
   const [sourceNotice, setSourceNotice] = useState('');
   const [showWhatsNew, setShowWhatsNew] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
@@ -131,6 +133,10 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 </section>
                 <SettingsDisclosure id="servers" title="Inference servers" description="Stop or restart the local servers Antimatter starts, including the router that serves prepared workloads." open={serversOpen} onToggle={() => setServersOpen((open) => !open)}>
                   <InferenceServersPanel active={section === 'models' && serversOpen && !showWhatsNew} />
+                </SettingsDisclosure>
+                <SettingsDisclosure id="nodes" title="Inference nodes" description="Let other machines read this box's spare capacity, and pair the boxes this one can use." open={nodesOpen} onToggle={() => setNodesOpen((open) => !open)}>
+                  {/* Unmounted when collapsed on purpose: a pairing code must not outlive the screen that showed it. */}
+                  {nodesOpen && !showWhatsNew && <InferenceNodesPanel />}
                 </SettingsDisclosure>
                 <SettingsDisclosure id="downloads" title="Model downloads" description="Hugging Face account, access token, and download folder." open={downloadsOpen} onToggle={() => setDownloadsOpen((open) => !open)}><HuggingFacePanel /></SettingsDisclosure>
                 <SettingsDisclosure id="engine" title="Local engine" description="Start, stop, or configure the bundled beholdd server. Inspect its logs here." open={engineOpen} onToggle={() => setEngineOpen((open) => !open)}>

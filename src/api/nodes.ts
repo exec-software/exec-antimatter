@@ -1,3 +1,5 @@
+import type { NodeCheckpoint } from './nodeAgent';
+
 /**
  * The boxes this installation knows about, as something the UI can list.
  *
@@ -32,13 +34,24 @@ export interface InferenceNode {
   /**
    * Free and total accelerator memory in bytes, when known.
    *
-   * Only ever populated for the local box, read straight from the driver. A remote peer's entry
-   * reports `null`: `peerAnswers` is a TCP connect, which proves a port is open and says nothing
-   * about capacity. Reporting a remote figure needs an agent on that box — see ADR 0001 stage 5 —
-   * and inventing one from a probe would be a number nobody measured.
+   * Populated for the local box from the driver, and for a remote one from a paired node agent
+   * (ADR 0001 stage 5). It stays `null` for a box with no agent on it, because `peerAnswers` is a
+   * TCP connect: it proves a port is open and says nothing whatever about capacity, and a figure
+   * derived from that would be a number nobody measured.
    */
   memoryFree: number | null;
   memoryTotal: number | null;
+  /**
+   * Where those two figures came from, so the UI never has to imply a provenance it does not
+   * have. `null` means they are unknown, which is not the same as zero.
+   */
+  capacityFrom: 'driver' | 'agent' | null;
+  /** Whether a node agent on this machine is paired with this controller. */
+  paired: boolean;
+  /** Prepared checkpoints the box reports holding. Empty when nothing has said. */
+  checkpoints: NodeCheckpoint[];
+  /** Why the last report failed, when one was attempted and did not arrive. */
+  agentError: string | null;
 }
 
 export interface NodesAPI {

@@ -33,7 +33,9 @@ const pinOf = (cert: string): string => {
 export class RemoteTlsIdentityStore {
   constructor(
     private readonly path: string,
-    private readonly secrets: RemoteTlsSecrets
+    private readonly secrets: RemoteTlsSecrets,
+    /** What to call the feature in an error a person has to act on. */
+    private readonly label = 'Remote'
   ) {}
 
   async loadOrCreate(): Promise<RemoteTlsIdentity> {
@@ -42,20 +44,20 @@ export class RemoteTlsIdentityStore {
       if (ownsDirectory) migratePrivateFile(this.path);
       const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as StoredTlsIdentity;
       if (parsed?.version !== 1 || !parsed.cert || !parsed.keyCipher) {
-        throw new Error('The remote TLS identity is unreadable. Disable Remote and repair its identity file.');
+        throw new Error(`The ${this.label} TLS identity is unreadable. Turn ${this.label} off and repair its identity file.`);
       }
       const certificatePin = pinOf(parsed.cert);
       if (certificatePin !== parsed.certificatePin) {
-        throw new Error('The remote TLS identity failed its integrity check.');
+        throw new Error(`The ${this.label} TLS identity failed its integrity check.`);
       }
       if (!this.secrets.available()) {
-        throw new Error('Remote connections require an available operating-system keyring.');
+        throw new Error(`${this.label} requires an available operating-system keyring.`);
       }
       return { cert: parsed.cert, key: this.secrets.open(parsed.keyCipher), certificatePin };
     }
 
     if (!this.secrets.available()) {
-      throw new Error('Remote connections require an available operating-system keyring.');
+      throw new Error(`${this.label} requires an available operating-system keyring.`);
     }
     const now = new Date();
     // A long-lived pinned leaf keeps already paired devices stable. Rotation is an explicit
@@ -63,7 +65,7 @@ export class RemoteTlsIdentityStore {
     const notAfter = new Date(now);
     notAfter.setFullYear(notAfter.getFullYear() + 10);
     const generated = await selfsigned.generate(
-      [{ name: 'commonName', value: 'Antimatter Remote' }],
+      [{ name: 'commonName', value: `Antimatter ${this.label}` }],
       {
         keyType: 'ec',
         curve: 'P-256',

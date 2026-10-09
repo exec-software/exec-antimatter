@@ -134,12 +134,13 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
                   }} />
                   <span className={chosen ? 'text-ink' : 'text-ink-2'}>{node.name}</span>
                   <span className="font-mono text-[10px] text-ink-3">{node.key}</span>
-                  {/* Capacity is only ever shown for this box, where it is read from the
-                      driver. A remote probe is a TCP connect and measures nothing. */}
-                  <span className="ml-auto text-[10px] tabular-nums text-ink-3">
+                  {/* A figure is shown only where something measured it: the driver on this
+                      box, a paired node agent on another. A box with neither says so. */}
+                  <span className="ml-auto text-[10px] tabular-nums text-ink-3"
+                    title={capacityTitle(node)}>
                     {node.memoryTotal !== null
                       ? `${((node.memoryFree ?? 0) / 1024 ** 3).toFixed(0)} of ${(node.memoryTotal / 1024 ** 3).toFixed(0)} GiB free`
-                      : node.local ? 'capacity unknown' : ''}
+                      : node.local || node.paired ? 'capacity unknown' : 'not measured'}
                   </span>
                   <span className={`text-[10px] ${node.reachable ? 'text-success' : 'text-ink-3'}`}>
                     {node.local ? 'this machine' : node.reachable ? 'answering' : node.startable ? 'down · startable' : 'down'}
@@ -148,10 +149,23 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
               </li>;
             })}
           </ul>
+          {nodes.some((node) => node.agentError) && <ul className="mt-1.5 space-y-0.5">
+            {nodes.filter((node) => node.agentError).map((node) => (
+              <li key={`${node.key}-error`} className="text-[10px] leading-snug text-warning">
+                {node.name}: {node.agentError}
+              </li>
+            ))}
+          </ul>}
+          {nodes.some((node) => node.checkpoints.length) && <p className="mt-1.5 text-[10px] leading-relaxed text-ink-3">
+            Holds already: {nodes.filter((node) => node.checkpoints.length)
+              .map((node) => `${node.name} — ${node.checkpoints.map((held) => held.name).join(', ')}`)
+              .join(' · ')}
+          </p>}
           <p className="mt-2 text-[10px] leading-relaxed text-ink-3">
             Recorded, not applied. The runtime takes its RPC peers on the command line, so
             selecting boxes here says what this workload expects and reports whether they answer —
-            it does not reconfigure a server.
+            it does not reconfigure a server. A box reports its free memory only once a node agent
+            on it has been paired, under Settings → Models &amp; providers → Inference nodes.
           </p>
         </>}
     </fieldset>
@@ -168,6 +182,14 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
     </div>
   </div>;
 }
+
+/** Where a capacity figure came from, said out loud rather than implied by its presence. */
+const capacityTitle = (node: InferenceNode): string => {
+  if (node.capacityFrom === 'driver') return 'Read from this machine\'s own driver.';
+  if (node.capacityFrom === 'agent') return 'Reported by a paired node agent on that box.';
+  if (node.paired) return 'That box is paired but published no memory figures.';
+  return 'Nothing on that box has measured this. A probe only proves its port is open.';
+};
 
 export function WorkloadPanel({ source, model, activeWorkloadId, isChatModel, onLaunch }: {
   source: ProviderConfig;
