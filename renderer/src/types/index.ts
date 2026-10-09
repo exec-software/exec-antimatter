@@ -1424,10 +1424,17 @@ declare global {
         forThread(threadId: string): Promise<{ id: string; path: string | null }>;
         export(threadId: string, suggestedName: string): Promise<{ saved: boolean; path?: string; reason?: string }>;
       };
-      profiles: {
-        get(providerId: string, modelId: string): Promise<ModelProfile>;
-        set(providerId: string, modelId: string, patch: ProfileOverride | null): Promise<ModelProfile>;
+      // ADR 0001: per-model workloads. `resolve`/`setDefaultSettings` act on the default
+      // workload, which is what the single per-model override used to be.
+      modelWorkloads: {
+        resolve(providerId: string, modelId: string): Promise<ModelProfile>;
+        setDefaultSettings(providerId: string, modelId: string, patch: ProfileOverride | null): Promise<ModelProfile>;
         storeInfo(): Promise<{ path: string }>;
+        list(providerId: string, modelId: string): Promise<import('../../../src/api/modelWorkloads').ModelWorkloadsView>;
+        create(providerId: string, modelId: string, input: { name: string; description?: string; settings?: import('../../../src/api/modelWorkloads').WorkloadSettings }): Promise<import('../../../src/api/modelWorkloads').ModelWorkloadsView>;
+        update(providerId: string, modelId: string, id: string, patch: { name?: string; description?: string; settings?: import('../../../src/api/modelWorkloads').WorkloadSettings }): Promise<import('../../../src/api/modelWorkloads').ModelWorkloadsView>;
+        remove(providerId: string, modelId: string, id: string): Promise<import('../../../src/api/modelWorkloads').ModelWorkloadsView>;
+        setDefault(providerId: string, modelId: string, id: string): Promise<import('../../../src/api/modelWorkloads').ModelWorkloadsView>;
       };
       terminal: {
         openExternal(directory: string): Promise<void>;

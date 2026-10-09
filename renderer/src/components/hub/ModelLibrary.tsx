@@ -278,8 +278,8 @@ export function ModelCard({
     setLoadingProfile(true);
     setProfileLoadFailed(false);
     setError('');
-    window.electronAPI.profiles
-      .get(source.id, model.id)
+    window.electronAPI.modelWorkloads
+      .resolve(source.id, model.id)
       .then((next) => {
         applyProfile(next);
         setProfileLoadFailed(false);
@@ -296,7 +296,7 @@ export function ModelCard({
     setError('');
     try {
       applyProfile(
-        await window.electronAPI.profiles.set(source.id, model.id, {
+        await window.electronAPI.modelWorkloads.setDefaultSettings(source.id, model.id, {
           instructions,
           contextTokens: Number(context) || undefined,
           maxOutputTokens: Number(output) || undefined,
@@ -316,7 +316,7 @@ export function ModelCard({
     setSaving(true);
     setError('');
     try {
-      applyProfile(await window.electronAPI.profiles.set(source.id, model.id, null));
+      applyProfile(await window.electronAPI.modelWorkloads.setDefaultSettings(source.id, model.id, null));
     } catch (cause) {
       setError((cause as Error).message);
     } finally {

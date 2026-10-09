@@ -1121,12 +1121,40 @@ function profileFor(providerId: string, modelId: string) {
 
 // Editors round-trip saved preferences. Exposing an engine's temporary cap here would make an
 // unrelated instruction edit persist the smaller context/reply budget over Straight shot.
-ipcMain.handle('profiles:get', (_event, providerId: string, modelId: string) => savedProfileFor(providerId, modelId));
-ipcMain.handle('profiles:set', (_event, providerId: string, modelId: string, patch: modelProfiles.ProfileOverride | null) => {
+/**
+ * ADR 0001 split the `profiles:` prefix, which named two unrelated stores. These channels are
+ * the per-model half: the resolved profile, and the named workloads it resolves from.
+ */
+ipcMain.handle('model-workloads:resolve', (_event, providerId: string, modelId: string) => savedProfileFor(providerId, modelId));
+ipcMain.handle('model-workloads:setDefaultSettings', (_event, providerId: string, modelId: string, patch: modelProfiles.ProfileOverride | null) => {
   modelProfiles.setOverride(providerId, modelId, patch);
   return savedProfileFor(providerId, modelId);
 });
-ipcMain.handle('profiles:storeInfo', () => ({ path: modelProfiles.storeLocation() }));
+ipcMain.handle('model-workloads:storeInfo', () => ({ path: modelProfiles.storeLocation() }));
+ipcMain.handle('model-workloads:list', (event, providerId: string, modelId: string) => {
+  requireMainFrame(event);
+  return modelProfiles.listWorkloads(providerId, modelId);
+});
+ipcMain.handle('model-workloads:create', (event, providerId: string, modelId: string, input: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  return modelProfiles.createWorkload(providerId, modelId, (input ?? {}) as { name: unknown });
+});
+ipcMain.handle('model-workloads:update', (event, providerId: string, modelId: string, id: unknown, patch: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  return modelProfiles.updateWorkload(providerId, modelId, id, (patch ?? {}) as Record<string, unknown>);
+});
+ipcMain.handle('model-workloads:remove', (event, providerId: string, modelId: string, id: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  return modelProfiles.removeWorkload(providerId, modelId, id);
+});
+ipcMain.handle('model-workloads:setDefault', (event, providerId: string, modelId: string, id: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  return modelProfiles.setDefaultWorkload(providerId, modelId, id);
+});
 
 // Chat IPC handlers
 ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
@@ -2466,19 +2494,19 @@ ipcMain.handle('agents:location', () => agents.location());
 
 // Orchestration profiles: which model takes which role inside one run. Seeded on read, like
 // agents, so the first window to ask is what creates them.
-ipcMain.handle('profiles:list', () => {
+ipcMain.handle('orchestration:list', () => {
   const all = profiles.ensureSeeded();
   return { profiles: all, selectedId: profiles.selected()?.id ?? null };
 });
-ipcMain.handle('profiles:select', (_event, id: string | null) => profiles.select(id)?.id ?? null);
-ipcMain.handle('profiles:location', () => profiles.location());
+ipcMain.handle('orchestration:select', (_event, id: string | null) => profiles.select(id)?.id ?? null);
+ipcMain.handle('orchestration:location', () => profiles.location());
 // Renaming and tagging are the only writes the renderer gets. Creating or rewriting a whole
 // profile stays a file you edit: these two edit exactly one field and keep your comments.
-ipcMain.handle('profiles:rename', (_event, id: string, name: string) => {
+ipcMain.handle('orchestration:rename', (_event, id: string, name: string) => {
   if (typeof id !== 'string' || typeof name !== 'string') throw new Error('Invalid profile rename.');
   return profiles.rename(id, name);
 });
-ipcMain.handle('profiles:setMode', (_event, id: string, mode: unknown) => {
+ipcMain.handle('orchestration:setMode', (_event, id: string, mode: unknown) => {
   if (typeof id !== 'string') throw new Error('Invalid profile.');
   if (mode !== null && mode !== 'local' && mode !== 'distributed' && mode !== 'provider') throw new Error('Unknown profile mode.');
   return profiles.setMode(id, mode as 'local' | 'distributed' | 'provider' | null);
