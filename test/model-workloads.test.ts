@@ -9,6 +9,7 @@ import {
   listWorkloads,
   removeWorkload,
   resolve,
+  hasWorkload,
   setDefaultWorkload,
   setOverride,
   storedModels,
@@ -17,6 +18,7 @@ import {
   overrides,
 } from '../src/main/modelProfiles';
 import { assertWorkloadSettings, assertWorkloadId } from '../src/api/modelWorkloads';
+import * as modelChoice from '../src/main/modelChoice';
 
 /** A scratch store, optionally seeded with a file written by an older build. */
 const scratch = (t: { after(fn: () => unknown): void }, seed?: unknown) => {
@@ -213,4 +215,53 @@ test('a name is required, and over-long text is refused', (t) => {
   }
   assert.throws(() => createWorkload('local', 'coder', { name: 'Fine', description: 'd'.repeat(501) }), /description/);
   assert.deepEqual(listWorkloads('local', 'coder').workloads, [], 'a refused create writes nothing');
+});
+
+test('resolution follows the chosen workload, and a vanished one falls back', (t) => {
+  scratch(t);
+  createWorkload('local', 'omni', { name: 'image', settings: { contextTokens: 16384, maxToolCallsPerMessage: 2 } });
+  createWorkload('local', 'omni', { name: 'coding 32k', settings: { contextTokens: 32768 } });
+  createWorkload('local', 'omni', { name: 'coding 64k', settings: { contextTokens: 65536 } });
+
+  // The modular point of ADR 0001: one model, several units, each resolvable by name.
+  const at = (workloadId?: string) =>
+    resolve({ providerId: 'local', modelId: 'omni', serverContextTokens: 262144, workloadId }).contextTokens;
+  assert.equal(at('image'), 16384);
+  assert.equal(at('coding-32k'), 32768);
+  assert.equal(at('coding-64k'), 65536);
+
+  // No workload named means the default, which is the first one created.
+  assert.equal(listWorkloads('local', 'omni').defaultId, 'image');
+  assert.equal(at(), 16384);
+
+  // A workload that has been deleted must not break a conversation that named it.
+  assert.equal(hasWorkload('local', 'omni', 'coding-64k'), true);
+  removeWorkload('local', 'omni', 'coding-64k');
+  assert.equal(hasWorkload('local', 'omni', 'coding-64k'), false);
+  assert.equal(at('coding-64k'), 16384, 'a vanished workload resolves as the default, not as an error');
+  assert.equal(at('never-existed'), 16384);
+
+  // A workload only applies to the model it belongs to.
+  assert.equal(resolve({ providerId: 'local', modelId: 'coder', serverContextTokens: 262144, workloadId: 'image' }).contextTokens, 262144);
+});
+
+test('a model choice carries its workload and rejects a malformed one', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-model-choice-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  modelChoice.useConfigPath(join(root, 'model.json'));
+
+  assert.deepEqual(modelChoice.save({ providerId: 'local', modelId: 'omni', workloadId: 'coding-32k' }),
+    { providerId: 'local', modelId: 'omni', workloadId: 'coding-32k' });
+  assert.equal(modelChoice.read()?.workloadId, 'coding-32k');
+
+  // Selecting a bare model clears the workload rather than keeping a stale one.
+  assert.deepEqual(modelChoice.save({ providerId: 'local', modelId: 'omni' }),
+    { providerId: 'local', modelId: 'omni' });
+  assert.equal(modelChoice.read()?.workloadId, undefined);
+
+  // Garbage degrades to the default instead of being stored or throwing.
+  for (const bad of ['Upper', 'has space', '../escape', '', 42, {}]) {
+    const saved = modelChoice.save({ providerId: 'local', modelId: 'omni', workloadId: bad as string });
+    assert.equal(saved.workloadId, undefined, `rejected ${JSON.stringify(bad)}`);
+  }
 });
