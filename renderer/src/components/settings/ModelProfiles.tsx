@@ -49,7 +49,7 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
     setToolCalls(String(next.maxToolCallsPerMessage));
   };
 
-  const load = () => window.electronAPI.profiles.get(source.id, modelId).then(apply).catch(console.error);
+  const load = () => window.electronAPI.modelWorkloads.resolve(source.id, modelId).then(apply).catch(console.error);
 
   useEffect(() => {
     void load();
@@ -57,7 +57,7 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
 
   const save = async () =>
     apply(
-      await window.electronAPI.profiles.set(source.id, modelId, {
+      await window.electronAPI.modelWorkloads.setDefaultSettings(source.id, modelId, {
         thinkingLevel,
         contextTokens: Number(context) || undefined,
         maxOutputTokens: Number(output) || undefined,
@@ -65,7 +65,7 @@ function ModelRow({ source, modelId }: { source: ProviderConfig; modelId: string
       })
     );
 
-  const reset = async () => apply(await window.electronAPI.profiles.set(source.id, modelId, null));
+  const reset = async () => apply(await window.electronAPI.modelWorkloads.setDefaultSettings(source.id, modelId, null));
 
   if (!profile) return null;
   const dirty =

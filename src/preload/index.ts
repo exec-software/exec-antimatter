@@ -412,11 +412,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     createProject: (name: string) => ipcRenderer.invoke('ny:createProject', name),
   },
 
-  profiles: {
-    get: (providerId: string, modelId: string) => ipcRenderer.invoke('profiles:get', providerId, modelId),
-    set: (providerId: string, modelId: string, patch: unknown) =>
-      ipcRenderer.invoke('profiles:set', providerId, modelId, patch),
-    storeInfo: () => ipcRenderer.invoke('profiles:storeInfo'),
+  // ADR 0001: the per-model half of the old `profiles:` prefix. `resolve` and
+  // `setDefaultSettings` act on the default workload, which is what a single override was.
+  modelWorkloads: {
+    resolve: (providerId: string, modelId: string) => ipcRenderer.invoke('model-workloads:resolve', providerId, modelId),
+    setDefaultSettings: (providerId: string, modelId: string, patch: unknown) =>
+      ipcRenderer.invoke('model-workloads:setDefaultSettings', providerId, modelId, patch),
+    storeInfo: () => ipcRenderer.invoke('model-workloads:storeInfo'),
+    list: (providerId: string, modelId: string) => ipcRenderer.invoke('model-workloads:list', providerId, modelId),
+    create: (providerId: string, modelId: string, input: unknown) =>
+      ipcRenderer.invoke('model-workloads:create', providerId, modelId, input),
+    update: (providerId: string, modelId: string, id: string, patch: unknown) =>
+      ipcRenderer.invoke('model-workloads:update', providerId, modelId, id, patch),
+    remove: (providerId: string, modelId: string, id: string) =>
+      ipcRenderer.invoke('model-workloads:remove', providerId, modelId, id),
+    setDefault: (providerId: string, modelId: string, id: string) =>
+      ipcRenderer.invoke('model-workloads:setDefault', providerId, modelId, id),
   },
 
   // Terminal sessions. The pty lives in the main process; this is just the wire to it.
@@ -573,11 +584,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // The queue moved: something was claimed, finished, or fell due.
   routingEnabled: (): Promise<boolean> => ipcRenderer.invoke('routing:enabled'),
   setRoutingEnabled: (value: boolean): Promise<boolean> => ipcRenderer.invoke('routing:set', value),
-  listProfiles: () => ipcRenderer.invoke('profiles:list'),
-  selectProfile: (id: string | null) => ipcRenderer.invoke('profiles:select', id),
-  profilesLocation: () => ipcRenderer.invoke('profiles:location'),
-  renameProfile: (id: string, name: string) => ipcRenderer.invoke('profiles:rename', id, name),
-  setProfileMode: (id: string, mode: 'local' | 'distributed' | 'provider' | null) => ipcRenderer.invoke('profiles:setMode', id, mode),
+  listProfiles: () => ipcRenderer.invoke('orchestration:list'),
+  selectProfile: (id: string | null) => ipcRenderer.invoke('orchestration:select', id),
+  profilesLocation: () => ipcRenderer.invoke('orchestration:location'),
+  renameProfile: (id: string, name: string) => ipcRenderer.invoke('orchestration:rename', id, name),
+  setProfileMode: (id: string, mode: 'local' | 'distributed' | 'provider' | null) => ipcRenderer.invoke('orchestration:setMode', id, mode),
   onAgentsChanged: (callback: (change: { at: number }) => void) => subscribe('agents:changed', callback),
   onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
   onAgentContent: (callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void) =>

@@ -1,4 +1,14 @@
 import { isThinkingLevel } from '../api/thinking';
+import {
+  assertWorkloadDescription,
+  assertWorkloadId,
+  assertWorkloadName,
+  assertWorkloadSettings,
+  DEFAULT_WORKLOAD_ID,
+  type ModelWorkload,
+  type ModelWorkloadsView,
+  type WorkloadSettings,
+} from '../api/modelWorkloads';
 import type { ThinkingLevel } from '../api/types';
 import { existsSync, readFileSync } from 'node:fs';
 import { DEFAULT_MAX_TOOL_CALLS, toolCallCap } from '../api/toolArguments';
@@ -45,14 +55,11 @@ export interface ModelProfile {
   compaction: 'summarize' | 'drop';
 }
 
-export interface ProfileOverride {
-  thinkingLevel?: ThinkingLevel;
-  instructions?: string;
-  contextTokens?: number;
-  maxOutputTokens?: number;
-  maxToolCallsPerMessage?: number;
-  compaction?: 'summarize' | 'drop';
-}
+/**
+ * The settings a workload applies. Kept as an alias of the shared type so the renderer, the
+ * store and the IPC validators all agree on one shape — see ADR 0001.
+ */
+export type ProfileOverride = WorkloadSettings;
 
 /** A smaller engine allocation must leave prompt space as well as fit the completion itself. */
 export function withEngineContext(profile: ModelProfile, contextLimit: number | null): ModelProfile {
@@ -63,10 +70,28 @@ export function withEngineContext(profile: ModelProfile, contextLimit: number | 
     ...(profile.maxOutputTokens > outputLimit ? { outputSource: 'server' as const } : {}) };
 }
 
+/** One model's workloads. `defaultId` always names a present entry. */
+interface StoredModel {
+  defaultId: string;
+  workloads: Record<string, ModelWorkload>;
+}
+
 interface StoreFile {
+  version: 2;
+  /**
+   * Keyed `<providerId>::<modelId>`, so the same model name on two servers stays separate.
+   *
+   * That separation is deliberate and ADR 0001 keeps it: what a model can actually do — its
+   * window, its slots — is a property of the server holding it, not of the checkpoint. The same
+   * weights behind two endpoints are two different capabilities and get their own workloads.
+   */
+  models: Record<string, StoredModel>;
+}
+
+/** The shape written before ADR 0001: one anonymous override per model. */
+interface LegacyStoreFile {
   version: 1;
-  /** Keyed `<providerId>::<modelId>`, so the same model name on two servers stays separate. */
-  overrides: Record<string, ProfileOverride>;
+  overrides: Record<string, WorkloadSettings>;
 }
 
 /**
@@ -194,19 +219,72 @@ const read = (): StoreFile => {
   if (cache) return cache;
   const ownsDirectory = migratePrivateDirectory(dirname(configPath));
   if (!existsSync(configPath)) {
-    cache = { version: 1, overrides: {} };
+    cache = EMPTY();
     return cache;
   }
   if (ownsDirectory) migratePrivateFile(configPath);
   try {
-    const parsed = JSON.parse(readFileSync(configPath, 'utf8')) as StoreFile;
-    cache = parsed?.version === 1 && parsed.overrides ? parsed : { version: 1, overrides: {} };
+    const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'));
+    cache = adopt(parsed);
   } catch (error) {
     console.error('[profiles] unreadable store, starting empty:', error);
-    cache = { version: 1, overrides: {} };
+    cache = EMPTY();
   }
   return cache;
 };
+
+const EMPTY = (): StoreFile => ({ version: 2, models: {} });
+
+/** One workload, built from settings that were already on disk or already validated. */
+const workload = (id: string, name: string, settings: WorkloadSettings, description = ''): ModelWorkload =>
+  ({ id, name, description, settings });
+
+/**
+ * Accept either shape. ADR 0001's migration contract: a pre-existing override becomes that
+ * model's single workload, named `Default`, marked default, with its settings unchanged — so a
+ * store written by an older build resolves to exactly the same profile it did before.
+ *
+ * A malformed entry is dropped rather than failing the whole store. Losing one model's override
+ * degrades to resolution from server and catalog facts; refusing to read the file would discard
+ * every other model's too.
+ */
+function adopt(parsed: unknown): StoreFile {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return EMPTY();
+  const file = parsed as { version?: unknown; overrides?: unknown; models?: unknown };
+
+  if (file.version === 1 && file.overrides && typeof file.overrides === 'object') {
+    const models: Record<string, StoredModel> = {};
+    for (const [slot, settings] of Object.entries(file.overrides as LegacyStoreFile['overrides'])) {
+      try {
+        models[slot] = {
+          defaultId: DEFAULT_WORKLOAD_ID,
+          workloads: { [DEFAULT_WORKLOAD_ID]: workload(DEFAULT_WORKLOAD_ID, 'Default', assertWorkloadSettings(settings)) },
+        };
+      } catch { /* An unreadable override is dropped; the model resolves from server facts. */ }
+    }
+    return { version: 2, models };
+  }
+
+  if (file.version !== 2 || !file.models || typeof file.models !== 'object' || Array.isArray(file.models)) return EMPTY();
+  const models: Record<string, StoredModel> = {};
+  for (const [slot, stored] of Object.entries(file.models as StoreFile['models'])) {
+    try {
+      if (!stored || typeof stored !== 'object' || !stored.workloads || typeof stored.workloads !== 'object') continue;
+      const kept: Record<string, ModelWorkload> = {};
+      for (const [id, entry] of Object.entries(stored.workloads)) {
+        const checked = assertWorkloadId(id);
+        kept[checked] = workload(checked, assertWorkloadName(entry?.name),
+          assertWorkloadSettings(entry?.settings), assertWorkloadDescription(entry?.description));
+      }
+      const ids = Object.keys(kept);
+      if (!ids.length) continue;
+      // A `defaultId` naming a workload that is gone would make resolution undefined; the
+      // first remaining entry is a better answer than none.
+      models[slot] = { defaultId: ids.includes(stored.defaultId) ? stored.defaultId : ids[0], workloads: kept };
+    } catch { /* Same reasoning as above: drop the model, keep the store. */ }
+  }
+  return { version: 2, models };
+}
 
 const write = (next: StoreFile) => {
   writePrivateFileAtomic(configPath, `${JSON.stringify(next, null, 2)}\n`);
@@ -237,7 +315,7 @@ export interface ResolveInput {
 }
 
 export function resolve({ providerId, modelId, serverContextTokens }: ResolveInput): ModelProfile {
-  const override = read().overrides[key(providerId, modelId)] ?? {};
+  const override = defaultSettings(providerId, modelId);
   const fromServer = positive(serverContextTokens);
   const fromKnown = knownContext(modelId);
 
@@ -279,15 +357,159 @@ export function resolve({ providerId, modelId, serverContextTokens }: ResolveInp
   };
 }
 
-export function setOverride(providerId: string, modelId: string, patch: ProfileOverride | null): void {
-  if (patch?.thinkingLevel !== undefined && !isThinkingLevel(patch.thinkingLevel)) throw new Error('Unknown thinking level.');
-  const current = read();
-  const overrides = { ...current.overrides };
-  if (patch === null) delete overrides[key(providerId, modelId)];
-  else overrides[key(providerId, modelId)] = { ...overrides[key(providerId, modelId)], ...patch };
-  write({ ...current, overrides });
+/**
+ * The settings that resolution uses: the default workload's, or none.
+ *
+ * Stage 1 of ADR 0001 deliberately resolves the *default* workload rather than an active one.
+ * Choosing which workload a turn runs under is a selection, like choosing a model, and belongs
+ * with the work that introduces launching — until then this keeps behaviour identical to the
+ * single-override store it replaced.
+ */
+function defaultSettings(providerId: string, modelId: string): WorkloadSettings {
+  const stored = read().models[key(providerId, modelId)];
+  return stored?.workloads[stored.defaultId]?.settings ?? {};
 }
 
-export const overrides = (): Record<string, ProfileOverride> => ({ ...read().overrides });
+/** Merge into the default workload, creating it when the model has none yet. */
+export function setOverride(providerId: string, modelId: string, patch: ProfileOverride | null): void {
+  const settings = patch === null ? null : assertWorkloadSettings(patch);
+  const current = read();
+  const slot = key(providerId, modelId);
+  const models = { ...current.models };
+  const stored = models[slot];
+
+  if (settings === null) {
+    // Clearing removes the whole model's workloads, which is what deleting its only override
+    // used to do. A model with several keeps them: dropping a named workload the person made
+    // because a metadata reset touched its model would be a surprise.
+    if (!stored || Object.keys(stored.workloads).length <= 1) delete models[slot];
+    else models[slot] = { ...stored, workloads: {
+      ...stored.workloads,
+      [stored.defaultId]: { ...stored.workloads[stored.defaultId], settings: {} },
+    } };
+    write({ ...current, models });
+    return;
+  }
+
+  if (!stored) {
+    models[slot] = { defaultId: DEFAULT_WORKLOAD_ID,
+      workloads: { [DEFAULT_WORKLOAD_ID]: workload(DEFAULT_WORKLOAD_ID, 'Default', settings) } };
+  } else {
+    const target = stored.workloads[stored.defaultId];
+    models[slot] = { ...stored, workloads: {
+      ...stored.workloads,
+      [stored.defaultId]: { ...target, settings: { ...target.settings, ...settings } },
+    } };
+  }
+  write({ ...current, models });
+}
+
+// --- Workloads: ADR 0001's middle level. ------------------------------------------------------
+
+const view = (providerId: string, modelId: string, stored?: StoredModel): ModelWorkloadsView => ({
+  providerId,
+  modelId,
+  defaultId: stored?.defaultId ?? '',
+  workloads: stored ? Object.values(stored.workloads).map((entry) => structuredClone(entry)) : [],
+});
+
+export const listWorkloads = (providerId: string, modelId: string): ModelWorkloadsView =>
+  view(providerId, modelId, read().models[key(providerId, modelId)]);
+
+/** A fresh id derived from the name, kept unique within the model. */
+function freshId(name: string, taken: readonly string[]): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'workload';
+  const stem = /^[a-z0-9]/.test(base) ? base : `w-${base}`;
+  if (!taken.includes(stem)) return stem;
+  for (let suffix = 2; suffix < 1000; suffix += 1) {
+    const candidate = `${stem}-${suffix}`;
+    if (!taken.includes(candidate)) return candidate;
+  }
+  throw new Error('Too many workloads with that name.');
+}
+
+export function createWorkload(providerId: string, modelId: string,
+  input: { name: unknown; description?: unknown; settings?: unknown }): ModelWorkloadsView {
+  const name = assertWorkloadName(input.name);
+  const description = assertWorkloadDescription(input.description);
+  const settings = assertWorkloadSettings(input.settings);
+  const current = read();
+  const slot = key(providerId, modelId);
+  const stored = current.models[slot];
+  const id = freshId(name, Object.keys(stored?.workloads ?? {}));
+  const models = { ...current.models, [slot]: {
+    // The first workload a model gets becomes its default; later ones do not displace it.
+    defaultId: stored?.defaultId ?? id,
+    workloads: { ...(stored?.workloads ?? {}), [id]: workload(id, name, settings, description) },
+  } };
+  write({ ...current, models });
+  return listWorkloads(providerId, modelId);
+}
+
+function mutate(providerId: string, modelId: string, change: (stored: StoredModel) => StoredModel): ModelWorkloadsView {
+  const current = read();
+  const slot = key(providerId, modelId);
+  const stored = current.models[slot];
+  if (!stored) throw new Error('This model has no workloads yet.');
+  write({ ...current, models: { ...current.models, [slot]: change(stored) } });
+  return listWorkloads(providerId, modelId);
+}
+
+export function updateWorkload(providerId: string, modelId: string, id: unknown,
+  patch: { name?: unknown; description?: unknown; settings?: unknown }): ModelWorkloadsView {
+  const target = assertWorkloadId(id);
+  return mutate(providerId, modelId, (stored) => {
+    const existing = stored.workloads[target];
+    if (!existing) throw new Error('That workload no longer exists.');
+    return { ...stored, workloads: { ...stored.workloads, [target]: {
+      ...existing,
+      ...(Object.hasOwn(patch, 'name') ? { name: assertWorkloadName(patch.name) } : {}),
+      ...(Object.hasOwn(patch, 'description') ? { description: assertWorkloadDescription(patch.description) } : {}),
+      // Settings replace rather than merge: an editor that cannot clear a field cannot undo one.
+      ...(Object.hasOwn(patch, 'settings') ? { settings: assertWorkloadSettings(patch.settings) } : {}),
+    } } };
+  });
+}
+
+export function removeWorkload(providerId: string, modelId: string, id: unknown): ModelWorkloadsView {
+  const target = assertWorkloadId(id);
+  const current = read();
+  const slot = key(providerId, modelId);
+  const stored = current.models[slot];
+  if (!stored?.workloads[target]) throw new Error('That workload no longer exists.');
+  const workloads = { ...stored.workloads };
+  delete workloads[target];
+  const remaining = Object.keys(workloads);
+  const models = { ...current.models };
+  // The last workload leaving takes the model's entry with it, back to pure resolution.
+  if (!remaining.length) delete models[slot];
+  else models[slot] = { defaultId: remaining.includes(stored.defaultId) ? stored.defaultId : remaining[0], workloads };
+  write({ ...current, models });
+  return listWorkloads(providerId, modelId);
+}
+
+export function setDefaultWorkload(providerId: string, modelId: string, id: unknown): ModelWorkloadsView {
+  const target = assertWorkloadId(id);
+  return mutate(providerId, modelId, (stored) => {
+    if (!stored.workloads[target]) throw new Error('That workload no longer exists.');
+    return { ...stored, defaultId: target };
+  });
+}
+
+/**
+ * The effective override per model — each model's default-workload settings, keyed as the v1
+ * store was. Kept because it is the honest answer to "what has been set by hand", and because
+ * the privacy test uses it to prove a migrated store resolves to what it did before.
+ */
+export const overrides = (): Record<string, WorkloadSettings> =>
+  Object.fromEntries(Object.entries(read().models)
+    .map(([slot, stored]) => [slot, structuredClone(stored.workloads[stored.defaultId]?.settings ?? {})]));
+
+/** Every model's workloads, for diagnostics and tests. */
+export const storedModels = (): Record<string, ModelWorkloadsView> =>
+  Object.fromEntries(Object.entries(read().models).map(([slot, stored]) => {
+    const split = slot.lastIndexOf('::');
+    return [slot, view(slot.slice(0, split), slot.slice(split + 2), stored)];
+  }));
 
 export const storeLocation = () => configPath;

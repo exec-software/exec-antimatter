@@ -1,6 +1,6 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
-- **Status:** accepted, not yet implemented
+- **Status:** accepted; stage 1 implemented
 - **Date:** 2026-10-09
 - **Design detail:** [model-workloads-and-orchestration.md](../model-workloads-and-orchestration.md)
 - **Supersedes:** nothing. First ADR in this repository; `docs/adr/` is established by it.
@@ -91,26 +91,48 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 | stage | content | depends on | status |
 | --- | --- | --- | --- |
 | 0 | This ADR and the design doc | — | **done** |
-| 1 | Workload store: 1..many named per model, one default; IPC split; migration | — | **not started** |
-| 2 | Models page: model list + workload view; Agent routing section removed | 1 | not started |
+| 1 | Workload store: 1..many named per model, one default; IPC split; migration | — | **done** |
+| 2 | Models page: model list + workload view; Agent routing section removed | 1 | **not started** |
 | 3 | Orchestration v2: slots bind workloads, description surfaced, explicit load | 1, 2 | not started |
 | 4 | Distribution as a workload property, with a node list | 1, 3 | not started |
 | 5 | Node agent: liveness, capacity, assignment, weight transfer | 4 | not started |
 
-**Next action:** stage 1. Specifically, in order:
+**Next action:** stage 2. The store and IPC are in place; nothing surfaces the new level yet.
 
-1. Change `modelProfiles.ts` from `overrides[providerId:modelId] → ProfileOverride` to
-   `overrides[providerId:modelId] → { defaultId, workloads: Record<id, Workload> }`, where a
-   `Workload` is today's `ProfileOverride` plus `id`, `name`, `description`.
-2. Write the migration: an existing override becomes one workload named `Default`, marked default,
-   with no settings change. A store with no overrides needs no workloads.
-3. Split the IPC: `model-workloads:list|get|create|update|remove|setDefault` and
-   `orchestration:list|select|location|rename|setMode`. Update preload and renderer types.
-4. Point `ThinkingControl` and `ModelProfiles` at the new namespace, reading the default workload
-   so behaviour is unchanged until stage 2 exposes the rest.
-5. Tests: migration from a real pre-change store; many workloads per model; the default always
-   resolvable; removing the default promoting another; the orchestration store untouched by all
-   of it.
+1. `ModelLibrary.tsx`: on selecting a model card, render a workload list beneath it from
+   `modelWorkloads.list`, with create / rename / describe / set-default / remove and a settings
+   editor per workload. `ModelProfiles.tsx` is the existing editor to lift, and it currently
+   edits only the default workload.
+2. Remove the **Agent routing** section from beneath the model list and move orchestration
+   profiles into their own section on the same page, one level up from workloads.
+3. Drop orchestration from the settings sidebar once the Models page carries it.
+4. A workload needs a launch action. Stage 1 deliberately resolves the *default* workload, so
+   until launching exists a non-default workload is editable but not selectable — see Q6.
+
+**What stage 1 landed** (commit on master, 2026-10-09):
+
+- `src/api/modelWorkloads.ts` — `ModelWorkload`, `WorkloadSettings`, `ModelWorkloadsView`, and
+  boundary validation shared by store, IPC and renderer.
+- `src/main/modelProfiles.ts` — store v2 `models[providerId::modelId] = { defaultId, workloads }`,
+  with `adopt()` accepting both shapes. `resolve()` and `setOverride()` act on the default
+  workload, so behaviour is unchanged. New: `listWorkloads`, `createWorkload`, `updateWorkload`,
+  `removeWorkload`, `setDefaultWorkload`, `storedModels`.
+- IPC split: `model-workloads:resolve|setDefaultSettings|storeInfo|list|create|update|remove|setDefault`
+  and `orchestration:list|select|location|rename|setMode`. No `profiles:` channel remains.
+- Renderer call sites moved: `ThinkingControl.tsx`, `ModelProfiles.tsx`, `ModelLibrary.tsx`.
+- `test/model-workloads.test.ts` — 10 tests: migration from a real v1 store, many workloads per
+  model, id collision, default promotion on remove, replace-not-merge updates, clearing
+  behaviour, corrupt-entry tolerance, unreadable store, and boundary validation.
+
+Resolved while implementing:
+
+- **Q3 — workloads hang off a `(source, model)` pair.** The v1 key comment already made the
+  argument: "so the same model name on two servers stays separate". What a model can do is a
+  property of the server holding it, so the same weights behind two endpoints are two
+  capabilities. Checkpoint-level grouping, if distribution needs it, is additive in stage 4.
+- Settings validation accepts out-of-range numbers and lets resolution clamp them. An existing
+  test asserts `maxToolCallsPerMessage: 0` is storable and reads back as the default, so
+  validating ranges at the boundary would have been stricter than the store it replaced.
 
 **Migration contract** (stage 1 must satisfy all of it):
 
@@ -123,12 +145,13 @@ Keep this current. A stage is `done` only when typecheck and `node scripts/test.
 
 ## Open questions
 
-Blocking stage 1:
+Blocking stage 2:
 
-- **Q3 — do workloads hang off a model or a `(source, model)` pair?** The same checkpoint served on
-  two boxes is two sources today. Off the pair, a striped and a local variant cannot share a
-  workload; off the checkpoint, they can, and the source becomes part of the workload's
-  distribution. This decides the store key, so it cannot be deferred past stage 1.
+- **Q6 — what does launching a workload do?** Stage 1 resolves the default workload, so a
+  non-default one has no effect yet. The options are a persisted active workload per model, or a
+  workload id carried in the chat model selection alongside `providerId`/`modelId`. The second
+  is more correct — it is a selection, not a setting — and touches `modelChoice`, agent dispatch
+  and orchestration bindings.
 
 Blocking stage 3 or later, safe to defer:
 

@@ -48,7 +48,7 @@ export function ThinkingControl({ source, modelId }: { source: ProviderConfig | 
   useEffect(() => {
     if (!available || !sourceId || !modelId) return;
     let cancelled = false;
-    void window.electronAPI.profiles.get(sourceId, modelId)
+    void window.electronAPI.modelWorkloads.resolve(sourceId, modelId)
       .then((profile) => { if (!cancelled) setLevel(profile?.thinkingLevel ?? 'default'); })
       .catch(() => { /* An unreadable profile leaves the control at the model default. */ });
     return () => { cancelled = true; };
@@ -74,7 +74,7 @@ export function ThinkingControl({ source, modelId }: { source: ProviderConfig | 
     try {
       // `default` clears the override rather than storing a level, so the model's own behaviour
       // comes back instead of being pinned to whatever it happened to be.
-      await window.electronAPI.profiles.set(sourceId, modelId, { thinkingLevel: next });
+      await window.electronAPI.modelWorkloads.setDefaultSettings(sourceId, modelId, { thinkingLevel: next });
       setOpen(false);
     } catch (cause) {
       setLevel(previous);
