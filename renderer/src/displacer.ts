@@ -1,4 +1,4 @@
-import { DEFAULT_APPEARANCE, normalizeAppearance, type AppearanceSettings } from '../../src/api/appearance';
+import { DEFAULT_APPEARANCE, normalizeAppearance, resolveTheme, type AppearanceSettings } from '../../src/api/appearance';
 import { themeVariables } from './theme';
 
 /**
@@ -9,9 +9,13 @@ import { themeVariables } from './theme';
  */
 export function applyDisplacerTokens(input: AppearanceSettings = DEFAULT_APPEARANCE): void {
   const settings = normalizeAppearance(input);
+  const now = new Date();
+  const theme = resolveTheme(settings, now);
   const root = document.documentElement;
-  for (const [name, value] of Object.entries(themeVariables(settings))) root.style.setProperty(name, value);
-  root.style.colorScheme = settings.theme;
-  root.dataset.theme = settings.theme;
-  root.dataset.dsTheme = settings.theme === 'light' ? 'clay-light' : 'clay';
+  for (const [name, value] of Object.entries(themeVariables(settings, now))) root.style.setProperty(name, value);
+  root.style.colorScheme = theme;
+  root.dataset.theme = theme;
+  root.dataset.dsTheme = theme === 'light' ? 'clay-light' : 'clay';
+  // Distinguishes "light because the clock says so" from "light because you chose it".
+  root.dataset.themeSource = settings.autoTheme ? 'schedule' : 'manual';
 }

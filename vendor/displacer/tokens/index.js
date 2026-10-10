@@ -34,6 +34,15 @@ const e = {
     accent: { default: "#33b7a6", hover: "#4fd1bf", active: "#7ddccf", muted: "rgba(51,183,166,0.14)" },
     semantic: { info: "#5ea8e8", success: "#6cc07f", warning: "#e3b341", error: "#e05252" },
     jewel: { amethyst: "#f2661a", sapphire: "#5ea8e8", emerald: "#6cc07f", ruby: "#e05252", topaz: "#e3b341", citrine: "#33b7a6", quartz: "#6e6a65" }
+  },
+  "clay-light": {
+    bg: { page: "#f6f5f2", surface: "#fdfcf9", "surface-alt": "#e9e7e2", raised: "#ffffff" },
+    fg: { default: "#292723", muted: "#615c55", subtle: "#6b645b", inverse: "#f0eee9" },
+    border: { default: "#d2cec6", muted: "#e5e1da", focus: "#9d4211" },
+    primary: { default: "#9d4211", hover: "#84370e", active: "#6e2e0c", muted: "rgba(157,66,17,0.12)" },
+    accent: { default: "#1e6a60", hover: "#195951", active: "#154a43", muted: "rgba(30,106,96,0.12)" },
+    semantic: { info: "#3266a0", success: "#337146", warning: "#84600c", error: "#b63838" },
+    jewel: { amethyst: "#9d4211", sapphire: "#376389", emerald: "#3a6845", ruby: "#a13b3b", topaz: "#745b21", citrine: "#1e6a60", quartz: "#625e5a" }
   }
 }, a = "clay", r = {
   family: {

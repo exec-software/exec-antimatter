@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_APPEARANCE, normalizeAppearance, validateAppearancePatch, type AppearanceSettings } from '../api/appearance';
+import { DEFAULT_APPEARANCE, normalizeAppearance, resolveTheme, validateAppearancePatch, type AppearanceSettings } from '../api/appearance';
 import { writePrivateFileAtomic } from './privateState';
 
 const MAX_SETTINGS_BYTES = 4096;
@@ -36,8 +36,8 @@ export class AppearanceSettingsStore {
   get(): AppearanceSettings { return { ...this.current }; }
 
   update(value: unknown): AppearanceSettings {
-    const next = { ...this.current, ...validateAppearancePatch(value) };
-    if (next.theme === this.current.theme && next.secondaryAccent === this.current.secondaryAccent) return this.get();
+    const next = normalizeAppearance({ ...this.current, ...validateAppearancePatch(value) });
+    if ((Object.keys(next) as (keyof AppearanceSettings)[]).every((key) => next[key] === this.current[key])) return this.get();
     // Do not publish a new in-memory value when the durable write fails.
     this.write(this.file, `${JSON.stringify({ version: 1, ...next }, null, 2)}\n`);
     this.current = next;
@@ -45,7 +45,9 @@ export class AppearanceSettingsStore {
   }
 }
 
-export const appearanceBackground = (settings: AppearanceSettings): string => settings.theme === 'light' ? '#f6f5f2' : '#141414';
+/** Matches Clay's and Clay Light's page tiers, so a cold window never flashes the wrong lightness. */
+export const appearanceBackground = (settings: AppearanceSettings, now?: Date): string =>
+  resolveTheme(settings, now) === 'light' ? '#f6f5f2' : '#141414';
 
 /** Identity is checked separately: same-origin preview pages are not app-owned windows. */
 export function isAppearancePage(url: string, entry: 'index.html' | 'about.html' | 'avatar.html' | 'recovery.html', rendererDirectory: string, devServerUrl?: string): boolean {

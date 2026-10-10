@@ -1,4 +1,4 @@
-import { normalizeAppearance } from '../api/appearance';
+import { normalizeAppearance, resolveTheme } from '../api/appearance';
 import { themeVariables } from '../../renderer/src/theme';
 
 /**
@@ -8,6 +8,7 @@ import { themeVariables } from '../../renderer/src/theme';
  */
 export function appearanceBootstrapCss(value: unknown): string {
   const settings = normalizeAppearance(value);
-  const declarations = Object.entries(themeVariables(settings)).map(([name, color]) => `${name}:${color};`).join('');
-  return `html:root{${declarations}color-scheme:${settings.theme};}`;
+  const now = new Date();
+  const declarations = Object.entries(themeVariables(settings, now)).map(([name, color]) => `${name}:${color};`).join('');
+  return `html:root{${declarations}color-scheme:${resolveTheme(settings, now)};}`;
 }

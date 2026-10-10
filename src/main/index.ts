@@ -1,8 +1,8 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
 import { SetupStore } from './setup';
 import { renderAssistantIdentity } from '../api/setup';
-import type { AppearanceSettings } from '../api/appearance';
+import { nextThemeBoundary, resolveTheme, type AppearanceSettings } from '../api/appearance';
 import { ChatImportService } from './chatImports/service';
 import { installSpellingMenu } from './spellingMenu';
 import { VoiceSession } from './voice/session';
@@ -4529,8 +4529,29 @@ const requireAppearanceAccess = (event: Electron.IpcMainEvent | Electron.IpcMain
   const { surface, mainFrame, trustedPage } = appearanceAuthority(event);
   if (!(write ? mayUpdateAppearance : mayReadAppearance)(surface, mainFrame, trustedPage)) throw new Error('Appearance settings are only available in the trusted Antimatter window.');
 };
+/**
+ * Sleeps until the exact instant the schedule flips instead of polling a clock. The broadcast
+ * payload is the unchanged settings object: every surface derives the theme from it, so a
+ * boundary needs no new state, only a nudge. Main owns this timer because renderer timers are
+ * throttled when the window is in the background.
+ */
+let themeBoundaryTimer: ReturnType<typeof setTimeout> | undefined;
+const scheduleThemeBoundary = (settings: AppearanceSettings): void => {
+  if (themeBoundaryTimer !== undefined) clearTimeout(themeBoundaryTimer);
+  themeBoundaryTimer = undefined;
+  const boundary = nextThemeBoundary(settings);
+  if (!boundary) return;
+  // Fire a second into the new minute so the re-resolve cannot land on the old side of it, and
+  // clamp to setTimeout's 32-bit ceiling so a wild clock cannot wrap into an immediate loop.
+  const delay = Math.min(Math.max(boundary.getTime() - Date.now(), 0) + 1_000, 2 ** 31 - 1);
+  themeBoundaryTimer = setTimeout(() => {
+    themeBoundaryTimer = undefined;
+    applyAppearance(appearanceStore.get());
+  }, delay);
+};
+
 const applyAppearance = (settings: AppearanceSettings): void => {
-  nativeTheme.themeSource = settings.theme;
+  nativeTheme.themeSource = resolveTheme(settings);
   for (const window of [mainWindow, aboutWindow]) {
     if (!window || window.isDestroyed() || window.webContents.isDestroyed()) continue;
     window.setBackgroundColor(appearanceBackground(settings));
@@ -4541,6 +4562,7 @@ const applyAppearance = (settings: AppearanceSettings): void => {
     }
   }
   desktopAvatar?.sendAppearance(settings);
+  scheduleThemeBoundary(settings);
 };
 ipcMain.on('appearance:initial', (event) => {
   // Always resolve synchronous IPC, even for rejected frames. No filesystem work on this path.
@@ -4817,6 +4839,14 @@ if (primaryInstance) {
 
   app.whenReady().then(async () => {
     applyAppearance(appearanceStore.get());
+    // A suspended machine wakes with a timer that may be hours stale, and the clock can be
+    // changed by hand or by NTP. Re-resolving is idempotent, so just redo it on every such event.
+    // Each is registered separately because powerMonitor's overloads do not accept a union.
+    const reresolveAppearance = () => applyAppearance(appearanceStore.get());
+    try {
+      powerMonitor.on('resume', reresolveAppearance);
+      powerMonitor.on('unlock-screen', reresolveAppearance);
+    } catch { /* Not every platform emits these; the timer still covers the normal case. */ }
     let compatibility: InferenceSource | null = null;
     try {
       compatibility = llamaVulkan.sourceConfig();
