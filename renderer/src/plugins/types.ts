@@ -17,8 +17,28 @@ import type { AppPage, ProviderConfig } from '../types';
  * exception and is deliberately different — it drops *over* the content like a Quake console,
  * because the thing you want from a panel at the top edge is to dip into it, do something, and
  * have your place back, not to spend the rest of the session with the conversation shorter.
+ *
+ * The two band sides are the strip either side of the composer. They are not edges of the window
+ * but the space flanking a prompt that is deliberately held to a readable measure — dead weight on
+ * a laptop and acres of it on an ultrawide. Widgets put there sit under the conversation and beside
+ * what you are typing, which is where a thing you want to watch while you work belongs.
  */
-export type ToolWindowAnchor = 'left' | 'right' | 'bottom' | 'top';
+export type ToolWindowAnchor = 'left' | 'right' | 'bottom' | 'top' | 'band-left' | 'band-right';
+
+export const BAND_SIDES = ['band-left', 'band-right'] as const;
+export type BandSide = (typeof BAND_SIDES)[number];
+export const isBandSide = (anchor: ToolWindowAnchor): anchor is BandSide =>
+  anchor === 'band-left' || anchor === 'band-right';
+
+/**
+ * How a band side arranges the widgets in it.
+ *
+ * `vertical` and `horizontal` divide the side evenly along one axis; `grid` fills it with
+ * equal cells that reflow with the width; `hex` tiles a honeycomb, which wastes a little space
+ * at the edges in exchange for reading as a dashboard rather than a list.
+ */
+export const BAND_ARRANGEMENTS = ['vertical', 'horizontal', 'grid', 'hex'] as const;
+export type BandArrangement = (typeof BAND_ARRANGEMENTS)[number];
 
 /**
  * A tool window can ask the shell's shared Model Library to choose a model for something other

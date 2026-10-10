@@ -12,11 +12,15 @@ import './vitals/plugin';
 export { listPlugins, toolWindows, toolWindowsAt, findToolWindow, registerPlugin } from './registry';
 export { revealToolWindow, useToolWindowLayout, type ToolWindowLayout } from './layout';
 export { Dock, DropConsole, FloatingLayer, ToolStripe } from './ToolWindowHost';
+export { WidgetBand, PromptSurface, honeycombRows } from './WidgetBand';
 export { ShellProvider, useShell } from './shell';
 export type {
   AntimatterPlugin,
+  BandArrangement,
+  BandSide,
   ModelSelectionRequest,
   ShellContextValue,
   ToolWindowAnchor,
   ToolWindowDef,
 } from './types';
+export { BAND_ARRANGEMENTS, BAND_SIDES, isBandSide } from './types';

@@ -53,6 +53,13 @@ interface Props {
   suggestion?: FollowUpSuggestion | null;
   onVoice?: () => void;
   voiceActive?: boolean;
+  /**
+   * Where this is being drawn. `bar` is the full-width strip across the bottom; `band` drops the
+   * strip's own border and background because the widget band around it supplies both and centres
+   * it; `float` is a free-standing card over the conversation, which is what you get when the
+   * band is off and the flanking space would otherwise sit empty.
+   */
+  variant?: 'bar' | 'band' | 'float';
 }
 
 const MAX_ATTACHMENT_BYTES = 256 * 1024;
@@ -99,6 +106,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     suggestion = null,
     onVoice,
     voiceActive = false,
+    variant = 'bar',
   },
   ref
 ) {
@@ -252,9 +260,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     }
   };
 
+  const shell = variant === 'band'
+    // The band owns the row's edge and fill, and centres this itself.
+    ? 'px-3 pb-3 pt-3'
+    : variant === 'float'
+      // Floating: its own rounded, shadowed edge, and it must not swallow clicks beside itself.
+      ? 'pointer-events-auto rounded-2xl border border-line bg-surface-2/95 px-4 pb-3 pt-3 shadow-xl backdrop-blur'
+      : 'border-t border-line bg-surface-2 px-4 pb-3 pt-3';
+
   return (
-    <form className="border-t border-line bg-surface-2 px-4 pb-3 pt-3" onSubmit={submit}>
-      <div className="mx-auto w-full max-w-3xl">
+    <form className={shell} onSubmit={submit}>
+      <div className={variant === 'bar' ? 'mx-auto w-full max-w-3xl' : 'w-full'}>
         {accessError && <p role="alert" className="mb-2 text-xs text-danger">{accessError}</p>}
         <div className="rounded-xl border border-line bg-surface-3 transition focus-within:border-primary/60">
           {offerSuggestion && suggestion && (
