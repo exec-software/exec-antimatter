@@ -3,7 +3,7 @@ import { toolWindows } from './registry';
 import { beginDrag } from './drag';
 import { ToolWindowFrame } from './chrome';
 import { DOCK_LIMITS, MIN_PANE_PX, type ToolWindowLayout } from './layout';
-import type { ToolWindowAnchor, ToolWindowDef } from './types';
+import type { BandSide, ToolWindowAnchor, ToolWindowDef } from './types';
 
 /**
  * The shell side of the tool window system: the stripe that launches them, the docks they slide
@@ -51,9 +51,9 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
   const all = toolWindows();
   if (!all.length) return null;
 
-  const sides = all.filter((window) => window.anchor !== 'bottom');
-  const bottom = all.filter((window) => window.anchor === 'bottom');
-  sides.sort((a, b) => Number(b.anchor === 'top') - Number(a.anchor === 'top'));
+  const sides = all.filter((window) => layout.homeOf(window.id) !== 'bottom');
+  const bottom = all.filter((window) => layout.homeOf(window.id) === 'bottom');
+  sides.sort((a, b) => Number(layout.homeOf(b.id) === 'top') - Number(layout.homeOf(a.id) === 'top'));
 
   return (
     <nav className="flex w-9 shrink-0 flex-col border-l border-line bg-surface-2">
@@ -84,8 +84,11 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
 }
 
 interface DockProps {
-  /** `top` is not a dock — it drops over the content instead; see DropConsole. */
-  anchor: Exclude<ToolWindowAnchor, 'top'>;
+  /**
+   * `top` is not a dock — it drops over the content instead; see DropConsole. The band sides are
+   * not docks either: they divide one row around the composer, which WidgetBand lays out.
+   */
+  anchor: Exclude<ToolWindowAnchor, 'top' | BandSide>;
   layout: ToolWindowLayout;
 }
 
@@ -169,6 +172,8 @@ export function Dock({ anchor, layout }: DockProps) {
             onFloat={() => layout.float(definition.id)}
             onDock={() => layout.dock(definition.id)}
             onClose={() => layout.close(definition.id)}
+            placement={layout.homeOf(definition.id)}
+            onPlace={(anchor) => layout.place(definition.id, anchor)}
           >
             {definition.render({ floating: false, visible: true })}
           </ToolWindowFrame>
@@ -225,6 +230,8 @@ export function DropConsole({ layout }: { layout: ToolWindowLayout }) {
           onFloat={() => layout.float(definition.id)}
           onDock={() => layout.dock(definition.id)}
           onClose={() => layout.close(definition.id)}
+          placement={layout.homeOf(definition.id)}
+          onPlace={(anchor) => layout.place(definition.id, anchor)}
         >
           {definition.render({ floating: false, visible: open })}
         </ToolWindowFrame>
@@ -301,6 +308,8 @@ export function FloatingLayer({ layout }: { layout: ToolWindowLayout }) {
               onDock={() => layout.dock(id)}
               onClose={() => layout.close(id)}
               onDragStart={move}
+              placement={layout.homeOf(id)}
+              onPlace={(anchor) => layout.place(id, anchor)}
             >
               {definition.render({ floating: true, visible: true })}
             </ToolWindowFrame>

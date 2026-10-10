@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { findToolWindow, toolWindowsAt } from './registry';
-import type { ToolWindowAnchor, ToolWindowDef } from './types';
+import {
+  BAND_ARRANGEMENTS, BAND_SIDES, isBandSide,
+  type BandArrangement, type BandSide, type ToolWindowAnchor, type ToolWindowDef,
+} from './types';
 
 /**
  * Where every tool window is, and how big.
@@ -34,6 +37,17 @@ export interface LayoutState {
   /** Floating window ids, bottom of the stack first. */
   floating: string[];
   geometry: Record<string, FloatRect>;
+  /**
+   * Where the user has put a window, overriding the anchor its plugin declared. A declared
+   * anchor is only a default now: a panel is worth no less beside the prompt than at the edge,
+   * and nothing shipped with `anchor: 'left'`, so that side stood empty while the band had
+   * nothing to offer either.
+   */
+  placement: Record<string, ToolWindowAnchor>;
+  /** How each band side arranges what is in it. */
+  arrangement: Record<BandSide, BandArrangement>;
+  /** The band is one row, so its height belongs to the row and not to either side. */
+  bandHeight: number;
 }
 
 const STORAGE_KEY = 'antimatter.toolWindows';
@@ -43,14 +57,22 @@ export const DOCK_LIMITS: Record<ToolWindowAnchor, { min: number; max: number }>
   right: { min: 260, max: 720 },
   bottom: { min: 140, max: 640 },
   top: { min: 140, max: 720 },
+  // A band side's width is whatever the prompt leaves over, so only the row's height is set here.
+  'band-left': { min: 96, max: 560 },
+  'band-right': { min: 96, max: 560 },
 };
 
+export const BAND_HEIGHT_LIMITS = { min: 96, max: 560 };
+
 const DEFAULT_LAYOUT: LayoutState = {
-  active: { left: [], right: [], bottom: [], top: [] },
-  size: { left: 280, right: 340, bottom: 240, top: 300 },
-  splits: { left: [], right: [], bottom: [], top: [] },
+  active: { left: [], right: [], bottom: [], top: [], 'band-left': [], 'band-right': [] },
+  size: { left: 280, right: 340, bottom: 240, top: 300, 'band-left': 160, 'band-right': 160 },
+  splits: { left: [], right: [], bottom: [], top: [], 'band-left': [], 'band-right': [] },
   floating: [],
   geometry: {},
+  placement: {},
+  arrangement: { 'band-left': 'grid', 'band-right': 'grid' },
+  bandHeight: 160,
 };
 
 /** A pane never shrinks below this, whichever way the anchor runs. */
@@ -79,12 +101,29 @@ function load(): LayoutState {
         ? (stored_ as number[])
         : active[anchor].map(() => 1);
     }
+    // A layout written before the band knew nothing of these keys; read it as the defaults.
+    const placement: Record<string, ToolWindowAnchor> = {};
+    for (const [id, anchor] of Object.entries((parsed.placement ?? {}) as Record<string, unknown>)) {
+      if (typeof anchor === 'string' && anchor in DEFAULT_LAYOUT.active) placement[id] = anchor as ToolWindowAnchor;
+    }
+    const arrangement = { ...DEFAULT_LAYOUT.arrangement };
+    for (const side of BAND_SIDES) {
+      const stored = (parsed.arrangement as Record<string, unknown> | undefined)?.[side];
+      if (typeof stored === 'string' && (BAND_ARRANGEMENTS as readonly string[]).includes(stored)) {
+        arrangement[side] = stored as BandArrangement;
+      }
+    }
     return {
       active,
       size: { ...DEFAULT_LAYOUT.size, ...(parsed.size ?? {}) },
       splits,
       floating: Array.isArray(parsed.floating) ? parsed.floating : [],
       geometry: parsed.geometry ?? {},
+      placement,
+      arrangement,
+      bandHeight: typeof parsed.bandHeight === 'number' && Number.isFinite(parsed.bandHeight)
+        ? clamp(Math.round(parsed.bandHeight), BAND_HEIGHT_LIMITS.min, BAND_HEIGHT_LIMITS.max)
+        : DEFAULT_LAYOUT.bandHeight,
     };
   } catch {
     return DEFAULT_LAYOUT;
@@ -106,6 +145,13 @@ function defaultRect(definition: ToolWindowDef, taken: number): FloatRect {
 
 export interface ToolWindowLayout {
   layout: LayoutState;
+  /** Where this window lives: what the user chose, else what its plugin declared. */
+  homeOf(id: string): ToolWindowAnchor;
+  /** Move a window to an anchor, docking it there even if it was floating. */
+  place(id: string, anchor: ToolWindowAnchor): void;
+  arrangementAt(side: BandSide): BandArrangement;
+  setArrangement(side: BandSide, arrangement: BandArrangement): void;
+  setBandHeight(height: number): void;
   /** The docked windows for an anchor, in order. Empty when that side is collapsed. */
   dockedAt(anchor: ToolWindowAnchor): ToolWindowDef[];
   /** The share of the anchor's extent each open window gets, same order as dockedAt. */
@@ -143,6 +189,11 @@ export function revealToolWindow(layout: Pick<ToolWindowLayout, 'isOpen' | 'togg
 
 export function useToolWindowLayout(): ToolWindowLayout {
   const [layout, setLayout] = useState<LayoutState>(load);
+
+  /** A declared anchor is the default; a placement the user chose wins. */
+  const homeIn = (state: LayoutState, id: string): ToolWindowAnchor =>
+    state.placement[id] ?? findToolWindow(id)?.anchor ?? 'right';
+  const homeOf = useCallback((id: string) => homeIn(layout, id), [layout]);
 
   useEffect(() => {
     try {
@@ -192,19 +243,21 @@ export function useToolWindowLayout(): ToolWindowLayout {
       if (prev.floating.includes(id)) {
         return { ...prev, floating: prev.floating.filter((entry) => entry !== id) };
       }
+      const home = homeIn(prev, id);
       // Already showing: put it away. Otherwise it joins the anchor, splitting it with whatever
       // is already there rather than replacing it.
-      if (prev.active[definition.anchor].includes(id)) return detach(prev, id);
+      if (prev.active[home].includes(id)) return detach(prev, id);
 
       return {
         ...prev,
-        active: { ...prev.active, [definition.anchor]: [...prev.active[definition.anchor], id] },
-        splits: { ...prev.splits, [definition.anchor]: [...prev.splits[definition.anchor], 1] },
+        active: { ...prev.active, [home]: [...prev.active[home], id] },
+        splits: { ...prev.splits, [home]: [...prev.splits[home], 1] },
         size: {
           ...prev.size,
-          [definition.anchor]: definition.defaultSize
-            ? Math.max(prev.size[definition.anchor], definition.defaultSize)
-            : prev.size[definition.anchor],
+          // A band side is sized by the row's height, so a window's own width never applies.
+          [home]: definition.defaultSize && !isBandSide(home)
+            ? Math.max(prev.size[home], definition.defaultSize)
+            : prev.size[home],
         },
       };
     });
@@ -227,14 +280,49 @@ export function useToolWindowLayout(): ToolWindowLayout {
   }, []);
 
   const dock = useCallback((id: string) => {
-    const definition = findToolWindow(id);
-    if (!definition) return;
+    if (!findToolWindow(id)) return;
 
+    setLayout((prev) => {
+      const home = homeIn(prev, id);
+      return {
+        ...prev,
+        floating: prev.floating.filter((entry) => entry !== id),
+        active: { ...prev.active, [home]: [...prev.active[home].filter((e) => e !== id), id] },
+        splits: { ...prev.splits, [home]: [...prev.splits[home], 1] },
+      };
+    });
+  }, []);
+
+  /**
+   * Send a window to an anchor. It is taken out of wherever it was first, so moving between two
+   * band sides cannot leave it listed on both, and the placement is remembered so toggling it
+   * off and on again brings it back to the side the user chose rather than the plugin's default.
+   */
+  const place = useCallback((id: string, anchor: ToolWindowAnchor) => {
+    if (!findToolWindow(id)) return;
+
+    setLayout((prev) => {
+      const without = detach(prev, id);
+      return {
+        ...without,
+        placement: { ...without.placement, [id]: anchor },
+        floating: without.floating.filter((entry) => entry !== id),
+        active: { ...without.active, [anchor]: [...without.active[anchor].filter((e) => e !== id), id] },
+        splits: { ...without.splits, [anchor]: [...without.splits[anchor], 1] },
+      };
+    });
+  }, []);
+
+  const arrangementAt = useCallback((side: BandSide) => layout.arrangement[side], [layout.arrangement]);
+
+  const setArrangement = useCallback((side: BandSide, arrangement: BandArrangement) => {
+    setLayout((prev) => ({ ...prev, arrangement: { ...prev.arrangement, [side]: arrangement } }));
+  }, []);
+
+  const setBandHeight = useCallback((height: number) => {
     setLayout((prev) => ({
       ...prev,
-      floating: prev.floating.filter((entry) => entry !== id),
-      active: { ...prev.active, [definition.anchor]: [...prev.active[definition.anchor].filter((e) => e !== id), id] },
-      splits: { ...prev.splits, [definition.anchor]: [...prev.splits[definition.anchor], 1] },
+      bandHeight: clamp(Math.round(height), BAND_HEIGHT_LIMITS.min, BAND_HEIGHT_LIMITS.max),
     }));
   }, []);
 
@@ -296,7 +384,9 @@ export function useToolWindowLayout(): ToolWindowLayout {
   );
 
   return useMemo(
-    () => ({ layout, dockedAt, sharesAt, setSplit, isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect }),
-    [layout, dockedAt, sharesAt, setSplit, isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect]
+    () => ({ layout, homeOf, place, arrangementAt, setArrangement, setBandHeight, dockedAt, sharesAt, setSplit,
+      isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect }),
+    [layout, homeOf, place, arrangementAt, setArrangement, setBandHeight, dockedAt, sharesAt, setSplit,
+      isOpen, isFloating, toggle, close, float, dock, focus, setDockSize, setRect, rect]
   );
 }

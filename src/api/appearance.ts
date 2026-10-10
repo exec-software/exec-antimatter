@@ -9,6 +9,14 @@ export interface AppearanceSettings {
   /** Local wall-clock `HH:MM` boundaries. The light window runs from the first to the second. */
   autoLightFrom: string;
   autoDarkFrom: string;
+  /**
+   * Whether the prompt sits in the widget band.
+   *
+   * On, the composer keeps its row and the space either side of it becomes dockable -- a strip
+   * that is dead weight on a laptop and acres of nothing on an ultrawide. Off, that row goes away
+   * and the composer floats over the conversation instead.
+   */
+  promptDock: boolean;
 }
 
 export const DEFAULT_APPEARANCE: Readonly<AppearanceSettings> = Object.freeze({
@@ -17,6 +25,7 @@ export const DEFAULT_APPEARANCE: Readonly<AppearanceSettings> = Object.freeze({
   autoTheme: false,
   autoLightFrom: '07:00',
   autoDarkFrom: '19:00',
+  promptDock: true,
 });
 
 export interface ReadonlyAppearanceAPI {
@@ -35,7 +44,7 @@ const isHex = (value: unknown): value is string => typeof value === 'string' && 
 /** A 24-hour local wall-clock time. Nothing wider is accepted from disk or from a patch. */
 const isClockTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 
-const APPEARANCE_KEYS = ['theme', 'secondaryAccent', 'autoTheme', 'autoLightFrom', 'autoDarkFrom'] as const;
+const APPEARANCE_KEYS = ['theme', 'secondaryAccent', 'autoTheme', 'autoLightFrom', 'autoDarkFrom', 'promptDock'] as const;
 
 export const minutesOfDay = (time: string): number => {
   const [hours, minutes] = time.split(':');
@@ -55,6 +64,7 @@ export function normalizeAppearance(value: unknown): AppearanceSettings {
     autoTheme: input.autoTheme === true && usable,
     autoLightFrom: usable ? autoLightFrom : DEFAULT_APPEARANCE.autoLightFrom,
     autoDarkFrom: usable ? autoDarkFrom : DEFAULT_APPEARANCE.autoDarkFrom,
+    promptDock: input.promptDock === undefined ? DEFAULT_APPEARANCE.promptDock : input.promptDock !== false,
   };
 }
 
@@ -76,6 +86,10 @@ export function validateAppearancePatch(value: unknown): Partial<AppearanceSetti
   if (Object.hasOwn(input, 'autoTheme')) {
     if (typeof input.autoTheme !== 'boolean') throw new Error('Automatic switching is on or off.');
     patch.autoTheme = input.autoTheme;
+  }
+  if (Object.hasOwn(input, 'promptDock')) {
+    if (typeof input.promptDock !== 'boolean') throw new Error('The widget band is on or off.');
+    patch.promptDock = input.promptDock;
   }
   for (const key of ['autoLightFrom', 'autoDarkFrom'] as const) {
     if (!Object.hasOwn(input, key)) continue;

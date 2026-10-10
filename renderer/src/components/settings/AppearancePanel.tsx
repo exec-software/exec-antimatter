@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, Clock, Moon, Sun } from 'lucide-react';
+import { Check, Clock, LayoutDashboard, Moon, Sun } from 'lucide-react';
 import { DEFAULT_APPEARANCE, minutesOfDay, nextThemeBoundary, resolveTheme, type AppearanceSettings, type AppearanceTheme } from '../../../../src/api/appearance';
 import { getAppearance, saveAppearance, subscribeAppearance } from '../../appearance';
 import { accentPresets, paletteFor } from '../../theme';
@@ -133,6 +133,27 @@ export function AppearancePanel() {
               : `Now ${active}.`}
         </p>
       </fieldset>}
+    </div>
+    <div className="mt-4 max-w-lg rounded-lg border border-line p-3">
+      <div className="flex items-start justify-between gap-3">
+        <span className="min-w-0">
+          <span id="prompt-dock-label" className="flex items-center gap-1.5 text-xs font-medium text-ink"><LayoutDashboard size={13} />Widget band beside the prompt</span>
+          <span id="prompt-dock-help" className="mt-1 block text-xs leading-5 text-ink-2">
+            The prompt is held to a readable width, which leaves the space either side of it idle.
+            Turn this on to dock panels there &mdash; performance, sources, agents &mdash; and drag the
+            row taller. Turn it off and the prompt floats over the conversation instead.
+          </span>
+        </span>
+        <button type="button" role="switch" aria-checked={settings.promptDock} aria-labelledby="prompt-dock-label" aria-describedby="prompt-dock-help"
+          disabled={pending} onClick={() => void update({ promptDock: !settings.promptDock })}
+          className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-40 ${settings.promptDock ? 'border-primary bg-primary' : 'border-line bg-surface-3'}`}>
+          <span aria-hidden="true" className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${settings.promptDock ? 'left-[1.125rem] bg-on-primary' : 'left-0.5 bg-ink-3'}`} />
+        </button>
+      </div>
+      {settings.promptDock && <p className="mt-2 border-t border-line-soft pt-2 text-[11px] leading-4 text-ink-3">
+        Move a panel into the band from the dropdown in its own title bar, then pick how that side
+        arranges them: stacked, side by side, a grid, or a honeycomb.
+      </p>}
     </div>
     <fieldset disabled={pending} className="mt-5">
       <legend className="text-xs font-medium text-ink">Accent color</legend>

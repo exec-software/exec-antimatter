@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
 import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
@@ -35,7 +35,8 @@ import { Avatar } from './environment/avatar/Avatar';
 import { AtlasView } from './components/views/AtlasView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
-import { Dock, DropConsole, FloatingLayer, revealToolWindow, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
+import { Dock, DropConsole, FloatingLayer, PromptSurface, revealToolWindow, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
+import { getAppearance, subscribeAppearance } from './appearance';
 import type { ModelSelectionRequest, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
 import { conversationPreviews, conversationSubagents, type ConversationPreview } from './lib/conversation';
@@ -286,6 +287,8 @@ export default function App() {
   const appRootRef = useRef<HTMLDivElement>(null);
 
   const toolWindows = useToolWindowLayout();
+  // Whether the prompt sits in the widget band or floats over the conversation.
+  const promptDock = useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance).promptDock;
   const toolWindowsRef = useRef(toolWindows);
   toolWindowsRef.current = toolWindows;
   const revealPreview = useCallback(() => revealToolWindow(toolWindowsRef.current, 'preview.viewer'), []);
@@ -1684,7 +1687,10 @@ export default function App() {
                     }
                   />
 
-                  <div ref={conversationAreaRef} className="relative flex-1 overflow-hidden">
+                  <div ref={conversationAreaRef}
+                    // A floating prompt sits over this, so the transcript needs room to scroll
+                    // clear of it; in the band it has its own row and needs none.
+                    className={`relative flex-1 overflow-hidden ${promptDock ? '' : 'pb-28'}`}>
                       {emptyState ? (
                         <EmptyState
                           seed={activeThread?.createdAt ?? 0}
@@ -1769,7 +1775,9 @@ export default function App() {
                         }} />
                     </>}
                   </div>}
+                  <PromptSurface docked={promptDock} layout={toolWindows}>
                   <ChatComposer
+                    variant={promptDock ? 'band' : 'float'}
                     onVoice={openVoice}
                     voiceActive={voice.state.active}
                     suggestion={followUpSuggestion(activeThread?.messages ?? [], activeThreadIsStreaming)}
@@ -1822,6 +1830,7 @@ export default function App() {
                     }}
                     onSteer={handleSteer}
                   />
+                  </PromptSurface>
                 </>
               )}
               {page === 'chat' && debugOverlay && <InferenceDebugOverlay

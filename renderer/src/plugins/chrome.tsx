@@ -1,6 +1,6 @@
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { PanelRight, PictureInPicture2, X } from 'lucide-react';
-import type { ToolWindowDef } from './types';
+import type { ToolWindowAnchor, ToolWindowDef } from './types';
 
 /**
  * The chrome around a tool window: a title bar with the actions that move it between docked and
@@ -16,12 +16,27 @@ interface Props {
   onClose(): void;
   /** Set on a floating window so its title bar moves it. */
   onDragStart?(event: ReactPointerEvent): void;
+  /** Where this window is now, and where it can be sent. Omitted leaves the picker out. */
+  placement?: ToolWindowAnchor;
+  onPlace?(anchor: ToolWindowAnchor): void;
   children: ReactNode;
 }
 
 const action = 'rounded p-1 text-ink-3 transition hover:bg-surface-3 hover:text-ink';
 
-export function ToolWindowFrame({ definition, floating, onFloat, onDock, onClose, onDragStart, children }: Props) {
+/** Every place a window can be sent, in the order they appear around the shell. */
+const PLACEMENTS: { anchor: ToolWindowAnchor; label: string }[] = [
+  { anchor: 'left', label: 'Left side' },
+  { anchor: 'right', label: 'Right side' },
+  { anchor: 'top', label: 'Drop console' },
+  { anchor: 'bottom', label: 'Bottom' },
+  { anchor: 'band-left', label: 'Band, left of prompt' },
+  { anchor: 'band-right', label: 'Band, right of prompt' },
+];
+
+export function ToolWindowFrame({
+  definition, floating, onFloat, onDock, onClose, onDragStart, placement, onPlace, children,
+}: Props) {
   const Icon = definition.icon;
 
   return (
@@ -36,6 +51,23 @@ export function ToolWindowFrame({ definition, floating, onFloat, onDock, onClose
         <h2 className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wide text-ink-2">
           {definition.title}
         </h2>
+        {placement && onPlace && (
+          // A native select rather than a bespoke menu: it is one control, it is reachable by
+          // keyboard for free, and a title bar is not the place to reinvent a popup.
+          <select
+            aria-label={`Move ${definition.title}`}
+            title="Move this panel"
+            value={placement}
+            // The title bar drags a floating window, so the pointer must not reach it from here.
+            onPointerDown={(event) => event.stopPropagation()}
+            onChange={(event) => onPlace(event.target.value as ToolWindowAnchor)}
+            className="max-w-[7.5rem] rounded border border-line bg-surface-3 px-1 py-0.5 text-[10px] text-ink-2 focus:border-primary focus:outline-none"
+          >
+            {PLACEMENTS.map((option) => (
+              <option key={option.anchor} value={option.anchor}>{option.label}</option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           onClick={floating ? onDock : onFloat}
