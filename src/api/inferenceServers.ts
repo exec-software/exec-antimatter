@@ -1,18 +1,29 @@
 /**
- * The inference servers Antimatter starts on this computer, as one list the renderer can show
- * and act on. Both are app-owned processes on the loopback: the bundled native CPU engine, and
- * the llama.cpp Vulkan router that serves the compatibility source and every prepared workload.
+ * The inference servers Antimatter runs on this computer, as one list the renderer can show and
+ * act on. Two are processes this app spawns itself: the bundled native CPU engine, and the
+ * llama.cpp Vulkan router that serves the compatibility source and every prepared workload. The
+ * rest are the user systemd units behind configured loopback sources, which Antimatter starts on
+ * first use and releases when it is done with them (see main/localEngineLifecycle.ts).
  *
- * A server is identified by a fixed id from this module. The renderer never supplies a path, a
- * port, or a process id, so nothing here can be turned into a request to stop an unrelated
- * process.
+ * The two bundled servers have fixed ids. A unit-backed engine is addressed as `engine:<sourceId>`
+ * — still not a path, a port, or a process id, and still not a free-form target: the main process
+ * resolves the source id against the engines it has actually registered and owns, so an id the
+ * renderer invents resolves to nothing. That is what keeps this list from becoming a way to stop
+ * an unrelated process.
  */
-export type InferenceServerId = 'bundled-beholdd' | 'bundled-llama-vulkan';
+export type InferenceServerId = 'bundled-beholdd' | 'bundled-llama-vulkan' | `engine:${string}`;
 
 export const INFERENCE_SERVER_IDS: readonly InferenceServerId[] = Object.freeze([
   'bundled-beholdd',
   'bundled-llama-vulkan',
 ]);
+
+export const LOCAL_ENGINE_PREFIX = 'engine:';
+
+/** The source id inside an `engine:` server id, or null for the fixed bundled servers. */
+export function localEngineSourceId(id: InferenceServerId): string | null {
+  return id.startsWith(LOCAL_ENGINE_PREFIX) ? id.slice(LOCAL_ENGINE_PREFIX.length) : null;
+}
 
 export interface InferenceServerState {
   id: InferenceServerId;
@@ -61,7 +72,12 @@ export interface InferenceServersAPI {
 }
 
 export function assertInferenceServerId(value: unknown): InferenceServerId {
-  if (typeof value !== 'string' || !INFERENCE_SERVER_IDS.includes(value as InferenceServerId)) {
+  if (typeof value !== 'string') throw new Error('Choose one of this computer’s inference servers.');
+  if (INFERENCE_SERVER_IDS.includes(value as InferenceServerId)) return value as InferenceServerId;
+  // Shape only. Whether this names a registered, app-owned engine is decided by the main process
+  // against its own records, never by trusting the string.
+  const source = value.startsWith(LOCAL_ENGINE_PREFIX) ? value.slice(LOCAL_ENGINE_PREFIX.length) : '';
+  if (!source || source.length > 256 || /[\u0000-\u001f\u007f]/.test(source)) {
     throw new Error('Choose one of this computer’s inference servers.');
   }
   return value as InferenceServerId;

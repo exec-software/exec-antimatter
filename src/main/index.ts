@@ -108,6 +108,7 @@ import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
 import { ModelRuntimeProfileStore } from './modelRuntimeProfiles';
 import { LocalRuntimeServiceManager } from './localRuntimeService';
+import { engineEndpoint, LocalEngineLifecycle } from './localEngineLifecycle';
 import * as recipes from './recipes';
 import { modelsAgree, substitutionWarning } from './servedModel';
 import * as capture from './preview/capture';
@@ -225,6 +226,19 @@ let remotePowerBlocker: number | null = null;
 const providerManager = new ProviderManager();
 
 /**
+ * The configured loopback llama.cpp servers — the user systemd units behind sources like
+ * `http://127.0.0.1:8086/v1` — are Antimatter's to run while Antimatter is the thing using them.
+ * They are started on first use rather than at login, supervised while the window is open, and
+ * released when it closes. See localEngineLifecycle.ts for why each of those is the rule.
+ */
+const localEngines = new LocalEngineLifecycle({
+  busy: (sourceId) => providerManager.busy(sourceId),
+  // An engine profile switch restarts a unit on purpose; supervision must not race it.
+  applying: () => runtimeProfiles?.isApplying() ?? false,
+  log: (line) => console.log(line),
+});
+
+/**
  * The Vulkan bridge is a separate, temporary llama.cpp source. Starting it is tied to selecting
  * that source, not to app launch. Every other request retires it first so the same 30B checkpoint
  * cannot remain resident in both app-managed engines.
@@ -249,6 +263,18 @@ providerManager.usePrepareProvider((providerId) => {
     if (providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
       const state = await beholdd.start({});
       if (!state.ready) throw new Error('beholdd (bundled CPU) did not become ready');
+      return;
+    }
+    // Any other local loopback llama-server source: bring its unit up now, on the first request
+    // that needs it. A remote provider has no endpoint we recognise and is left alone.
+    const configured = providerManager.getConfig(providerId);
+    if (configured && engineEndpoint(configured.baseUrl)) {
+      await localEngines.ensureRunning({
+        sourceId: providerId,
+        baseUrl: configured.baseUrl,
+        // One model on the port is a checkable claim; several cannot be told apart from here.
+        model: configured.models.length === 1 ? configured.models[0].id : null,
+      });
     }
   });
   preparation = next.catch(() => undefined);
@@ -386,6 +412,10 @@ const inferenceServers = new InferenceServers({
     },
   },
   beholddSourceId: llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID,
+  localEngines: {
+    states: () => localEngines.states(),
+    stopSource: (sourceId) => localEngines.stopSource(sourceId),
+  },
   busy: (sourceId) => providerManager.busy(sourceId),
   sourceName: (sourceId) => sourceStore.find(sourceId)?.name ?? null,
 });
@@ -688,6 +718,11 @@ async function createWindow() {
 
   // Closing a desktop chat window backgrounds the application. The tray's Quit action is the
   // explicit boundary that tears down agents, terminals, MCP servers and our Beholdd child.
+  //
+  // Inference does not survive the background, though: the loopback model servers hold the whole
+  // Vulkan carveout, and a closed window means the user wants it back. Agents and MCP keep
+  // running, so an engine still serving a turn is released when that turn ends rather than
+  // killed under it, and the next request starts it again.
   window.on('close', (event) => {
     if (quitting) return;
     event.preventDefault();
@@ -696,6 +731,7 @@ async function createWindow() {
       clearRenderer: () => send('preview:dismissed', null),
       hideWindow: () => window.hide(),
     });
+    void localEngines.background();
   });
 
   window.on('hide', () => {
@@ -719,6 +755,10 @@ async function createWindow() {
   });
 
   await loadAppInto(window);
+  // A window exists again — including the replacement built when showMainWindow found the old
+  // one destroyed, which returns before it can say so itself. Engines stay resident while it is
+  // open rather than being released the moment they fall idle.
+  localEngines.foreground();
 }
 
 let aboutWindow: BrowserWindow | null = null;
@@ -787,6 +827,8 @@ function showMainWindow(): void {
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
+  // Back in the foreground: engines stay resident again instead of being released on idle.
+  localEngines.foreground();
 }
 
 /** The explicit exit: tears down agents, terminals, MCP servers and the Beholdd child (see will-quit). */
@@ -4949,6 +4991,7 @@ const RELOAD_WRITE_HOLD_MS = 2_000;
 let waitForWritesHeld = false;
 let waitForLlamaVulkanHeld = false;
 let waitForRemoteHeld = false;
+let waitForLocalEnginesHeld = false;
 
 app.on('will-quit', (event) => {
   // One wait per quit: a second will-quit (app.quit() after the wait) proceeds straight through.
@@ -4973,6 +5016,14 @@ app.on('will-quit', (event) => {
     event.preventDefault();
     waitForLlamaVulkanHeld = true;
     void llamaVulkan.stopOnQuit().finally(() => app.quit());
+    return;
+  }
+  // The unit-backed loopback engines, for the same reason: a quit must not leave a 30B
+  // checkpoint resident with nothing left to ask it anything.
+  if (localEngines.states().some((engine) => engine.ownership === 'app') && !waitForLocalEnginesHeld) {
+    event.preventDefault();
+    waitForLocalEnginesHeld = true;
+    void localEngines.stopOnQuit().finally(() => app.quit());
     return;
   }
   for (const [runId, { carbonKey, model, partial, flushedContentLength }] of runningTurnCarbons) {

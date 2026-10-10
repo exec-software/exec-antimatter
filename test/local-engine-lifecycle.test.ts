@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { engineEndpoint, execStartArgv, isAddressableUnit, LocalEngineLifecycle, parseUnitFacts, portInArgv } from '../src/main/localEngineLifecycle';
+
+const EXEC_START = (binary: string, port: number, extra = ''): string =>
+  `{ path=${binary} ; argv[]=${binary} -m /models/M.gguf --ctx-size 32768 --parallel 1${extra} --host 127.0.0.1 --port ${port} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`;
+
+const BINARY = '/vendor/llama-vulkan/runtime/llama-server';
+
+/**
+ * A fake `systemctl --user` over a small set of units, plus a fake loopback server whose health
+ * follows the unit it belongs to. Nothing here shells out or touches a real socket.
+ */
+function world(options: { units?: Array<{ unit: string; port: number; state?: string; binary?: string }>; model?: string | null } = {}) {
+  const units = (options.units ?? [{ unit: 'llama-coder.service', port: 8086 }]).map((entry) => ({
+    unit: entry.unit, port: entry.port, state: entry.state ?? 'inactive', binary: entry.binary ?? BINARY,
+  }));
+  const state = {
+    units, clock: 0, commands: [] as string[][], portFree: true,
+    model: options.model === undefined ? 'qwen3-coder-30b' : options.model,
+    busy: false, applying: false, servedModels: ['qwen3-coder-30b'],
+    unhealthy: false, failOnStart: false,
+  };
+  const find = (unit: string) => state.units.find((entry) => entry.unit === unit);
+  const command = async (args: string[]): Promise<string> => {
+    state.commands.push([...args]);
+    if (args[0] === 'list-unit-files') return state.units.map((entry) => `${entry.unit} disabled enabled`).join('\n') + '\n';
+    if (args[0] === 'show') {
+      const names = args.slice(1).filter((arg) => !arg.startsWith('--'));
+      return names.map((name) => {
+        const entry = find(name);
+        if (!entry) return '';
+        return `Id=${entry.unit}\nLoadState=loaded\nActiveState=${entry.state}\nMainPID=${entry.state === 'active' ? 400 : 0}\nExecStart=${EXEC_START(entry.binary, entry.port)}\n`;
+      }).filter(Boolean).join('\n');
+    }
+    if (args[0] === 'reset-failed') { const entry = find(args[1]); if (entry) entry.state = 'inactive'; return ''; }
+    if (args[0] === 'start') {
+      const entry = find(args[1]);
+      if (entry) entry.state = state.failOnStart ? 'failed' : 'active';
+      return '';
+    }
+    if (args[0] === 'stop') { const entry = find(args[1]); if (entry) entry.state = 'inactive'; return ''; }
+    throw new Error(`unexpected systemctl call: ${args.join(' ')}`);
+  };
+  const lifecycle = new LocalEngineLifecycle({
+    busy: () => state.busy,
+    applying: () => state.applying,
+    command,
+    probe: async (endpoint, path) => {
+      const port = Number(new URL(endpoint).port);
+      const entry = state.units.find((candidate) => candidate.port === port);
+      if (!entry || entry.state !== 'active' || state.unhealthy) throw new Error('connection refused');
+      if (path === '/health') return { status: 'ok' };
+      return { data: state.servedModels.map((id) => ({ id })) };
+    },
+    portFree: async () => state.portFree,
+    now: () => state.clock,
+    sleep: async (ms) => { state.clock += ms; },
+    startupTimeoutMs: 10_000,
+    log: () => {},
+  });
+  const source = { sourceId: 'local-qwen3-coder-30b', baseUrl: 'http://127.0.0.1:8086/v1', model: state.model };
+  return { state, lifecycle, find, source, ensure: () => lifecycle.ensureRunning(source) };
+}
+
+const verbs = (commands: string[][]): string[] => commands.map((args) => args[0]);
+
+test('engineEndpoint accepts loopback llama-server roots and rejects everything else', () => {
+  assert.equal(engineEndpoint('http://127.0.0.1:8086/v1'), 'http://127.0.0.1:8086');
+  assert.equal(engineEndpoint('http://localhost:8086/v1/'), 'http://127.0.0.1:8086');
+  assert.equal(engineEndpoint('http://127.0.0.1:8086/'), 'http://127.0.0.1:8086');
+  // A remote provider must never be handed to the unit lifecycle.
+  assert.equal(engineEndpoint('https://api.anthropic.com/v1'), null);
+  assert.equal(engineEndpoint('http://192.168.1.5:8086/v1'), null);
+  assert.equal(engineEndpoint('http://127.0.0.1:8086/v1/chat/completions'), null);
+  assert.equal(engineEndpoint('http://user:pass@127.0.0.1:8086/v1'), null);
+  assert.equal(engineEndpoint('not a url'), null);
+});
+
+test('ExecStart is parsed for its port whether the flag is split or joined', () => {
+  assert.equal(portInArgv(execStartArgv(EXEC_START(BINARY, 8086))), '8086');
+  assert.equal(portInArgv([BINARY, '--port=8081']), '8081');
+  assert.equal(portInArgv([BINARY, '--host', '127.0.0.1']), null);
+  // A flag-shaped value in argv[0] position is not a port declaration.
+  assert.equal(portInArgv(['--port', '9999'].slice(0, 1)), null);
+  const facts = parseUnitFacts(`Id=llama-coder.service\nLoadState=loaded\nActiveState=inactive\nMainPID=0\nExecStart=${EXEC_START(BINARY, 8086)}\n`);
+  assert.equal(facts.length, 1);
+  assert.equal(facts[0].id, 'llama-coder.service');
+  assert.equal(portInArgv(facts[0].argv), '8086');
+  // An unloaded unit is not a candidate for anything.
+  assert.equal(parseUnitFacts('Id=x.service\nLoadState=not-found\nActiveState=inactive\n').length, 0);
+});
+
+test('template units are never handed to systemd', () => {
+  // `systemctl show` fails outright on a template name, which would take the whole batched call
+  // down with it. A real user session has several of these.
+  assert.equal(isAddressableUnit('llama-coder.service'), true);
+  assert.equal(isAddressableUnit('llama-coder@1.service'), true);
+  assert.equal(isAddressableUnit('gnome-session-manager@.service'), false);
+  assert.equal(isAddressableUnit('systemd-ask-password@.service'), false);
+  assert.equal(isAddressableUnit('wireplumber@.service'), false);
+  assert.equal(isAddressableUnit('not-a-unit'), false);
+  assert.equal(isAddressableUnit(''), false);
+});
+
+test('a session full of unrelated services still resolves the right unit', async () => {
+  // The enumeration is over every user service, templates included; only the llama-server units
+  // on the requested port may survive it.
+  const { state, lifecycle, find } = world({ units: [
+    { unit: 'gnome-session-manager@.service', port: 0, binary: '/usr/libexec/gnome-session' },
+    { unit: 'pipewire.service', port: 0, binary: '/usr/bin/pipewire' },
+    { unit: 'llama-omni.service', port: 8081 },
+    { unit: 'llama-coder.service', port: 8086 },
+  ] });
+  await lifecycle.ensureRunning({ sourceId: 's', baseUrl: 'http://127.0.0.1:8086/v1', model: 'qwen3-coder-30b' });
+  assert.equal(find('llama-coder.service')!.state, 'active');
+  assert.equal(find('llama-omni.service')!.state, 'inactive', 'only the requested port is started');
+  const shown = state.commands.filter((args) => args[0] === 'show').flat();
+  assert.ok(!shown.includes('gnome-session-manager@.service'), 'a template name must never be queried');
+});
+
+test('nothing is started until a request needs it, and then exactly once', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  assert.deepEqual(state.commands, [], 'constructing the lifecycle must not touch systemd');
+  await ensure();
+  assert.equal(find('llama-coder.service')!.state, 'active');
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), ['start']);
+  // A second request against a healthy engine is a no-op, not another start.
+  state.commands.length = 0;
+  await ensure();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), []);
+  assert.equal(lifecycle.owns('local-qwen3-coder-30b'), true);
+});
+
+test('a failed unit is reset before being started again', async () => {
+  const { state, find, ensure } = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'failed' }] });
+  await ensure();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'reset-failed' || verb === 'start'),
+    ['reset-failed', 'start']);
+  assert.equal(find('llama-coder.service')!.state, 'active');
+});
+
+test('a server somebody else started is used but never owned', async () => {
+  const { state, lifecycle, ensure } = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'active' }] });
+  await ensure();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start' || verb === 'stop'), []);
+  const [engine] = lifecycle.states();
+  assert.equal(engine.ownership, 'external');
+  assert.equal(lifecycle.owns('local-qwen3-coder-30b'), false);
+  // Neither backgrounding nor quitting may take away a server we did not start.
+  await lifecycle.background();
+  await lifecycle.stopOnQuit();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'stop'), []);
+  await assert.rejects(lifecycle.stopSource('local-qwen3-coder-30b'), /managed outside Antimatter/);
+});
+
+test('a foreign listener on the port stops the start rather than being adopted', async () => {
+  const { state, ensure } = world();
+  state.portFree = false;
+  await assert.rejects(ensure(), /already listening on http:\/\/127\.0\.0\.1:8086/);
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), []);
+});
+
+test('a source with no matching unit says so instead of starting something else', async () => {
+  const { lifecycle } = world({ units: [{ unit: 'llama-omni.service', port: 8081 }] });
+  await assert.rejects(
+    lifecycle.ensureRunning({ sourceId: 's', baseUrl: 'http://127.0.0.1:8086/v1', model: 'm' }),
+    /No llama-server user service is configured to listen on http:\/\/127\.0\.0\.1:8086/
+  );
+});
+
+test('two units on one port are refused rather than guessed between', async () => {
+  const { lifecycle } = world({ units: [
+    { unit: 'llama-coder.service', port: 8086 },
+    { unit: 'llama-coder-alt.service', port: 8086 },
+  ] });
+  await assert.rejects(lifecycle.ensureRunning({ sourceId: 's', baseUrl: 'http://127.0.0.1:8086/v1', model: null }),
+    /More than one user service is configured/);
+});
+
+test('a unit that runs something other than llama-server is not a candidate', async () => {
+  const { lifecycle } = world({ units: [{ unit: 'llama-coder.service', port: 8086, binary: '/usr/bin/python3' }] });
+  await assert.rejects(lifecycle.ensureRunning({ sourceId: 's', baseUrl: 'http://127.0.0.1:8086/v1', model: null }),
+    /No llama-server user service is configured/);
+});
+
+test('the wrong checkpoint on the right port is not ready', async () => {
+  const { state, ensure } = world();
+  state.servedModels = ['some-other-model'];
+  await assert.rejects(ensure(), /did not become ready/);
+});
+
+test('a multi-model source only requires the server to be serving something', async () => {
+  const { state, lifecycle } = world({ model: null });
+  state.servedModels = ['anything-at-all'];
+  await lifecycle.ensureRunning({ sourceId: 's', baseUrl: 'http://127.0.0.1:8086/v1', model: null });
+  assert.equal(lifecycle.states()[0].ownership, 'app');
+});
+
+test('a unit that fails to start reports the journal rather than hanging', async () => {
+  const { state, ensure } = world();
+  state.failOnStart = true;
+  await assert.rejects(ensure(), /failed to start\. Check `journalctl --user -u llama-coder\.service`/);
+});
+
+test('closing the window releases an idle engine', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+  state.commands.length = 0;
+  await lifecycle.background();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'stop'), ['stop']);
+  assert.equal(find('llama-coder.service')!.state, 'inactive');
+  assert.deepEqual(lifecycle.states(), []);
+});
+
+test('closing the window waits for a turn in flight, then releases', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+  state.busy = true;
+  state.commands.length = 0;
+  await lifecycle.background();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'stop'), [], 'a running turn must not be killed');
+  assert.equal(find('llama-coder.service')!.state, 'active');
+  state.busy = false;
+  await lifecycle.tick();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'stop'), ['stop']);
+});
+
+test('reopening the window cancels a pending release', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+  state.busy = true;
+  await lifecycle.background();
+  lifecycle.foreground();
+  state.busy = false;
+  state.commands.length = 0;
+  await lifecycle.tick();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'stop'), []);
+  assert.equal(find('llama-coder.service')!.state, 'active');
+});
+
+test('quitting takes down every engine Antimatter started', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+  state.busy = true;
+  state.commands.length = 0;
+  await lifecycle.stopOnQuit();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'stop'), ['stop'], 'a quit is a hard boundary');
+  assert.equal(find('llama-coder.service')!.state, 'inactive');
+});
+
+test('a crash is retried three times with widening gaps, then left alone', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+
+  const die = async () => {
+    find('llama-coder.service')!.state = 'failed';
+    state.failOnStart = true;
+    state.commands.length = 0;
+    await lifecycle.tick();
+  };
+
+  const elapsed: number[] = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const before = state.clock;
+    await die();
+    elapsed.push(state.clock - before);
+    assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), ['start'], `attempt ${attempt + 1} should restart`);
+  }
+  // The gaps widen; each includes its restart delay plus the bounded readiness wait after it.
+  assert.ok(elapsed[0] >= 2_000 && elapsed[1] >= 8_000 && elapsed[2] >= 30_000, `gaps did not widen: ${elapsed.join(', ')}`);
+
+  // Budget spent: the fourth death is recorded and not retried, so an OOM-killing model cannot
+  // thrash the desktop for the rest of the session.
+  await die();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), []);
+  const [engine] = lifecycle.states();
+  assert.equal(engine.gaveUp, true);
+  assert.equal(engine.failures, 4);
+  assert.match(engine.lastError ?? '', /stopped 4 times/);
+
+  // Further ticks stay quiet rather than retrying.
+  state.commands.length = 0;
+  await lifecycle.tick();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), []);
+
+  // An explicit request clears the verdict and tries again.
+  state.failOnStart = false;
+  await ensure();
+  assert.equal(lifecycle.states()[0].gaveUp, false);
+});
+
+test('a sustained healthy period clears the failure count', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+  find('llama-coder.service')!.state = 'failed';
+  await lifecycle.tick();
+  assert.equal(lifecycle.states()[0].failures, 1);
+  assert.equal(find('llama-coder.service')!.state, 'active', 'the first failure is retried');
+  state.clock += 6 * 60_000;
+  await lifecycle.tick();
+  assert.equal(lifecycle.states()[0].failures, 0);
+});
+
+test('supervision stands down while an engine profile switch is restarting a unit', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+  state.applying = true;
+  find('llama-coder.service')!.state = 'inactive';
+  state.commands.length = 0;
+  await lifecycle.tick();
+  assert.deepEqual(state.commands, [], 'a deliberate restart must not be raced');
+  assert.equal(lifecycle.states()[0].failures, 0);
+});
+
+test('a crash is not restarted while the window is closed', async () => {
+  const { state, lifecycle, find, ensure } = world();
+  await ensure();
+  await lifecycle.background();
+  find('llama-coder.service')!.state = 'failed';
+  state.commands.length = 0;
+  await lifecycle.tick();
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), []);
+});
+
+test('a remote source is not given a lifecycle at all', async () => {
+  const { state, lifecycle } = world();
+  await lifecycle.ensureRunning({ sourceId: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude' });
+  assert.deepEqual(state.commands, []);
+  assert.deepEqual(lifecycle.states(), []);
+});

@@ -1,8 +1,11 @@
 import {
   assertInferenceServerId,
+  LOCAL_ENGINE_PREFIX,
+  localEngineSourceId,
   type InferenceServerId,
   type InferenceServerState,
 } from '../api/inferenceServers';
+import type { LocalEngineState } from './localEngineLifecycle';
 
 /**
  * Both engines report nearly the same shape already. This module is the only place that turns
@@ -52,11 +55,19 @@ export interface InferenceServerDeps {
   };
   /** The native CPU engine is reached through its own configured source id. */
   beholddSourceId: string;
+  /**
+   * The unit-backed loopback engines Antimatter has registered. Only sources present here can be
+   * named by an `engine:` id, which is what keeps that id from addressing anything else.
+   */
+  localEngines: {
+    states(): LocalEngineState[];
+    stopSource(sourceId: string): Promise<void>;
+  };
   busy(sourceId: string): boolean;
   sourceName(sourceId: string): string | null;
 }
 
-const NAMES: Record<InferenceServerId, { name: string; role: string }> = {
+const NAMES: Record<'bundled-beholdd' | 'bundled-llama-vulkan', { name: string; role: string }> = {
   'bundled-beholdd': {
     name: 'Beholdd (bundled CPU)',
     role: 'The native CPU engine. Serves the bundled checkpoint without a GPU.',
@@ -98,7 +109,7 @@ export class InferenceServers {
   }
 
   /** An engine whose status cannot be read is reported as unknown, never as stopped. */
-  private unreadable(id: InferenceServerId, cause: unknown): InferenceServerState {
+  private unreadable(id: 'bundled-beholdd' | 'bundled-llama-vulkan', cause: unknown): InferenceServerState {
     return {
       id, ...NAMES[id], running: false, ready: false, ownership: null, pid: null, startedAt: null,
       endpoint: null, detail: null, sourceId: null, sourceName: null, busy: false, startable: false,
@@ -149,6 +160,41 @@ export class InferenceServers {
   }
 
   /**
+   * One row per unit-backed engine Antimatter has registered. A failed engine that spent its
+   * restart budget keeps its row, carrying the reason: giving up quietly would leave the panel
+   * claiming nothing is wrong while chats fail.
+   */
+  private localEngineState(engine: LocalEngineState): InferenceServerState {
+    const name = this.deps.sourceName(engine.sourceId) ?? engine.model ?? engine.unit;
+    const detail = engine.gaveUp || engine.lastError
+      ? `${engine.unit} — ${engine.lastError ?? 'stopped repeatedly and was not restarted again.'}`
+      : engine.unit;
+    return {
+      id: `${LOCAL_ENGINE_PREFIX}${engine.sourceId}`,
+      name,
+      role: engine.ownership === 'external'
+        ? 'A local llama.cpp server started outside Antimatter. Used, but not managed from here.'
+        : 'A local llama.cpp server Antimatter started for this source. It is released when the window closes.',
+      running: engine.running && !engine.gaveUp,
+      ready: engine.ready && !engine.gaveUp,
+      ownership: engine.ownership,
+      pid: null,
+      startedAt: engine.startedAt,
+      endpoint: engine.endpoint,
+      detail,
+      sourceId: engine.sourceId,
+      sourceName: this.deps.sourceName(engine.sourceId),
+      busy: this.deps.busy(engine.sourceId),
+      // Starting happens through a request, which is the only thing that knows which model to
+      // ask for. Offering a bare "start" here would load a checkpoint with nothing to use it.
+      startable: false,
+      lastExit: null,
+      logs: engine.logs,
+      statusError: null,
+    };
+  }
+
+  /**
    * The native engine probes its endpoint, so resolve both together rather than in sequence.
    * Either may fail on its own without taking the other's controls down with it.
    */
@@ -157,7 +203,12 @@ export class InferenceServers {
       this.beholddState().catch((cause) => this.unreadable('bundled-beholdd', cause)),
       (async () => this.routerState())().catch((cause) => this.unreadable('bundled-llama-vulkan', cause)),
     ]);
-    return [cpu, router];
+    let engines: InferenceServerState[] = [];
+    // The bundled servers' controls must render even if this list cannot be built, but a failure
+    // here is a defect rather than a state worth hiding, so it is reported rather than swallowed.
+    try { engines = this.deps.localEngines.states().map((engine) => this.localEngineState(engine)); }
+    catch (cause) { console.error('[inference-servers] local engine states unavailable:', cause); }
+    return [cpu, router, ...engines];
   }
 
   private assertActionable(state: InferenceServerState, verb: string, force: boolean): void {
@@ -174,8 +225,23 @@ export class InferenceServers {
     }
   }
 
+  /** Resolve an `engine:` id against the registered engines, so an invented one names nothing. */
+  private async localEngine(id: InferenceServerId): Promise<InferenceServerState | null> {
+    const sourceId = localEngineSourceId(id);
+    if (sourceId === null) return null;
+    const engine = this.deps.localEngines.states().find((candidate) => candidate.sourceId === sourceId);
+    if (!engine) throw new Error('That inference server is not available.');
+    return this.localEngineState(engine);
+  }
+
   async start(value: unknown): Promise<InferenceServerState[]> {
     const id = assertInferenceServerId(value);
+    const engine = await this.localEngine(id);
+    if (engine) {
+      // A unit-backed engine is started by the request that needs it, which is the only place
+      // that knows which model to ask for and which source to bill the work to.
+      throw new Error(`${engine.name} starts itself on the next request that needs it.`);
+    }
     if (id === 'bundled-beholdd') await this.deps.beholdd.start({});
     else {
       const sourceId = this.deps.router.managedSourceId();
@@ -186,6 +252,12 @@ export class InferenceServers {
 
   async stop(value: unknown, force = false): Promise<InferenceServerState[]> {
     const id = assertInferenceServerId(value);
+    const engine = await this.localEngine(id);
+    if (engine) {
+      this.assertActionable(engine, 'stopped', force);
+      await this.deps.localEngines.stopSource(engine.sourceId!);
+      return this.list();
+    }
     const current = (await this.list()).find((state) => state.id === id);
     if (!current) throw new Error('That inference server is not available.');
     this.assertActionable(current, 'stopped', force);
@@ -202,6 +274,14 @@ export class InferenceServers {
    */
   async restart(value: unknown, force = false): Promise<InferenceServerState[]> {
     const id = assertInferenceServerId(value);
+    const engine = await this.localEngine(id);
+    if (engine) {
+      // Stop only: the next request brings it back, with its retry budget reset. Restarting it
+      // here would reload a checkpoint that may have nothing waiting to use it.
+      this.assertActionable(engine, 'restarted', force);
+      await this.deps.localEngines.stopSource(engine.sourceId!);
+      return this.list();
+    }
     const current = (await this.list()).find((state) => state.id === id);
     if (!current) throw new Error('That inference server is not available.');
     this.assertActionable(current, 'restarted', force);
