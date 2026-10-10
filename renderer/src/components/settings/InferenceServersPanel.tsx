@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CircleStop, Cpu, Play, RotateCw, TriangleAlert, Zap } from 'lucide-react';
+import { CircleStop, Cpu, Play, RotateCw, Server, TriangleAlert, Zap } from 'lucide-react';
 import type { InferenceServerId, InferenceServerState } from '../../../../src/api/inferenceServers';
 import type { ProviderConfig } from '../../types';
 
@@ -21,10 +21,14 @@ const uptime = (startedAt: number | null): string | null => {
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 };
 
-const ICONS: Record<InferenceServerId, typeof Cpu> = {
+/** The two bundled servers have their own marks; a unit-backed engine falls back to the generic. */
+const ICONS: Partial<Record<InferenceServerId, typeof Cpu>> = {
   'bundled-beholdd': Cpu,
   'bundled-llama-vulkan': Zap,
 };
+
+/** A loopback engine Antimatter runs from a user systemd unit, rather than spawning itself. */
+const isUnitEngine = (id: InferenceServerId): boolean => id.startsWith('engine:');
 
 /** The sources these servers serve: the two bundled ones and every prepared workload. */
 const isLocalEngineSource = (id: string): boolean =>
@@ -116,13 +120,15 @@ export function InferenceServersPanel({ active = true }: { active?: boolean }) {
   return <div className="space-y-3">
     <p className="text-xs leading-5 text-ink-2">
       These servers run on this computer and are started by Antimatter. Restart one that is running
-      but no longer answering; the router comes back bound to the same workload.
+      but no longer answering; the router comes back bound to the same workload. The engines listed
+      from a source start on the first request that needs them, and are released when this window
+      closes — stopping one here simply hands its memory back until the next request.
     </p>
     {error && <p role="alert" className="flex items-start gap-2 text-xs text-danger"><TriangleAlert size={13} className="mt-0.5 shrink-0" />{error}</p>}
     {note && !error && <p role="status" className="text-xs text-accent">{note}</p>}
 
     {servers.map((server) => {
-      const Icon = ICONS[server.id];
+      const Icon = ICONS[server.id] ?? Server;
       const external = server.ownership === 'external';
       const acting = busy === server.id;
       const state = server.statusError !== null ? 'status unavailable'
@@ -165,7 +171,7 @@ export function InferenceServersPanel({ active = true }: { active?: boolean }) {
             className="flex items-center gap-1.5 rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 hover:text-ink disabled:opacity-50">
             <CircleStop size={12} />{acting ? 'Stopping…' : 'Stop server'}
           </button>}
-          {server.running && <button type="button" disabled={acting || external || server.statusError !== null}
+          {server.running && !isUnitEngine(server.id) && <button type="button" disabled={acting || external || server.statusError !== null}
             onClick={() => void act(server.id, 'restart')} title="Stop the server and start it again"
             className="flex items-center gap-1.5 rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 hover:text-ink disabled:opacity-50">
             <RotateCw size={12} />{acting ? 'Restarting…' : 'Restart server'}

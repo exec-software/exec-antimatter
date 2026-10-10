@@ -2,6 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { assertInferenceServerAction, assertInferenceServerId } from '../src/api/inferenceServers';
 import { InferenceServers, type InferenceServerDeps, type RouterSelection } from '../src/main/inferenceServers';
+import type { LocalEngineState } from '../src/main/localEngineLifecycle';
+
+const ENGINE: LocalEngineState = {
+  sourceId: 'local-qwen3-coder-30b',
+  unit: 'llama-coder.service',
+  endpoint: 'http://127.0.0.1:8086',
+  model: 'qwen3-coder-30b',
+  ownership: 'app',
+  running: true,
+  ready: true,
+  startedAt: 1000,
+  failures: 0,
+  gaveUp: false,
+  lastError: null,
+  logs: ['starting', 'ready'],
+};
 
 const SELECTION: RouterSelection = {
   sourceId: 'workload-deepseek-v4-flash-0731-q2',
@@ -22,6 +38,7 @@ interface Harness {
     selections: Record<string, RouterSelection | undefined>;
     selectionThrows: boolean;
     beholddOwnership: 'app' | 'external' | null;
+    engines: LocalEngineState[];
   };
 }
 
@@ -36,6 +53,7 @@ function harness(overrides: Partial<Harness['state']> = {}): Harness {
     selections: { 'workload-deepseek-v4-flash-0731-q2': SELECTION },
     selectionThrows: false,
     beholddOwnership: null,
+    engines: [],
     ...overrides,
   };
   const deps: InferenceServerDeps = {
@@ -73,6 +91,10 @@ function harness(overrides: Partial<Harness['state']> = {}): Harness {
       hasPackagedModel: () => state.packaged,
     },
     beholddSourceId: 'bundled-beholdd',
+    localEngines: {
+      states: () => state.engines,
+      stopSource: async (sourceId) => { calls.push(`engine.stop:${sourceId}`); state.engines = state.engines.filter((engine) => engine.sourceId !== sourceId); },
+    },
     busy: (sourceId) => state.busy.has(sourceId),
     sourceName: (sourceId) => (sourceId === 'bundled-beholdd' ? 'Bundled CPU' : 'DeepSeek V4 Flash 0731'),
   };
@@ -215,6 +237,7 @@ test('one unreadable engine never hides the other engine\u2019s controls', async
       hasPackagedModel: () => true,
     },
     beholddSourceId: 'bundled-beholdd',
+    localEngines: { states: () => [], stopSource: async () => {} },
     busy: () => false,
     sourceName: () => 'Compatibility',
   });
@@ -234,4 +257,55 @@ test('one unreadable engine never hides the other engine\u2019s controls', async
   await assert.rejects(() => servers.stop('bundled-beholdd'), /status could not be read/);
   await assert.rejects(() => servers.stop('bundled-beholdd', true), /status could not be read/);
   assert.deepEqual(calls, ['router.stop', 'router.start']);
+});
+
+test('a unit-backed engine is a row of its own, stopped but never started from here', async () => {
+  const { servers, calls, state } = harness({ engines: [{ ...ENGINE }] });
+  const listed = await servers.list();
+  assert.equal(listed.length, 3, 'the two bundled servers plus the engine');
+  const engine = listed[2];
+  assert.equal(engine.id, 'engine:local-qwen3-coder-30b');
+  assert.equal(engine.ownership, 'app');
+  assert.equal(engine.ready, true);
+  assert.equal(engine.endpoint, 'http://127.0.0.1:8086');
+  assert.equal(engine.detail, 'llama-coder.service');
+  // Starting belongs to the request that needs the model, so the panel does not offer it.
+  assert.equal(engine.startable, false);
+  await assert.rejects(servers.start('engine:local-qwen3-coder-30b'), /starts itself on the next request/);
+  assert.deepEqual(calls, []);
+
+  await servers.stop('engine:local-qwen3-coder-30b');
+  assert.deepEqual(calls, ['engine.stop:local-qwen3-coder-30b']);
+  assert.equal((await servers.list()).length, 2);
+  assert.equal(state.engines.length, 0);
+});
+
+test('an engine serving a turn is not stopped without an explicit override', async () => {
+  const { servers, calls } = harness({ engines: [{ ...ENGINE }], busy: new Set(['local-qwen3-coder-30b']) });
+  await assert.rejects(servers.stop('engine:local-qwen3-coder-30b'), /serving a request right now/);
+  assert.deepEqual(calls, []);
+  await servers.stop('engine:local-qwen3-coder-30b', true);
+  assert.deepEqual(calls, ['engine.stop:local-qwen3-coder-30b']);
+});
+
+test('an engine Antimatter did not start cannot be stopped from the panel', async () => {
+  const { servers, calls } = harness({ engines: [{ ...ENGINE, ownership: 'external' }] });
+  await assert.rejects(servers.stop('engine:local-qwen3-coder-30b'), /managed outside Antimatter/);
+  assert.deepEqual(calls, []);
+});
+
+test('an engine that spent its restart budget keeps its row and carries the reason', async () => {
+  const { servers } = harness({ engines: [{ ...ENGINE, running: false, ready: false, gaveUp: true,
+    failures: 4, lastError: 'llama-coder.service stopped 4 times and was not restarted again.' }] });
+  const engine = (await servers.list())[2];
+  assert.equal(engine.running, false);
+  assert.equal(engine.ready, false);
+  assert.match(engine.detail ?? '', /stopped 4 times and was not restarted again/);
+});
+
+test('an engine id the renderer invented resolves to nothing', async () => {
+  const { servers, calls } = harness({ engines: [{ ...ENGINE }] });
+  await assert.rejects(servers.stop('engine:not-a-source'), /not available/);
+  // Shape-valid but unregistered, so it never reaches a stop.
+  assert.deepEqual(calls, []);
 });
