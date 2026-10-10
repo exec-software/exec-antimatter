@@ -19,6 +19,15 @@ import { SettingsPage } from './components/settings/SettingsPage';
 import type { SettingsTarget } from './components/settings/navigation';
 import { SetupWizard } from './components/setup/SetupWizard';
 import { InferenceDebugOverlay } from './components/developer/InferenceDebugOverlay';
+import { ToastHost } from './components/ToastHost';
+import { onToastAction } from './toasts';
+import {
+  DECLINE_PROJECT_ACTION,
+  declineProject,
+  LEARN_PROJECT_ACTION,
+  learnProjectPrompt,
+  offerProjectLearning,
+} from './projectLearning';
 import { loadDebugOverlay, saveDebugOverlay, useInferenceMetrics } from './lib/inferenceMetrics';
 import type { AssistantSettings } from '../../src/api/setup';
 import { DeveloperPage } from './components/developer/DeveloperPage';
@@ -1460,6 +1469,45 @@ export default function App() {
    * The thread id comes from the composer rather than from state here, because at the moment a
    * draft is flushed on the way out, the active conversation is already the next one.
    */
+  /**
+   * The offer to learn the current project, and what its two answers do.
+   *
+   * Asked once the memory state is known rather than on mount, because "has this project any
+   * notes" is the whole question and the answer arrives over IPC. Re-asked when memory changes,
+   * so recording the first note retires the offer rather than leaving it on screen.
+   *
+   * `Learn this project` fills the composer and focuses it; it deliberately does not send. On
+   * this box a dense 123B holds the only slot for minutes, and that is not something a
+   * dismissible notice should start on its own.
+   */
+  useEffect(() => {
+    const dispose = [
+      onToastAction(LEARN_PROJECT_ACTION, () => {
+        void window.electronAPI.memory.state().then((state) => {
+          composerRef.current?.setText(learnProjectPrompt(state.current));
+          composerRef.current?.focus();
+        }).catch(() => undefined);
+      }),
+      onToastAction(DECLINE_PROJECT_ACTION, () => {
+        void window.electronAPI.memory.state()
+          .then((state) => declineProject(state.current))
+          .catch(() => undefined);
+      }),
+    ];
+    const check = () => {
+      void window.electronAPI.memory.state().then((state) => offerProjectLearning({
+        current: state.current,
+        notes: state.project.notes.length,
+        instructions: state.project.instructions.length,
+        memoryEnabled: state.settings.enabled,
+      // A project whose knowledge cannot be read is not a project to nag about.
+      })).catch(() => undefined);
+    };
+    check();
+    const unsubscribe = window.electronAPI.onMemoryChanged(check);
+    return () => { for (const off of dispose) off(); unsubscribe(); };
+  }, []);
+
   const handleDraftChange = useCallback((threadId: string, draft: Draft) => {
     setDrafts((prev) => {
       const existing = prev[threadId];
@@ -1888,6 +1936,11 @@ export default function App() {
             aria-label={`Preparing Antimatter ${restartPreparing.version} restart`}
           />
         )}
+        {/*
+          Last in the shell and position: fixed, so a notice is not clipped by whichever panel
+          raised it. Renders nothing at all while the list is empty.
+        */}
+        <ToastHost />
       </div>
       </PreviewPanelProvider>
       </ConversationUiProvider>
