@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Check, Clock, LayoutDashboard, Moon, Sun } from 'lucide-react';
-import { DEFAULT_APPEARANCE, minutesOfDay, nextThemeBoundary, resolveTheme, type AppearanceSettings, type AppearanceTheme } from '../../../../src/api/appearance';
+import { appearanceEquals, DEFAULT_APPEARANCE, minutesOfDay, nextThemeBoundary, resolveTheme, type AppearanceSettings, type AppearanceTheme } from '../../../../src/api/appearance';
 import { getAppearance, saveAppearance, subscribeAppearance } from '../../appearance';
 import { accentPresets, paletteFor } from '../../theme';
+import { FontsSection } from './FontsSection';
 
 function ThemePreview({ theme, accent }: { theme: AppearanceTheme; accent: string }) {
   // A preview always shows one lightness, so it deliberately ignores any active schedule.
@@ -50,6 +51,9 @@ export function AppearancePanel() {
     return () => clearInterval(timer);
   }, [settings.autoTheme, settings.autoLightFrom, settings.autoDarkFrom]);
   const valid = /^#[\da-f]{6}$/i.test(draft);
+  // By value, not by identity: `fonts` is an object, and comparing it with === would report
+  // "changed" forever and leave the reset link permanently enabled.
+  const atDefaults = appearanceEquals(settings, DEFAULT_APPEARANCE);
 
   const active = resolveTheme(settings, clock);
   const palette = useMemo(() => paletteFor(settings, clock), [settings, clock]);
@@ -183,8 +187,11 @@ export function AppearancePanel() {
       </form>
       {!valid && <p id="accent-validation" className="mt-2 text-xs text-danger">Use a six-digit hex color, for example #33b7a6.</p>}
     </fieldset>
+    <div className="mt-5 border-t border-line pt-5">
+      <FontsSection fonts={settings.fonts} disabled={pending} onChange={(fonts) => void update({ fonts })} />
+    </div>
     <div className="mt-3 flex flex-wrap items-center gap-3">
-      <button type="button" disabled={pending || (Object.keys(DEFAULT_APPEARANCE) as (keyof AppearanceSettings)[]).every((key) => settings[key] === DEFAULT_APPEARANCE[key]) && draft === DEFAULT_APPEARANCE.secondaryAccent}
+      <button type="button" disabled={pending || atDefaults && draft === DEFAULT_APPEARANCE.secondaryAccent}
         onClick={() => void update({ ...DEFAULT_APPEARANCE })}
         className="rounded text-[11px] text-ink-2 underline decoration-line underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-default disabled:opacity-40">Reset to dark &amp; teal</button>
       <p role="status" className="text-[11px] text-ink-2">{pending ? 'Saving appearance…' : notice}</p>

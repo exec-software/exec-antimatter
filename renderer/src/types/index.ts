@@ -7,6 +7,8 @@ export type {
   DeviceMemoryReading,
 } from '../../../src/api/deviceMemory';
 import type { DeviceMemoryReading } from '../../../src/api/deviceMemory';
+import type { SystemFontFamily } from '../../../src/api/fonts';
+export type { BundledFont, FontChoice, FontRole, FontSettings, SystemFontFamily } from '../../../src/api/fonts';
 
 export interface Attachment {
   id: string;
@@ -1500,6 +1502,9 @@ declare global {
       };
       deviceMemory: {
         sample(): Promise<DeviceMemoryReading>;
+      };
+      systemFonts: {
+        list(): Promise<SystemFontFamily[]>;
       };
       hub: {
         state(): Promise<HubState>;

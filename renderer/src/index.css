@@ -16,6 +16,21 @@
   Electron app has no business depending on a font CDN at runtime, and because the OFL permits
   it. See assets/fonts/README.md for the terms and the designers.
 */
+/*
+  C64 Keyboard, CC0 1.0 (public domain) — bundled for the same reason as the wordmark face: an
+  Electron app has no business depending on a font CDN at runtime. woff2 rather than ttf, at
+  7 KB for the whole family. `font-display: swap` because unlike the wordmark this one may be
+  carrying the entire interface, and a blocking face means a blank window.
+  See assets/fonts/README.md for the terms and the reconstruction's provenance.
+*/
+@font-face {
+  font-family: 'C64 Keyboard';
+  src: url('./assets/fonts/c64-keyboard.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 @font-face {
   font-family: 'USSR Stencil';
   src: url('./assets/fonts/ussr-stencil.ttf') format('truetype');
@@ -57,6 +72,31 @@
 @layer base {
   body {
     @apply bg-surface text-ink antialiased;
+    /*
+      The configured interface face and size. Both are custom properties so a change repaints
+      without a reload, and both carry a literal fallback for the moment before the renderer has
+      applied anything -- and for the standalone windows, which never do.
+    */
+    font-family: var(--font-ui, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif);
+    font-size: var(--font-ui-size, 13px);
+  }
+
+  /*
+    Prose the model produced, which is read rather than operated. It is the one place the chat
+    face applies; giving it to the whole body would put a reading size on every button.
+  */
+  .font-chat-surface {
+    font-family: var(--font-chat, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif);
+    font-size: var(--font-chat-size, 15px);
+  }
+
+  /* Code, wherever it appears: fenced blocks, inline spans, the terminal. */
+  code, pre, kbd, samp, .font-mono-surface {
+    font-family: var(--font-mono, ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace);
+  }
+
+  pre, .font-mono-surface {
+    font-size: var(--font-mono-size, 13px);
   }
 }
 

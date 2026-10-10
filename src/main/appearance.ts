@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_APPEARANCE, normalizeAppearance, resolveTheme, validateAppearancePatch, type AppearanceSettings } from '../api/appearance';
+import { appearanceEquals, DEFAULT_APPEARANCE, normalizeAppearance, resolveTheme, validateAppearancePatch, type AppearanceSettings } from '../api/appearance';
 import { writePrivateFileAtomic } from './privateState';
 
 const MAX_SETTINGS_BYTES = 4096;
@@ -37,7 +37,7 @@ export class AppearanceSettingsStore {
 
   update(value: unknown): AppearanceSettings {
     const next = normalizeAppearance({ ...this.current, ...validateAppearancePatch(value) });
-    if ((Object.keys(next) as (keyof AppearanceSettings)[]).every((key) => next[key] === this.current[key])) return this.get();
+    if (appearanceEquals(next, this.current)) return this.get();
     // Do not publish a new in-memory value when the durable write fails.
     this.write(this.file, `${JSON.stringify({ version: 1, ...next }, null, 2)}\n`);
     this.current = next;

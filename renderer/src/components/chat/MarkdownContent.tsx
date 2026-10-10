@@ -36,7 +36,10 @@ export function MarkdownContent({ content, start = 0, end = content.length, full
 
   return (
     <div
-      className={`min-w-0 break-words ${tone === 'muted' ? 'text-sm leading-6 text-ink-2' : 'text-[15px] leading-7 text-ink'}`}
+      // `font-chat-surface` carries the configured reading face and size. The muted tone keeps
+      // its own `text-sm`, which sits in Tailwind's utilities layer and so still wins over it:
+      // a subagent's aside should stay smaller than the answer it belongs to.
+      className={`font-chat-surface min-w-0 break-words ${tone === 'muted' ? 'text-sm leading-6 text-ink-2' : 'leading-7 text-ink'}`}
     >
       <Markdown
         remarkPlugins={[remarkGfm]}
