@@ -159,24 +159,73 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return `${(connection?.baseUrl ?? this.config.baseUrl).replace(/\/+$/, '')}/chat/completions`;
   }
 
-  /** Tool results and tool calls ride in fields the plain chat path never sets. */
+  /**
+   * Tool results and tool calls ride in fields the plain chat path never sets.
+   *
+   * The loop also injects out-of-band turns -- steering notes, background chat reports, the
+   * auto-continue nudge -- and emits an assistant turn per round, so a transcript reaching here
+   * can hold two user turns or two assistant turns in a row. Hosted APIs accept that; a strict
+   * Jinja chat template does not. Mistral's raises outright:
+   *
+   *   After the optional system message, conversation roles must alternate user and assistant
+   *   roles except for tool calls and results.
+   *
+   * Its parity counter looks only at user turns and at assistant turns *without* tool calls,
+   * skipping tool results and tool-calling assistant turns entirely, and demands the counted run
+   * read user, assistant, user, assistant. It also accepts `system` only at index 0, and rejects
+   * an assistant turn carrying neither content nor tool calls. So canonicalize all three here,
+   * the way the Anthropic path already coalesces for that API's own alternation rule.
+   */
   private wireMessages(messages: Message[]) {
-    return messages.map((message) => {
+    type Wire = { role: string; content: string | null; tool_call_id?: string; tool_calls?: unknown[] };
+    const wired: Wire[] = [];
+    const system: string[] = [];
+    // The newest counted turn, held by reference so a repeat can merge straight into it.
+    let counted: Wire | undefined;
+
+    for (const message of messages) {
+      if (message.role === 'system') {
+        // Several system turns, or one that arrived late, collapse into the single leading block.
+        if (message.content) system.push(message.content);
+        continue;
+      }
       if (message.role === 'tool') {
-        return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
+        wired.push({ role: 'tool', tool_call_id: message.toolCallId, content: message.content });
+        continue;
       }
       if (message.toolCalls?.length) {
         // Old persisted transcripts may predate the loop-side repair. Never keep forwarding a
         // truncated JSON fragment: compatible servers otherwise repair/log the same bad call on
         // every request for the rest of the conversation.
-        return {
+        wired.push({
+          // Empty string, not null: a tool-calling turn skips the template's `is string` branch
+          // and falls through to `content | length`, which throws on null. '' satisfies both, and
+          // the OpenAI schema accepts either for a turn that carries tool calls.
           role: message.role,
-          content: message.content || null,
+          content: message.content || '',
           tool_calls: message.toolCalls.map((call) => toolCallForHistory(call)),
-        };
+        });
+        continue;
       }
-      return { role: message.role, content: message.content };
-    });
+      // An assistant turn with no text and no calls says nothing and is rejected outright, so it
+      // is dropped rather than merged -- it would otherwise leave a stray blank line behind.
+      if (message.role === 'assistant' && !message.content) continue;
+      // The format cannot express an assistant turn before the first user turn.
+      if (message.role === 'assistant' && !counted) continue;
+      if (counted?.role === message.role) {
+        // Adjacency is judged on the counted run, so a note separated from the previous turn by
+        // only tool traffic still merges. That can render an injected note a little earlier than
+        // it arrived, which is immaterial for one that was out-of-band to begin with, and is
+        // preferable to inventing a turn to pad the sequence with.
+        counted.content = counted.content ? `${counted.content}\n\n${message.content}` : message.content;
+        continue;
+      }
+      const entry: Wire = { role: message.role, content: message.content };
+      wired.push(entry);
+      counted = entry;
+    }
+
+    return system.length ? [{ role: 'system', content: system.join('\n\n') }, ...wired] : wired;
   }
 
   private body(request: ChatRequest, stream: boolean): Record<string, unknown> {

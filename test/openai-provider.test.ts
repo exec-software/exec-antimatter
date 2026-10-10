@@ -738,3 +738,170 @@ test('streams a reasoning model\'s thinking apart from its answer', async () => 
     ['The console ', 'already has tabs.']
   );
 });
+
+/**
+ * A faithful transcription of the checks in Mistral Small 4's own GGUF chat template, read out of
+ * `tokenizer.chat_template` in the checkpoint this repository's catalog pins. Keeping the rules
+ * here rather than a golden string means a wire change is judged against the engine's real
+ * contract instead of against today's output.
+ */
+function templateViolations(messages: { role: string; content: unknown; tool_calls?: unknown[]; tool_call_id?: string }[]): string[] {
+  const problems: string[] = [];
+  const body = messages[0]?.role === 'system' ? messages.slice(1) : messages;
+  // Only messages[0] may be a system turn; anywhere else the render loop rejects the role.
+  for (const [index, message] of body.entries()) {
+    if (!['user', 'assistant', 'tool'].includes(message.role)) {
+      problems.push(`only user, assistant and tool roles are supported, got ${message.role} at ${index}`);
+    }
+    // An assistant turn must carry content or tool calls; empty-and-callless is rejected.
+    if (message.role === 'assistant' && !message.content && !message.tool_calls?.length) {
+      problems.push(`assistant turn at ${index} has neither content nor tool calls`);
+    }
+    // A non-string content skips the template's `is string` branch and reaches `content | length`,
+    // which throws on null. Antimatter only ever has string content, so '' is the empty case.
+    if (message.role === 'assistant' && typeof message.content !== 'string') {
+      problems.push(`assistant turn at ${index} has ${message.content === null ? 'null' : 'non-string'} content`);
+    }
+  }
+  // The parity counter skips tool results and tool-calling assistant turns entirely.
+  let index = 0;
+  for (const message of body) {
+    const counted = message.role === 'user' || (message.role === 'assistant' && !message.tool_calls?.length);
+    if (!counted) continue;
+    if ((message.role === 'user') !== (index % 2 === 0)) {
+      problems.push(`roles must alternate: ${message.role} at counted position ${index}`);
+    }
+    index += 1;
+  }
+  return problems;
+}
+
+/** Drives a real request and hands back the messages that went over the wire. */
+async function postedMessages(messages: ChatRequest['messages']) {
+  const originalFetch = globalThis.fetch;
+  let body: Record<string, unknown> | undefined;
+  globalThis.fetch = (async (_input, init) => {
+    body = JSON.parse(String(init?.body));
+    return Response.json({ choices: [{ message: { content: 'ok' } }] });
+  }) as typeof fetch;
+  try {
+    await new OpenAICompatibleProvider(config).chat({ ...request, messages });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  return (body?.messages ?? []) as Parameters<typeof templateViolations>[0];
+}
+
+test('the template rejects the loop transcript that a strict engine 500s on', () => {
+  // What the loop legitimately produces today, and what Mistral's template refuses to render.
+  assert.deepEqual(templateViolations([
+    { role: 'system', content: 'Be brief.' },
+    { role: 'user', content: 'Check the build.' },
+    { role: 'user', content: 'A chat message arrived.' },
+  ]), ['roles must alternate: user at counted position 1']);
+  assert.deepEqual(templateViolations([
+    { role: 'user', content: 'Hi' },
+    { role: 'assistant', content: 'Round one.' },
+    { role: 'assistant', content: 'Round two.' },
+  ]), ['roles must alternate: assistant at counted position 2']);
+  // This one alternates correctly; it is the empty assistant turn alone that is refused.
+  assert.deepEqual(templateViolations([{ role: 'user', content: 'Hi' }, { role: 'assistant', content: '' }]),
+    ['assistant turn at 1 has neither content nor tool calls']);
+  assert.deepEqual(templateViolations([{ role: 'user', content: 'Hi' }, { role: 'system', content: 'Late.' }]),
+    ['only user, assistant and tool roles are supported, got system at 1']);
+  // Null content on a tool-calling turn reaches `content | length` and throws, so it is refused
+  // even though the OpenAI schema permits it.
+  assert.deepEqual(templateViolations([
+    { role: 'user', content: 'Hi' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1' }] },
+  ]), ['assistant turn at 1 has null content']);
+  // A clean alternating transcript, with tool traffic, is accepted.
+  assert.deepEqual(templateViolations([
+    { role: 'system', content: 'Be brief.' },
+    { role: 'user', content: 'Check it.' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1' }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'done' },
+    { role: 'assistant', content: 'Checked.' },
+    { role: 'user', content: 'Thanks.' },
+  ]), []);
+});
+
+test('the wire canonicalizes a loop transcript into one a strict template renders', async () => {
+  const messages = await postedMessages([
+    { id: 'u1', role: 'user', content: 'Check the build.' },
+    { id: 'b1', role: 'user', content: 'A chat message arrived.' },
+    { id: 'a1', role: 'assistant', content: '', toolCalls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{}' } }] },
+    { id: 't1', role: 'tool', toolCallId: 'c1', name: 'run', content: 'exit 0' },
+    { id: 'a2', role: 'assistant', content: 'The build is green.' },
+    { id: 'a3', role: 'assistant', content: 'Nothing else to report.' },
+    { id: 'sys', role: 'system', content: 'Stay terse.' },
+    { id: 'empty', role: 'assistant', content: '' },
+    { id: 'n1', role: 'user', content: 'Now run the tests.' },
+    { id: 'n2', role: 'user', content: 'Then stop.' },
+  ]);
+
+  assert.deepEqual(templateViolations(messages), [], 'the canonical form must satisfy the template');
+  assert.deepEqual(messages, [
+    { role: 'system', content: 'Stay terse.' },
+    { role: 'user', content: 'Check the build.\n\nA chat message arrived.' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'exit 0' },
+    { role: 'assistant', content: 'The build is green.\n\nNothing else to report.' },
+    { role: 'user', content: 'Now run the tests.\n\nThen stop.' },
+  ]);
+});
+
+test('canonicalizing keeps every word, the tool pairing, and the system block', async () => {
+  // A note separated from the previous user turn by only tool traffic still merges.
+  const acrossTools = await postedMessages([
+    { id: 'u1', role: 'user', content: 'First.' },
+    { id: 'a1', role: 'assistant', content: '', toolCalls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{}' } }] },
+    { id: 't1', role: 'tool', toolCallId: 'c1', name: 'run', content: 'out' },
+    { id: 'b1', role: 'user', content: 'Background note.' },
+  ]);
+  assert.deepEqual(templateViolations(acrossTools), []);
+  assert.equal(acrossTools[0].content, 'First.\n\nBackground note.');
+  assert.equal(acrossTools[1].role, 'assistant');
+  assert.equal(acrossTools[2].role, 'tool', 'a result still follows the call it answers');
+
+  // Several system turns collapse into the single leading block the template can read.
+  const manySystems = await postedMessages([
+    { id: 's1', role: 'system', content: 'One.' },
+    { id: 'u1', role: 'user', content: 'Hi.' },
+    { id: 's2', role: 'system', content: 'Two.' },
+  ]);
+  assert.deepEqual(templateViolations(manySystems), []);
+  assert.deepEqual(manySystems, [{ role: 'system', content: 'One.\n\nTwo.' }, { role: 'user', content: 'Hi.' }]);
+
+  // The format has no way to say "assistant spoke before the user did".
+  const leadingAssistant = await postedMessages([
+    { id: 'a0', role: 'assistant', content: 'Greetings.' },
+    { id: 'u1', role: 'user', content: 'Hi.' },
+    { id: 'a1', role: 'assistant', content: 'Hello.' },
+  ]);
+  assert.deepEqual(templateViolations(leadingAssistant), []);
+  assert.deepEqual(leadingAssistant, [{ role: 'user', content: 'Hi.' }, { role: 'assistant', content: 'Hello.' }]);
+
+  // An ordinary alternating transcript is passed through untouched.
+  const plain = await postedMessages([
+    { id: 'u1', role: 'user', content: 'Hi.' },
+    { id: 'a1', role: 'assistant', content: 'Hello.' },
+    { id: 'u2', role: 'user', content: 'Bye.' },
+  ]);
+  assert.deepEqual(plain, [
+    { role: 'user', content: 'Hi.' },
+    { role: 'assistant', content: 'Hello.' },
+    { role: 'user', content: 'Bye.' },
+  ]);
+});
+
+test('a tool-calling turn carries an empty string, never null', async () => {
+  const messages = await postedMessages([
+    { id: 'u1', role: 'user', content: 'Run it.' },
+    { id: 'a1', role: 'assistant', content: '', toolCalls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{}' } }] },
+    { id: 't1', role: 'tool', toolCallId: 'c1', name: 'run', content: 'ok' },
+  ]);
+  assert.deepEqual(templateViolations(messages), []);
+  assert.equal(messages[1].content, '', 'null here throws inside the template, before the model is reached');
+  assert.notEqual(messages[1].content, null);
+});
