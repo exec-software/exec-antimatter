@@ -58,7 +58,6 @@ import {
   forget as forgetTurn,
   noteContext,
   noteError,
-  NO_TURNS,
   queueSteer,
   runningThreads,
   runOf,
@@ -66,6 +65,7 @@ import {
   updateStats,
   type LiveTurns,
 } from './lib/liveTurns';
+import { currentTurns, subscribeTurns, updateTurns } from './lib/liveTurnsStore';
 import { select as selectTerminal, start as startTerminal } from './plugins/terminal/session';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
@@ -246,7 +246,8 @@ export default function App() {
    * reserved turns this way; holding one `isStreaming` here is what used to disable the composer
    * in every other chat until the running one finished.
    */
-  const [turns, setTurns] = useState<LiveTurns>(NO_TURNS);
+  // Module-scoped, so a Fast Refresh of this component cannot drop a turn main is still running.
+  const turns = useSyncExternalStore(subscribeTurns, currentTurns, currentTurns);
   const [sessionStartedAt] = useState(() => Date.now());
   const [access, setAccess] = useState<AccessSettings>({ directory: null, mode: 'ask' });
   const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
@@ -342,8 +343,7 @@ export default function App() {
    * for the same reason they always did: they must not be torn down and rebuilt per token.
    */
   const changeTurns = useCallback((change: (turns: LiveTurns) => LiveTurns) => {
-    turnsRef.current = change(turnsRef.current);
-    setTurns(change);
+    turnsRef.current = updateTurns(change);
   }, []);
 
   if (!conversationCheckpointRef.current) {
