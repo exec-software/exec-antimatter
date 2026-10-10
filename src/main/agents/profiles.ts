@@ -268,6 +268,18 @@ const QWEN3_OMNI = 'qwen3-omni-30b';
  */
 const DEEPSEEK_V4_FLASH = 'deepseek-v4-flash-0731-ud-q2_k_xl';
 
+/**
+ * Qwen3-Coder-Next, the 80B-A3B agentic coder: 3B active, 262,144 native, non-thinking.
+ *
+ * The coder for a single large GPU. `qwen3next` is a hybrid — 48 blocks as
+ * 12 x (3 x Gated DeltaNet -> 1 x Gated Attention) — so only 12 of them hold a KV cache, at
+ * 24 KiB/token against Qwen3-Coder 30B's 96. That is why it gets two starters rather than one:
+ * a full 262,144-token window and a six-way subagent pool are both affordable on the same
+ * carveout, and which one is right depends on the work rather than on the hardware.
+ */
+const QWEN3_CODER_NEXT = 'qwen3-coder-next-80b';
+const QWEN3_CODER_NEXT_SOURCE = 'local-qwen3-coder-next-80b';
+
 /** The first Nemotron replacement shipped with the smaller single-pool Q4 checkpoint. */
 const LEGACY_Q4_TWO_BOX: StoredProfile = {
   id: 'two-box',
@@ -352,6 +364,49 @@ const STARTERS: StoredProfile[] = [
       // the two-box profile: loopback, because a picture of this desktop should not leave it.
       audio: { provider: null, model: QWEN3_OMNI },
       image: { provider: null, model: QWEN3_OMNI },
+    },
+  },
+  {
+    id: 'coder-next-straight',
+    mode: 'local',
+    name: 'Coder Next - full window',
+    description: 'Qwen3-Coder-Next 80B holding all 262,144 tokens in one sequence, Omni still seeing and hearing.',
+    roles: {
+      // The straight-shot half of a deliberate pair. Identical bindings to `coder-next-pool`;
+      // what differs is the workload each slot runs under — ADR 0001's middle level, which is
+      // exactly the distinction that previously had nowhere to live and ended up as two
+      // orchestration profiles called `Default` and `Orchestrated`.
+      //
+      // One slot means no subagent concurrency: a subagent and its parent share it and
+      // serialize. That is the point of this profile — a single agent with a great deal in
+      // view — and `coder-next-pool` is the one for fanning work out.
+      default: { provider: QWEN3_CODER_NEXT_SOURCE, model: QWEN3_CODER_NEXT, workload: 'full-window' },
+      security: { provider: QWEN3_CODER_NEXT_SOURCE, model: QWEN3_CODER_NEXT, workload: 'full-window' },
+      code: { provider: QWEN3_CODER_NEXT_SOURCE, model: QWEN3_CODER_NEXT, workload: 'full-window' },
+      // Unchanged from every profile before it: Omni holds the roles it can actually serve, on
+      // the loopback, because a screenshot of this desktop should not leave it.
+      audio: { provider: null, model: QWEN3_OMNI, workload: null },
+      image: { provider: null, model: QWEN3_OMNI, workload: null },
+    },
+  },
+  {
+    id: 'coder-next-pool',
+    mode: 'local',
+    name: 'Coder Next - subagent pool',
+    description: 'Qwen3-Coder-Next 80B across six 65,536-token slots so subagents run in parallel, Omni seeing and hearing.',
+    roles: {
+      // The fan-out half, and the one to load when subagents matter. Subagents have no app-side
+      // pool — they queue on the backend's slots. A server holding six runs six of these
+      // bindings at once and makes the seventh wait, so the slot count is the concurrency.
+      //
+      // A pool trades per-stream latency for aggregate throughput. That is the right trade when
+      // six agents are working and the wrong one when a person is waiting on one answer, which
+      // is the whole reason both starters exist instead of a single compromise.
+      default: { provider: QWEN3_CODER_NEXT_SOURCE, model: QWEN3_CODER_NEXT, workload: 'fan-out' },
+      security: { provider: QWEN3_CODER_NEXT_SOURCE, model: QWEN3_CODER_NEXT, workload: 'fan-out' },
+      code: { provider: QWEN3_CODER_NEXT_SOURCE, model: QWEN3_CODER_NEXT, workload: 'fan-out' },
+      audio: { provider: null, model: QWEN3_OMNI, workload: null },
+      image: { provider: null, model: QWEN3_OMNI, workload: null },
     },
   },
 ];

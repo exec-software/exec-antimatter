@@ -161,6 +161,51 @@ One thing the author said they would do and had not yet: rename the orchestratio
 want to be coder *workloads* on the Qwen3-Coder model, with the orchestration profile named for
 the workflow it describes.
 
+## Update — 2026-10-09, later the same day
+
+Two things happened that this section was waiting for, both on hardware.
+
+**The v1 → v2 store migration has now run on this machine, on the real store, and satisfies the
+contract.** Both pre-existing overrides — `npu-gpt-oss-20b::gpt-oss-20b-FLM` and
+`local-gpt-oss-20b-vulkan::gpt-oss-20b-vulkan` — became that model's single workload, named
+`Default`, marked default, with settings byte-identical. `~/.antimatter/model-profiles.json` is
+`version: 2`. It was triggered the way the design intends, by a write (`createWorkload`) rather
+than by a migration command, and the pre-migration file is preserved twice over:
+`model-profiles.v1-before-adr0001.json` and a timestamped `.bak-`. So the single most valuable
+untested thing in this ADR is now tested, and it passed.
+
+**The `Default` / `Orchestrated` rename happened by being superseded rather than renamed.** The
+shape the author wanted — workloads on the coder, profiles named for the workflow — now exists for
+real, on a new model:
+
+- `Qwen/Qwen3-Coder-Next-GGUF` 80B-A3B Q4_K_M is in the prepared download catalog, pinned and
+  SHA-256 verified, and served by `llama-coder-next.service` on port 8087.
+- Two **model workloads** on it: `full-window` (262,144) and `fan-out` (65,536).
+- Two **orchestration profiles**, `coder-next-straight` and `coder-next-pool`, whose role tables
+  are identical and which differ *only* in the workload their coder slots bind. A test asserts
+  that, because the moment they differ elsewhere they have stopped being a pair.
+- `~/.local/bin/coder-next-mode` switches the serving mode and the recorded window together,
+  the same job `coder-mode` does for the 30B.
+
+This is the first use of stage 3's `workload` field by anything other than a test, and it is the
+case the ADR was written for: one checkpoint, two ways of using it, named.
+
+`single-box` and `single-box-maxctx` are deliberately left in place. They are the 30B
+arrangement, they still work, and `llama-coder-next.service` declares `Conflicts=` on
+`llama-coder.service` so the two can never fight over the carveout.
+
+What this does **not** resolve: **Q2** is now more clearly worth doing, not less. The `fan-out`
+workload asks for 65,536 and the server in `straight` mode serves 262,144 in one slot — fine. But
+`full-window` against `pool` mode asks for 262,144 from a server serving 65,536 per slot, and
+`withEngineContext` will clamp that silently. The pairing is currently documented in a comment and
+enforced by nothing, which is exactly the drift `coder-mode` was built to prevent. **The honest
+summary is that this work made Q2's absence easier to hit, not harder.**
+
+The measurements behind the two profiles are in
+[../model-provenance/qwen3-coder-next.md](../model-provenance/qwen3-coder-next.md): 12 of 48
+blocks hold a KV cache at 24 KiB/token, six slots deliver 93.8 tok/s against 57.8 for one, a
+130,007-token needle was retrieved correctly, and q8_0 KV does work through the hybrid allocator.
+
 If testing turns something up, it goes in the stage table above as a regression against the stage
 that owns it, not in this section. This section is only the state of play.
 
@@ -380,6 +425,10 @@ Blocking stage 3 or later, safe to defer:
   serving 32k is resolvable — `withEngineContext` already clamps it — but silently. Warning is
   cheap and would have caught the kind of drift `coder-mode` exists to prevent. Stage 5 makes the
   Distribution section the obvious place for it, since it already reports measured capacity.
+  **Now live rather than hypothetical:** the `full-window` workload asks for 262,144, and
+  selecting it while `coder-next-mode` has the server in `pool` mode (65,536 per slot) clamps
+  without a word. A comment in two YAML files is the only thing pairing them. This is the
+  highest-value remaining follow-up in the ADR.
 - **Q7 — should the node protocol ever accept a command?** Opened by stage 5 rather than answered
   by it. Publishing capacity needed one read-only scope; fetching weights or starting an engine
   needs a write scope, and the two are different decisions about someone's machine.

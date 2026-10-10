@@ -165,3 +165,40 @@ test('a projector workload is only as ready as its weakest file', () => {
   assert.equal(failed?.download?.error, 'checksum mismatch');
   assert.equal(view([])?.download, null);
 });
+
+test('the 80B coder is pinned as a four-shard Q4_K_M set and serves its native window', () => {
+  const workload = workloadById('qwen3-coder-next-80b-q4');
+  assert.equal(workload.files.length, 4);
+  assert.equal(workloadBytes(workload), 48410992032);
+  // The shard set must collapse to exactly the variant key the queue will look for. A shard
+  // naming change would otherwise leave a catalog entry that downloads and never matches.
+  const variants = groupVariants(workload.files);
+  assert.equal(variants.length, 1);
+  assert.equal(variants[0].key, 'Qwen3-Coder-Next-Q4_K_M/Qwen3-Coder-Next-Q4_K_M');
+  assert.equal(variants[0].shards, 4);
+  assert.equal(variants[0].complete, true);
+  assert.equal(variants[0].quant, 'Q4_K_M');
+  assert.equal(workload.requiresPeers, false);
+
+  // 262,144 is the card's native window and the ceiling both serving modes divide up. Serving
+  // more would be YaRN territory, which the card validates only to 131,072.
+  const preset = renderWorkloadPreset('qwen3-coder-next-80b-q4', '/models/coder-next-00001-of-00004.gguf');
+  assert.match(preset, /ctx-size = 262144/);
+  assert.match(preset, /fit-ctx = 262144/);
+  assert.match(preset, /load-on-startup = false/);
+});
+
+test('adaptive placement follows active parameters, not download size', () => {
+  // A 3B-active MoE may spill to CPU: the answer gets slower, not useless. The big checkpoints
+  // must keep demanding a full offload, so this pairing is asserted rather than left to a
+  // comment — renaming an id would otherwise silently move a workload between the two.
+  for (const id of ['qwen3-coder-30b-q8', 'qwen3-omni-30b-q8', 'qwen3-coder-next-80b-q4']) {
+    const projector = id === 'qwen3-omni-30b-q8' ? '/models/mmproj.gguf' : undefined;
+    const preset = renderWorkloadPreset(id, '/models/model.gguf', [], projector);
+    assert.match(preset, /^fit = on$/m, id);
+    assert.match(preset, /^device = Vulkan0$/m, id);
+    assert.doesNotMatch(preset, /n-gpu-layers/, id);
+  }
+  assert.match(renderWorkloadPreset('deepseek-v4-flash-0731-q2', '/models/model.gguf'), /^n-gpu-layers = 999$/m);
+  assert.match(renderWorkloadPreset('mimo-v26-flash-mxfp4', '/models/model.gguf', ['box:50052']), /^n-gpu-layers = 999$/m);
+});

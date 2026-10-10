@@ -162,11 +162,59 @@ test('the Single box profile keeps every role local and gives the generalist the
   assert.equal(oneBox.roles.image.model, 'qwen3-omni-30b');
 });
 
-test('seeding Single box does not disturb Two boxes', (t) => {
+test('seeding writes every starter and disturbs none of the others', (t) => {
   scratch(t);
   profiles.ensureSeeded();
   const ids = profiles.list().map((profile) => profile.id).sort();
-  assert.deepEqual(ids, ['one-box', 'two-box']);
+  assert.deepEqual(ids, ['coder-next-pool', 'coder-next-straight', 'one-box', 'two-box']);
+});
+
+test('the Coder Next starters are one model used two ways, differing only in workload', (t) => {
+  scratch(t);
+  profiles.ensureSeeded();
+
+  const straight = profiles.find('coder-next-straight')!;
+  const pool = profiles.find('coder-next-pool')!;
+  const coder = 'qwen3-coder-next-80b';
+  const source = 'local-qwen3-coder-next-80b';
+
+  // The whole point of the pair: same model, same source, same roles — the workload is the
+  // only axis of difference. If these ever diverge elsewhere, the pair has stopped being a
+  // pair and become two unrelated profiles, which is the confusion ADR 0001 exists to fix.
+  assert.deepEqual(Object.keys(straight.roles).sort(), Object.keys(pool.roles).sort());
+  for (const role of ['default', 'security', 'code']) {
+    assert.equal(straight.roles[role]!.model, coder, role);
+    assert.equal(pool.roles[role]!.model, coder, role);
+    assert.equal(straight.roles[role]!.provider, source, role);
+    assert.equal(pool.roles[role]!.provider, source, role);
+    assert.equal(straight.roles[role]!.workload, 'full-window', role);
+    assert.equal(pool.roles[role]!.workload, 'fan-out', role);
+  }
+
+  // Perception stays with the model that can perceive, local, on its own default workload —
+  // the coder's window and slot count say nothing about how Omni should be served.
+  for (const profile of [straight, pool]) {
+    for (const role of ['audio', 'image']) {
+      assert.equal(profile.roles[role]!.model, 'qwen3-omni-30b', `${profile.id}/${role}`);
+      assert.equal(profile.roles[role]!.provider, null, `${profile.id}/${role}`);
+      assert.equal(profile.roles[role]!.workload, null, `${profile.id}/${role}`);
+    }
+  }
+  assert.equal(straight.mode, 'local');
+  assert.equal(pool.mode, 'local');
+});
+
+test('a hand-written Coder Next profile is not overwritten by its starter', (t) => {
+  const root = scratch(t);
+  // The live profiles on a machine carry hand-written budget tables and measurements that
+  // `save()` would re-serialise away. Seeding must adopt the id, never rewrite the file.
+  const mine = 'id: coder-next-pool\nname: Mine\n# measured on this box\nroles:\n  default: some-other-model\n';
+  writeFileSync(join(root, 'coder-next-pool.yaml'), mine);
+  profiles.ensureSeeded();
+  assert.equal(readFileSync(join(root, 'coder-next-pool.yaml'), 'utf8'), mine);
+  assert.equal(profiles.find('coder-next-pool')!.name, 'Mine');
+  // The other starter is still written, because only the one that already existed was skipped.
+  assert.equal(profiles.find('coder-next-straight')!.name, 'Coder Next - full window');
 });
 
 test('the previous byte-for-byte builtin Two boxes profile migrates from Fable once', (t) => {
