@@ -109,6 +109,7 @@ import * as modelProfiles from './modelProfiles';
 import { ModelRuntimeProfileStore } from './modelRuntimeProfiles';
 import { LocalRuntimeServiceManager } from './localRuntimeService';
 import { engineEndpoint, LocalEngineLifecycle } from './localEngineLifecycle';
+import { readDeviceMemory } from './deviceMemory';
 import * as recipes from './recipes';
 import { modelsAgree, substitutionWarning } from './servedModel';
 import * as capture from './preview/capture';
@@ -4363,6 +4364,20 @@ const sampler = new Sampler(() =>
 );
 
 ipcMain.handle('vitals:sample', () => sampler.sample());
+
+/**
+ * Where a loaded checkpoint is resident, for the inference debug overlay. Polled while that
+ * overlay is open and not otherwise, for the same reason vitals is.
+ *
+ * The units passed are the engines the lifecycle has started, because a cgroup squeezing one of
+ * those is the explanation for a slow answer that no GPU tool can show: a capped `MemoryHigh`
+ * reclaims the mmap'd weights the GPU still needs through GTT, and the only visible symptom is
+ * that everything is inexplicably slow.
+ */
+ipcMain.handle('device-memory:sample', (event) => {
+  requireMainFrame(event);
+  return readDeviceMemory(localEngines.states().map((engine) => engine.unit));
+});
 
 // Model Hub IPC handlers. Every queue mutation answers with the whole list; progress also arrives on
 // hub:downloads, so a page that missed an event is corrected by the next one.

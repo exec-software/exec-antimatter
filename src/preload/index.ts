@@ -473,6 +473,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sample: () => ipcRenderer.invoke('vitals:sample'),
   },
 
+  // Where a loaded checkpoint is resident, for the inference debug overlay. Polled on the same
+  // terms: an overlay that is closed stops asking.
+  deviceMemory: {
+    sample: () => ipcRenderer.invoke('device-memory:sample'),
+  },
+
   // Model Hub: Hugging Face search, downloads, and the token. The token itself never comes back.
   hub: {
     state: () => ipcRenderer.invoke('hub:state'),
