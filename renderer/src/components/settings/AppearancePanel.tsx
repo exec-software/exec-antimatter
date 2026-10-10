@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Check, Moon, Sun } from 'lucide-react';
-import { DEFAULT_APPEARANCE, type AppearanceSettings } from '../../../../src/api/appearance';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Check, Clock, Moon, Sun } from 'lucide-react';
+import { DEFAULT_APPEARANCE, minutesOfDay, nextThemeBoundary, resolveTheme, type AppearanceSettings, type AppearanceTheme } from '../../../../src/api/appearance';
 import { getAppearance, saveAppearance, subscribeAppearance } from '../../appearance';
-import { ACCENT_PRESETS, paletteFor } from '../../theme';
+import { accentPresets, paletteFor } from '../../theme';
 
-function ThemePreview({ theme, accent }: { theme: AppearanceSettings['theme']; accent: string }) {
-  const p = paletteFor({ theme, secondaryAccent: accent });
+function ThemePreview({ theme, accent }: { theme: AppearanceTheme; accent: string }) {
+  // A preview always shows one lightness, so it deliberately ignores any active schedule.
+  const p = paletteFor({ theme, secondaryAccent: accent, autoTheme: false });
   return <span aria-hidden="true" className="flex h-24 overflow-hidden rounded-md border" style={{ background: p.surface, borderColor: p.line }}>
     <span className="flex w-1/4 flex-col gap-2 border-r p-2.5" style={{ background: p.surface2, borderColor: p.line }}>
       <span className="mb-1 h-1.5 w-4 rounded-sm" style={{ background: p.primary }} />
@@ -22,6 +23,14 @@ function ThemePreview({ theme, accent }: { theme: AppearanceSettings['theme']; a
   </span>;
 }
 
+/** "4h 12m", "12m", or a floor for the last minute, so the countdown never reads "0m". */
+function untilLabel(target: Date, now: Date): string {
+  const minutes = Math.round((target.getTime() - now.getTime()) / 60_000);
+  if (minutes < 1) return 'in under a minute';
+  const hours = Math.floor(minutes / 60);
+  return hours > 0 ? `in ${hours}h ${minutes % 60}m` : `in ${minutes}m`;
+}
+
 export function AppearancePanel() {
   const settings = useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance);
   const [draft, setDraft] = useState(settings.secondaryAccent);
@@ -30,9 +39,26 @@ export function AppearancePanel() {
   const [error, setError] = useState('');
   const saving = useRef(false);
   const alive = useRef(true);
+  // Main drives the actual switch; this clock only keeps the status line honest while the pane is open.
+  const [clock, setClock] = useState(() => new Date());
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => { setDraft(settings.secondaryAccent); }, [settings.secondaryAccent]);
+  useEffect(() => {
+    setClock(new Date());
+    if (!settings.autoTheme) return;
+    const timer = setInterval(() => setClock(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, [settings.autoTheme, settings.autoLightFrom, settings.autoDarkFrom]);
   const valid = /^#[\da-f]{6}$/i.test(draft);
+
+  const active = resolveTheme(settings, clock);
+  const palette = useMemo(() => paletteFor(settings, clock), [settings, clock]);
+  const boundary = nextThemeBoundary(settings, clock);
+  const presets = accentPresets(active);
+  // Seeds stay brand-true, so some are still re-toned for contrast. Painting and comparing the
+  // adapted tone keeps the swatch honest and lets the stored seed light its own chip.
+  const appliedAccent = (color: string) => paletteFor({ ...settings, secondaryAccent: color }, clock).accent;
+  const sameTimes = minutesOfDay(settings.autoLightFrom) === minutesOfDay(settings.autoDarkFrom);
 
   async function update(patch: Partial<AppearanceSettings>) {
     if (saving.current) return;
@@ -61,28 +87,65 @@ export function AppearancePanel() {
           const Icon = theme === 'dark' ? Moon : Sun;
           const label = theme === 'dark' ? 'Dark' : 'Light';
           return <label key={theme} className={`relative min-w-0 ${pending ? 'cursor-wait' : 'cursor-pointer'}`}>
+            {/* Choosing a theme by hand is an override, so it also ends the schedule. */}
             <input className="peer sr-only" type="radio" name="appearance-theme" value={theme} aria-label={`${label} theme`}
-              checked={settings.theme === theme} onChange={() => void update({ theme })} />
-            <span className={`block rounded-lg border p-2 transition peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-primary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface ${settings.theme === theme ? 'border-primary' : 'border-line hover:border-ink-3'}`}>
+              checked={active === theme} onChange={() => void update({ theme, autoTheme: false })} />
+            <span className={`block rounded-lg border p-2 transition peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-primary peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface ${active === theme ? 'border-primary' : 'border-line hover:border-ink-3'}`}>
               <ThemePreview theme={theme} accent={settings.secondaryAccent} />
               <span className="mt-2 flex flex-wrap items-center gap-1.5 px-1 text-xs text-ink"><Icon size={13} />{label}
                 {theme === 'dark' && <span className="text-[10px] text-ink-2">Default</span>}
-                {settings.theme === theme && <Check size={13} className="ml-auto text-primary" />}
+                {active === theme && <Check size={13} className="ml-auto text-primary" />}
               </span>
             </span>
           </label>;
         })}
       </div>
     </fieldset>
+    <div className="mt-4 max-w-lg rounded-lg border border-line p-3">
+      <div className="flex items-start justify-between gap-3">
+        <span className="min-w-0">
+          <span id="auto-theme-label" className="flex items-center gap-1.5 text-xs font-medium text-ink"><Clock size={13} />Switch automatically by time of day</span>
+          <span id="auto-theme-help" className="mt-1 block text-xs leading-5 text-ink-2">Antimatter follows your computer&rsquo;s local clock. Picking a theme above turns this back off.</span>
+        </span>
+        <button type="button" role="switch" aria-checked={settings.autoTheme} aria-labelledby="auto-theme-label" aria-describedby="auto-theme-help"
+          disabled={pending} onClick={() => void update({ autoTheme: !settings.autoTheme })}
+          className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:opacity-40 ${settings.autoTheme ? 'border-primary bg-primary' : 'border-line bg-surface-3'}`}>
+          <span aria-hidden="true" className={`absolute top-0.5 h-3.5 w-3.5 rounded-full transition-all ${settings.autoTheme ? 'left-[1.125rem] bg-on-primary' : 'left-0.5 bg-ink-3'}`} />
+        </button>
+      </div>
+      {settings.autoTheme && <fieldset disabled={pending} className="mt-3 border-t border-line-soft pt-3">
+        <legend className="sr-only">Automatic theme schedule</legend>
+        <div className="flex flex-wrap items-end gap-3">
+          {([['autoLightFrom', 'Light from', Sun], ['autoDarkFrom', 'Dark from', Moon]] as const).map(([key, label, Icon]) => <label key={key} className="flex flex-col gap-1 text-[11px] text-ink-2">
+            <span className="flex items-center gap-1"><Icon size={11} />{label}</span>
+            <input type="time" aria-label={label} value={settings[key]} step={60}
+              onChange={(event) => {
+                const next = event.target.value;
+                if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(next) || next === settings[key]) return;
+                void update({ [key]: next });
+              }}
+              className="h-8 rounded border border-line bg-surface-2 px-2 font-mono text-xs text-ink focus:border-primary focus:outline-none" />
+          </label>)}
+        </div>
+        <p role="status" className="mt-2 text-[11px] text-ink-2">
+          {sameTimes ? 'Choose two different times to switch between.'
+            : boundary ? <>Now {active}. Switches to {active === 'dark' ? 'light' : 'dark'} {untilLabel(boundary, clock)}.</>
+              : `Now ${active}.`}
+        </p>
+      </fieldset>}
+    </div>
     <fieldset disabled={pending} className="mt-5">
       <legend className="text-xs font-medium text-ink">Accent color</legend>
       <p id="accent-help" className="mt-1 max-w-lg text-xs leading-5 text-ink-2">Apply your color to buttons, focus rings, highlights, editor, terminal, and desktop windows. The tone adapts for contrast.</p>
-      <div className="mt-3 flex flex-wrap gap-2" aria-label="Accent presets">
-        {ACCENT_PRESETS.map((preset) => <button key={preset.color} type="button" aria-pressed={settings.secondaryAccent === preset.color}
-          onClick={() => void update({ secondaryAccent: preset.color })}
-          className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 ${settings.secondaryAccent === preset.color ? 'border-accent bg-accent/10' : 'border-line hover:bg-surface-2'}`}>
-          <span aria-hidden="true" className="h-3 w-3 rounded-full border border-black/10" style={{ background: paletteFor({ ...settings, secondaryAccent: preset.color }).accent }} />{preset.name}
-        </button>)}
+      <div className="mt-3 flex flex-wrap gap-2" aria-label={`Accent presets for the ${active} theme`}>
+        {presets.map((preset) => {
+          const tone = appliedAccent(preset.color);
+          return <button key={preset.color} type="button" aria-pressed={tone === palette.accent}
+            onClick={() => void update({ secondaryAccent: preset.color })}
+            className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-xs text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 ${tone === palette.accent ? 'border-accent bg-accent/10' : 'border-line hover:bg-surface-2'}`}>
+            <span aria-hidden="true" className="h-3 w-3 rounded-full border border-black/10" style={{ background: tone }} />{preset.name}
+          </button>;
+        })}
       </div>
       <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); if (valid) void update({ secondaryAccent: draft.toLowerCase() }); }}>
         <label className="flex flex-col gap-1 text-[11px] text-ink-2">Custom color
@@ -100,9 +163,9 @@ export function AppearancePanel() {
       {!valid && <p id="accent-validation" className="mt-2 text-xs text-danger">Use a six-digit hex color, for example #33b7a6.</p>}
     </fieldset>
     <div className="mt-3 flex flex-wrap items-center gap-3">
-      <button type="button" disabled={pending || (settings.theme === DEFAULT_APPEARANCE.theme && settings.secondaryAccent === DEFAULT_APPEARANCE.secondaryAccent && draft === DEFAULT_APPEARANCE.secondaryAccent)}
-        onClick={() => void update(DEFAULT_APPEARANCE)}
-        className="rounded text-[11px] text-ink-2 underline decoration-line underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-default disabled:opacity-40">Reset to dark & teal</button>
+      <button type="button" disabled={pending || (Object.keys(DEFAULT_APPEARANCE) as (keyof AppearanceSettings)[]).every((key) => settings[key] === DEFAULT_APPEARANCE[key]) && draft === DEFAULT_APPEARANCE.secondaryAccent}
+        onClick={() => void update({ ...DEFAULT_APPEARANCE })}
+        className="rounded text-[11px] text-ink-2 underline decoration-line underline-offset-4 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-default disabled:opacity-40">Reset to dark &amp; teal</button>
       <p role="status" className="text-[11px] text-ink-2">{pending ? 'Saving appearance…' : notice}</p>
     </div>
     {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}

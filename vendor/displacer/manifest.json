@@ -4,18 +4,18 @@
   "description": "Execute design tokens and web component library (TypeScript)",
   "source": "https://github.com/exec-software/exec-displacer",
   "version": "1.0.1",
-  "commit": "2afd983a4fd65d5038331c453b921160ec6c0733",
-  "committedAt": "2026-09-13T16:44:43-04:00",
+  "commit": "bfb2c5ec59718d2795b4c550a7270ee0050a554e",
+  "committedAt": "2026-10-10T11:18:37-04:00",
   "dirty": false,
-  "builtAt": "2026-09-19T19:00:41.163Z",
+  "builtAt": "2026-10-10T15:18:48.123Z",
   "builtBy": "npm run build",
   "releasePolicies": [],
   "artifacts": [
     {
       "path": "tokens",
       "type": "directory",
-      "bytes": 17648,
-      "sha256": "10792181c59e8dd0e7fd539293222d6bf68a34ed19e2d3b93dd439a59618e4db"
+      "bytes": 20684,
+      "sha256": "3df6648f730078061e09b0021593722e86fdb523aa950aa307771b0529959ec4"
     }
   ]
 }

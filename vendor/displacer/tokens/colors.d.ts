@@ -183,8 +183,54 @@ export declare const colors: {
             readonly quartz: "#6e6a65";
         };
     };
+    readonly 'clay-light': {
+        readonly bg: {
+            readonly page: "#f6f5f2";
+            readonly surface: "#fdfcf9";
+            readonly 'surface-alt': "#e9e7e2";
+            readonly raised: "#ffffff";
+        };
+        readonly fg: {
+            readonly default: "#292723";
+            readonly muted: "#615c55";
+            readonly subtle: "#6b645b";
+            readonly inverse: "#f0eee9";
+        };
+        readonly border: {
+            readonly default: "#d2cec6";
+            readonly muted: "#e5e1da";
+            readonly focus: "#9d4211";
+        };
+        readonly primary: {
+            readonly default: "#9d4211";
+            readonly hover: "#84370e";
+            readonly active: "#6e2e0c";
+            readonly muted: "rgba(157,66,17,0.12)";
+        };
+        readonly accent: {
+            readonly default: "#1e6a60";
+            readonly hover: "#195951";
+            readonly active: "#154a43";
+            readonly muted: "rgba(30,106,96,0.12)";
+        };
+        readonly semantic: {
+            readonly info: "#3266a0";
+            readonly success: "#337146";
+            readonly warning: "#84600c";
+            readonly error: "#b63838";
+        };
+        readonly jewel: {
+            readonly amethyst: "#9d4211";
+            readonly sapphire: "#376389";
+            readonly emerald: "#3a6845";
+            readonly ruby: "#a13b3b";
+            readonly topaz: "#745b21";
+            readonly citrine: "#1e6a60";
+            readonly quartz: "#625e5a";
+        };
+    };
 };
-export type DisplacerTheme = 'light' | 'dark' | 'mystic' | 'clay';
+export type DisplacerTheme = 'light' | 'dark' | 'mystic' | 'clay' | 'clay-light';
 export type DisplacerColor = typeof colors.light;
 /** Displacer's default theme, for products without a saved theme preference. */
 export declare const defaultTheme: DisplacerTheme;
