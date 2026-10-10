@@ -66,7 +66,8 @@ const briefOf = (request: ChatRequest) => request.messages.find((message) => mes
  */
 function world(
   t: { after(fn: () => unknown): void },
-  script: (request: ChatRequest, signal: AbortSignal | undefined, gate: Promise<void>) => Promise<StreamResult>
+  script: (request: ChatRequest, signal: AbortSignal | undefined, gate: Promise<void>) => Promise<StreamResult>,
+  perceives?: (model: string) => boolean
 ): Setup {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-delegation-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -92,6 +93,7 @@ function world(
       setup.choices.push([source, model]);
       return { provider, providerId: 'sub', model: 'sub-model', maxOutputTokens: 1000, budgetTokens: 100_000, sourceName: 'Sub' };
     },
+    perceives,
     defaultWorkspace: () => setup.workspace,
     defaultWorkspaceConfirmed: () => true,
     onActivity: () => undefined,
@@ -383,6 +385,60 @@ test('a child inherits its own parent model, while explicit agent pins still win
   await start(chat.agents, { agent: 'test-writer', task: 'Write more notes.' });
   await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
   assert.deepEqual(setup.choices[1], ['pinned-source', 'pinned-model']);
+});
+
+test('a chat child keeps the conversation model while an unattended run follows the profile', async (t) => {
+  const setup = world(t, writesThenReports);
+  profiles.save({
+    id: 'orchestrated',
+    name: 'Orchestrated',
+    description: 'test',
+    roles: {
+      default: { provider: 'profile-source', model: 'profile-model' },
+      code: { provider: 'profile-source', model: 'profile-model' },
+    },
+  });
+  profiles.select('orchestrated');
+
+  // A child the conversation starts inherits the conversation's model. The turn is open and its
+  // source is already serving it, so a profile role on a different source would start a second,
+  // conflicting engine and stop the one the conversation is talking to.
+  const chat = conversation(setup, 'full', true, { parentModel: { providerId: 'this-chat', model: 'this-model' } });
+  await start(chat.agents, { agent: 'test-writer', task: 'Write notes.' });
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.deepEqual(setup.choices[0], ['this-chat', 'this-model']);
+
+  // A run nobody is watching has no conversation model to inherit, so the selected profile is the
+  // background-agent policy that supplies the role's model.
+  const unattended = tasks.add({ agentId: 'test-writer', title: 'Unattended', prompt: 'Write notes.', startNow: true });
+  await runner.runNow(unattended);
+  assert.deepEqual(setup.choices[1], ['profile-source', 'profile-model']);
+
+  profiles.select(null);
+});
+
+test('a chat child keeps a perception role binding the conversation model cannot serve', async (t) => {
+  const setup = world(t, writesThenReports, (model) => model === 'profile-vision');
+  profiles.save({
+    id: 'orchestrated',
+    name: 'Orchestrated',
+    description: 'test',
+    roles: {
+      default: { provider: 'profile-source', model: 'profile-model' },
+      image: { provider: 'vision-source', model: 'profile-vision' },
+    },
+  });
+  profiles.select('orchestrated');
+
+  // The image agent's role binds a model that can see. Inheriting the conversation's text-only
+  // model would lose the one thing the role was bound for, so the binding stands even though a
+  // chat turn started the run.
+  const chat = conversation(setup, 'full', true, { parentModel: { providerId: 'this-chat', model: 'this-model' } });
+  await start(chat.agents, { agent: 'image-maker', task: 'Draw a cat.' });
+  await chat.agents.runtime.callTool(delegation.SERVER_ID, delegation.WAIT_FOR_AGENTS, {});
+  assert.deepEqual(setup.choices[0], ['vision-source', 'profile-vision']);
+
+  profiles.select(null);
 });
 
 test('a child respects a live parent permission downgrade before its next tool call', async (t) => {

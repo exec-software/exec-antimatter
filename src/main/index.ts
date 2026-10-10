@@ -2572,6 +2572,19 @@ const deliverTaskResult = (task: Task, result: agentRunner.TaskResult): void => 
   carbon.note(task.reply.threadId, `${headline}${body ? '' : ' (no answer)'}`);
 };
 
+/**
+ * Whether a model can be shown a picture or made to hear, as its source reports it.
+ *
+ * The catalog's `vision` flag is what a source said about this model, not a guess from its name
+ * (see preview/eyes.ts: the same checkpoint is text-only served without its projector). A model
+ * carried by more than one source counts as a perceiver if any of them said so. Used only to
+ * decide whether a chat child keeps a perception role's binding rather than inheriting the
+ * conversation's text-only model.
+ */
+const modelPerceives = (model: string): boolean =>
+  providerManager.listProviders().some((source) =>
+    source.models.some((candidate) => candidate.id === model && candidate.vision === true));
+
 agentRunner.configure({
   augmentRuntime: (runtime, workspace, context) => skillRuntime(
     context?.interactive ? withTerminal(runtime, { workspace, threadId: context.threadId }) : runtime,
@@ -2579,6 +2592,7 @@ agentRunner.configure({
   ),
   additionalInstructions: skillInstructions,
   resolveProvider: agentProvider,
+  perceives: modelPerceives,
   defaultWorkspace: () => mcpStore.workspace(),
   defaultWorkspaceConfirmed: () => mcpStore.workspaceConfirmed(),
   onActivity: (activity) => send('agents:activity', activity),
