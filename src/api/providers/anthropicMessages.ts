@@ -329,23 +329,48 @@ export class AnthropicMessagesProvider extends BaseProvider {
       .filter((message) => message.role === 'system' && message.content.trim())
       .map((message) => message.content)
       .join('\n\n');
+    const messages = this.wireMessages(request);
+    const tools = request.tools?.length
+      ? request.tools.map((tool) => ({
+          name: tool.function.name,
+          description: tool.function.description,
+          input_schema: tool.function.parameters,
+        }))
+      : undefined;
+
+    /**
+     * Prompt caching.
+     *
+     * The prefix is read in a fixed order -- tools, then system, then the turns -- so a
+     * breakpoint caches everything before it. Three are placed and one of the four allowed is
+     * left spare:
+     *
+     *  - the last tool, so the schemas are cached on their own. They are the most stable thing
+     *    in the request and the slowest to re-read.
+     *  - the system text, which caches tools *and* system together.
+     *  - the newest completed assistant turn, a rolling breakpoint: this turn writes the cache
+     *    and the next turn reads it, so a growing conversation is re-read once per exchange
+     *    instead of in full every time.
+     *
+     * A prefix under the model's minimum is simply not cached, so no size check is needed here.
+     * What this cannot survive is the prefix changing: rewriting the system text or an earlier
+     * turn moves the breakpoint and the read is lost. That invariant is asserted in the tests.
+     */
+    const breakpoint = { type: 'ephemeral' } as const;
+    if (tools?.length) Object.assign(tools[tools.length - 1], { cache_control: breakpoint });
+    const newestAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
+    const lastBlock = newestAssistant?.content.at(-1);
+    if (lastBlock) Object.assign(lastBlock, { cache_control: breakpoint });
+
     return {
       model: request.model,
       ...thinkingParameters({ ...this.config, protocol: 'anthropic-messages' }, request),
-      messages: this.wireMessages(request),
-      ...(system ? { system } : {}),
+      messages,
+      ...(system ? { system: [{ type: 'text', text: system, cache_control: breakpoint }] } : {}),
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
       max_tokens: request.maxTokens ?? 4096,
       stream,
-      ...(request.tools?.length
-        ? {
-            tools: request.tools.map((tool) => ({
-              name: tool.function.name,
-              description: tool.function.description,
-              input_schema: tool.function.parameters,
-            })),
-          }
-        : {}),
+      ...(tools ? { tools } : {}),
     };
   }
 

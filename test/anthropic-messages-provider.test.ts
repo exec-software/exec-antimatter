@@ -135,7 +135,10 @@ test('writes native Messages history, tool results, tools, headers, and system p
   assert.equal(observedHeaders.get('anthropic-version'), '2023-06-01');
   assert.equal(observedHeaders.get('authorization'), null);
   assert.equal(observedRedirect, 'error');
-  assert.equal(observedBody.system, 'Be exact.\n\nUse tools.');
+  // Sent as blocks, not a bare string, so the system prefix can carry a cache breakpoint.
+  assert.deepEqual(observedBody.system, [
+    { type: 'text', text: 'Be exact.\n\nUse tools.', cache_control: { type: 'ephemeral' } },
+  ]);
   assert.equal(observedBody.max_tokens, 2048);
   assert.equal(observedBody.temperature, 0.2);
   assert.equal(observedBody.stream, false);
@@ -146,7 +149,8 @@ test('writes native Messages history, tool results, tools, headers, and system p
       content: [
         { type: 'text', text: 'I will inspect them.' },
         { type: 'tool_use', id: 'toolu_read_a', name: 'read_file', input: { path: '/tmp/a' } },
-        { type: 'tool_use', id: 'toolu_read_b', name: 'read_file', input: { path: '/tmp/b' } },
+        { type: 'tool_use', id: 'toolu_read_b', name: 'read_file', input: { path: '/tmp/b' },
+          cache_control: { type: 'ephemeral' } },
       ],
     },
     {
@@ -167,6 +171,9 @@ test('writes native Messages history, tool results, tools, headers, and system p
         properties: { path: { type: 'string' } },
         required: ['path'],
       },
+      // The last tool carries a breakpoint, so the schemas cache on their own: they are the
+      // most stable part of the request and the slowest to re-read.
+      cache_control: { type: 'ephemeral' },
     },
   ]);
 });
@@ -406,6 +413,8 @@ test('replays signed native thinking blocks with tool results on the next round'
           id: 'toolu_shell',
           name: 'run_command',
           input: { command: 'pwd' },
+          // The newest finished assistant turn carries the rolling cache breakpoint.
+          cache_control: { type: 'ephemeral' },
         },
       ],
     },

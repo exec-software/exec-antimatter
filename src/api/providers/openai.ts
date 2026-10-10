@@ -246,6 +246,13 @@ export class OpenAICompatibleProvider extends BaseProvider {
       // the whole request. Every server treats tools as auto-selectable when no choice is
       // given, so sending it bought nothing and broke the one engine we care most about.
       ...(request.tools?.length ? { tools: request.tools } : {}),
+      // Ask llama.cpp to keep the slot's KV cache and reuse whatever prefix this request shares
+      // with the last one. That is the local equivalent of a hosted prompt cache, and it is the
+      // difference between re-reading the whole system prompt and tool schemas every turn and
+      // reading none of it. Named explicitly rather than relying on the server default, which
+      // has changed between builds. Gated by kind for the same reason tool_choice is: beholdd
+      // rejects the entire request on an unknown field.
+      ...(['llama-cpp', 'ollama'].includes(this.config.kind ?? '') ? { cache_prompt: true } : {}),
     };
   }
 
