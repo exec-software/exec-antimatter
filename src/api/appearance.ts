@@ -1,3 +1,11 @@
+import {
+  DEFAULT_FONTS,
+  fontsEqual,
+  normalizeFonts,
+  validateFontsPatch,
+  type FontSettings,
+} from './fonts';
+
 export type AppearanceTheme = 'dark' | 'light';
 
 export interface AppearanceSettings {
@@ -17,6 +25,12 @@ export interface AppearanceSettings {
    * and the composer floats over the conversation instead.
    */
   promptDock: boolean;
+  /**
+   * Interface, chat and code faces, each a family and a size. Grouped rather than flattened into
+   * six keys because they are one decision with three parts, and because the validation that
+   * keeps a family name out of the CSS grammar lives with them in fonts.ts.
+   */
+  fonts: FontSettings;
 }
 
 export const DEFAULT_APPEARANCE: Readonly<AppearanceSettings> = Object.freeze({
@@ -26,6 +40,7 @@ export const DEFAULT_APPEARANCE: Readonly<AppearanceSettings> = Object.freeze({
   autoLightFrom: '07:00',
   autoDarkFrom: '19:00',
   promptDock: true,
+  fonts: DEFAULT_FONTS,
 });
 
 export interface ReadonlyAppearanceAPI {
@@ -44,7 +59,7 @@ const isHex = (value: unknown): value is string => typeof value === 'string' && 
 /** A 24-hour local wall-clock time. Nothing wider is accepted from disk or from a patch. */
 const isClockTime = (value: unknown): value is string => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
 
-const APPEARANCE_KEYS = ['theme', 'secondaryAccent', 'autoTheme', 'autoLightFrom', 'autoDarkFrom', 'promptDock'] as const;
+const APPEARANCE_KEYS = ['theme', 'secondaryAccent', 'autoTheme', 'autoLightFrom', 'autoDarkFrom', 'promptDock', 'fonts'] as const;
 
 export const minutesOfDay = (time: string): number => {
   const [hours, minutes] = time.split(':');
@@ -65,6 +80,7 @@ export function normalizeAppearance(value: unknown): AppearanceSettings {
     autoLightFrom: usable ? autoLightFrom : DEFAULT_APPEARANCE.autoLightFrom,
     autoDarkFrom: usable ? autoDarkFrom : DEFAULT_APPEARANCE.autoDarkFrom,
     promptDock: input.promptDock === undefined ? DEFAULT_APPEARANCE.promptDock : input.promptDock !== false,
+    fonts: normalizeFonts(input.fonts),
   };
 }
 
@@ -90,6 +106,11 @@ export function validateAppearancePatch(value: unknown): Partial<AppearanceSetti
   if (Object.hasOwn(input, 'promptDock')) {
     if (typeof input.promptDock !== 'boolean') throw new Error('The widget band is on or off.');
     patch.promptDock = input.promptDock;
+  }
+  if (Object.hasOwn(input, 'fonts')) {
+    // A partial font patch is not meaningful: the panel always sends all three roles, and
+    // accepting one role alone would make "what is the other two" a question with no answer here.
+    patch.fonts = validateFontsPatch(input.fonts);
   }
   for (const key of ['autoLightFrom', 'autoDarkFrom'] as const) {
     if (!Object.hasOwn(input, key)) continue;
@@ -130,4 +151,17 @@ export function nextThemeBoundary(settings: AppearanceSettings, now: Date = new 
     .filter((candidate) => candidate.getTime() > now.getTime())
     .sort((first, second) => first.getTime() - second.getTime());
   return upcoming[0] ?? null;
+}
+
+/**
+ * Whether two settings describe the same appearance.
+ *
+ * Every field but `fonts` is a scalar, and comparing those by identity is correct. `fonts` is
+ * not, so a blanket `===` over the keys would make any two normalizations unequal and turn every
+ * no-op update into a disk write. Compared per key so adding the next nested field is a visible
+ * decision rather than a silent regression.
+ */
+export function appearanceEquals(a: AppearanceSettings, b: AppearanceSettings): boolean {
+  return (Object.keys(DEFAULT_APPEARANCE) as (keyof AppearanceSettings)[]).every((key) =>
+    key === 'fonts' ? fontsEqual(a.fonts, b.fonts) : a[key] === b[key]);
 }

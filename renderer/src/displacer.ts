@@ -1,5 +1,5 @@
 import { DEFAULT_APPEARANCE, normalizeAppearance, resolveTheme, type AppearanceSettings } from '../../src/api/appearance';
-import { themeVariables } from './theme';
+import { fontVariables, themeVariables } from './theme';
 
 /**
  * Bridges Displacer's default theme into the existing React/Tailwind shell.
@@ -13,6 +13,8 @@ export function applyDisplacerTokens(input: AppearanceSettings = DEFAULT_APPEARA
   const theme = resolveTheme(settings, now);
   const root = document.documentElement;
   for (const [name, value] of Object.entries(themeVariables(settings, now))) root.style.setProperty(name, value);
+  // Fonts ride the same apply, so a face change lands in one paint like a theme change does.
+  for (const [name, value] of Object.entries(fontVariables(settings.fonts))) root.style.setProperty(name, value);
   root.style.colorScheme = theme;
   root.dataset.theme = theme;
   root.dataset.dsTheme = theme === 'light' ? 'clay-light' : 'clay';

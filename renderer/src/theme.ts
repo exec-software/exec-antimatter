@@ -1,5 +1,6 @@
 import { colors } from '../../vendor/displacer/tokens/index.js';
 import { normalizeAppearance, resolveTheme, type AppearanceSettings, type AppearanceTheme } from '../../src/api/appearance';
+import { DEFAULT_FONTS, FONT_ROLES, fontStack, type FontSettings } from '../../src/api/fonts';
 
 /** Displacer's Clay roles, in whichever lightness is in force. Never its unrelated Gruvbox light. */
 export interface ThemePalette {
@@ -96,6 +97,23 @@ export function paletteFor(input: PaletteInput, now?: Date): ThemePalette {
 }
 
 /** One palette drives Displacer roles, Tailwind aliases and the standalone About/avatar windows. */
+/**
+ * The font half of the custom properties. Separate from the palette because it does not depend
+ * on the theme or the clock: a face does not change at dusk.
+ *
+ * Sizes are emitted as px strings and the families as full stacks, so every consumer is a plain
+ * `var()` with no arithmetic. `fontStack` has already refused any family name that could close
+ * the declaration, which is what makes interpolating one here safe.
+ */
+export function fontVariables(fonts: FontSettings = DEFAULT_FONTS): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const role of FONT_ROLES) {
+    values[`--font-${role}`] = fontStack(role, fonts[role].family);
+    values[`--font-${role}-size`] = `${fonts[role].size}px`;
+  }
+  return values;
+}
+
 export function themeVariables(settings: PaletteInput, now?: Date): Record<string, string> {
   const p = paletteFor(settings, now);
   const aliases: Record<string, string> = {

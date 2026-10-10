@@ -110,6 +110,7 @@ import { ModelRuntimeProfileStore } from './modelRuntimeProfiles';
 import { LocalRuntimeServiceManager } from './localRuntimeService';
 import { engineEndpoint, LocalEngineLifecycle } from './localEngineLifecycle';
 import { readDeviceMemory } from './deviceMemory';
+import { listSystemFonts } from './systemFonts';
 import * as recipes from './recipes';
 import { modelsAgree, substitutionWarning } from './servedModel';
 import * as capture from './preview/capture';
@@ -4374,6 +4375,15 @@ ipcMain.handle('vitals:sample', () => sampler.sample());
  * reclaims the mmap'd weights the GPU still needs through GTT, and the only visible symptom is
  * that everything is inexplicably slow.
  */
+/**
+ * Installed font families, for the Appearance panel's pickers. Cached in the reader, so an open
+ * panel re-asking costs nothing and a machine without fontconfig is probed once.
+ */
+ipcMain.handle('fonts:list', (event) => {
+  requireMainFrame(event);
+  return listSystemFonts();
+});
+
 ipcMain.handle('device-memory:sample', (event) => {
   requireMainFrame(event);
   return readDeviceMemory(localEngines.states().map((engine) => engine.unit));

@@ -479,6 +479,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sample: () => ipcRenderer.invoke('device-memory:sample'),
   },
 
+  // Installed font families, for the Appearance panel's pickers.
+  systemFonts: {
+    list: () => ipcRenderer.invoke('fonts:list'),
+  },
+
   // Model Hub: Hugging Face search, downloads, and the token. The token itself never comes back.
   hub: {
     state: () => ipcRenderer.invoke('hub:state'),
