@@ -145,6 +145,39 @@ repair when a model lacks it, and the specific failure mode Omni shows — emitt
 still returns real tool calls, and reads 56.2 GiB — which only works at q8_0, since f16 would put
 that cache at 18.0 GiB and the server near 65 GiB. The arithmetic is the proof the flag took.
 
+## Host memory: the prompt cache needed a ceiling
+
+The carveout supplies the weights and the KV cache; the guest's ordinary RAM is the smaller,
+shared resource — 30 GiB, minus whatever the desktop holds, against a 96 GiB carveout. With
+`--load-mode mmap` those 45 GiB land on the GPU rather than in host memory (measured while
+serving: VRAM 60.2 GiB, GTT 0.37 GiB), so the resident host footprint is the server's own
+allocations. Exactly one of them has no ceiling: llama-server's **prompt cache**, the
+cross-request store behind `cache_prompt` and `--cache-idle-slots`, whose default budget is
+8,192 MiB of *host* RAM.
+
+On 2026-10-10 that default was the whole explanation for an "inexplicably slow" engine. The
+service's anonymous memory — the cache plus the idle-slot saves — reached ~11.5 GiB against the
+unit's `MemoryHigh=10G`, so the cgroup sat under continuous high-reclaim (`memory.events.high`
+past 180,000). The throttle lands on prefill's large allocations rather than on decode:
+
+| measurement | prefill | decode |
+| --- | ---: | ---: |
+| fresh 43k-token prefill, cap in force | ~180 tok/s | — |
+| fresh 43k-token prefill, cap lifted | 827 tok/s | — |
+| a real turn reusing a ~50k-token prefix | **1.4 tok/s** | ~35 tok/s |
+
+The last row is the tell: decode is healthy while prefill has collapsed, so nothing is
+compute-bound and no GPU tool shows a problem — the capped cgroup is reclaiming while the GPU
+waits.
+
+`--cache-ram 4096` bounds the cache to about 4 GiB of anonymous memory, which fits under the
+existing cap. Measured with `MemoryHigh=10G` **unchanged**: three fresh 28,070-token prompts ran
+at 947, 949 and 942 tok/s, anonymous memory settled near 3.3 GiB, and what sits up against the cap
+is reclaimable *page cache* for the 45 GiB read — harmless, because the weights the GPU uses never
+passed through GTT. The cache is a reuse optimisation, not correctness: a conversation's prefix is
+carried by the slot's own KV cache (a measured `f_keep = 1.000`), and the prompt cache only matters
+when a *different* prompt wants an idle slot back.
+
 ## What this is not
 
 - **Not a benchmark.** Every figure above is one box, one build, one quant, one afternoon. They
