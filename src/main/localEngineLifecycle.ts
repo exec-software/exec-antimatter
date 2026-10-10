@@ -28,6 +28,10 @@ import { promisify } from 'node:util';
  *   4. While the window is hidden, an engine is released as soon as it falls idle. Backgrounding
  *      the app is the user saying they are done with it, and the carveout is the scarce resource
  *      on this box. Work already in flight — a background agent turn, say — still finishes.
+ *   5. A start never displaces an engine that is mid-answer. These units declare `Conflicts=` on
+ *      one another, and systemd honours it by stopping the sibling when a new one starts. When
+ *      that sibling is serving a turn, the start is refused with a reason rather than cutting the
+ *      response off — the same call the app-managed Vulkan preflight makes for its own engines.
  */
 
 /** Widening gaps, then stop. The last entry is not a delay; exhausting the list means giving up. */
@@ -223,6 +227,49 @@ export class LocalEngineLifecycle {
   }
 
   /**
+   * The units configured to stop when this one starts, from its `Conflicts=` property.
+   *
+   * The loopback engines are siblings that cannot share the carveout and say so with systemd
+   * `Conflicts=`. The relation is bidirectional in systemd's transaction engine — either side may
+   * declare it — so callers read both this unit's set and the other unit's. An unreadable property
+   * is treated as "no known conflict": the preflight should not refuse a legitimate start just
+   * because `systemctl show` hiccuped.
+   */
+  private async conflictsOf(name: string): Promise<Set<string>> {
+    const conflicts = new Set<string>();
+    if (!isAddressableUnit(name)) return conflicts;
+    let output: string;
+    try { output = await this.command(['show', name, '--property=Conflicts']); } catch { return conflicts; }
+    for (const line of output.split('\n')) {
+      const at = line.indexOf('=');
+      if (at < 0 || line.slice(0, at) !== 'Conflicts') continue;
+      for (const token of line.slice(at + 1).trim().split(/\s+/)) if (isAddressableUnit(token)) conflicts.add(token);
+    }
+    return conflicts;
+  }
+
+  /**
+   * A busy engine this start would take down, if any.
+   *
+   * Starting a unit stops every sibling systemd has been told it conflicts with, and one of those
+   * siblings may be mid-answer for a turn nobody asked to end. Refusing here is the same call the
+   * app-managed Vulkan preflight makes; without it the request dies as a broken stream, far from
+   * the cause. A sibling that does not conflict — a perception model beside the coder — is left
+   * alone, because starting it displaces nothing.
+   */
+  private async conflictingBusy(unit: string): Promise<string | null> {
+    const busy = [...this.records.values()].filter((other) =>
+      other.unit !== unit && isAddressableUnit(other.unit) && this.options.busy(other.sourceId));
+    if (!busy.length) return null;
+    const forward = await this.conflictsOf(unit);
+    for (const other of busy) {
+      if (forward.has(other.unit)) return other.unit;
+      if ((await this.conflictsOf(other.unit)).has(unit)) return other.unit;
+    }
+    return null;
+  }
+
+  /**
    * Find the llama-server unit configured for this port, running or not. Discovery by configured
    * ExecStart rather than by live process is the whole point: a stopped engine has no process to
    * inspect, and a stopped engine is the normal case now that nothing autostarts.
@@ -324,6 +371,12 @@ export class LocalEngineLifecycle {
       // Never attach this source to, or take credit for, a listener we did not spawn.
       if (!await this.portFree(endpoint)) {
         throw new Error(`Something else is already listening on ${endpoint}, so ${unit} was not started.`);
+      }
+      // Starting this unit stops whichever conflicting sibling is running. If that sibling is
+      // serving a turn, doing so would cut it off, so refuse and say why instead.
+      const serving = await this.conflictingBusy(unit);
+      if (serving) {
+        throw new Error(`${serving} is serving a request. Wait for it to finish before switching engines.`);
       }
       if (facts.state === 'failed') await this.command(['reset-failed', unit]);
       this.note(record, 'starting');

@@ -11,7 +11,7 @@ const BINARY = '/vendor/llama-vulkan/runtime/llama-server';
  * A fake `systemctl --user` over a small set of units, plus a fake loopback server whose health
  * follows the unit it belongs to. Nothing here shells out or touches a real socket.
  */
-function world(options: { units?: Array<{ unit: string; port: number; state?: string; binary?: string }>; model?: string | null } = {}) {
+function world(options: { units?: Array<{ unit: string; port: number; state?: string; binary?: string }>; model?: string | null; conflicts?: Record<string, string[]> } = {}) {
   const units = (options.units ?? [{ unit: 'llama-coder.service', port: 8086 }]).map((entry) => ({
     unit: entry.unit, port: entry.port, state: entry.state ?? 'inactive', binary: entry.binary ?? BINARY,
   }));
@@ -20,13 +20,18 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
     model: options.model === undefined ? 'qwen3-coder-30b' : options.model,
     busy: false, applying: false, servedModels: ['qwen3-coder-30b'],
     unhealthy: false, failOnStart: false,
+    conflicts: options.conflicts ?? {} as Record<string, string[]>,
   };
   const find = (unit: string) => state.units.find((entry) => entry.unit === unit);
   const command = async (args: string[]): Promise<string> => {
     state.commands.push([...args]);
     if (args[0] === 'list-unit-files') return state.units.map((entry) => `${entry.unit} disabled enabled`).join('\n') + '\n';
     if (args[0] === 'show') {
+      const property = args.find((arg) => arg.startsWith('--property='))?.slice('--property='.length);
       const names = args.slice(1).filter((arg) => !arg.startsWith('--'));
+      if (property === 'Conflicts') {
+        return names.map((name) => `Conflicts=${(state.conflicts[name] ?? []).join(' ')}`).join('\n') + '\n';
+      }
       return names.map((name) => {
         const entry = find(name);
         if (!entry) return '';
@@ -328,4 +333,54 @@ test('a remote source is not given a lifecycle at all', async () => {
   await lifecycle.ensureRunning({ sourceId: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude' });
   assert.deepEqual(state.commands, []);
   assert.deepEqual(lifecycle.states(), []);
+});
+
+test('starting an engine is refused while a conflicting sibling is serving a turn', async () => {
+  // The 80B and the 30B are siblings: `llama-coder-next.service` declares
+  // `Conflicts=llama-coder.service`, so starting the 30B stops the 80B. That is fine when the
+  // 80B is idle and fatal when it is mid-answer, so the preflight refuses instead.
+  const { state, lifecycle, find } = world({ units: [
+    { unit: 'llama-coder-next.service', port: 8087 },
+    { unit: 'llama-coder.service', port: 8086 },
+  ], conflicts: { 'llama-coder-next.service': ['llama-coder.service'] } });
+  await lifecycle.ensureRunning({ sourceId: 'next', baseUrl: 'http://127.0.0.1:8087/v1', model: null });
+  assert.equal(find('llama-coder-next.service')!.state, 'active');
+  state.busy = true;
+  state.commands.length = 0;
+
+  await assert.rejects(
+    lifecycle.ensureRunning({ sourceId: 'coder', baseUrl: 'http://127.0.0.1:8086/v1', model: null }),
+    /llama-coder-next\.service is serving a request/
+  );
+  assert.equal(find('llama-coder.service')!.state, 'inactive', 'the conflicting unit was not started');
+  assert.equal(find('llama-coder-next.service')!.state, 'active', 'the busy server was left serving');
+  assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), []);
+});
+
+test('a sibling that declares the conflict on its own side is also seen', async () => {
+  const { state, lifecycle, find } = world({ units: [
+    { unit: 'llama-coder.service', port: 8086 },
+    { unit: 'llama-coder-next.service', port: 8087 },
+  ], conflicts: { 'llama-coder.service': ['llama-coder-next.service'] } });
+  await lifecycle.ensureRunning({ sourceId: 'coder', baseUrl: 'http://127.0.0.1:8086/v1', model: null });
+  state.busy = true;
+  await assert.rejects(
+    lifecycle.ensureRunning({ sourceId: 'next', baseUrl: 'http://127.0.0.1:8087/v1', model: null }),
+    /llama-coder\.service is serving a request/
+  );
+  assert.equal(find('llama-coder-next.service')!.state, 'inactive');
+});
+
+test('an engine that conflicts with nothing may start beside a busy sibling', async () => {
+  // Omni shares the box with the coder but not the carveout; starting it displaces nothing, so a
+  // busy coder must not block a perception model from loading.
+  const { state, lifecycle, find } = world({ units: [
+    { unit: 'llama-coder-next.service', port: 8087 },
+    { unit: 'llama-omni.service', port: 8081 },
+  ], conflicts: { 'llama-coder-next.service': ['llama-coder.service'] } });
+  await lifecycle.ensureRunning({ sourceId: 'next', baseUrl: 'http://127.0.0.1:8087/v1', model: null });
+  state.busy = true;
+  await lifecycle.ensureRunning({ sourceId: 'omni', baseUrl: 'http://127.0.0.1:8081/v1', model: null });
+  assert.equal(find('llama-omni.service')!.state, 'active');
+  assert.equal(find('llama-coder-next.service')!.state, 'active');
 });
