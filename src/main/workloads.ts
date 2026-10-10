@@ -36,6 +36,26 @@ export const WORKLOADS: readonly Workload[] = [
     contextTokens: 65536, maxOutputTokens: 8192, maxToolCallsPerMessage: 16, requiresPeers: false,
   },
   {
+    id: 'qwen3-coder-next-80b-q4', name: 'Qwen3-Coder-Next 80B',
+    description: 'The agentic coder for a single large GPU: 80B total but 3B active, trained to 262,144 tokens. Its hybrid layers make a full window and a wide subagent pool affordable at the same time.',
+    engine: 'llama.cpp Vulkan b11223',
+    hardware: '45.09 GiB download. Only 12 of the 48 blocks hold a KV cache — 2 KV heads at head dimension 256, so 24 KiB/token at f16 against Qwen3-Coder 30B’s 96 — and 262,144 tokens cost 6 GiB of cache rather than 24. Measured on the recorded 96 GiB allocation: 52.4 GiB for one full-window slot, 55.6 GiB for six 65,536-token slots, either of which fits beside the resident Omni server. GPU offload adapts, and 3B active parameters keep CPU spill cheap on a smaller card.',
+    evidence: 'Revision, all four file sizes and all four SHA-256 identities are the ones Hugging Face publishes for this revision, and the downloaded files were verified against them on this box. Served on hardware: all three modes load on the pinned b11223 Vulkan build, generate coherently, and return real tool_calls finishes rather than prose. A 130,007-token prompt with a planted constant at 8% depth was answered correctly, and six concurrent slots were measured delivering 93.8 tok/s against 57.8 for one stream. Figures are from this one 96 GiB box; they are a record of what was observed, not a published benchmark.',
+    evidenceRefs: ['docs/model-provenance/qwen3-coder-next.md', 'https://huggingface.co/Qwen/Qwen3-Coder-Next-GGUF/tree/b82fb7382639d97b38fa7672e526c760c2fb358e/Qwen3-Coder-Next-Q4_K_M'],
+    repoId: 'Qwen/Qwen3-Coder-Next-GGUF', revision: 'b82fb7382639d97b38fa7672e526c760c2fb358e',
+    variantKey: 'Qwen3-Coder-Next-Q4_K_M/Qwen3-Coder-Next-Q4_K_M', quantization: 'Q4_K_M',
+    files: [
+      { path: 'Qwen3-Coder-Next-Q4_K_M/Qwen3-Coder-Next-Q4_K_M-00001-of-00004.gguf', size: 15524827040, sha256: '6bcfc9f9c37901eeb92172e2ab871224dab36a453d263bcb2547f737409534da' },
+      { path: 'Qwen3-Coder-Next-Q4_K_M/Qwen3-Coder-Next-Q4_K_M-00002-of-00004.gguf', size: 14872168352, sha256: '817def0691ee9d08bf3dc4444be7aed29c9e52091e8fa9d97901ce7e7f6f01d3' },
+      { path: 'Qwen3-Coder-Next-Q4_K_M/Qwen3-Coder-Next-Q4_K_M-00003-of-00004.gguf', size: 14503294496, sha256: '23aa634d47dca9b4ca3ea249384e6f01951b24c83cdc076f37f6f43d6c99883f' },
+      { path: 'Qwen3-Coder-Next-Q4_K_M/Qwen3-Coder-Next-Q4_K_M-00004-of-00004.gguf', size: 3510702144, sha256: '249c768cc5f130dc731567d6edcbdacc48e14dec9e02c5dbe2b2185d2c5bdb2b' },
+    ],
+    // 262,144 is the checkpoint's own native window, which the Qwen card states and the preset
+    // pins. Past it is YaRN scaling, and the card validates that only to 131,072 — so a larger
+    // served window would be a promise this catalog has no evidence for.
+    contextTokens: 262144, maxOutputTokens: 32768, maxToolCallsPerMessage: 16, requiresPeers: false,
+  },
+  {
     id: 'deepseek-v4-flash-0731-q2', name: 'DeepSeek V4 Flash 0731',
     description: 'The established single large GPU generalist, using the UD-Q2_K_XL checkpoint.',
     engine: 'llama.cpp Vulkan b11223',
@@ -129,6 +149,16 @@ export function downloadWorkload(downloads: Pick<DownloadManager, 'enqueue' | 'l
   return listWorkloads(downloads);
 }
 
+/**
+ * Workloads whose weights may be split with the CPU rather than refused.
+ *
+ * Every one of these is a 3B-active MoE, which is the whole reason: a block left on the CPU
+ * costs a fraction of what it would on a dense model of the same size, so a card too small for
+ * the weights still serves. The big dense-ish checkpoints get `n-gpu-layers = 999` instead,
+ * because a partial offload of those is not a slower answer but an unusable one.
+ */
+const ADAPTIVE_FIT = new Set(['qwen3-coder-30b-q8', 'qwen3-omni-30b-q8', 'qwen3-coder-next-80b-q4']);
+
 /** Only trusted catalog values become options; paths and RPC targets cannot inject INI fields. */
 export function renderWorkloadPreset(id: unknown, modelPath: string, peers: string[] = [], projectorPath?: string): string {
   const workload = workloadById(id);
@@ -154,9 +184,10 @@ export function renderWorkloadPreset(id: unknown, modelPath: string, peers: stri
     `fit-ctx = ${workload.contextTokens}`,
     // An explicit device list excludes every unlisted device, including RPC GPUs. Let
     // llama.cpp discover local and remote devices when peers are configured.
-    // The two 30B workloads fit adaptively so a smaller card can spill to CPU rather than
-    // fail outright. The large checkpoints are only ever run on memory sized for them.
-    ...(workload.id === 'qwen3-coder-30b-q8' || workload.id === 'qwen3-omni-30b-q8'
+    // The sparse workloads fit adaptively so a smaller card can spill to CPU rather than fail
+    // outright: 3B active parameters make a partial offload slow rather than useless. The large
+    // checkpoints are only ever run on memory sized for them.
+    ...(ADAPTIVE_FIT.has(workload.id)
       ? ['fit = on', ...(peers.length === 0 ? ['device = Vulkan0'] : [])]
       : ['n-gpu-layers = 999']), '',
   ].join('\n');
