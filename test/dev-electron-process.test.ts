@@ -187,6 +187,71 @@ test('tells the child which process owns it', { timeout: 6_000 }, async () => {
   }
 });
 
+test('relaunches after an abnormal exit, only once when the replacement is healthy', { timeout: 8_000 }, async () => {
+  // The first child writes the marker then crashes (nonzero). The replacement sees the marker
+  // and stays alive. This mirrors Electron dying with a startup fatal while Vite keeps running.
+  const scratch = mkdtempSync(join(tmpdir(), 'antimatter-dev-relaunch-'));
+  const marker = join(scratch, 'crashed-once');
+  const script = [
+    `const fs = require('node:fs')`,
+    `const marker = ${JSON.stringify(marker)}`,
+    `if (fs.existsSync(marker)) { setInterval(() => {}, 1_000); } else { fs.writeFileSync(marker, '1'); setTimeout(() => process.exit(3), 120); }`,
+  ].join(';');
+  const manager = new DevElectronProcess({
+    executable: process.execPath,
+    argv: ['-e', script],
+    shutdownTimeoutMs: 250,
+    log: silentLog,
+  });
+
+  try {
+    await manager.restart('crash test build');
+    const crashedPid = manager.pid;
+    assert.ok(crashedPid);
+    await waitUntil(() => manager.pid !== undefined && manager.pid !== crashedPid, 3_000);
+    const relaunchedPid = manager.pid;
+    assert.ok(relaunchedPid);
+    assert.equal(isAlive(crashedPid), false);
+    assert.equal(isAlive(relaunchedPid), true, 'the replacement must be running');
+
+    // Give the replacement its own crash window: if the manager double-relaunched or the new
+    // child also failed, the counter would climb. With no crash the counter stayed handled.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    assert.equal(manager.pid, relaunchedPid, 'a healthy replacement must not be cycled again');
+  } finally {
+    await manager.stop();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('stops relaunching after the consecutive-crash allowance is exhausted', { timeout: 10_000 }, async () => {
+  // Every child dies at the same point, so each auto-relaunch crashes again. After
+  // MAX_UNEXPECTED_RESTARTS the manager must give up rather than relaunch forever.
+  const scratch = mkdtempSync(join(tmpdir(), 'antimatter-dev-allowance-'));
+  const script = `setTimeout(() => process.exit(1), 60); setInterval(() => {}, 1_000)`;
+  const manager = new DevElectronProcess({
+    executable: process.execPath,
+    argv: ['-e', script],
+    shutdownTimeoutMs: 250,
+    log: silentLog,
+  });
+
+  try {
+    await manager.restart('endless crash build');
+    const firstPid = manager.pid;
+    assert.ok(firstPid);
+
+    // First crash relaunches, second crash relaunches, third crash relaunches; the fourth death
+    // (of the third replacement) exceeds the allowance and must not spawn a fifth child.
+    await waitUntil(() => !manager.isRunning(), 5_000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(manager.pid, undefined, 'no further relaunch after the allowance is exhausted');
+  } finally {
+    await manager.stop();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 function spawned(child: ChildProcess): Promise<void> {
   if (child.pid) return Promise.resolve();
   return new Promise((resolve, reject) => {

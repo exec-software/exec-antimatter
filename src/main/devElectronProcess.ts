@@ -25,6 +25,14 @@ export type DevElectronProcessOptions = {
 const TERMINATING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /**
+ * Relaunch Electron at most this many times after consecutive unexpected exits.
+ * Chromium can die at startup with a "GPU process isn't usable" fatal that is
+ * independent of the code running in it; one immediate retry clears it. Cap the
+ * restarts so a build that fails on arrival cannot loop forever.
+ */
+const MAX_UNEXPECTED_RESTARTS = 3;
+
+/**
  * Owns the Electron child used by Vite development mode.
  *
  * vite-plugin-electron's default restart helper discovers descendants from the
@@ -48,6 +56,7 @@ export class DevElectronProcess {
   private requestedRevision = 0;
   private stoppingPid: number | undefined;
   private isolatedGroupPid: number | undefined;
+  private consecutiveUnexpectedExits = 0;
 
   constructor(options: DevElectronProcessOptions) {
     this.executable = options.executable;
@@ -117,6 +126,9 @@ export class DevElectronProcess {
   /** Coalesces queued rebuilds and never overlaps stop/start operations. */
   restart(reason = 'main process rebuilt'): Promise<void> {
     const revision = ++this.requestedRevision;
+    // A rebuild means new code and a fresh chance: clear the crash streak so a
+    // healthy build gets its full allowance of unexpected-exit relaunches.
+    this.consecutiveUnexpectedExits = 0;
     return this.enqueue(async () => {
       if (revision !== this.requestedRevision) return;
 
@@ -288,13 +300,40 @@ export class DevElectronProcess {
         const outcome = signal ? `signal ${signal}` : `code ${code ?? 'unknown'}`;
         this.log.warn(`[electron-dev] Electron exited (${outcome}); Vite is still running.`);
 
+        // Only a crash — like Chromium's "GPU process isn't usable" fatal — earns a relaunch. A
+        // clean self-requested exit (for example the tray's Quit) stays down, both so the user's
+        // intent is honored and so an exited-nowhere child cannot keep cycling.
+        const abnormal = signal !== null || code !== 0;
+        if (abnormal) {
+          this.consecutiveUnexpectedExits += 1;
+          if (this.consecutiveUnexpectedExits > MAX_UNEXPECTED_RESTARTS) {
+            this.log.warn(
+              '[electron-dev] Electron exited unexpectedly too many times in a row; not relaunching ' +
+                'automatically. Restart Vite to try again.'
+            );
+          }
+        }
+
         if (ownsProcessGroup) {
+          // A crash (for example Chromium's "GPU process isn't usable" fatal) otherwise leaves the
+          // window dead until the next rebuild — and the next `npm run dev` cannot take over while
+          // this one still holds Electron's single-instance lock. Relaunch once the old process
+          // group is gone, but not if a newer request (a rebuild) is queued behind this cleanup and
+          // owns the next start, and not while a newer child is already in place.
+          const revisionAtExit = this.requestedRevision;
+          const attempt = this.consecutiveUnexpectedExits;
           void this.enqueue(async () => {
             if (this.child !== child) return;
             this.stoppingPid = child.pid;
-            await this.stopCurrent();
+            await this.stopCurrent().catch(() => undefined);
+            if (this.child !== undefined || this.requestedRevision !== revisionAtExit) return;
+            if (abnormal && this.consecutiveUnexpectedExits <= MAX_UNEXPECTED_RESTARTS) {
+              await this.startCurrent(
+                `unexpected exit (${outcome}), relaunching${attempt > 1 ? ` (attempt ${attempt})` : ''}`
+              );
+            }
           }).catch((error: unknown) => {
-            this.log.warn(`[electron-dev] Could not clean up Electron's process group: ${String(error)}`);
+            this.log.warn(`[electron-dev] Could not relaunch Electron after an unexpected exit: ${String(error)}`);
           });
         }
       }
