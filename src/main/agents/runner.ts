@@ -98,6 +98,15 @@ export interface RunOverrides {
 export interface RunnerDeps {
   /** Resolves the agent's preferred source and model, falling back to whatever chat would use. */
   resolveProvider(providerName: string | null, model: string | null, workload?: string | null): ProviderChoice | null;
+  /**
+   * Whether a model can perceive — see a picture, hear audio — as its source reports it.
+   *
+   * A chat child may inherit its conversation's model in place of a profile role, but not when
+   * that role's model can perceive and the conversation's cannot: an image or audio agent sent to
+   * a text-only model loses the one thing its role was bound for. Absent means the caller cannot
+   * say, and inheritance is the answer.
+   */
+  perceives?(model: string): boolean;
   /** The workspace to use when neither the task nor the agent names one. */
   defaultWorkspace(): string;
   /** Whether that inherited workspace is one a person actually nominated. */
@@ -207,21 +216,41 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     return result;
   }
 
-  // Under an orchestration profile the model comes from the agent's role, so a coder writes the
-  // patch and a generalist does the rest inside one run. An agent that pins its own model keeps
-  // it: naming a model in the agent's file is a more specific statement than naming a role, and
-  // the more specific one should win.
-  const profile = agent.provider || agent.model ? null : profiles.selected();
+  // Which model answers, most specific statement first.
+  //
+  // An agent that pins its own source or model keeps it: naming a model in the agent's file is a
+  // more specific statement than anything a caller or a profile supplies.
+  //
+  // Next, a child a chat turn started runs on that conversation's model. The turn is open and its
+  // source is already serving it; a profile role naming a different source could start a second
+  // engine, and the local coder units are kept mutually exclusive on purpose, so the chat's own
+  // server would be stopped mid-answer. The conversation is the more specific statement.
+  //
+  // The exception is a role the conversation's model cannot serve at all. An image or audio agent
+  // bound to a model that can perceive must keep that binding: sent to a text-only conversation
+  // model it would lose the one thing its role was bound for. So the profile wins when its role
+  // can see or hear and the inherited model cannot, and the inherited model wins otherwise — a
+  // coder role that merely names another text model would only start a second engine.
+  //
+  // An unattended run — a schedule, the router — has no chat model to inherit. There the selected
+  // orchestration profile is the background-agent policy that supplies the role's model and
+  // workload, so a coder writes the patch and a generalist does the rest inside one run.
+  const pinned = !!(agent.provider || agent.model);
+  const inherits = !pinned ? overrides.parentModel : undefined;
+  const profile = pinned ? null : profiles.selected();
   const binding = profile ? profiles.bindingFor(agent, profile) : null;
+  const keepsPerception = !!binding && !!inherits &&
+    (deps.perceives?.(binding.model) ?? false) && !(deps.perceives?.(inherits.model) ?? false);
+  const useInherits = !!inherits && !keepsPerception;
+  const useBinding = !!binding && !useInherits;
   let choice: ProviderChoice | null;
   try {
-    const inherits = !binding && !agent.provider && !agent.model ? overrides.parentModel : undefined;
-    // The workload travels with the binding that chose the model. An agent pinning its own
-    // model is a more specific statement than a role, so it does not inherit the role's
-    // workload either — that workload belongs to a model it is not using.
-    choice = deps.resolveProvider(binding?.provider ?? agent.provider ?? inherits?.providerId ?? null,
-      binding?.model ?? agent.model ?? inherits?.model ?? null,
-      binding && !agent.provider && !agent.model ? binding.workload : null);
+    // The workload travels with the binding that chose the model. An agent pinning its own model,
+    // or a child inheriting its parent's, is using a model the role's workload does not belong to.
+    choice = deps.resolveProvider(
+      useInherits ? inherits!.providerId : agent.provider ?? (useBinding ? binding!.provider : null) ?? null,
+      useInherits ? inherits!.model : agent.model ?? (useBinding ? binding!.model : null) ?? null,
+      useBinding && !agent.provider && !agent.model ? binding!.workload : null);
   } catch (error) {
     const unavailable = (error as Error).message || String(error);
     tasks.settle(task.id, { ok: false, error: unavailable });
