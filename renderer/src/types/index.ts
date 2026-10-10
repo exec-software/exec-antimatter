@@ -1,5 +1,12 @@
 export type Role = 'user' | 'assistant' | 'system';
 export type { VoiceGuidance } from '../../../src/api/voice';
+export type {
+  DeviceMemoryCgroup,
+  DeviceMemoryClient,
+  DeviceMemoryDevice,
+  DeviceMemoryReading,
+} from '../../../src/api/deviceMemory';
+import type { DeviceMemoryReading } from '../../../src/api/deviceMemory';
 
 export interface Attachment {
   id: string;
@@ -1490,6 +1497,9 @@ declare global {
       };
       vitals: {
         sample(): Promise<VitalsSnapshot>;
+      };
+      deviceMemory: {
+        sample(): Promise<DeviceMemoryReading>;
       };
       hub: {
         state(): Promise<HubState>;
