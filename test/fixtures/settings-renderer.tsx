@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { initializeAppearance } from '../../renderer/src/appearance';
 import { DEFAULT_APPEARANCE, normalizeAppearance, type AppearanceSettings } from '../../src/api/appearance';
+import { normalizeNotifications, validateNotificationsPatch, type NotificationSettings } from '../../src/api/notifications';
 import { SettingsPage } from '../../renderer/src/components/settings/SettingsPage';
 import type { SettingsTarget } from '../../renderer/src/components/settings/navigation';
 import type { ProviderConfig } from '../../renderer/src/types';
@@ -19,6 +20,9 @@ let appearance = normalizeAppearance(JSON.parse(localStorage.getItem('fixture.ap
 let failAppearance = false;
 const appearanceWrites: AppearanceSettings[] = [];
 const appearanceListeners = new Set<(next: AppearanceSettings) => void>();
+let notifications = normalizeNotifications(null);
+const notificationWrites: NotificationSettings[] = [];
+const notificationListeners = new Set<(next: NotificationSettings) => void>();
 const sources: ProviderConfig[] = [{ id: 'local', name: 'Local inference', baseUrl: 'http://127.0.0.1:6768/v1', kind: 'beholdd', protocol: 'openai-chat', models: [{ id: 'qwen3-coder-30b', name: 'Qwen3 Coder 30B' }] }];
 const voice: VoiceConfiguration = {
   settings: { inputSourceId: 'local', inputModel: 'omni-30b', inputMode: 'chat-audio', speechSourceId: 'local', speechModel: 'kokoro', speechVoice: 'coral', speechEnabled: true, allowRemote: false },
@@ -40,6 +44,26 @@ window.electronAPI = {
       return appearance;
     },
     onChanged: (listener: (next: AppearanceSettings) => void) => { appearanceListeners.add(listener); return () => { appearanceListeners.delete(listener); }; },
+  },
+  systemFonts: { list: read('systemFonts', [{ family: 'Fixture Sans', monospace: false }, { family: 'Fixture Mono', monospace: true }]) },
+  notifications: {
+    get: async () => { reads.notifications = (reads.notifications ?? 0) + 1; return notifications; },
+    // Validated the way main does, so a patch the real store would refuse fails here too.
+    update: async (patch: Partial<NotificationSettings>) => {
+      notifications = normalizeNotifications({ ...notifications, ...validateNotificationsPatch(patch) });
+      notificationWrites.push(notifications);
+      notificationListeners.forEach((listener) => listener(notifications));
+      return notifications;
+    },
+    chooseSound: action('notifications.chooseSound'),
+    clearSound: action('notifications.clearSound'),
+    soundData: async () => null,
+    turnFinished: action('notifications.turnFinished'),
+    onChanged: (listener: (next: NotificationSettings) => void) => {
+      notificationListeners.add(listener);
+      return () => { notificationListeners.delete(listener); };
+    },
+    onActivate: subscribe,
   },
   developer: { get: read('developer', { screenCapture: { withoutAsking: false }, autoContinue: { enabled: false, maxContinuations: 0 } }), set: action('developer.set') },
   setup: { get: read('setup', { assistant: { name: 'Antimatter', personality: '' }, completedAt: 1, showOnStartup: false }), updateAssistant: action('setup.updateAssistant'), complete: action('setup.complete'), onChanged: subscribe },
@@ -78,7 +102,7 @@ function Fixture() {
     onOpenMemory={() => actions.push('memory')} onOpenModels={() => actions.push('models')}
     onVoiceConfigurationChanged={() => actions.push('voice.changed')} />;
 }
-Object.assign(window, { settingsSmoke: { reads, actions, cancellations, offerId, appearanceWrites,
+Object.assign(window, { settingsSmoke: { reads, actions, cancellations, offerId, appearanceWrites, notificationWrites,
   failAppearance: () => { failAppearance = true; }, navigate: (target: SettingsTarget) => navigate(target) } });
 initializeAppearance(window.electronAPI.appearance);
 createRoot(document.getElementById('root')!).render(<Fixture />);

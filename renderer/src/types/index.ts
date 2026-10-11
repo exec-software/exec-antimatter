@@ -1232,6 +1232,7 @@ declare global {
   interface Window {
     electronAPI: {
       appearance: import('../../../src/api/appearance').AppearanceAPI;
+      notifications: import('../../../src/api/notifications').NotificationsAPI;
       providers: {
         list(): Promise<ProviderConfig[]>;
         add(config: ProviderInput): Promise<ProviderConfig>;
