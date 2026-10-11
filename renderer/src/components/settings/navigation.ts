@@ -1,5 +1,5 @@
 export const SETTINGS_SECTIONS = [
-  { id: 'general', label: 'General', description: 'Appearance, your profile, and desktop companion.' },
+  { id: 'general', label: 'General', description: 'Appearance, your profile, notifications, and desktop companion.' },
   { id: 'models', label: 'Models & providers', description: 'Connect inference sources and manage local model infrastructure.' },
   { id: 'voice', label: 'Voice', description: 'Audio input and spoken replies for pair programming.' },
   { id: 'devices', label: 'Remote devices', description: 'Pair a phone with this computer and manage its access.' },

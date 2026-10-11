@@ -81,6 +81,17 @@ if (!process.versions.electron) {
       await click('Reset to dark & teal');
       assert.equal(await value('[aria-label="Accent hex value"]'), '#33b7a6', 'reset also clears an unsaved draft when stored settings are already defaults');
       await screenshot('settings-appearance-dark.png');
+      // Notifications: both channels on by default, the four built-ins offered with sound off,
+      // and a toggle written through rather than only shown.
+      assert.equal(await run('document.querySelectorAll(\'input[name="notification-sound"]\').length'), 4);
+      assert.equal(await run('document.querySelector(\'input[name="notification-sound"][value="chime"]\').checked'), true);
+      assert.equal(await run('document.querySelector(\'[aria-label="Notification volume"]\').value'), '0.6');
+      await run('document.querySelector(\'[aria-label="Notification sound"]\').click()'); await tick();
+      assert.equal(await run('settingsSmoke.notificationWrites.at(-1).sound'), false);
+      assert.equal(await run('document.querySelectorAll(\'input[name="notification-sound"]\').length'), 4, 'sounds stay auditionable with sound off');
+      await run('document.querySelector(\'[aria-label="Desktop notification"]\').click()'); await tick();
+      assert.equal(await run('settingsSmoke.notificationWrites.at(-1).desktop'), false);
+      assert.equal(await run('document.querySelector(\'[aria-label="Desktop notification"]\').checked'), false);
       await input('input[placeholder="What to call you"]', 'Unsaved profile');
       await click('Models & providers');
       assert.equal(await run('settingsSmoke.reads.engineInfo ?? 0'), 0);

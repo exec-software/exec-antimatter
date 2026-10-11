@@ -42,8 +42,12 @@ export function ensurePrivateDirectory(path: string): void {
 /**
  * Replace one private file atomically. A unique, exclusive temporary file prevents a stale temp
  * path or symlink from redirecting a write, and its 0600 mode follows the inode through rename.
+ *
+ * Bytes are accepted as well as text, for the one piece of private state that is not JSON: the
+ * copy of a chosen notification sound. `encoding` applies to a string and is ignored for a
+ * buffer, so both take exactly the same path.
  */
-export function writePrivateFileAtomic(path: string, contents: string): void {
+export function writePrivateFileAtomic(path: string, contents: string | Uint8Array): void {
   const directory = dirname(path);
   ensurePrivateDirectory(directory);
   const temporary = join(directory, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);

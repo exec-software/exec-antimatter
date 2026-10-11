@@ -49,6 +49,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     update: (patch: Partial<AppearanceSettings>): Promise<AppearanceSettings> => ipcRenderer.invoke('appearance:update', patch),
     onChanged: (callback: (settings: AppearanceSettings) => void) => subscribe('appearance:changed', callback),
   },
+  // Being told a turn finished when the window is not in front of you. The desktop notification
+  // is raised in main; the sound is played here, because only a page with a document can.
+  notifications: {
+    get: () => ipcRenderer.invoke('notifications:get'),
+    update: (patch: Partial<import('../api/notifications').NotificationSettings>) =>
+      ipcRenderer.invoke('notifications:update', patch),
+    chooseSound: () => ipcRenderer.invoke('notifications:chooseSound'),
+    clearSound: () => ipcRenderer.invoke('notifications:clearSound'),
+    soundData: () => ipcRenderer.invoke('notifications:soundData'),
+    turnFinished: (turn: import('../api/notifications').FinishedTurn) =>
+      ipcRenderer.invoke('notifications:turnFinished', turn),
+    onChanged: (callback: (settings: import('../api/notifications').NotificationSettings) => void) =>
+      subscribe('notifications:changed', callback),
+    onActivate: (callback: (event: { threadId: string }) => void) => subscribe('notifications:activate', callback),
+  },
   voice: {
     get: () => ipcRenderer.invoke('voice:get'),
     configure: (settings: import('../api/voice').VoiceSettings) => ipcRenderer.invoke('voice:configure', settings),

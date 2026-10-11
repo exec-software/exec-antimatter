@@ -15,6 +15,7 @@ import { SourceList } from './SourceList';
 import { RemoteConnectionsPanel } from './RemoteConnectionsPanel';
 import { AvatarPanel } from './AvatarPanel';
 import { AppearancePanel } from './AppearancePanel';
+import { NotificationsPanel } from './NotificationsPanel';
 import { VoicePreferencesPanel } from './VoicePreferencesPanel';
 import { ScreenCaptureSection } from './ScreenCaptureSection';
 import { SettingsDisclosure } from './SettingsDisclosure';
@@ -115,6 +116,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                   <h3 className="mb-3 text-sm font-medium text-ink">Your assistant</h3>
                   <AssistantPanel onOpenSetup={onOpenSetup} />
                 </section>
+                <NotificationsPanel />
                 <ScreenCaptureSection />
               </>}</div>
               <div hidden={section !== 'models'}>{shown('models') && <>

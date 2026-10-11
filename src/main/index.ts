@@ -1,5 +1,7 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
+import { adoptSoundFile, NotificationSettingsStore, readSoundDataUrl } from './notifications';
+import { parseFinishedTurn, planTurnNotification, SOUND_FILE_EXTENSIONS, type NotificationSettings } from '../api/notifications';
 import { SetupStore } from './setup';
 import { renderAssistantIdentity } from '../api/setup';
 import { nextThemeBoundary, resolveTheme, type AppearanceSettings } from '../api/appearance';
@@ -205,6 +207,7 @@ if (devOwnerPid !== null) {
 let mainWindow: BrowserWindow | null = null;
 let desktopAvatar: DesktopAvatar | null = null;
 const appearanceStore = new AppearanceSettingsStore(join(app.getPath('userData'), 'appearance.json'));
+const notificationStore = new NotificationSettingsStore(join(app.getPath('userData'), 'notifications.json'));
 // Capture this before automatic source seeding or the renderer's first empty checkpoint.
 const existingConfiguration = existsSync(conversations.location()) ||
   existsSync(join(app.getPath('userData'), 'sources.json')) || existsSync(join(homedir(), '.antimatter', 'user.json'));
@@ -4614,6 +4617,83 @@ ipcMain.handle('appearance:update', (event, patch: unknown) => {
   const next = appearanceStore.update(patch);
   applyAppearance(next);
   return next;
+});
+
+/**
+ * Being told a turn finished.
+ *
+ * Split across the two processes along the line of what each can actually do. The window knows
+ * that a turn settled, which conversation it was, and whether the person stopped it themselves.
+ * Only the main process knows whether the window has focus, and only it can raise a desktop
+ * notification. Only the window can make a noise. So the window reports, this decides, and the
+ * reply tells the window what to play.
+ *
+ * `planTurnNotification` holds the whole decision and is pure, which is why none of the rules
+ * are written out again here.
+ */
+const publishNotifications = (next: NotificationSettings): NotificationSettings => {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('notifications:changed', next);
+  }
+  return next;
+};
+/** Held only so a notification cannot be collected between being shown and being clicked. */
+const liveNotifications = new Set<Notification>();
+ipcMain.handle('notifications:get', (event) => { requireMainFrame(event); return notificationStore.get(); });
+ipcMain.handle('notifications:update', (event, patch: unknown) => {
+  requireMainFrame(event);
+  return publishNotifications(notificationStore.update(patch));
+});
+ipcMain.handle('notifications:chooseSound', async (event) => {
+  requireMainFrame(event);
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose a notification sound',
+    properties: ['openFile'],
+    // Extensions narrow the list; what is actually in the file decides. A sound saved under the
+    // wrong name should be pickable and then refused for a reason, not invisible with none.
+    filters: [{ name: 'Sounds', extensions: [...SOUND_FILE_EXTENSIONS] }, { name: 'All files', extensions: ['*'] }],
+  });
+  // The window may have been replaced while the picker was open; it must still be the one that asked.
+  requireMainFrame(event);
+  const chosen = result.canceled ? null : result.filePaths[0];
+  if (!chosen) return null;
+  return publishNotifications(notificationStore.setCustomSound(
+    adoptSoundFile(chosen, app.getPath('userData')),
+  ));
+});
+ipcMain.handle('notifications:clearSound', (event) => {
+  requireMainFrame(event);
+  return publishNotifications(notificationStore.setCustomSound(null));
+});
+ipcMain.handle('notifications:soundData', (event) => {
+  requireMainFrame(event);
+  const sound = notificationStore.get().customSound;
+  return sound ? readSoundDataUrl(sound) : null;
+});
+ipcMain.handle('notifications:turnFinished', (event, value: unknown) => {
+  requireMainFrame(event);
+  const turn = parseFinishedTurn(value);
+  const plan = planTurnNotification(notificationStore.get(), turn, {
+    focused: mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.isFocused(),
+  });
+  if (plan.desktop && Notification.isSupported()) {
+    // Silent: the sound is ours to play, at the chosen volume and the chosen sound. Letting the
+    // desktop add its own would mean two noises for one finished turn, one of them unconfigurable.
+    const notification = new Notification({ ...plan.desktop, silent: true, urgency: 'normal' });
+    const retire = () => liveNotifications.delete(notification);
+    notification.on('close', retire);
+    notification.on('failed', retire);
+    notification.on('click', () => {
+      retire();
+      showMainWindow();
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('notifications:activate', { threadId: turn.threadId });
+      }
+    });
+    liveNotifications.add(notification);
+    notification.show();
+  }
+  return plan;
 });
 const requireVoiceFrame = (event: Electron.IpcMainInvokeEvent): void => {
   requireMainFrame(event);

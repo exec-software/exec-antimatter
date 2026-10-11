@@ -21,6 +21,7 @@ import { SetupWizard } from './components/setup/SetupWizard';
 import { InferenceDebugOverlay } from './components/developer/InferenceDebugOverlay';
 import { ToastHost } from './components/ToastHost';
 import { onToastAction } from './toasts';
+import { announceFinishedTurn } from './notifications';
 import {
   DECLINE_PROJECT_ACTION,
   declineProject,
@@ -323,6 +324,15 @@ export default function App() {
   const composerRef = useRef<ChatComposerHandle>(null);
   const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
   const turnsRef = useRef(turns);
+  const pageRef = useRef(page);
+  /**
+   * Runs the person stopped themselves.
+   *
+   * A stopped turn settles through the same path as one that ran to the end, and from there the
+   * two are indistinguishable. Someone who just pressed Stop was looking at the window, so
+   * announcing it to them would be the app telling them what they had done.
+   */
+  const stoppedRunsRef = useRef(new Set<string>());
   const pendingDispatchRef = useRef(new Map<string, { cancelled: boolean }>());
   const accessUpdateSequenceRef = useRef(new Map<string, number>());
   const conversationSnapshotRef = useRef({ revision: conversationRevision, threads, activeThreadId, pinned, drafts });
@@ -332,6 +342,7 @@ export default function App() {
   conversationSnapshotRef.current = { revision: conversationRevision, threads, activeThreadId, pinned, drafts };
   hydratedRef.current = hydrated;
   turnsRef.current = turns;
+  pageRef.current = page;
 
   /**
    * Every change to the turn map goes through here, so the ref leads the state by exactly the
@@ -1125,6 +1136,17 @@ export default function App() {
               : thread
           )
         );
+        // Said out loud, for the case where the window is not the thing being looked at. What is
+        // announced, and whether anything is, is settled in the main process.
+        const snapshot = conversationSnapshotRef.current;
+        void announceFinishedTurn({
+          threadId: activeThreadId,
+          title: snapshot.threads.find((thread) => thread.id === activeThreadId)?.title ?? '',
+          failed,
+          stopped: stoppedRunsRef.current.delete(assistantMessageId),
+          elapsedMs: finishedAt - sentAt,
+          onScreen: pageRef.current === 'chat' && snapshot.activeThreadId === activeThreadId,
+        });
       }
     })();
 
@@ -1259,13 +1281,16 @@ export default function App() {
   /** Stops this conversation's turn. What it wrote stays; the main process closes the stream. */
   const handleStopTurn = () => {
     const runId = runOf(turnsRef.current, activeThreadId);
-    const pending = runId ? pendingDispatchRef.current.get(runId) : undefined;
-    if (runId && pending) {
+    if (!runId) return;
+    // Before either path below settles the turn, so its `finally` sees that this was deliberate.
+    stoppedRunsRef.current.add(runId);
+    const pending = pendingDispatchRef.current.get(runId);
+    if (pending) {
       pending.cancelled = true;
       changeTurns((current) => endTurn(current, runId, { failed: false, finishedAt: Date.now() }));
       return;
     }
-    if (runId) window.electronAPI.chat.cancel(runId).catch(console.error);
+    window.electronAPI.chat.cancel(runId).catch(console.error);
   };
 
   const handleNewThread = () => {
@@ -1507,6 +1532,19 @@ export default function App() {
     const unsubscribe = window.electronAPI.onMemoryChanged(check);
     return () => { for (const off of dispose) off(); unsubscribe(); };
   }, []);
+
+  /**
+   * A clicked desktop notification opens the conversation it was about.
+   *
+   * Main has already brought the window forward by the time this arrives; all that is left is to
+   * point it at the right chat. A conversation that has since been deleted is ignored rather than
+   * selected, which would leave the window on an id with nothing behind it.
+   */
+  useEffect(() => window.electronAPI.notifications.onActivate(({ threadId }) => {
+    if (!conversationSnapshotRef.current.threads.some((thread) => thread.id === threadId)) return;
+    setActiveThreadId(threadId);
+    setPage('chat');
+  }), []);
 
   const handleDraftChange = useCallback((threadId: string, draft: Draft) => {
     setDrafts((prev) => {
