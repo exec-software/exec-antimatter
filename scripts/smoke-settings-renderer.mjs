@@ -55,7 +55,7 @@ if (!process.versions.electron) {
       await run('document.querySelector("[aria-label=\\"Light theme\\"]").click()'); await tick();
       assert.equal(await run('document.documentElement.style.colorScheme'), 'light');
       await click('Violet');
-      assert.equal(await value('[aria-label="Accent hex value"]'), '#aa8cf4');
+      assert.equal(await value('[aria-label="Accent hex value"]'), '#665492', 'the light theme has its own presets');
       await screenshot('settings-appearance-light.png');
       const beforeFailure = await run('getComputedStyle(document.documentElement).getPropertyValue("--color-accent")');
       await input('[aria-label="Accent hex value"]', '#oops');
