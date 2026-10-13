@@ -56,6 +56,21 @@ throughput. LoRA's tiny gradients are exactly what makes this fabric tolerable.
 
 The rule that falls out: **shard nothing, replicate everything, train only adapters.**
 
+## Offload does not rescue it
+
+The standard escape hatch from a VRAM ceiling is ZeRO-Offload / ZeRO-Infinity: push optimizer
+state to host RAM or NVMe and fully fine-tune something far larger than the GPU. It fails here,
+and not for a GPU reason.
+
+| Offload target needed | Available per box |
+| --- | --- |
+| ~161 GB (pure BF16 + 8-bit optimizer) | 32 GB system RAM |
+| ~430 GB (BF16 + AdamW + FP32 master) | 63 GB free disk (2026-10-12, root at 97%) |
+
+Both tiers are an order of magnitude too small, before counting the throughput penalty of
+training through NVMe. So the ceiling in the table below is hard rather than soft: there is no
+configuration in which this fleet fully fine-tunes 26.9B.
+
 ## Compute: the real ceiling
 
 LoRA forward+backward through a frozen base costs ~4N FLOPs/token (no weight gradients), so
