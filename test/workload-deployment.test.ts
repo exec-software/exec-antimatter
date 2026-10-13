@@ -119,7 +119,7 @@ test('failure writing a preset preserves the previously committed deployment set
 });
 
 test('known reasoning workload aliases retain a supported thinking selector', () => {
-  for (const id of [MIMO, 'deepseek-v4-flash-0731-q2']) {
+  for (const id of [MIMO, 'deepseek-v4-flash-0731-q2', 'openmythos-27b']) {
     assert.equal(thinkingSupport({ kind: 'llama-cpp', protocol: 'openai-chat' }, id).mechanism, 'llama-budget');
   }
 });
