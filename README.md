@@ -463,6 +463,12 @@ SSE replies and checks the exact HAG request body and 128-token output budget.
 It combines with either lifecycle flag, for example:
 `npm run test:hag-ui -- --provider-sse --restart-between-turns`.
 It still uses no inference server and does not boot the production main entry point.
+Combine `--provider-sse` with `--interrupt-first=cancel` or `--interrupt-first=error`
+to stop the first partial reply through the real composer button or a provider SSE
+error, then complete a second turn. Add `--restart-between-turns` to verify recovery
+from both saved conversation and host transcript. These cases check the partial
+text, stop/error notice, completion state and exact follow-up history. The fixture
+adapter mirrors main's cancellation/error boundary; it does not boot `streamChat`.
 
 ## Version
 
