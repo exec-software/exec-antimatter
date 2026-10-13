@@ -112,7 +112,9 @@ both this and GLM-5.3. They are alternatives, not a sequence.
 
 ## Specialist candidates
 
-### OpenMythos 27B — held and wired
+### OpenMythos 27B — held, wired, serving
+
+Full evidence in [its provenance note](model-provenance/openmythos-27b.md).
 
 A security-focused fine-tune of Qwen3.6-27B from a hackathon, Apache-2.0, trained on
 [CVE_Vulnerailities_Detailed](https://huggingface.co/datasets/build-small-hackathon/CVE_Vulnerailities_Detailed)
@@ -120,9 +122,9 @@ and a filtered arXiv import. 26,895,998,464 parameters, architecture `qwen35`, 2
 
 | Build | Size | Purpose |
 | --- | ---: | --- |
-| [Q6_K GGUF](https://huggingface.co/jabbatheduck/OpenMythos-GGUF) | 22.08 GB | serving |
+| [Q4_K GGUF](https://huggingface.co/jabbatheduck/OpenMythos-GGUF) | 16.55 GB | **serving**, 6 slots x 65,536 |
+| Q6_K GGUF | 22.08 GB | held; +31.5% slower, see below |
 | Q5_K GGUF | 19.23 GB | — |
-| Q4_K GGUF | 16.55 GB | — |
 | [BF16 safetensors](https://huggingface.co/build-small-hackathon/OpenMythos) | 53.79 GB | training base |
 
 **There is no F16 GGUF in that repo** — the three quants above are all of it. The full-precision
