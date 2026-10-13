@@ -1,5 +1,6 @@
 import { readdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
+import type { QuantVariant } from '../api/modelRuntimeProfiles';
 
 /**
  * What quantizations of one model are actually on this disk.
@@ -26,17 +27,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
  * directory holding safetensors and no GGUF yields nothing, which is correct: it cannot be served.
  */
 
-/** One servable quantization: the file to pass as `-m`, and what it costs. */
-export interface QuantVariant {
-  /** Label as it appears in the file name, e.g. `Q4_K_M`, `UD-Q2_K_XL`, `BF16`. */
-  quant: string;
-  /** Absolute path to the file llama.cpp is pointed at — shard 1 of a split set. */
-  path: string;
-  /** Total bytes of every shard, which is what the carveout actually pays. */
-  bytes: number;
-  /** Declared shard count; 1 for an unsplit file. */
-  shards: number;
-}
+export type { QuantVariant } from '../api/modelRuntimeProfiles';
 
 /**
  * Files that sit beside a model and are not one. Passing any of these as `-m` either fails or,
@@ -161,4 +152,29 @@ function quantFromDirectory(file: string, modelDir: string): string | null {
     dir = dirname(dir);
   }
   return null;
+}
+
+/**
+ * The directory holding every quantization of the model whose weights are at `modelPath`.
+ *
+ * No new configuration is needed to find this: a service's own `-m` already says where its model
+ * lives. Two layouts exist here and they need opposite answers, so the parent directory's name
+ * decides. If it carries a quantization label it is one quant among siblings and the model root is
+ * its parent; otherwise it is the model's own directory.
+ *
+ *   .../openmythos-27b/Q4_K/OpenMythos-27B-Q4_K.gguf  -> parent `Q4_K` is a quant
+ *                                                        -> root `.../openmythos-27b`
+ *   .../qwen3-omni-30b/Qwen3-Omni-...-Q8_0.gguf       -> parent is not a quant
+ *                                                        -> root `.../qwen3-omni-30b`
+ *
+ * Getting that backwards is not a cosmetic error: treating a flat model's parent as a quant
+ * directory would make the models root the search root and offer every model on the disk as a
+ * quantization of this one.
+ */
+export function modelRootFor(modelPath: string): string | null {
+  if (!modelPath || !isAbsolute(modelPath)) return null;
+  const parent = dirname(modelPath);
+  const grandparent = dirname(parent);
+  if (grandparent === parent) return null;                 // the filesystem root is not a model
+  return quantFromName(basename(parent)) ? grandparent : parent;
 }
