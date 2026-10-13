@@ -13,6 +13,7 @@ const filename = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(filename), '..');
 const reloadBetweenTurns = process.argv.includes('--reload-between-turns');
 const restartBetweenTurns = process.argv.includes('--restart-between-turns');
+const providerSse = process.argv.includes('--provider-sse');
 assert.ok(!(reloadBetweenTurns && restartBetweenTurns), 'choose reload or restart, not both');
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 if (!process.versions.electron) {
@@ -25,6 +26,7 @@ if (!process.versions.electron) {
     ['src/preload/index.ts', 'preload.cjs', 'node'],
     ['src/main/conversations.ts', 'conversations.cjs', 'node'],
     ['test/fixtures/hag-conversation-renderer.tsx', 'fixture.js', 'browser'],
+    ...(providerSse ? [['test/fixtures/hag-conversation-host.ts', 'host.cjs', 'node']] : []),
   ]) {
     const result = await build({ absWorkingDir: root, entryPoints: [entry], outfile: path.join(output, outfile),
       bundle: true, platform, format: platform === 'node' ? 'cjs' : 'esm',
@@ -44,6 +46,7 @@ if (!process.versions.electron) {
     const startedAt = Date.now();
     const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', filename, '--fixture', output,
       ...(reloadBetweenTurns ? ['--reload-between-turns'] : []),
+      ...(providerSse ? ['--provider-sse'] : []),
       ...(phase ? ['--restart-between-turns', '--phase', phase] : [])], {
       stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '',
         XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
@@ -77,6 +80,8 @@ if (!process.versions.electron) {
     assert.ok(firstProcess.closedAt <= secondProcess.startedAt);
     assert.equal(second.restart.startupFileSha256, sha256(disk), 'second process must start from the untouched disk file');
     const report = { ...second, requests: [...first.requests, ...second.requests],
+      providerPipeline: providerSse ? { ...second.providerPipeline,
+        turns: [...first.providerPipeline.turns, ...second.providerPipeline.turns] } : null,
       checkpointCount: first.checkpointCount + second.checkpointCount,
       hydrationCount: first.hydrationCount + second.hydrationCount,
       channels: [...new Set([...first.channels, ...second.channels])].sort(),
@@ -109,6 +114,10 @@ if (!process.versions.electron) {
   const requests = [], pending = [], errors = [], channels = [], checkpoints = [], loads = [], rendererCheckpoints = [];
   let reload = null, restart = null;
   let window;
+  const providerHost = providerSse
+    ? (await import(pathToFileURL(path.join(output, 'host.cjs')).href)).createProviderHost(
+      path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload))
+    : null;
   const authorize = (event) => {
     assert.equal(event.sender, window.webContents);
     assert.equal(event.senderFrame, window.webContents.mainFrame);
@@ -148,6 +157,8 @@ if (!process.versions.electron) {
   handle('chat:stream', (request) => {
     assert.ok(requests.length < (phase ? 1 : 2), 'unexpected extra fixture request');
     requests.push(structuredClone(request));
+    if (providerHost) return providerHost.stream(request, (prior ? 1 : 0) + requests.length - 1)
+      .catch((error) => { errors.push(String(error)); throw error; });
     return new Promise((resolve) => pending.push(resolve));
   });
 
@@ -241,9 +252,14 @@ if (!process.versions.electron) {
         }
         const raw = fixture.response.choices[0].message.content;
         window.webContents.send('chat:stream-data', { id: 'unrelated-run', content: 'DO NOT INCLUDE' });
-        window.webContents.send('chat:reasoning', { id: request.requestId, content: 'SEPARATE REASONING MUST NOT BECOME HISTORY' });
         const chunks = [raw.slice(0, 3), raw.slice(3, 14), raw.slice(14)];
-        for (const content of chunks) window.webContents.send('chat:stream-data', { id: request.requestId, content });
+        if (providerHost) {
+          await waitFor('provider SSE transport', () => providerHost.ready(turn));
+          providerHost.emitContent(turn);
+        } else {
+          window.webContents.send('chat:reasoning', { id: request.requestId, content: 'SEPARATE REASONING MUST NOT BECOME HISTORY' });
+          for (const content of chunks) window.webContents.send('chat:stream-data', { id: request.requestId, content });
+        }
         await waitFor('streamed reply checkpoint', () => storedMessages(request.threadId).at(-1)?.content === raw);
         await waitFor('visible assistant reply', () => run(`(() => {
           const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
@@ -254,12 +270,18 @@ if (!process.versions.electron) {
         assert.equal(streaming.id, request.requestId); assert.equal(streaming.meta.chunks, chunks.length);
         assert.equal(streaming.meta.finishedAt, undefined);
         assert.equal(await run('Boolean(document.querySelector(\'[aria-label="Stop generating"]\'))'), true);
-        pending[requestIndex](); // Resolving chat:stream is the production preload's completion signal.
+        // Resolving chat:stream is the preload completion signal. In SSE mode only the
+        // production provider/loop can resolve it, after consuming the released terminal frame.
+        if (providerHost) {
+          assert.equal(providerHost.records.at(-1).completed, false);
+          providerHost.complete(turn);
+        } else pending[requestIndex]();
         await waitFor('completed reply checkpoint', () => Boolean(storedMessages(request.threadId).at(-1)?.meta.finishedAt));
         await waitFor('released composer', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\'))'));
         const finished = storedMessages(request.threadId).at(-1);
         assert.equal(finished.content, raw); assert.equal(finished.meta.failed, false);
         assert.ok(finished.meta.finishedAt >= finished.meta.createdAt);
+        if (providerHost) assert.equal(providerHost.records.at(-1).completed, true);
         if (reloadBetweenTurns && turn === 0) {
           const disk = JSON.parse(await fs.readFile(store.location(), 'utf8'));
           const saved = disk.threads.find((thread) => thread.id === request.threadId);
@@ -282,18 +304,24 @@ if (!process.versions.electron) {
         { role: 'assistant', content: lastFixture.response.choices[0].message.content },
       ]);
       assert.deepEqual(errors, []);
+      if (providerHost) {
+        assert.equal(providerHost.records.length, requests.length);
+        assert.ok(providerHost.records.every((record) => record.completed && record.wire && record.transportFragments > 3));
+      }
       const report = { passed: true, actualApp: true, actualPreload: true, actualConversationStore: true,
         networkBlocked: true, hardwareAcceleration: false, modelExecution: false, versions: process.versions, requests,
         persisted, checkpointCount: checkpoints.length, hydrationCount: loads.length, reload, restart, process: processIdentity,
+        providerPipeline: providerHost ? { transport: 'in-process-sse-fixture', turns: providerHost.records } : null,
         channels: [...new Set(channels)].sort(),
         captureProvenance: captured.provenance };
       await fs.writeFile(path.join(output, phase ? `report-${phase}.json` : 'report.json'), JSON.stringify(report, null, 2) + '\n');
       console.log(phase ? `HAG conversation UI smoke phase ${phase} passed.`
         : `HAG conversation UI smoke passed: two composer submissions, real preload IPC, chunk routing, completion, durable raw history, and second-request identity${reload ? '; renderer reload and disk hydration verified' : ''}.`);
+      if (providerHost) { console.log('Production request preparation, tool loop, provider SSE and transcript checks passed.'); providerHost.dispose(); }
       window.destroy(); app.exit(0);
     } catch (error) {
       console.error(error, errors);
-      await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, requests, channels, reload, restart, process: processIdentity, loads, rendererCheckpoints,
+      await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, requests, channels, reload, restart, process: processIdentity, loads, rendererCheckpoints, providerPipeline: providerHost?.records,
         text: window.isDestroyed() ? null : await run('document.body.textContent').catch(() => null) }, null, 2));
       window.destroy(); app.exit(1);
     }
