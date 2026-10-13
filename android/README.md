@@ -28,6 +28,8 @@ The current companion preview provides the mobile application shell and its real
 - remote host/project/model/conversation bootstrap plus host-issued create, select, model-change,
   rename, pin, and confirmed delete operations, with revision checks and authoritative updates;
 - live remote turns with text, liveness, tools, approvals, stop, and steering/follow-up;
+- serialized snapshot recovery after event gaps, retryable network failures, and foreground
+  return; cancelling a connection closes its socket and reconnecting never resends a chat command;
 - disconnected onboarding in both debug and release builds. Preview data is an explicit test/UI
   fixture, never an automatically selected temporary workspace in the installed app.
 
@@ -63,6 +65,13 @@ not replace these network, camera, lifecycle, and signing checks.
    available if the camera cannot scan it.
 4. Choose a project under the paired computer, then open its chats or start a new one. The desktop
    shares its current workspace and available directories associated with its existing tasks.
+
+Temporary transport failures retry with backoff. Returning to the app reloads the selected chat
+from the paired host and resumes event polling without resubmitting an accepted turn. A replay gap
+or catalog invalidation pauses event application until an authoritative snapshot is available;
+newer snapshots accepted during reconnect remain the starting point for the resumed stream.
+Cancelling an old connection closes its socket promptly. Certificate verification remains strict,
+while a dropped TLS handshake is retried as a network failure rather than requesting new pairing.
 
 Saved computers stay visible when offline. **Retry connection** reuses the encrypted credential;
 **Pair again** requests a fresh desktop QR when the credential is revoked or its certificate has

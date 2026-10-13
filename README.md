@@ -77,6 +77,10 @@ maintainer side.
   warm-neutral light theme, plus preset or custom accent colors. Your accent applies to primary
   actions, focus rings and highlights, with tones adapted for readability. Preferences are saved
   locally and apply immediately to the workspace, editor, terminal, About, avatar and recovery windows.
+- Sidebar: **Customize sidebar** toggles optional navigation entries and conversation sections,
+  including each imported-chat group. Choices persist locally; restore them from the same control
+  without changing your chats or installed features. Search temporarily reveals matching chats
+  from hidden sections.
 - Desktop avatar: drag the companion, its name, or its status area to move it around the desktop.
   Its position is remembered. The bottom icon bar keeps Open Antimatter, voice controls, and the
   avatar menu separate from the drag surface.
@@ -93,6 +97,10 @@ maintainer side.
   changes the machine rather than the project (sudo, a system package manager, pip's
   --break-system-packages) is put to you even with full access. The built-in screenshot action
   always asks too, including a capture narrowed to a named window; Full access is not an OS sandbox
+- Five conversation views: Transcript for reading, Atlas for navigating exchanges, Research for
+  comparing recorded turn metrics, Code for finding and copying snippets, and Flow for following
+  tool actions, agents, and approvals. Atlas and Flow keep historical selections in place while
+  a newer reply streams, with a direct jump back to the live reply
 - Memory: a conversation starts knowing who you are and what the last one learned. Settings → About
   you holds your name, your pronouns and whatever you want every conversation told; notes about you
   and about each project are kept by the model as it works and are yours to read, fix or delete on

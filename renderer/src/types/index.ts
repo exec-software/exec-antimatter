@@ -126,7 +126,7 @@ export interface Message {
   meta?: MessageMeta;
 }
 
-export type ViewMode = 'transcript' | 'atlas' | 'research' | 'code';
+export type ViewMode = 'transcript' | 'atlas' | 'research' | 'code' | 'flow';
 
 export type AppPage =
   | 'chat'
@@ -249,15 +249,15 @@ export interface ProbeResult {
 /**
  * Whether a source can be sent a turn yet.
  *
- * Only `loading` closes the composer, and only a server that said so in llama.cpp's own words
- * produces it. `unreachable` and `unknown` both leave the window usable: someone whose host is
- * down has more reason to be in the app, not less.
+ * `loading` protects an engine that is still loading; `unreachable` blocks sending with a reason.
+ * `startable` lets the first request launch a verified local runtime. `unknown` blocks nothing.
+ * Only loading covers the window; unavailable sources leave settings and navigation usable.
  */
-export type ReadinessState = 'ready' | 'loading' | 'unreachable' | 'unknown';
+export type ReadinessState = 'ready' | 'startable' | 'loading' | 'unreachable' | 'unknown';
 
 export interface SourceReadiness {
   state: ReadinessState;
-  /** The server's own words, when it gave any. */
+  /** A server status or explanation from the app-owned startup lifecycle. */
   detail?: string;
 }
 

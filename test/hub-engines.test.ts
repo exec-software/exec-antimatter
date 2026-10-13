@@ -212,6 +212,62 @@ function harness(root: string, options: { records: DownloadRecord[]; busyPolls?:
   return { registrar, sources, calls, deps, records };
 }
 
+test('startup inspection renders an eligible overlay without creating files or changing models', (t) => {
+  const root = scratch(t);
+  const path = join(root, 'download.gguf');
+  writeFileSync(path, 'GGUF');
+  const { registrar, sources, calls, deps, records } = harness(root, { records: [downloadRecord({ path })] });
+  const before = JSON.stringify({ sources, calls, records });
+  for (let i = 0; i < 3; i++) assert.equal(registrar.canPrepareStart(), true);
+  assert.equal(existsSync(join(root, 'userData')), false, 'inspection must not create the overlay directory');
+  assert.equal(readFileSync(deps.basePath(), 'utf8'), BASE_YAML, 'the base configuration stays untouched');
+  assert.equal(JSON.stringify({ sources, calls, records }), before);
+
+  // The same rendering decision is used when the first request actually starts the engine.
+  assert.equal(registrar.prepareStart(), deps.overlayPath);
+  const written = load(readFileSync(deps.overlayPath, 'utf8')) as { models: { id: string }[] };
+  assert.ok(written.models.some((model) => model.id === records[0].modelId));
+});
+
+test('startup inspection permits a generated configuration without any base file', (t) => {
+  const root = scratch(t);
+  const path = join(root, 'download.gguf');
+  writeFileSync(path, 'GGUF');
+  const { registrar, deps } = harness(root, { records: [downloadRecord({ path })] });
+  rmSync(deps.basePath());
+  assert.equal(registrar.canPrepareStart(), true);
+  assert.equal(existsSync(deps.basePath()), false);
+  assert.equal(existsSync(deps.overlayPath), false);
+});
+
+test('startup inspection shares eligibility and base reuse decisions with preparation', (t) => {
+  const root = scratch(t);
+  const path = join(root, 'download.gguf');
+  writeFileSync(path, 'GGUF');
+  const record = downloadRecord({ path });
+  const { registrar, deps } = harness(root, { records: [record] });
+  for (const patch of [{ state: 'downloading' as const }, { architecture: 'qwen2' }, { fileType: 139 }, { path: join(root, 'missing.gguf') }]) {
+    Object.assign(record, downloadRecord({ path, fileType: undefined }), patch);
+    assert.equal(registrar.canPrepareStart(), false);
+    assert.equal(registrar.prepareStart(), null);
+  }
+  Object.assign(record, downloadRecord({ path, fileType: undefined }));
+  assert.equal(registrar.canPrepareStart(), true);
+  writeFileSync(deps.basePath(), `models:\n  - id: already-served\n    path: ${path}\n`);
+  assert.equal(registrar.canPrepareStart(), false, 'a download already named by the base needs no generated config');
+  assert.equal(registrar.prepareStart(), null);
+  assert.equal(existsSync(deps.overlayPath), false);
+});
+
+test('startup inspection and preparation report the same invalid base configuration', (t) => {
+  const root = scratch(t);
+  const { registrar, deps } = harness(root, { records: [] });
+  writeFileSync(deps.basePath(), '- not a configuration mapping\n');
+  assert.throws(() => registrar.canPrepareStart(), /not a YAML mapping/);
+  assert.throws(() => registrar.prepareStart(), /not a YAML mapping/);
+  assert.equal(existsSync(deps.overlayPath), false);
+});
+
 test('a qwen3moe download goes on the GPU source by path at once and onto the bundled engine after an idle restart', async (t) => {
   const root = scratch(t);
   const path = join(root, 'hub', 'q4.gguf');

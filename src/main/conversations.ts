@@ -1436,7 +1436,7 @@ function safeAttachmentName(value: string): string {
   return basename(value.split('\\').pop() ?? value).slice(0, 512);
 }
 
-function remoteTool(tool: ConversationToolActivity): RemoteToolProjection {
+export function remoteTool(tool: ConversationToolActivity): RemoteToolProjection {
   const projection: RemoteToolProjection = {
     callId: tool.callId,
     requestId: tool.requestId,

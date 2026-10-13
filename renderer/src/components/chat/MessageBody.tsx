@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { AGENT_REPORT, splitWork, startsAgent, unfinishedSubagents } from '../../lib/conversation';
 import { buildVoiceTranscriptParts, voiceGuidanceStatusLabel, type VoiceTranscriptPart } from '../../lib/conversationVoice';
 import { buildTranscriptParts } from '../../lib/transcript';
@@ -14,6 +14,8 @@ import { WorkedFor } from './WorkedFor';
 interface Props {
   message: Message;
   isActive?: boolean;
+  /** Views that already display the actions can reuse prose without duplicating approvals. */
+  showActions?: boolean;
 }
 
 /**
@@ -23,25 +25,34 @@ interface Props {
  * once the turn is over, and the answer it wrote afterwards. The fold stays open while the turn
  * runs, when an action is waiting for approval, and when there is no answer to read instead.
  */
-export function MessageBody({ message, isActive = false }: Props) {
+export function MessageBody(props: Props) {
+  const { waitingOnAgents, reasoning, importedHistory } = useConversationUi();
+  return <MessageBodyContent {...props}
+    waitingOnAgents={Boolean(props.isActive && waitingOnAgents)}
+    thinking={props.message.role === 'assistant' ? reasoning(props.message.id) : ''}
+    importedHistory={Boolean(importedHistory)} />;
+}
+
+// Select this message's context values before memoizing: another run's thinking is unrelated.
+const MessageBodyContent = memo(function MessageBodyContent({ message, isActive = false, showActions = true,
+  waitingOnAgents, thinking, importedHistory,
+}: Props & { waitingOnAgents: boolean; thinking: string; importedHistory: boolean }) {
   const [chosenOpen, setChosenOpen] = useState<boolean | null>(null);
   const attachments = message.attachments ?? [];
   const tools = message.meta?.tools ?? [];
-  const parts = message.role === 'assistant' ? buildTranscriptParts(message.content, tools) : [];
+  const visibleTools = showActions ? tools : [];
+  const parts = message.role === 'assistant' ? buildTranscriptParts(message.content, visibleTools) : [];
   const voiceParts = message.role === 'assistant' && message.meta?.voiceGuidance?.length
-    ? buildVoiceTranscriptParts(message.content, tools, message.meta.voiceGuidance) : [];
+    ? buildVoiceTranscriptParts(message.content, visibleTools, message.meta.voiceGuidance) : [];
   const hasGuidance = voiceParts.some((part) => part.kind === 'voice');
   const { work, answer } = splitWork(parts);
   const hasActiveTool = tools.some(
     (activity) => activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running'
   );
-  // Holding for agents it started: say who, rather than that it is thinking.
-  const { waitingOnAgents, reasoning, importedHistory } = useConversationUi();
   const historical = Boolean(importedHistory && (
     message.meta?.sourceName === 'Imported Claude history' || message.meta?.sourceName === 'Imported Codex history'
     || message.meta?.sourceName === 'Imported OpenCode history'
   ));
-  const thinking = message.role === 'assistant' ? reasoning(message.id) : '';
   const thoughtTokens = message.meta?.reasoningTokens;
   const waitingFor = isActive && waitingOnAgents ? unfinishedSubagents(tools) : [];
   const waitingOnPerson = isActive && tools.some((activity) => activity.awaitingApproval);
@@ -157,4 +168,4 @@ export function MessageBody({ message, isActive = false }: Props) {
       )}
     </>
   );
-}
+});

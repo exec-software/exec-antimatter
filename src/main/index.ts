@@ -57,6 +57,8 @@ import { registerBotChatIpc } from './botChatIpc';
 import { PUBLIC_BOT_CHAT_INSTRUCTIONS, withBotChat } from './botChatRuntime';
 import { LiveAccess } from './liveAccess';
 import { AppEventBus } from './appEvents';
+import { RemoteLiveTranscript, flushSnapshotDeltas } from './remote/liveTranscript';
+import { relayDesktopStreamEvent, type DesktopStreamEventDependencies } from './remote/desktopStreamEvents';
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
 import { WorkloadDeployments, isWorkloadSource } from './workloadDeployment';
@@ -158,7 +160,8 @@ import { loadWorkflow } from './orchestrator/workflow';
 import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
 import { mergeProbedModels, persistedModel, probeSource } from './probe';
 import { devParentPid, watchDevParent } from './devParentWatch';
-import { readSourceReadiness, type SourceReadiness } from './sourceReadiness';
+import { readSourceReadiness, readSourceWithStartup, type SourceReadiness } from './sourceReadiness';
+import { beholddStartupReadiness } from './beholddReadiness';
 import { inspectManagedSource, managedSourceReadiness } from './managedSourceInspection';
 import { refreshSource } from './sourceRefresh';
 import { isActiveStage, type ItemDraft, type ItemKind, type ItemStatus, type SnitchItem, type SnitchRelease } from './snitch/model';
@@ -996,17 +999,32 @@ ipcMain.handle('providers:storeInfo', () => ({
  * Whether the selected source can be sent a turn yet.
  *
  * Polled from the renderer the way the monitor polls vitals, so a window that is not asking costs
- * nothing and there is nothing to unregister. A source id that is not configured answers `unknown`
- * rather than throwing: this drives a gate over the composer, and a rejected promise there would
- * have to be caught into some default — and the only safe default is "let them type".
+ * nothing and there is nothing to unregister. A stopped source opens the first-request path only
+ * when its real lifecycle can verify the installed runtime and model/configuration. Polling never
+ * starts, adopts, resets, or stops an engine.
  */
 ipcMain.handle('providers:readiness', async (_event, id: string): Promise<SourceReadiness> => {
   const source = typeof id === 'string' ? sourceStore.find(id) : undefined;
-  if (!source) return { state: 'unknown' };
+  if (!source) return { state: 'unreachable', detail: 'This inference source is no longer configured. Choose a model in Models.' };
+  let result: SourceReadiness;
   if (id === llamaVulkan.SOURCE_ID || isWorkloadSource(id)) {
-    return managedSourceReadiness(id, { connectionFor: llamaVulkan.connectionFor, read: readSourceReadiness });
-  }
-  return readSourceReadiness(source);
+    result = await managedSourceReadiness(id, {
+      connectionFor: llamaVulkan.connectionFor, read: readSourceReadiness,
+      startup: () => llamaVulkan.startupReadiness(isWorkloadSource(id) ? workloadDeployments.runtime(id) : undefined),
+    });
+  } else if (id === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
+    result = await readSourceWithStartup(source, () => beholddStartupReadiness({
+      ...beholdd.info(), canPrepareConfig: () => hub.registrar.canPrepareStart(),
+    }));
+  } else if (engineEndpoint(source.baseUrl)) {
+    result = await readSourceWithStartup(source, () => localEngines.startability({
+      sourceId: id, baseUrl: source.baseUrl, model: source.models.length === 1 ? source.models[0].id : null,
+    }));
+  } else result = await readSourceReadiness(source);
+  const current = sourceStore.find(id);
+  // A source edited while a poll was in flight needs a fresh observation of the new endpoint.
+  return current && current.baseUrl === source.baseUrl && current.apiKey === source.apiKey &&
+    JSON.stringify(current.models) === JSON.stringify(source.models) ? result : { state: 'unknown' };
 });
 
 /**
@@ -1401,6 +1419,7 @@ ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) 
  */
 const runningTurns = new Map<string, AbortController>();
 const activeThreads = new ActiveTurns();
+const remoteLiveTranscript = new RemoteLiveTranscript();
 const runtimeProfileBusy = (): boolean | string => {
   if (runningTurns.size || activeThreads.list().length || modelUse.inUse().length || providerManager.anyBusy() ||
       taskQueue.counts().running || orchestrator.snapshot().running.length) {
@@ -1659,6 +1678,11 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       responseMessageId: responseAlias,
     });
   }
+  // Floating helper chats are private, transient streams and never become remote conversations.
+  if (!options.reservedTurn && conversations.snapshot().threads.some((thread) => thread.id === carbonKey)) remoteLiveTranscript.begin(runId, carbonKey, {
+    id: responseAlias, createdAt: Date.now(), modelId: request.model, sourceName,
+  });
+  let turnFailed = false;
   const controller = new AbortController();
   runningTurns.set(runId, controller);
   const steer: Steer = { queued: null, voice: new VoiceGuidanceQueue(), interrupt: new AbortController(), wantsNow: false };
@@ -2030,15 +2054,14 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           memory: standing.snapshot.summary,
         });
       },
-      // Proof of life while nothing is being printed, which is most of a tool call on a slow model.
-      // Preserve the first one in the carbon: otherwise an interrupted slow turn looks exactly
-      // like a request that never reached its source.
+      // Preserve the first source activity in the carbon, without claiming inference progress.
+      // This can also be a loading status before HTTP streaming begins.
       onAlive: (note) => {
         const at = Date.now();
         if (!sawSourceHeartbeat) {
           sawSourceHeartbeat = true;
           noteCarbon(
-            `Source stream opened after ${Math.max(0, at - dispatchedAt)} ms; inference is active and has not produced visible output yet.`
+            `Source activity received after ${Math.max(0, at - dispatchedAt)} ms; waiting for visible output.`
           );
         }
         // A cold load is worth recording once: a seven-minute first turn is otherwise unexplained
@@ -2165,6 +2188,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       return;
     }
     noteCarbon(`Failed: ${(error as Error).message}`);
+    turnFailed = true;
     throw error;
   } finally {
     // A turn waits for its agents, so any still out here were left by a turn that was stopped or
@@ -2181,7 +2205,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     // A remote adapter keeps its pre-transcript lease through the final durable assistant update.
     // Its outer run releases the lease after finish/failure persistence; renderer turns own their
     // lease directly and end it here.
-    if (!options.reservedTurn) activeThreads.finish(carbonKey, runId);
+    if (!options.reservedTurn) {
+      remoteLiveTranscript.finish(runId, turnFailed, Date.now());
+      activeThreads.finish(carbonKey, runId);
+    }
     coordinationTurnChanged(carbonKey);
     runningTurnCarbons.delete(runId);
     steering.delete(runId);
@@ -3166,6 +3193,12 @@ ipcMain.handle('conversations:info', () => conversations.info());
 // renderer one conversation at a time. Renderer whole-file checkpoints remain a compatibility
 // path, so do not echo their own replace notification back into a save loop.
 conversations.subscribe((change) => {
+  if (change.kind === 'replace' || change.kind === 'conflict' || change.kind === 'delete') {
+    const checkpoint = conversations.snapshot();
+    remoteLiveTranscript.retainThreads(new Set(checkpoint.threads.map((thread) => thread.id)));
+    for (const thread of checkpoint.threads) remoteLiveTranscript.checkpoint(thread.id,
+      thread.messages.map((message) => ({ id: message.id, content: message.content, finishedAt: message.meta.finishedAt })));
+  }
   // Scope changes revoke links immediately, even if the chat later returns to its old folder.
   try { chatCoordination?.reconcile(); }
   catch (error) { console.error('[chat-coordination] could not reconcile connections:', error); }
@@ -3205,7 +3238,7 @@ function requireRemoteHost(): RemoteWorkspaceHost {
   return remoteHost;
 }
 
-function remoteProjectForThread(thread: conversations.ConversationThread): { id: string; name: string } | null {
+function remoteProjectForThread(thread: Pick<conversations.ConversationThread, 'directory'>): { id: string; name: string } | null {
   const host = requireRemoteHost();
   const root = thread.directory || (mcpStore.workspaceConfirmed() ? mcpStore.workspace() : null);
   if (!root) return null;
@@ -3310,11 +3343,12 @@ function remoteToolSnapshot(tool: conversations.RemoteToolProjection): JsonValue
 }
 
 function remoteThreadSnapshot(threadId: string, projectId?: string): JsonValue | null {
+  flushSnapshotDeltas(remoteTurnSinks.values(), flushRemoteDelta, threadId);
   const stored = conversations.snapshot().threads.find((thread) => thread.id === threadId);
   if (!stored) return null;
   const project = remoteProjectForThread(stored);
   if (!project || (projectId && project.id !== projectId)) return null;
-  const projected = conversations.remoteProjection(threadId).threads[0];
+  const projected = remoteLiveTranscript.project(conversations.remoteProjection(threadId).threads[0]);
   return jsonValue({
     id: projected.id,
     title: projected.title,
@@ -3348,6 +3382,7 @@ function remoteThreadSnapshot(threadId: string, projectId?: string): JsonValue |
 
 function remoteBootstrap(context: RemoteBootstrapContext): JsonValue {
   const host = requireRemoteHost();
+  flushSnapshotDeltas(remoteTurnSinks.values(), flushRemoteDelta);
   const snapshot = conversations.snapshot();
   const summaries = snapshot.threads.flatMap((thread) => {
     const project = remoteProjectForThread(thread);
@@ -3418,7 +3453,6 @@ function flushRemoteDelta(sink: RemoteTurnSink): void {
   sink.flushTimer = null;
   if (!sink.pendingDelta || sink.persistenceError) return;
   const delta = sink.pendingDelta;
-  sink.pendingDelta = '';
   try {
     const updated = conversations.appendAssistantDelta(
       sink.threadId,
@@ -3428,6 +3462,7 @@ function flushRemoteDelta(sink: RemoteTurnSink): void {
       sink.revision
     );
     sink.revision = updated.revision;
+    sink.pendingDelta = '';
   } catch (error) {
     sink.persistenceError = error as Error;
     cancelTurn(sink.requestId);
@@ -3445,7 +3480,7 @@ function queueRemoteDelta(sink: RemoteTurnSink, content: string): void {
   }
 }
 
-function toolActivityForStore(payload: Record<string, unknown>, sink: RemoteTurnSink): conversations.ConversationToolActivity {
+function toolActivityForStore(payload: Record<string, unknown>, sink: Pick<RemoteTurnSink, 'requestId'>): conversations.ConversationToolActivity {
   const toolName = typeof payload.toolName === 'string' ? payload.toolName : 'unknown';
   const args = typeof payload.args === 'string' ? payload.args : undefined;
   const description = describeRemoteTool(toolName, args);
@@ -3501,6 +3536,16 @@ function remoteToolEvent(activity: conversations.ConversationToolActivity): Json
   });
 }
 
+const desktopStreamEvents: DesktopStreamEventDependencies = {
+  live: remoteLiveTranscript,
+  hasConsumers: () => remoteHost?.hasEventConsumers() ?? false,
+  activeTurn: (runId) => activeThreads.recordForRun(runId),
+  projectForThread: remoteProjectForThread,
+  toolActivity: (data, runId) => toolActivityForStore(data, { requestId: runId }),
+  toolEvent: remoteToolEvent,
+  emit: (kind, body, scope) => remoteHost?.emitAll(remoteEvent(kind, body, scope)),
+};
+
 appEvents.subscribe(({ channel, payload }) => {
   if (!payload || typeof payload !== 'object') return;
   const data = payload as Record<string, unknown>;
@@ -3514,46 +3559,7 @@ appEvents.subscribe(({ channel, payload }) => {
   if (!runId) return;
   const sink = remoteTurnSinks.get(runId);
   if (!sink) {
-    const active = activeThreads.recordForRun(runId);
-    if (!active || !remoteHost) return;
-    const thread = conversations.snapshot().threads.find((candidate) => candidate.id === active.threadId);
-    const project = thread ? remoteProjectForThread(thread) : null;
-    if (!thread || !project) return;
-    const responseMessageId = active.responseMessageId ?? runId;
-    const emit = (kind: string, body: unknown) => remoteHost?.emitAll(
-      remoteEvent(kind, body, { projectId: project.id, threadId: thread.id })
-    );
-    if (channel === 'chat:stream-data' && typeof data.content === 'string') {
-      emit('text.delta', { requestId: runId, responseMessageId, content: data.content });
-    } else if (channel === 'chat:alive') {
-      emit('turn.liveness', { requestId: runId, waiting: false });
-    } else if (channel === 'chat:waiting' && typeof data.waiting === 'boolean') {
-      emit('turn.liveness', { requestId: runId, waiting: data.waiting });
-    } else if (channel === 'chat:context') {
-      emit('context.updated', {
-        requestId: runId,
-        ...(typeof data.estimatedTokens === 'number' ? { inputTokens: data.estimatedTokens } : {}),
-        ...(typeof data.contextTokens === 'number' ? { contextLimit: data.contextTokens } : {}),
-      });
-    } else if (channel === 'tools:activity' || channel === 'tools:approval-request') {
-      const activity = toolActivityForStore(data, {
-        deviceId: '',
-        projectId: project.id,
-        threadId: thread.id,
-        requestId: runId,
-        responseMessageId,
-        revision: thread.revision,
-        waiting: false,
-        cancellationRequested: false,
-        pendingDelta: '',
-        flushTimer: null,
-        persistenceError: null,
-      });
-      emit(
-        channel === 'tools:approval-request' ? 'approval.requested' : 'tool.changed',
-        { activity: remoteToolEvent(activity) }
-      );
-    }
+    relayDesktopStreamEvent(channel, data, runId, desktopStreamEvents);
     return;
   }
 

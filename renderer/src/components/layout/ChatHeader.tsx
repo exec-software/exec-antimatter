@@ -92,9 +92,8 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
   const rateText = rate === null ? '—' : rate >= 100 ? String(Math.round(rate)) : rate.toFixed(1);
 
   /**
-   * Seconds since the source last said anything at all — a token, or just a keepalive. While a
-   * model builds a tool call it prints nothing for minutes, and this is the difference between
-   * a turn that is working and one that has died.
+   * Seconds since the source last sent a frame or status update. A keepalive confirms a
+   * responding connection; it does not establish prompt-processing or generation progress.
    */
   const silentFor = active && stats.lastAliveAt ? (now - stats.lastAliveAt) / 1000 : null;
   const recentlyAlive = silentFor !== null && silentFor < 20;
@@ -110,7 +109,7 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
       ? loading.label
       : stats.phase === 'thinking'
         ? recentlyAlive
-          ? 'Source working'
+          ? 'Waiting for reply'
           : stats.lastAliveAt
             ? 'Waiting'
             : 'Connecting'
@@ -165,12 +164,12 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
               className="flex shrink-0 items-center gap-1.5 text-xs tabular-nums text-ink"
               title={
                 silentFor < 20
-                  ? 'The source answered within the last few seconds — it is working, it just has nothing to print yet. A model building a tool call stays silent until the whole call is complete.'
+                  ? 'The source sent a stream frame or status update recently. This confirms the connection is responding, not how far prompt processing or generation has progressed. No answer text has arrived yet.'
                   : 'Nothing from the source recently. It may still be working, or it may be gone.'
               }
             >
               <Waves size={13} className={silentFor < 20 ? 'text-accent' : 'text-danger'} />
-              {silentFor < 20 ? 'alive' : `quiet ${formatElapsedSeconds(silentFor)}`}
+              {silentFor < 20 ? 'connected' : `quiet ${formatElapsedSeconds(silentFor)}`}
             </span>
           )}
           {context && (

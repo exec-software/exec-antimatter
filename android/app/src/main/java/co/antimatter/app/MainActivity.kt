@@ -16,6 +16,11 @@ import co.antimatter.app.ui.theme.AntimatterTheme
 class MainActivity : ComponentActivity() {
     private lateinit var antimatterViewModel: AntimatterViewModel
 
+    override fun onStart() {
+        super.onStart()
+        if (::antimatterViewModel.isInitialized) antimatterViewModel.resumeConnections()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

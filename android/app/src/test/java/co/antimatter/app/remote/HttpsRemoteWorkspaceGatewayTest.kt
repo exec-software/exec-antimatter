@@ -16,10 +16,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
+import java.security.cert.CertificateException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -240,6 +243,40 @@ class HttpsRemoteWorkspaceGatewayTest {
         val host = gateway().connect(offer().endpoint, paired.credential).getOrThrow()
         assertEquals(hostId, host.id)
         assertEquals(token, store.load(hostId).getOrThrow()?.credential?.bearerToken)
+    }
+
+    @Test
+    fun `temporary TLS handshake interruption retries without requesting new pairing`() {
+        val interrupted = SSLHandshakeException("Remote host terminated the handshake").apply {
+            initCause(java.io.EOFException("Connection closed"))
+        }
+        val failure = gateway().mapFailure(interrupted) as RemoteWorkspaceException
+        assertEquals(RemoteFailureCode.NETWORK, failure.code)
+        assertTrue(failure.retryable)
+        val changedPin = SSLHandshakeException("Certificate rejected").apply {
+            initCause(CertificateException("Pin changed"))
+        }
+        val rejected = gateway().mapFailure(changedPin) as RemoteWorkspaceException
+        assertEquals(RemoteFailureCode.TLS_PIN_MISMATCH, rejected.code)
+        assertFalse(rejected.retryable)
+    }
+
+    @Test
+    fun `cancelling a blocked response closes its socket before the network timeout`() = runBlocking {
+        val gateway = HttpsRemoteWorkspaceGateway(store, requestTimeoutMillis = 30_000)
+        gateway.pair(offer(), pairRequest()).getOrThrow()
+        blockedPath = "/v1/bootstrap"
+        val request = async(Dispatchers.Default) { gateway.snapshot(hostId) }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        try {
+            request.cancel()
+            // The host deliberately withholds its response. Cancellation must release the
+            // reconnect job while preserving the existing pairing credential.
+            withTimeout(1_500) { request.join() }
+            assertEquals(token, store.load(hostId).getOrThrow()?.credential?.bearerToken)
+        } finally {
+            releaseResponse.countDown()
+        }
     }
 
     private fun gateway() = HttpsRemoteWorkspaceGateway(store, connectTimeoutMillis = 2_000, requestTimeoutMillis = 2_000)

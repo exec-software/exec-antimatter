@@ -1,11 +1,13 @@
 import { Atom, BookOpen, Bot, Brain, CircleArrowUp, Clock, GitPullRequest, MessagesSquare, PackageSearch, Plus, Puzzle, Search, Settings, SlidersHorizontal, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
-import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
 import { FileTree } from '../../environment/FileTree';
 import { useHubDownloads } from '../hub/presentation';
 import { sidebarNotice, useUpdateState } from '../../lib/updates';
 import { beginDrag } from '../../plugins/drag';
+import { DEFAULT_SIDEBAR_VISIBILITY, loadSidebarVisibility, saveSidebarVisibility, SIDEBAR_VISIBILITY_KEY, type SidebarSectionId } from '../../lib/sidebarVisibility';
+import { SidebarCustomization } from './SidebarCustomization';
 
 interface Props {
   onImportChats?: (source: import('../../../../src/api/chatImports').ChatImportSource) => void;
@@ -174,6 +176,21 @@ export function LeftRail({
   const downloads = useHubDownloads();
   const update = sidebarNotice(useUpdateState());
   const { width: sidebarWidth, onResize: onSidebarResize, onResizeBy: onSidebarResizeBy, onResizeTo: onSidebarResizeTo } = useSidebarWidth();
+  const [visibility, setVisibility] = useState(() => loadSidebarVisibility());
+  useEffect(() => {
+    const syncVisibility = (event: StorageEvent) => {
+      if (event.key === SIDEBAR_VISIBILITY_KEY || event.key === null) setVisibility(loadSidebarVisibility());
+    };
+    window.addEventListener('storage', syncVisibility);
+    return () => window.removeEventListener('storage', syncVisibility);
+  }, []);
+  const customize = <SidebarCustomization visibility={visibility} botChatEnabled={botChatEnabled}
+    onChange={(id: SidebarSectionId, visible: boolean) => setVisibility((current) => {
+      const next = { ...current, [id]: visible };
+      saveSidebarVisibility(next);
+      return next;
+    })}
+    onShowAll={() => { const next = { ...DEFAULT_SIDEBAR_VISIBILITY }; saveSidebarVisibility(next); setVisibility(next); }} />;
   const transferring = downloads.find((record) => record.state === 'downloading');
   const waiting = downloads.filter((record) => record.state === 'queued').length;
   const hubBadge = transferring
@@ -231,6 +248,7 @@ export function LeftRail({
           Back to chat
         </button>
         <FileTree />
+        <div className="shrink-0 border-t border-line p-3">{customize}</div>
       </aside>
     );
   }
@@ -256,10 +274,10 @@ export function LeftRail({
               <MessagesSquare size={14} className={pageIcon('chat')} />
               Chats
             </button>
-            {botChatEnabled && <button onClick={() => onChangePage('bot-chat')} aria-label="Bot chat" className={pageRow('bot-chat')} title="Public channels across projects on this computer">
+            {botChatEnabled && visibility['bot-chat'] && <button onClick={() => onChangePage('bot-chat')} aria-label="Bot chat" className={pageRow('bot-chat')} title="Public channels across projects on this computer">
               <MessagesSquare size={14} className={pageIcon('bot-chat')} />Bot chat<span className="ml-auto text-[9px] text-primary">Experimental</span>
             </button>}
-            <button
+            {visibility['agents'] && <button
               onClick={() => onOpenToolWindow(AGENTS_WINDOW)}
               title="The agents installed, and what each is for"
               className={`${rowClass} ${
@@ -268,34 +286,34 @@ export function LeftRail({
             >
               <Bot size={14} className={isToolWindowOpen(AGENTS_WINDOW) ? 'text-primary' : 'text-ink-3'} />
               Agents
-            </button>
-            <button
+            </button>}
+            {visibility['memory'] && <button
               onClick={() => onChangePage('memory')}
               title="What conversations remember between them, and each project's own instructions"
               className={pageRow('memory')}
             >
               <Brain size={14} className={pageIcon('memory')} />
               Memory
-            </button>
-            <button
+            </button>}
+            {visibility['environment'] && <button
               onClick={() => onChangePage('environment')}
               title="A file tree, an editor and a debugger, with the core floating over them"
               className={pageRow('environment')}
             >
               <SquareTerminal size={14} className={pageIcon('environment')} />
               Environment
-            </button>
-            <button onClick={() => onChangePage('tools')} className={pageRow('tools')}>
+            </button>}
+            {visibility['tools'] && <button onClick={() => onChangePage('tools')} className={pageRow('tools')}>
               <Wrench size={14} className={pageIcon('tools')} />
               Tools
-            </button>
-            <button onClick={() => onChangePage('skills')} className={pageRow('skills')}>
+            </button>}
+            {visibility['skills'] && <button onClick={() => onChangePage('skills')} className={pageRow('skills')}>
               <BookOpen size={14} className={pageIcon('skills')} />Skills
-            </button>
-            <button onClick={() => onChangePage('plugins')} className={pageRow('plugins')}>
+            </button>}
+            {visibility['plugins'] && <button onClick={() => onChangePage('plugins')} className={pageRow('plugins')}>
               <Puzzle size={14} className={pageIcon('plugins')} />Plugins
-            </button>
-            <button
+            </button>}
+            {visibility['models'] && <button
               onClick={() => onChangePage('hub')}
               title="Choose and configure models, manage connections, and discover downloads"
               className={pageRow('hub')}
@@ -305,17 +323,17 @@ export function LeftRail({
               {hubBadge && (
                 <span className={`ml-auto font-mono text-[10px] ${transferring ? 'text-primary' : 'text-ink-3'}`}>{hubBadge}</span>
               )}
-            </button>
-            <button onClick={() => onChangePage('orchestrator')} className={pageRow('orchestrator')}>
+            </button>}
+            {visibility['orchestrator'] && <button onClick={() => onChangePage('orchestrator')} className={pageRow('orchestrator')}>
               <Waypoints size={14} className={pageIcon('orchestrator')} />
               Orchestrator
-            </button>
-            <button onClick={() => onChangePage('scheduled')} className={pageRow('scheduled')}>
+            </button>}
+            {visibility['scheduled'] && <button onClick={() => onChangePage('scheduled')} className={pageRow('scheduled')}>
               <Clock size={14} className={pageIcon('scheduled')} />Scheduled
-            </button>
-            <button onClick={() => onChangePage('pull-requests')} className={pageRow('pull-requests')}>
+            </button>}
+            {visibility['pull-requests'] && <button onClick={() => onChangePage('pull-requests')} className={pageRow('pull-requests')}>
               <GitPullRequest size={14} className={pageIcon('pull-requests')} />Pull requests
-            </button>
+            </button>}
           </div>
 
           <div className="relative mt-3">
@@ -330,10 +348,10 @@ export function LeftRail({
           </div>
         </nav>
 
-        <Sidebar search={search} {...sidebarProps} />
+        <Sidebar search={search} visibility={visibility} {...sidebarProps} />
       </div>
 
-      <div className="border-t border-line p-3">
+      <div className="shrink-0 border-t border-line p-3">
         {update && (
           // Opens Settings rather than acting: restarting from a sidebar row is too easy to do by accident.
           <button
@@ -355,18 +373,19 @@ export function LeftRail({
           <Settings size={14} className={pageIcon('settings')} />
           Settings
         </button>
-        <button
+        {visibility['developer'] && <button
           onClick={() => onChangePage('developer')}
           title="Turn behavior and copyable model-testing project prompts"
           className={`${pageRow('developer')} w-full text-xs`}
         >
           <SlidersHorizontal size={14} className={pageIcon('developer')} />
           Developer
-        </button>
-        <button onClick={() => onChangePage('whatsnew')} className={`${pageRow('whatsnew')} w-full text-xs`}>
+        </button>}
+        {visibility['whatsnew'] && <button onClick={() => onChangePage('whatsnew')} className={`${pageRow('whatsnew')} w-full text-xs`}>
           <Sparkles size={14} className={pageIcon('whatsnew')} />
           What's New
-        </button>
+        </button>}
+        {customize}
       </div>
     </aside>
   );

@@ -1,16 +1,13 @@
-import { Fragment, useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, ClipboardCopy, Pin, Sparkles, User } from 'lucide-react';
+import { Fragment, useEffect, useId, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ClipboardCopy, Pin, Search, SlidersHorizontal, X } from 'lucide-react';
+import { formatClock, formatSeconds } from '../../lib/telemetry';
 import {
-  describeTurn,
-  formatClock,
-  formatSeconds,
-  isActiveReply,
-  isAwaitingReply,
-  type TurnTelemetry,
-} from '../../lib/telemetry';
-import { useFollowScroll } from '../../lib/useFollowScroll';
+  filterResearchRows, researchRows, researchTsv, sortResearchRows, summarizeResearchRows,
+  type ResearchMetric, type ResearchSort,
+} from '../../lib/researchData';
 import type { Message } from '../../types';
 import { MessageBody } from '../chat/MessageBody';
+import { useConversationUi } from '../chat/conversationUi';
 
 interface Props {
   messages: Message[];
@@ -18,373 +15,177 @@ interface Props {
   pinnedMessageIds: Set<string>;
 }
 
-type ColumnKey =
-  | 'index'
-  | 'time'
-  | 'model'
-  | 'ttft'
-  | 'latency'
-  | 'tokens'
-  | 'rate'
-  | 'chars'
-  | 'words'
-  | 'avgWord'
-  | 'functionWordPct'
-  | 'codeBlocks'
-  | 'files';
-
 interface Column {
-  key: ColumnKey;
+  key: ResearchMetric;
   label: string;
   title: string;
   width: number;
   numeric?: boolean;
-  /** Draw an Excel-style data bar scaled to the column's largest value. */
-  bar?: boolean;
-  value: (turn: TurnTelemetry) => number | string | null;
-  format: (turn: TurnTelemetry) => string;
-}
-
-interface Row {
-  message: Message;
-  turn: TurnTelemetry;
-  pending: boolean;
-  active: boolean;
-}
-
-interface SortState {
-  key: ColumnKey;
-  descending: boolean;
 }
 
 const DASH = '—';
-const fixed = (value: number | null, digits = 0) => (value === null ? DASH : value.toFixed(digits));
-const seconds = (value: number | null) => (value === null ? DASH : formatSeconds(value));
-
-// Fixed column order, as in the Liz Observatory's research view: stacked turns line each field up
-// into a vertical column you can scan across the whole conversation.
 const COLUMNS: Column[] = [
-  { key: 'index', label: '#', title: 'Turn', width: 44, numeric: true, value: (t) => t.index + 1, format: (t) => String(t.index + 1) },
-  { key: 'time', label: 'time', title: 'When the turn started', width: 72, value: (t) => t.time, format: (t) => (t.time ? formatClock(t.time) : DASH) },
-  { key: 'model', label: 'model', title: 'Model that wrote the reply', width: 104, value: (t) => t.model, format: (t) => t.model ?? DASH },
-  { key: 'ttft', label: 'ttft', title: 'Time to first token', width: 54, numeric: true, value: (t) => t.ttft, format: (t) => seconds(t.ttft) },
-  { key: 'latency', label: 'lat', title: 'Turn latency: request to last token', width: 58, numeric: true, bar: true, value: (t) => t.latency, format: (t) => seconds(t.latency) },
-  { key: 'tokens', label: 'tok', title: 'Tokens, estimated from the stream', width: 54, numeric: true, bar: true, value: (t) => t.tokens, format: (t) => fixed(t.tokens) },
-  { key: 'rate', label: 'tok/s', title: 'Generation speed', width: 56, numeric: true, bar: true, value: (t) => t.rate, format: (t) => fixed(t.rate, 1) },
-  { key: 'chars', label: 'chars', title: 'Characters', width: 54, numeric: true, value: (t) => t.chars, format: (t) => String(t.chars) },
-  { key: 'words', label: 'words', title: 'Words', width: 52, numeric: true, value: (t) => t.words, format: (t) => String(t.words) },
-  { key: 'avgWord', label: 'avg', title: 'Average word length', width: 42, numeric: true, value: (t) => t.avgWord, format: (t) => fixed(t.avgWord, 1) },
-  {
-    key: 'functionWordPct',
-    label: 'fn%',
-    title: 'Function words as a share of all words',
-    width: 44,
-    numeric: true,
-    value: (t) => t.functionWordPct,
-    format: (t) => (t.functionWordPct === null ? DASH : `${Math.round(t.functionWordPct)}%`),
-  },
-  { key: 'codeBlocks', label: 'code', title: 'Code blocks', width: 42, numeric: true, value: (t) => t.codeBlocks, format: (t) => String(t.codeBlocks) },
-  { key: 'files', label: 'files', title: 'Attached files', width: 40, numeric: true, value: (t) => t.files, format: (t) => String(t.files) },
+  { key: 'ttft', label: 'First token', title: 'Seconds from request to first token; mean in the footer', width: 88, numeric: true },
+  { key: 'latency', label: 'Time', title: 'Request to finish, or elapsed time while active; mean in the footer', width: 84, numeric: true },
+  { key: 'tokens', label: 'Tokens ≈', title: 'Estimated output tokens, not reported provider usage; total in the footer', width: 84, numeric: true },
+  { key: 'rate', label: 'Tok/s ≈', title: 'Estimated generation speed; weighted by generation time in the footer', width: 80, numeric: true },
+  { key: 'time', label: 'Started', title: 'When the turn started', width: 100 },
+  { key: 'model', label: 'Model', title: 'Model recorded on this turn', width: 160 },
+  { key: 'chars', label: 'Chars', title: 'Characters; total in the footer', width: 78, numeric: true },
+  { key: 'words', label: 'Words', title: 'English word count; total in the footer', width: 78, numeric: true },
+  { key: 'avgWord', label: 'Word len.', title: 'Average English word length; word-weighted mean in the footer', width: 88, numeric: true },
+  { key: 'functionWordPct', label: 'Function %', title: 'English function words as a share of words; word-weighted mean in the footer', width: 100, numeric: true },
+  { key: 'codeBlocks', label: 'Code', title: 'Code blocks; total in the footer', width: 66, numeric: true },
+  { key: 'files', label: 'Files', title: 'Attached files; total in the footer', width: 66, numeric: true },
 ];
-const [INDEX_COLUMN, ...DATA_COLUMNS] = COLUMNS;
-const COLUMN_COUNT = COLUMNS.length + 2; // plus the role gutter and the message column
+const INDEX_COLUMN: Column = { key: 'index', label: '#', title: 'Original turn order', width: 52, numeric: true };
+const ESSENTIAL_KEYS = new Set<ResearchMetric>(['index', 'ttft', 'latency', 'tokens', 'rate']);
 
-const TSV_HEADER = [
-  'turn',
-  'role',
-  'time',
-  'source',
-  'model',
-  'ttft_s',
-  'latency_s',
-  'tokens',
-  'tok_per_s',
-  'chars',
-  'words',
-  'avg_word',
-  'fn_pct',
-  'code_blocks',
-  'files',
-  'message',
-];
-
-const tsvCell = (value: string | number | null | undefined) =>
-  value === null || value === undefined ? '' : String(value).replace(/\s+/g, ' ').trim();
-
-/** Tab-separated rows paste straight into Excel or Sheets, one cell per field. */
-function toTsv(rows: Row[]) {
-  const lines = rows.map(({ message, turn }) =>
-    [
-      turn.index + 1,
-      turn.role,
-      turn.time ? new Date(turn.time).toISOString() : null,
-      turn.source,
-      turn.model,
-      turn.ttft?.toFixed(2),
-      turn.latency?.toFixed(2),
-      turn.tokens,
-      turn.rate?.toFixed(1),
-      turn.chars,
-      turn.words,
-      turn.avgWord?.toFixed(2),
-      turn.functionWordPct?.toFixed(1),
-      turn.codeBlocks,
-      turn.files,
-      message.content,
-    ]
-      .map(tsvCell)
-      .join('\t')
-  );
-  return [TSV_HEADER.join('\t'), ...lines].join('\n');
+function metricText(key: ResearchMetric, value: number | string | null | undefined): string {
+  if (value == null || (typeof value === 'number' && !Number.isFinite(value))) return DASH;
+  if (typeof value === 'string') return value;
+  if (key === 'index') return String(value + 1);
+  if (key === 'time') return formatClock(value);
+  if (key === 'ttft' || key === 'latency') return formatSeconds(value);
+  if (key === 'rate' || key === 'avgWord') return value.toFixed(1);
+  if (key === 'functionWordPct') return `${Math.round(value)}%`;
+  return String(value);
 }
 
-/** Footer row: totals for counts, means for timings, and word-weighted averages for word stats. */
-function summarize(rows: Row[]): Partial<Record<ColumnKey, string>> {
-  const turns = rows.map((row) => row.turn);
-  const total = (pick: (turn: TurnTelemetry) => number | null) =>
-    turns.reduce((sum, turn) => sum + (pick(turn) ?? 0), 0);
-  const mean = (pick: (turn: TurnTelemetry) => number | null) => {
-    const values = turns.map(pick).filter((value): value is number => value !== null);
-    return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
-  };
-  const words = total((turn) => turn.words);
-  const generationSeconds = total((turn) => (turn.tokens && turn.rate ? turn.tokens / turn.rate : null));
-  const ratedTokens = total((turn) => (turn.rate ? turn.tokens : null));
-
-  return {
-    ttft: seconds(mean((turn) => turn.ttft)),
-    latency: seconds(mean((turn) => turn.latency)),
-    tokens: String(total((turn) => turn.tokens)),
-    rate: generationSeconds ? (ratedTokens / generationSeconds).toFixed(1) : DASH,
-    chars: String(total((turn) => turn.chars)),
-    words: String(words),
-    avgWord: words ? (total((turn) => (turn.avgWord ?? 0) * turn.words) / words).toFixed(1) : DASH,
-    functionWordPct: words ? `${Math.round(total((turn) => (turn.functionWordPct ?? 0) * turn.words) / words)}%` : DASH,
-    codeBlocks: String(total((turn) => turn.codeBlocks)),
-    files: String(total((turn) => turn.files)),
-  };
-}
-
-const headerCellClass =
-  'sticky top-0 z-10 border-b border-line bg-surface-2 px-2 py-1.5 text-[10px] font-medium uppercase tracking-wide text-ink-3';
-const bodyCellClass = 'truncate border-b border-line-soft px-2 py-1.5';
-const footerCellClass = 'sticky bottom-0 border-t border-line bg-surface-2 px-2 py-1.5 tabular-nums text-ink-2';
-
-function HeaderCell({ column, sort, onSort }: { column: Column; sort: SortState; onSort: (key: ColumnKey) => void }) {
+function HeaderCell({ column, sort, onSort }: { column: Column; sort: ResearchSort; onSort: (key: ResearchMetric) => void }) {
   const active = sort.key === column.key;
   return (
-    <th
-      scope="col"
-      aria-sort={active ? (sort.descending ? 'descending' : 'ascending') : 'none'}
-      title={column.title}
-      className={`${headerCellClass} ${column.numeric ? 'text-right' : 'text-left'}`}
-    >
-      <button
-        type="button"
+    <th scope="col" aria-sort={active ? (sort.descending ? 'descending' : 'ascending') : 'none'}
+      className={`sticky top-0 z-10 border-b border-line bg-surface-2 px-3 py-3 ${column.numeric ? 'text-right' : 'text-left'}`}>
+      <button type="button" title={column.title} aria-label={`Sort by ${column.label === '#' ? 'turn' : column.label}`}
         onClick={() => onSort(column.key)}
-        className={`inline-flex items-center gap-0.5 uppercase tracking-wide transition hover:text-ink ${active ? 'text-ink' : ''}`}
-      >
-        {column.label}
-        {active && (sort.descending ? <ArrowDown size={10} /> : <ArrowUp size={10} />)}
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded text-[11px] font-medium transition hover:text-ink focus-visible:outline-accent ${active ? 'text-accent' : 'text-ink-3'}`}>
+        {column.label}{active && (sort.descending ? <ArrowDown size={11} aria-hidden="true" /> : <ArrowUp size={11} aria-hidden="true" />)}
       </button>
     </th>
   );
 }
 
-/**
- * Research: the Liz Observatory's spreadsheet view, expanded. One row per turn with fixed-order
- * telemetry columns, sortable headers, data bars, a totals row, expandable rows, and TSV export.
- */
+/** A readable turn comparison by default, with the complete telemetry table one toggle away. */
 export function ResearchView({ messages, isStreaming, pinnedMessageIds }: Props) {
-  const [sort, setSort] = useState<SortState>({ key: 'index', descending: false });
+  const { assistantName = 'Antimatter' } = useConversationUi();
+  const [sort, setSort] = useState<ResearchSort>({ key: 'index', descending: false });
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [, setTick] = useState(0);
-  const { scrollRef, onScroll } = useFollowScroll(messages.length, messages);
+  const [query, setQuery] = useState('');
+  const [role, setRole] = useState<'all' | Message['role']>('all');
+  const [detailed, setDetailed] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [now, setNow] = useState(Date.now);
+  const detailId = useId();
 
-  // Tick while a reply is in flight so its latency and rate stay live between chunks.
   useEffect(() => {
     if (!isStreaming) return;
-    const timer = window.setInterval(() => setTick((tick) => tick + 1), 250);
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [isStreaming]);
+  useEffect(() => {
+    if (copyState !== 'copied') return;
+    const timer = window.setTimeout(() => setCopyState('idle'), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copyState]);
 
-  const now = Date.now();
-  const rows: Row[] = messages.map((message, index) => ({
-    message,
-    turn: describeTurn(message, index, now),
-    pending: isAwaitingReply(message, index === messages.length - 1, isStreaming),
-    active: isActiveReply(message, index === messages.length - 1, isStreaming),
-  }));
-
-  const sortColumn = COLUMNS.find((column) => column.key === sort.key) ?? INDEX_COLUMN;
-  const sorted = [...rows].sort((a, b) => {
-    const x = sortColumn.value(a.turn);
-    const y = sortColumn.value(b.turn);
-    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1; // empty cells sort last
-    const order = typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y));
-    return sort.descending ? -order : order;
-  });
-
-  const maxima = new Map(
-    COLUMNS.filter((column) => column.bar).map((column) => [
-      column.key,
-      Math.max(0, ...rows.map((row) => Number(column.value(row.turn)) || 0)),
-    ])
-  );
-  const footer = summarize(rows);
-
-  const toggleSort = (key: ColumnKey) =>
-    setSort((prev) => (prev.key === key ? { key, descending: !prev.descending } : { key, descending: false }));
-
-  const toggleRow = (id: string) => setExpandedId((prev) => (prev === id ? null : id));
-
+  const rows = useMemo(() => researchRows(messages, isStreaming, now), [messages, isStreaming, now]);
+  const filtered = filterResearchRows(rows, query, role, assistantName);
+  const sorted = sortResearchRows(filtered, sort);
+  const summary = summarizeResearchRows(filtered);
+  const columns = detailed ? COLUMNS : COLUMNS.slice(0, 4);
+  const replies = filtered.filter(({ turn }) => turn.role === 'assistant').length;
+  const toggleSort = (key: ResearchMetric) => setSort((previous) => previous.key === key ? { key, descending: !previous.descending } : { key, descending: false });
   const copyTsv = async () => {
-    try {
-      await navigator.clipboard.writeText(toTsv(sorted));
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch (err) {
-      console.error('Copy failed:', err);
-    }
-  };
-
-  const barStyle = (column: Column, turn: TurnTelemetry) => {
-    const max = maxima.get(column.key) ?? 0;
-    const value = Number(column.value(turn)) || 0;
-    if (!column.bar || !max || !value) return undefined;
-    const percent = Math.round((value / max) * 100);
-    return {
-      backgroundImage: `linear-gradient(90deg, rgb(var(--color-accent) / 0.16) ${percent}%, transparent ${percent}%)`,
-    };
+    try { await navigator.clipboard.writeText(researchTsv(sorted)); setCopyState('copied'); }
+    catch { setCopyState('failed'); }
   };
 
   return (
-    <div className="absolute inset-0 flex flex-col">
-      <div className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2 text-[11px] text-ink-3">
-        <span className="font-mono tabular-nums text-ink-2">
-          {rows.length} turn{rows.length === 1 ? '' : 's'}
-        </span>
-        <span className="hidden sm:inline">Click a header to sort · click a row to read it</span>
-        <button
-          type="button"
-          onClick={copyTsv}
-          className="ml-auto flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-ink-2 transition hover:border-primary/60 hover:text-ink"
-        >
-          {copied ? <Check size={12} className="text-accent" /> : <ClipboardCopy size={12} />}
-          {copied ? 'Copied' : 'Copy as TSV'}
-        </button>
-      </div>
+    <div className="absolute inset-0 flex min-w-0 flex-col bg-surface">
+      <header className="shrink-0 space-y-3 border-b border-line px-4 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-ink">Research</h2>
+            <p className="mt-1 text-xs text-ink-3">Compare replies, inspect a turn, or take the data with you.</p>
+          </div>
+          <button type="button" onClick={copyTsv} disabled={!sorted.length} aria-label="Copy filtered rows as TSV"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs text-ink-2 transition hover:border-accent hover:text-ink focus-visible:outline-accent disabled:opacity-40">
+            {copyState === 'copied' ? <Check size={13} className="text-accent" aria-hidden="true" /> : <ClipboardCopy size={13} aria-hidden="true" />}
+            {copyState === 'copied' ? 'Copied' : 'Copy TSV'}
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-x-8 gap-y-2 rounded-lg bg-surface-2/60 px-3 py-2.5">
+          {[
+            ['Replies', String(replies)], ['Avg first token', metricText('ttft', summary.ttft)],
+            ['Avg turn time', metricText('latency', summary.latency)], ['Output tokens ≈', metricText('tokens', summary.tokens)],
+          ].map(([label, value]) => <div key={label} className="min-w-[96px]"><p className="text-[10px] text-ink-3">{label}</p><p className="mt-0.5 text-sm font-medium tabular-nums text-ink">{value}</p></div>)}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex min-w-0 flex-[1_1_180px] items-center gap-2 rounded-lg border border-line bg-surface-0 px-3 focus-within:border-accent">
+            <Search size={14} aria-hidden="true" className="shrink-0 text-ink-3" />
+            <input aria-label="Search research turns" value={query} onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search messages, models, or sources…" className="min-w-0 flex-1 bg-transparent py-2 text-xs text-ink outline-none placeholder:text-ink-3" />
+            {query && <button type="button" aria-label="Clear research search" onClick={() => setQuery('')} className="rounded p-1 text-ink-3 hover:text-ink focus-visible:outline-accent"><X size={13} /></button>}
+          </label>
+          <select aria-label="Filter research by role" value={role} onChange={(event) => setRole(event.target.value as typeof role)}
+            className="max-w-full rounded-lg border border-line bg-surface-0 px-3 py-2 text-xs text-ink focus-visible:outline-accent">
+            <option value="all">All turns</option><option value="assistant">Replies</option><option value="user">Your messages</option>
+          </select>
+          <button type="button" aria-label="Show detailed metrics" aria-pressed={detailed}
+            onClick={() => { setDetailed(!detailed); if (detailed && !ESSENTIAL_KEYS.has(sort.key)) setSort({ key: 'index', descending: false }); }}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs transition focus-visible:outline-accent ${detailed ? 'border-accent/50 bg-accent/10 text-accent' : 'border-line text-ink-2 hover:text-ink'}`}>
+            <SlidersHorizontal size={13} aria-hidden="true" />Details
+          </button>
+        </div>
+        <p className="text-[11px] text-ink-3">{filtered.length} of {rows.length} turns · Tokens and speed are estimates. {DASH} means unmeasured.</p>
+        {copyState === 'failed' && <p role="status" className="text-xs text-danger">Could not copy the table. Try again.</p>}
+        {copyState === 'copied' && <span role="status" className="sr-only">Copied {sorted.length} turns with all metrics.</span>}
+      </header>
 
-      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full min-w-[880px] table-fixed border-separate border-spacing-0 font-mono text-xs">
-          <colgroup>
-            <col style={{ width: INDEX_COLUMN.width }} />
-            <col style={{ width: 26 }} />
-            {DATA_COLUMNS.map((column) => (
-              <col key={column.key} style={{ width: column.width }} />
-            ))}
-            <col />
-          </colgroup>
-
-          <thead>
-            <tr>
-              <HeaderCell column={INDEX_COLUMN} sort={sort} onSort={toggleSort} />
-              <th scope="col" aria-label="Role" className={headerCellClass} />
-              {DATA_COLUMNS.map((column) => (
-                <HeaderCell key={column.key} column={column} sort={sort} onSort={toggleSort} />
-              ))}
-              <th scope="col" className={`${headerCellClass} text-left`}>
-                message
-              </th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {sorted.map(({ message, turn, pending, active }) => {
-              const expanded = expandedId === message.id;
-              const isUser = turn.role === 'user';
-              const rail = isUser ? 'border-l-ink-3/60' : turn.failed ? 'border-l-danger' : 'border-l-accent';
-              const preview = message.content.replace(/\s+/g, ' ').trim();
-
-              return (
-                <Fragment key={message.id}>
-                  <tr
-                    tabIndex={0}
-                    aria-expanded={expanded}
-                    onClick={() => toggleRow(message.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        toggleRow(message.id);
-                      }
-                    }}
-                    className={`cursor-pointer transition focus:outline-none focus-visible:bg-surface-2 ${
-                      expanded ? 'bg-surface-2' : 'hover:bg-surface-2/60'
-                    }`}
-                  >
-                    <td className={`${bodyCellClass} border-l-[3px] ${rail} text-right tabular-nums text-ink-3`}>
-                      <span className="inline-flex items-center gap-1">
-                        {pinnedMessageIds.has(message.id) && <Pin size={10} className="text-primary" />}
-                        {turn.index + 1}
-                      </span>
+      {!sorted.length ? (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 overflow-auto p-6 text-center">
+          <Search size={24} className="text-accent" aria-hidden="true" />
+          <h3 className="text-sm font-medium text-ink">{rows.length ? 'No matching turns' : 'No turns to compare yet'}</h3>
+          <p className="text-xs text-ink-3">{rows.length ? 'Try another search or show all roles.' : 'Your conversation and its measurements will appear here.'}</p>
+          {(query || role !== 'all') && <button type="button" onClick={() => { setQuery(''); setRole('all'); }} className="mt-2 rounded-md border border-line px-3 py-1.5 text-xs text-ink hover:border-accent focus-visible:outline-accent">Clear filters</button>}
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto" tabIndex={0} role="region" aria-label="Turn measurements" style={{ outlineOffset: -2 }}>
+          <table className={`w-full table-fixed border-separate border-spacing-0 text-xs ${detailed ? 'min-w-[1440px]' : 'min-w-[680px]'}`}>
+            <caption className="sr-only">Conversation turn measurements. Sort using column buttons; expand a message to read it. Totals and averages reflect the current filters.</caption>
+            <colgroup><col style={{ width: INDEX_COLUMN.width }} /><col />{columns.map((column) => <col key={column.key} style={{ width: column.width }} />)}</colgroup>
+            <thead><tr><HeaderCell column={INDEX_COLUMN} sort={sort} onSort={toggleSort} /><th scope="col" className="sticky top-0 z-10 border-b border-line bg-surface-2 px-3 py-3 text-left text-[11px] font-medium text-ink-3">Message</th>{columns.map((column) => <HeaderCell key={column.key} column={column} sort={sort} onSort={toggleSort} />)}</tr></thead>
+            <tbody>
+              {sorted.map(({ message, turn, active }) => {
+                const expanded = expandedId === message.id;
+                const rowDetailId = `${detailId}-${turn.index}`;
+                const isUser = turn.role === 'user';
+                const preview = message.content.replace(/\s+/g, ' ').trim() || (active ? 'Reply in progress…' : turn.files ? `${turn.files} attached files` : 'Empty turn');
+                return <Fragment key={message.id}>
+                  <tr className={expanded ? 'bg-surface-2/60' : 'hover:bg-surface-2/30'}>
+                    <td className="border-b border-line-soft px-3 py-3 text-right align-top tabular-nums text-ink-3"><span className="inline-flex items-center gap-1">{pinnedMessageIds.has(message.id) && <Pin size={10} aria-label="Pinned" className="text-accent" />}{turn.index + 1}</span></td>
+                    <td className="border-b border-line-soft px-3 py-2">
+                      <button type="button" aria-expanded={expanded} aria-controls={expanded ? rowDetailId : undefined}
+                        aria-label={`${expanded ? 'Collapse' : 'Expand'} turn ${turn.index + 1} from ${isUser ? 'You' : assistantName}`}
+                        onClick={() => setExpandedId(expanded ? null : message.id)}
+                        className="flex w-full min-w-0 items-start gap-2 rounded-md py-1 text-left focus-visible:outline-accent">
+                        {expanded ? <ChevronDown size={13} className="mt-0.5 shrink-0 text-accent" /> : <ChevronRight size={13} className="mt-0.5 shrink-0 text-ink-3" />}
+                        <span className="min-w-0 flex-1"><span className="flex items-baseline gap-2"><span className={`shrink-0 text-[11px] font-medium ${isUser ? 'text-ink-2' : 'text-accent'}`}>{isUser ? 'You' : assistantName}</span>{!detailed && turn.model && <span className="truncate text-[10px] text-ink-3" title={turn.model}>{turn.model}</span>}{active && <span className="text-[10px] text-accent">Live</span>}{turn.failed && <span className="text-[10px] text-danger">Failed</span>}</span><span className="mt-1 block truncate leading-5 text-ink-2" title={preview}>{preview}</span></span>
+                      </button>
                     </td>
-                    <td className={`${bodyCellClass} px-0 text-center`}>
-                      {isUser ? (
-                        <User size={13} className="inline text-primary" />
-                      ) : (
-                        <Sparkles size={13} className="inline text-accent" />
-                      )}
-                    </td>
-                    {DATA_COLUMNS.map((column) => {
-                      const text = column.format(turn);
-                      return (
-                        <td
-                          key={column.key}
-                          title={column.key === 'model' && turn.source ? `${turn.source} · ${turn.model}` : undefined}
-                          style={barStyle(column, turn)}
-                          className={`${bodyCellClass} tabular-nums ${column.numeric ? 'text-right' : ''} ${
-                            text === DASH ? 'text-ink-3' : 'text-ink'
-                          }`}
-                        >
-                          {text}
-                        </td>
-                      );
-                    })}
-                    <td className={`${bodyCellClass} font-sans ${turn.failed ? 'text-danger' : 'text-ink-2'}`}>
-                      {pending ? (
-                        <span className="shimmer-text font-medium">Thinking…</span>
-                      ) : (
-                        preview || (turn.files ? `${turn.files} attached file${turn.files === 1 ? '' : 's'}` : DASH)
-                      )}
-                    </td>
+                    {columns.map((column) => <td key={column.key} title={column.key === 'model' ? [turn.source, turn.model].filter(Boolean).join(' · ') : column.title}
+                      className={`truncate border-b border-line-soft px-3 py-3 font-mono text-[11px] tabular-nums ${column.numeric ? 'text-right' : ''} ${turn[column.key] === null ? 'text-ink-3' : 'text-ink-2'}`}>{metricText(column.key, turn[column.key])}</td>)}
                   </tr>
-                  {expanded && (
-                    <tr className="bg-surface-2/40">
-                      <td colSpan={COLUMN_COUNT} className="whitespace-normal border-b border-line px-4 py-3 font-sans">
-                        <MessageBody message={message} isActive={active} />
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              );
-            })}
-          </tbody>
-
-          <tfoot>
-            <tr>
-              <td className={footerCellClass} />
-              <td className={footerCellClass} />
-              {DATA_COLUMNS.map((column) => (
-                <td key={column.key} className={`${footerCellClass} ${column.numeric ? 'text-right' : ''}`}>
-                  {column.key === 'model' ? <span title="Totals and averages">Σ · μ</span> : footer[column.key] ?? ''}
-                </td>
-              ))}
-              <td className={footerCellClass} />
-            </tr>
-          </tfoot>
-        </table>
-      </div>
+                  {expanded && <tr><td colSpan={columns.length + 2} className="border-b border-line bg-surface-2/30 px-5 py-4"><div id={rowDetailId} className="max-w-5xl break-words"><p className="mb-3 text-[11px] text-ink-3">Turn {turn.index + 1}{turn.source ? ` · ${turn.source}` : ''}{turn.model ? ` · ${turn.model}` : ''}</p><MessageBody message={message} isActive={active} /></div></td></tr>}
+                </Fragment>;
+              })}
+            </tbody>
+            <tfoot><tr><th colSpan={2} scope="row" className="sticky bottom-0 border-t border-line bg-surface-2 px-3 py-3 text-left text-[11px] font-medium text-ink-3">Filtered totals / averages</th>{columns.map((column) => <td key={column.key} title={column.title} className={`sticky bottom-0 border-t border-line bg-surface-2 px-3 py-3 font-mono text-[11px] tabular-nums text-ink-2 ${column.numeric ? 'text-right' : ''}`}>{column.key === 'time' || column.key === 'model' ? '' : metricText(column.key, summary[column.key])}</td>)}</tr></tfoot>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

@@ -219,13 +219,12 @@ export interface PublicProviderConfig extends Omit<ProviderConfig, 'apiKey'> {
 export type StreamCallback = (data: { id: string; content: string; reasoning?: string; metrics?: InferenceMetrics }) => void;
 
 /**
- * Called whenever the server proves it is still there without having produced a token —
- * an SSE keepalive, or a frame carrying no content.
+ * Reports source activity or an explicit loading/waiting status. An SSE keepalive or a frame
+ * carrying no content proves the connection is responding, not that inference is progressing.
  *
- * This matters more than it sounds. A model generating a tool call emits nothing at all until
- * the whole call is built and validated, so on a slow engine a healthy turn can be silent for
- * minutes, and silence is indistinguishable from a hang. The servers already say they are alive;
- * before this, Antimatter parsed those lines and threw them away.
+ * Some runtimes buffer tool calls until they are complete, and prompt processing can take
+ * minutes before any output. Activity is useful during that wait, but it cannot distinguish
+ * slow computation from a stalled model behind a responsive HTTP server.
  *
  * A note is attached when the source has said something specific about the silence.
  */

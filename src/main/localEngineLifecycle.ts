@@ -2,6 +2,9 @@ import { createConnection } from 'node:net';
 import { basename } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { accessSync, constants, statSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import type { SourceReadiness } from './sourceReadiness';
 
 /**
  * Lifecycle for the local llama.cpp model servers that run as user systemd units.
@@ -87,6 +90,8 @@ export interface LocalEngineLifecycleOptions {
   command?(args: string[]): Promise<string>;
   probe?(endpoint: string, path: '/health' | '/v1/models'): Promise<unknown>;
   portFree?(endpoint: string): Promise<boolean>;
+  /** Read-only startup validation, injected for tests. */
+  fileAvailable?(path: string, executable: boolean): boolean;
   now?(): number;
   sleep?(milliseconds: number): Promise<void>;
   startupTimeoutMs?: number;
@@ -94,6 +99,28 @@ export interface LocalEngineLifecycleOptions {
 }
 
 interface UnitFacts { id: string; state: string; pid: number; argv: string[] }
+export interface LocalEngineSource { sourceId: string; baseUrl: string; model?: string | null }
+
+const fileAvailable = (path: string, executable: boolean): boolean => {
+  try {
+    if (!isAbsolute(path) || !statSync(path).isFile()) return false;
+    accessSync(path, constants.R_OK | (executable ? constants.X_OK : 0));
+    return true;
+  } catch { return false; }
+};
+
+/** systemd's display joins paths with spaces; collect a file value through the next option. */
+const fileArgument = (argv: string[], flags: string[]): string | null => {
+  let result: string | null = null;
+  for (let i = 1; i < argv.length; i++) {
+    const flag = flags.find((name) => argv[i] === name || argv[i].startsWith(`${name}=`));
+    if (!flag) continue;
+    const values = argv[i] === flag ? [] : [argv[i].slice(flag.length + 1)];
+    while (i + 1 < argv.length && !argv[i + 1].startsWith('-')) values.push(argv[++i]);
+    result = values.join(' ');
+  }
+  return result;
+};
 
 interface Record_ {
   sourceId: string;
@@ -192,6 +219,7 @@ export class LocalEngineLifecycle {
   private readonly command: NonNullable<LocalEngineLifecycleOptions['command']>;
   private readonly probe: NonNullable<LocalEngineLifecycleOptions['probe']>;
   private readonly portFree: NonNullable<LocalEngineLifecycleOptions['portFree']>;
+  private readonly fileAvailable: NonNullable<LocalEngineLifecycleOptions['fileAvailable']>;
   private readonly now: () => number;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   /** One lifecycle action at a time, so a stop can never overtake the start it belongs to. */
@@ -205,6 +233,7 @@ export class LocalEngineLifecycle {
       (async (args) => (await exec('systemctl', ['--user', ...args], { timeout: 30_000, maxBuffer: 1_048_576 })).stdout);
     this.probe = options.probe ?? loopbackProbe;
     this.portFree = options.portFree ?? loopbackPortFree;
+    this.fileAvailable = options.fileAvailable ?? fileAvailable;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
@@ -308,6 +337,46 @@ export class LocalEngineLifecycle {
     } catch { return false; }
   }
 
+  /**
+   * A stopped server is startable only if the existing first-request lifecycle can identify its
+   * exact unit and local startup files. This never starts, resets, adopts or supervises a unit.
+   * Call after an unreachable health observation; a live/loading server keeps its own status.
+   */
+  async startability(source: LocalEngineSource): Promise<SourceReadiness> {
+    const endpoint = engineEndpoint(source.baseUrl);
+    if (!endpoint) return { state: 'unreachable' };
+    try {
+      if (this.stopped) throw new Error('Antimatter is shutting down.');
+      const existing = this.records.get(source.sourceId);
+      if (existing && existing.endpoint !== endpoint) throw new Error('This source endpoint changed. Restart Antimatter before managing its new engine.');
+      if (existing?.ownership === 'external') throw new Error('This server is managed outside Antimatter. Restart it yourself.');
+      // Always rediscover: settings or unit files may have changed since a previous request.
+      const name = await this.unitForEndpoint(endpoint);
+      if (existing && existing.unit !== name) throw new Error('The user service for this source changed. Restart Antimatter before using it.');
+      const facts = await this.unit(name);
+      if (!facts || basename(facts.argv[0] ?? '') !== 'llama-server' || portInArgv(facts.argv) !== (new URL(endpoint).port || '80')) {
+        throw new Error('The local engine configuration changed. Check its user service.');
+      }
+      if (!['inactive', 'failed'].includes(facts.state) || facts.pid !== 0) {
+        throw new Error(`${name} is ${facts.state || 'unavailable'} but is not answering yet.`);
+      }
+      if (!this.fileAvailable(facts.argv[0], true)) throw new Error(`The llama-server executable for ${name} is missing or cannot run.`);
+      const model = fileArgument(facts.argv, ['-m', '--model']);
+      const preset = fileArgument(facts.argv, ['--models-preset']);
+      if (!model && !preset) throw new Error(`The local model configuration for ${name} could not be verified.`);
+      for (const path of [model, preset, fileArgument(facts.argv, ['-mm', '--mmproj'])].filter((path): path is string => path !== null)) {
+        if (!this.fileAvailable(path, false)) throw new Error(`A model or preset file for ${name} is missing or unreadable: ${path}`);
+      }
+      if (!await this.portFree(endpoint)) throw new Error(`Something else is already listening on ${endpoint}.`);
+      const serving = await this.conflictingBusy(name);
+      if (serving) throw new Error(`${serving} is serving a request. Wait for it to finish before switching engines.`);
+      const failure = existing?.lastError ?? (facts.state === 'failed' ? `${name} previously failed.` : null);
+      return { state: 'startable', detail: failure
+        ? `${failure} Send a message to retry starting this local engine.`
+        : 'This local engine is stopped. It will start when you send a message.' };
+    } catch (error) { return { state: 'unreachable', detail: message(error) }; }
+  }
+
   private async waitHealthy(record: Record_): Promise<void> {
     const deadline = this.now() + (this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
     while (this.now() < deadline) {
@@ -329,7 +398,7 @@ export class LocalEngineLifecycle {
    * Called from the request preflight, before any model input leaves the process. Returns once the
    * server behind this source is answering for this model, having started its unit if needed.
    */
-  ensureRunning(source: { sourceId: string; baseUrl: string; model?: string | null }): Promise<void> {
+  ensureRunning(source: LocalEngineSource): Promise<void> {
     return this.queue(() => this.ensureUnlocked({ ...source, model: source.model ?? null }));
   }
 

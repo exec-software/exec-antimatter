@@ -119,7 +119,8 @@
         "from": "vendor",
         "to": "vendor",
         "filter": [
-          "**/*"
+          "**/*",
+          "!llama-vulkan-f32/**"
         ]
       }
     ],

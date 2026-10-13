@@ -300,15 +300,27 @@ export class Registrar {
       );
   }
 
+  /** The exact overlay a start would write, or null when the base is used unchanged. */
+  private preparedConfig(): string | null {
+    const { overlay, baseText, basePath, records } = this.overlay();
+    // Nothing to add, or everything downloaded is already named by the base: start on the base.
+    if (!records.length || records.every((record) => overlay.inBase.has(record.path!))) return null;
+    return renderOverlay(overlay.config, baseText === null ? null : basePath);
+  }
+
+  /** Read-only startup inspection; errors follow the same default-config fallback as start(). */
+  canPrepareStart(): boolean {
+    return this.preparedConfig() !== null;
+  }
+
   /**
    * Writes the overlay for the next start of the bundled server and returns its path, or null when
    * no download needs one — then the server starts on its base configuration exactly as before.
    */
   prepareStart(): string | null {
-    const { overlay, baseText, basePath, records } = this.overlay();
-    // Nothing to add, or everything downloaded is already named by the base: start on the base.
-    if (!records.length || records.every((record) => overlay.inBase.has(record.path!))) return null;
-    writePrivateFileAtomic(this.deps.overlayPath, renderOverlay(overlay.config, baseText === null ? null : basePath));
+    const config = this.preparedConfig();
+    if (config === null) return null;
+    writePrivateFileAtomic(this.deps.overlayPath, config);
     return this.deps.overlayPath;
   }
 
