@@ -449,6 +449,12 @@ Add `-- --reload-between-turns` to reload the renderer after the first completed
 reply and verify disk hydration, restored completion metadata and exact message
 IDs/content in the second submission. This keeps the fixture host running; it
 does not test a full application restart.
+Alternatively, add `-- --restart-between-turns` to exit the fixture application
+after the first completed disk checkpoint and launch a new Electron process with
+the same private profile. It checks restored history and completion metadata,
+then verifies the second submission. The two modes are mutually exclusive. This
+tests a complete fixture process restart; production main-process services and
+graceful shutdown hooks remain outside the synthetic host.
 
 ## Version
 

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -12,6 +12,9 @@ import { once } from 'node:events';
 const filename = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(filename), '..');
 const reloadBetweenTurns = process.argv.includes('--reload-between-turns');
+const restartBetweenTurns = process.argv.includes('--restart-between-turns');
+assert.ok(!(reloadBetweenTurns && restartBetweenTurns), 'choose reload or restart, not both');
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 if (!process.versions.electron) {
   const { build } = await import('esbuild');
   const { default: electron } = await import('electron');
@@ -34,24 +37,64 @@ if (!process.versions.electron) {
   await fs.copyFile(path.join(root, 'test/fixtures/hag-generated-history.json'), path.join(output, 'replies.json'));
   await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src data:"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
   for (const name of ['config', 'cache', 'state', 'data', 'runtime', 'tmp']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
-  const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', filename, '--fixture', output,
-    ...(reloadBetweenTurns ? ['--reload-between-turns'] : [])], {
-    stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '',
-      XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
-      XDG_STATE_HOME: path.join(output, 'state'), XDG_DATA_HOME: path.join(output, 'data'),
-      XDG_RUNTIME_DIR: path.join(output, 'runtime'), TMPDIR: path.join(output, 'tmp') },
-  });
-  let timedOut = false;
-  let killDeadline;
-  const deadline = setTimeout(() => {
-    timedOut = true; console.error('HAG UI smoke exceeded 90 seconds.'); child.kill();
-    killDeadline = setTimeout(() => child.kill('SIGKILL'), 2_000);
-  }, 90_000);
-  child.on('error', (error) => { clearTimeout(deadline); clearTimeout(killDeadline); console.error(error); process.exitCode = 1; });
-  child.on('exit', (code) => { clearTimeout(deadline); clearTimeout(killDeadline); process.exitCode = timedOut ? 1 : code ?? 1; });
+  // One deadline covers both processes; the second launch cannot reset the budget.
+  const endBy = Date.now() + 90_000;
+  const launch = async (phase) => {
+    assert.ok(Date.now() < endBy, 'HAG UI smoke exceeded 90 seconds');
+    const startedAt = Date.now();
+    const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', filename, '--fixture', output,
+      ...(reloadBetweenTurns ? ['--reload-between-turns'] : []),
+      ...(phase ? ['--restart-between-turns', '--phase', phase] : [])], {
+      stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '',
+        XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
+        XDG_STATE_HOME: path.join(output, 'state'), XDG_DATA_HOME: path.join(output, 'data'),
+        XDG_RUNTIME_DIR: path.join(output, 'runtime'), TMPDIR: path.join(output, 'tmp') },
+    });
+    let timedOut = false, killDeadline;
+    const deadline = setTimeout(() => {
+      timedOut = true; console.error('HAG UI smoke exceeded 90 seconds.'); child.kill();
+      killDeadline = setTimeout(() => child.kill('SIGKILL'), 2_000);
+    }, Math.max(1, endBy - Date.now()));
+    try {
+      const [code, signal] = await once(child, 'close');
+      assert.ok(!timedOut, 'HAG UI smoke timed out');
+      assert.equal(signal, null); assert.equal(code, 0, `fixture phase ${phase ?? 'warm/reload'} failed`);
+      return { pid: child.pid, startedAt, closedAt: Date.now(), exitCode: code, signal };
+    } finally { clearTimeout(deadline); clearTimeout(killDeadline); }
+  };
+  if (restartBetweenTurns) {
+    const firstProcess = await launch('first');
+    const first = JSON.parse(await fs.readFile(path.join(output, 'report-first.json'), 'utf8'));
+    const disk = await fs.readFile(path.join(output, 'user-data', 'conversations.json'));
+    assert.equal(first.passed, true); assert.equal(first.requests.length, 1);
+    assert.deepEqual(JSON.parse(disk), first.persisted, 'shutdown must preserve the completed checkpoint');
+    const secondProcess = await launch('second');
+    const second = JSON.parse(await fs.readFile(path.join(output, 'report-second.json'), 'utf8'));
+    assert.equal(second.passed, true); assert.equal(second.requests.length, 1);
+    assert.equal(first.process.pid, firstProcess.pid); assert.equal(second.process.pid, secondProcess.pid);
+    assert.notEqual(first.process.instanceId, second.process.instanceId);
+    assert.notEqual(firstProcess.pid, secondProcess.pid);
+    assert.ok(firstProcess.closedAt <= secondProcess.startedAt);
+    assert.equal(second.restart.startupFileSha256, sha256(disk), 'second process must start from the untouched disk file');
+    const report = { ...second, requests: [...first.requests, ...second.requests],
+      checkpointCount: first.checkpointCount + second.checkpointCount,
+      hydrationCount: first.hydrationCount + second.hydrationCount,
+      channels: [...new Set([...first.channels, ...second.channels])].sort(),
+      restart: { ...second.restart, firstProcess, secondProcess, firstInstanceId: first.process.instanceId,
+        secondInstanceId: second.process.instanceId, firstClosedBeforeSecondStarted: true,
+        completedDiskCheckpointVerified: true, phaseReports: ['report-first.json', 'report-second.json'] } };
+    await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+    console.log('HAG conversation UI smoke passed: full fixture process restart, disk hydration, and second-request identity verified.');
+  } else await launch();
 } else {
   const { app, BrowserWindow, ipcMain, session } = await import('electron');
   const output = process.argv[process.argv.indexOf('--fixture') + 1];
+  const phase = restartBetweenTurns ? process.argv[process.argv.indexOf('--phase') + 1] : null;
+  assert.ok(!restartBetweenTurns || ['first', 'second'].includes(phase), 'restart requires a fixture phase');
+  const processIdentity = { pid: process.pid, instanceId: randomUUID(), phase };
+  const prior = phase === 'second' ? JSON.parse(await fs.readFile(path.join(output, 'report-first.json'), 'utf8')) : null;
+  // Read only as evidence. The new store and renderer restore themselves from this file.
+  const startupFileSha256 = prior ? sha256(await fs.readFile(path.join(output, 'user-data', 'conversations.json'))) : null;
   app.setPath('userData', path.join(output, 'user-data'));
   app.disableHardwareAcceleration();
   const store = await import(pathToFileURL(path.join(output, 'conversations.cjs')).href);
@@ -64,7 +107,7 @@ if (!process.versions.electron) {
   const appearance = { theme: 'dark', promptDock: false };
   const person = { name: 'Fixture', pronouns: '', about: '', updatedAt: 1 };
   const requests = [], pending = [], errors = [], channels = [], checkpoints = [], loads = [], rendererCheckpoints = [];
-  let reload = null;
+  let reload = null, restart = null;
   let window;
   const authorize = (event) => {
     assert.equal(event.sender, window.webContents);
@@ -103,7 +146,7 @@ if (!process.versions.electron) {
     const saved = store.save(next); checkpoints.push(structuredClone(saved)); return saved;
   });
   handle('chat:stream', (request) => {
-    assert.ok(requests.length < 2, 'only two fixture requests are allowed');
+    assert.ok(requests.length < (phase ? 1 : 2), 'unexpected extra fixture request');
     requests.push(structuredClone(request));
     return new Promise((resolve) => pending.push(resolve));
   });
@@ -141,24 +184,60 @@ if (!process.versions.electron) {
       await waitFor('enabled composer send button', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\') && !document.querySelector(\'[aria-label="Send message"]\').disabled)'));
       await run('document.querySelector(\'[aria-label="Send message"]\').click()');
     };
+    const verifyRestoration = async (saved, beforeLoads, beforeCheckpoints, expectedRequests) => {
+      await waitFor('fresh disk hydration', () => loads.length > beforeLoads);
+      // StrictMode can load twice; require fresh reads without depending on their exact count.
+      for (const restored of loads.slice(beforeLoads)) {
+        assert.equal(restored.activeThreadId, saved.id);
+        assert.deepEqual(restored.threads.find((thread) => thread.id === saved.id).messages, saved.messages);
+      }
+      await waitFor('restored reply and idle composer', () => run(`(() => {
+        const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
+        return replies.length === 1 && /\\bready\\./.test(replies[0].textContent)
+          && Boolean(document.querySelector('[aria-label="Send message"]'));
+      })()`));
+      assert.equal(requests.length, expectedRequests, 'restoration must not start inference');
+      const draft = captured.turns[1].request.messages.at(-1).content;
+      await fillComposer(draft);
+      // This draft is typed only after restoration. Inspect the incoming renderer payload,
+      // not store.save's reply, which could retain good host state after a conflict.
+      const restoredCheckpoint = () => rendererCheckpoints.slice(beforeCheckpoints)
+        .find((checkpoint) => checkpoint.activeThreadId === saved.id && checkpoint.drafts[saved.id]?.text === draft);
+      await waitFor('checkpoint from restored renderer', () => Boolean(restoredCheckpoint()));
+      const restored = restoredCheckpoint().threads.find((thread) => thread.id === saved.id);
+      const history = (messages) => messages.map(({ id, role, content, meta }) => ({ id, role, content,
+        createdAt: meta?.createdAt, finishedAt: meta?.finishedAt, chunks: meta?.chunks, failed: meta?.failed }));
+      assert.deepEqual(history(restored.messages), history(saved.messages));
+      assert.equal(requests.length, expectedRequests, 'restoration and drafting must not start inference');
+      return { beforeLoads, afterLoads: loads.length, activeThreadId: saved.id,
+        restoredMessages: restored.messages, draft, incomingCheckpointVerified: true };
+    };
     try {
       await window.loadFile(path.join(output, 'index.html'));
       await waitFor('hydrated editor', async () => checkpoints.length > 0 && await run('Boolean(document.querySelector(\'textarea[aria-label="Message"]\'))'));
-      for (let turn = 0; turn < 2; turn++) {
+      if (prior) {
+        assert.equal(prior.passed, true); assert.equal(prior.requests.length, 1);
+        const saved = prior.persisted.threads.find((thread) => thread.id === prior.requests[0].threadId);
+        restart = { startupFileSha256, ...await verifyRestoration(saved, 0, 0, 0) };
+      }
+      const firstTurn = prior ? 1 : 0, endTurn = phase === 'first' ? 1 : 2;
+      for (let turn = firstTurn; turn < endTurn; turn++) {
+        const requestIndex = turn - firstTurn;
         const fixture = captured.turns[turn];
         await submit(fixture.request.messages.at(-1).content);
-        await waitFor(`turn ${turn + 1} IPC request`, () => requests.length === turn + 1);
-        const request = requests[turn];
+        await waitFor(`turn ${turn + 1} IPC request`, () => requests.length === requestIndex + 1);
+        const request = requests[requestIndex];
         assert.equal(request.model, model); assert.equal(request.providerId, provider.id);
         assert.equal(request.responseMessageId, request.requestId);
         assert.equal(request.maxTokens, undefined); assert.equal(request.useTools, true);
         assert.deepEqual(request.messages.map(({ role, content }) => ({ role, content })), fixture.request.messages.filter((message) => message.role !== 'system'));
         assert.ok(request.messages.every((message) => Object.keys(message).sort().join(',') === 'content,id,role'));
         if (turn) {
-          assert.equal(request.threadId, requests[0].threadId);
-          assert.notEqual(request.requestId, requests[0].requestId);
-          assert.equal(request.messages[0].id, requests[0].messages[0].id);
-          assert.equal(request.messages[1].id, requests[0].requestId);
+          const firstRequest = prior ? prior.requests[0] : requests[0];
+          assert.equal(request.threadId, firstRequest.threadId);
+          assert.notEqual(request.requestId, firstRequest.requestId);
+          assert.equal(request.messages[0].id, firstRequest.messages[0].id);
+          assert.equal(request.messages[1].id, firstRequest.requestId);
         }
         const raw = fixture.response.choices[0].message.content;
         window.webContents.send('chat:stream-data', { id: 'unrelated-run', content: 'DO NOT INCLUDE' });
@@ -175,7 +254,7 @@ if (!process.versions.electron) {
         assert.equal(streaming.id, request.requestId); assert.equal(streaming.meta.chunks, chunks.length);
         assert.equal(streaming.meta.finishedAt, undefined);
         assert.equal(await run('Boolean(document.querySelector(\'[aria-label="Stop generating"]\'))'), true);
-        pending[turn](); // Resolving chat:stream is the production preload's completion signal.
+        pending[requestIndex](); // Resolving chat:stream is the production preload's completion signal.
         await waitFor('completed reply checkpoint', () => Boolean(storedMessages(request.threadId).at(-1)?.meta.finishedAt));
         await waitFor('released composer', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\'))'));
         const finished = storedMessages(request.threadId).at(-1);
@@ -190,53 +269,31 @@ if (!process.versions.electron) {
           window.webContents.reload();
           await loaded;
           assert.equal(await run('globalThis.hagReloadMarker'), undefined, 'the old renderer world must be gone');
-          await waitFor('fresh disk hydration', () => loads.length > beforeLoads);
-          // StrictMode can load twice; require fresh reads without depending on their exact count.
-          for (const restored of loads.slice(beforeLoads)) {
-            assert.equal(restored.activeThreadId, request.threadId);
-            assert.deepEqual(restored.threads.find((thread) => thread.id === request.threadId).messages, saved.messages);
-          }
-          await waitFor('restored reply and idle composer', () => run(`(() => {
-            const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
-            return replies.length === 1 && /\\bready\\./.test(replies[0].textContent)
-              && Boolean(document.querySelector('[aria-label="Send message"]'));
-          })()`));
-          const draft = captured.turns[1].request.messages.at(-1).content;
-          await fillComposer(draft);
-          // This draft was typed only after reload, so an old beforeunload checkpoint cannot
-          // satisfy the assertion. Inspect the incoming renderer payload, not store.save's reply.
-          const restoredCheckpoint = () => rendererCheckpoints.slice(beforeCheckpoints)
-            .find((checkpoint) => checkpoint.activeThreadId === request.threadId && checkpoint.drafts[request.threadId]?.text === draft);
-          await waitFor('checkpoint from restored renderer', () => Boolean(restoredCheckpoint()));
-          const restored = restoredCheckpoint().threads.find((thread) => thread.id === request.threadId);
-          const history = (messages) => messages.map(({ id, role, content, meta }) => ({ id, role, content,
-            createdAt: meta?.createdAt, finishedAt: meta?.finishedAt, chunks: meta?.chunks, failed: meta?.failed }));
-          assert.deepEqual(history(restored.messages), history(saved.messages));
-          assert.equal(requests.length, 1, 'reload and drafting must not start inference');
-          reload = { documentMarker, freshDocument: true, beforeLoads, afterLoads: loads.length,
-            activeThreadId: request.threadId, restoredMessages: restored.messages, draft,
-            incomingCheckpointVerified: true };
+          reload = { documentMarker, freshDocument: true, ...await verifyRestoration(saved, beforeLoads, beforeCheckpoints, 1) };
         }
       }
-      assert.equal(requests.length, 2);
+      assert.equal(requests.length, phase ? 1 : 2);
       assert.equal(Boolean(reload), reloadBetweenTurns);
+      assert.equal(Boolean(restart), phase === 'second');
       const persisted = JSON.parse(await fs.readFile(store.location(), 'utf8'));
+      const lastFixture = captured.turns[endTurn - 1];
       assert.deepEqual(persisted.threads[0].messages.map(({ role, content }) => ({ role, content })), [
-        ...captured.turns[1].request.messages.filter((message) => message.role !== 'system'),
-        { role: 'assistant', content: captured.turns[1].response.choices[0].message.content },
+        ...lastFixture.request.messages.filter((message) => message.role !== 'system'),
+        { role: 'assistant', content: lastFixture.response.choices[0].message.content },
       ]);
       assert.deepEqual(errors, []);
       const report = { passed: true, actualApp: true, actualPreload: true, actualConversationStore: true,
         networkBlocked: true, hardwareAcceleration: false, modelExecution: false, versions: process.versions, requests,
-        persisted, checkpointCount: checkpoints.length, hydrationCount: loads.length, reload,
+        persisted, checkpointCount: checkpoints.length, hydrationCount: loads.length, reload, restart, process: processIdentity,
         channels: [...new Set(channels)].sort(),
         captureProvenance: captured.provenance };
-      await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
-      console.log(`HAG conversation UI smoke passed: two composer submissions, real preload IPC, chunk routing, completion, durable raw history, and second-request identity${reload ? '; renderer reload and disk hydration verified' : ''}.`);
+      await fs.writeFile(path.join(output, phase ? `report-${phase}.json` : 'report.json'), JSON.stringify(report, null, 2) + '\n');
+      console.log(phase ? `HAG conversation UI smoke phase ${phase} passed.`
+        : `HAG conversation UI smoke passed: two composer submissions, real preload IPC, chunk routing, completion, durable raw history, and second-request identity${reload ? '; renderer reload and disk hydration verified' : ''}.`);
       window.destroy(); app.exit(0);
     } catch (error) {
       console.error(error, errors);
-      await fs.writeFile(path.join(output, 'failure.json'), JSON.stringify({ error: String(error), errors, requests, channels, reload, loads, rendererCheckpoints,
+      await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, requests, channels, reload, restart, process: processIdentity, loads, rendererCheckpoints,
         text: window.isDestroyed() ? null : await run('document.body.textContent').catch(() => null) }, null, 2));
       window.destroy(); app.exit(1);
     }
