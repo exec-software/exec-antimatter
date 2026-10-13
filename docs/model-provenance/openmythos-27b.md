@@ -88,12 +88,29 @@ An earlier reading of **7.2 tok/s is retracted.** It was wall-clock including pr
 taken while two downloads were saturating NVMe, and it implied 159 GB/s and 62% of roof. The
 direction of the finding was right and the magnitude was wrong.
 
-## Six slots, and the concurrency risk that had to be tested
+## Three full-context slots, and the concurrency risk that had to be tested
 
 The profile gives this model every text role, so it orchestrates. Subagents are dispatched
 concurrently (`agents/delegation.ts` uses `Promise.all`) and queue on the backend's slots, so a
-one-slot server serialises exactly the runs the profile exists for. The unit therefore serves
-`--parallel 6 --ctx-size 393216`, keeping six slots at 65,536 each.
+one-slot server serialises exactly the runs the profile exists for. The unit serves
+`--parallel 3 --ctx-size 786432` with `--cache-type-k q8_0 --cache-type-v q8_0`: **three slots,
+each holding the full trained 262,144-token window**, giving the orchestrator its own slot and two
+subagents beside it.
+
+q8_0 KV is what buys the full window at three slots, and it is the same trade
+`coder-next-mode deep` makes. Over the 16 of 64 blocks that attend at all, f16 costs ~64 KiB/token
+and q8_0 ~32, so 786,432 tokens of cache lands at ~24 GiB — the same as the 393,216 f16 tokens an
+earlier six-slot configuration served, for twice the total window. The other 48 blocks are
+recurrent and `--cache-type` does not touch them. `llama-qwen3vl-30b.service` already serves q8_0
+KV on this build.
+
+**q8_0 was verified for correctness, not just for fit**, because a quantized cache degrades output
+quietly rather than failing: asked to name a vulnerability class it answered "SQL Injection",
+asked what CWE-22 is it answered path traversal, and asked for exactly three comma-separated HTTP
+methods it returned `GET, POST, PUT` and nothing else.
+
+`openmythos-mode` switches this for `pool` (6 × 65,536, f16, widest fan-out) or `straight`
+(1 × 262,144, f16, no concurrency).
 
 `llama-stripe-qwen38.service` records this same `qwen35` architecture core-dumping **reliably on
 the fourth concurrent sequence**:
@@ -103,14 +120,19 @@ ggml-backend.cpp:359: GGML_ASSERT(tensor->data != NULL && "tensor not allocated"
 ```
 
 That was attributed to the split scheduler with ≥2 RPC workers, a condition this single-box unit
-does not have — but that is reasoning, not evidence, so it was tested. Six distinct prompts fired
-concurrently against this exact unit, 2026-10-13:
+does not have — but that is reasoning, not evidence, so it was tested twice, 2026-10-13.
 
-- all six completed, `finish_reason=length` at 120 tokens each, 28 s wall
-- service still active; **zero** `GGML_ASSERT` / core-dump / not-allocated lines in the journal
-- per-stream 5.63–8.63 tok/s for **46.3 tok/s aggregate** against 12.797 single-stream
+Six concurrent, against the earlier six-slot configuration: all six completed,
+`finish_reason=length` at 120 tokens each, 28 s wall, service still active, **zero**
+`GGML_ASSERT` / core-dump / not-allocated lines in the journal. Per-stream 5.63–8.63 tok/s for
+**46.3 tok/s aggregate** against 12.797 single-stream.
 
-3.6× aggregate, because dense weights batch: one weight read serves every sequence in the step.
+Three concurrent, in the deep configuration now served: ready in ~12 s, **42.29 GiB resident**
+against a predicted ~43, `n_slots = 3`, `n_ctx_slot = 262144`. All three returned in 31 s at
+10.20 / 11.81 / 11.03 tok/s — ~33 aggregate — again with no crash and nothing in the journal.
+
+Aggregate exceeding single-stream is dense weights batching: one weight read serves every
+sequence in the step.
 `llama-stripe-qwen38.service` measured the same effect (3.43 single against 4.18 aggregate), and
 it is the opposite of what an MoE does on one card, where concurrent agents route to different
 experts and read more of the model. Prompts were deliberately distinct, so this is sequence count
@@ -120,18 +142,17 @@ Residency with Qwen3-Omni loaded beside it, which the profile requires:
 
 ```
 OpenMythos Q4_K weights        15.4 GiB
-+ KV, 393,216 tokens @ 64 KiB  24.0 GiB
-+ compute buffers              ~4   GiB   (41.04 GiB measured at load)
++ KV, 786,432 tokens @ 32 KiB  24.0 GiB
++ compute buffers              ~4   GiB   (42.29 GiB measured at load)
 Qwen3-Omni Q8_0 + mmproj       31.2 GiB
 + its KV at the pinned 65,536  ~6   GiB
                                --------
                                ~80.6 GiB of the 96 GiB carveout
 ```
 
-`openmythos-mode pool|straight` switches the six-slot pool for one 262,144-token slot and keeps
-Antimatter's recorded `contextWindow` in step, for the same reason `coder-next-mode` exists: the
-drop-in and `sources.json` have to agree or the prompt builder and the server disagree about the
-window.
+`openmythos-mode deep|pool|straight` keeps Antimatter's recorded `contextWindow` in step with the
+served window, for the same reason `coder-next-mode` exists: the drop-in and `sources.json` have
+to agree or the prompt builder and the server disagree about the window.
 
 ## Three things that cost time, recorded so they do not again
 

@@ -122,7 +122,7 @@ and a filtered arXiv import. 26,895,998,464 parameters, architecture `qwen35`, 2
 
 | Build | Size | Purpose |
 | --- | ---: | --- |
-| [Q4_K GGUF](https://huggingface.co/jabbatheduck/OpenMythos-GGUF) | 16.55 GB | **serving**, 6 slots x 65,536 |
+| [Q4_K GGUF](https://huggingface.co/jabbatheduck/OpenMythos-GGUF) | 16.55 GB | **serving**, 3 slots x 262,144, q8_0 KV |
 | Q6_K GGUF | 22.08 GB | held; +31.5% slower, see below |
 | Q5_K GGUF | 19.23 GB | — |
 | [BF16 safetensors](https://huggingface.co/build-small-hackathon/OpenMythos) | 53.79 GB | training base |
