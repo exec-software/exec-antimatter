@@ -156,19 +156,33 @@ Measured on first boot: ready in ~10 s, **40.4 GiB resident** against a predicte
 it. Reasoning returns separately in `reasoning_content`; a tool call came back as a real
 `finish_reason=tool_calls` with parsed arguments rather than as prose.
 
-**It runs at 7.2 tok/s, and that number is the most instructive thing here.** It is slow next to
-DeepSeek V4 Flash on the same box, and the reason is the active-parameter rule running backwards:
-this model is effectively dense, so every token reads all 20.6 GiB of weights. 22.1 GB/token at
-7.2 tok/s is ~159 GB/s, about 62% of the platform's theoretical LPDDR5X bandwidth — a healthy
-figure, not a fault. DeepSeek has 10x the total parameters and is far faster because it reads only
-a 13B-active slice.
+**Decode speed is purely a function of file size here, and that is the most
+instructive thing in this document.** Measured 2026-10-12 over three alternating
+Q6/Q4 rounds, one server at a time, identical flags, `max_tokens=200`,
+temperature 0, reading llama.cpp's own `timings.predicted_per_second` so prefill
+and HTTP are excluded:
 
-So on this one model, **a lower quant buys speed and not merely disk** — the opposite of every MoE
-in this fleet, where quant level barely moves tok/s. Q5_K predicts ~8.3 tok/s and Q4_K ~9.6, both
-already published in the same repo. Re-time at Q4_K before assuming Q6_K is the right rung.
+| quant | file | tok/s (3 rounds) | VRAM | implied bandwidth |
+| --- | ---: | ---: | ---: | ---: |
+| Q6_K | 22.08 GB | 9.726 / 9.729 / 9.729 | 40.10 GB | **214.8 GB/s** |
+| Q4_K | 16.55 GB | 12.797 / 12.798 / 12.790 | 34.89 GB | **211.7 GB/s** |
 
-The fleet already has a `security` role in every orchestration profile, and it has always been
-bound to whichever coder was loaded. This is the first held checkpoint with an actual claim to it.
+**Q4_K is +31.5%.** The two implied bandwidths agree within 1.5% and sit at ~84%
+of the platform's 256 GB/s theoretical LPDDR5X ceiling, which is what a
+bandwidth-bound model looks like: every token reads all the weights, so halving
+the bytes per weight directly buys throughput.
+
+This is the active-parameter rule running backwards. DeepSeek V4 Flash carries
+10x the total parameters and is quick because it reads only a 13B-active slice;
+OpenMythos is effectively dense, so **on this model, unlike every MoE in the
+fleet, a lower quant buys speed and not merely disk.** The 27B precision
+argument is real, but it is now a measured trade against 31.5%, not a default.
+
+An earlier reading of 7.2 tok/s in this document and in the unit was wall-clock
+including prefill, taken while two downloads were saturating NVMe. It is
+superseded and should not be quoted. A methodological note worth keeping: do not
+use `ignore_eos` against this server: on this build it ignored `n_predict`, ran
+one task to 62,060 tokens and wedged the single slot.
 
 ## Open questions
 
