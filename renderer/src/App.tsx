@@ -51,6 +51,7 @@ import { getAppearance, subscribeAppearance } from './appearance';
 import type { ModelSelectionRequest, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
 import { conversationPreviews, conversationSubagents, type ConversationPreview } from './lib/conversation';
+import { conversationRequestMessages } from './lib/requestMessages';
 import { adoptThreadRevisions, mergeHostThread } from './lib/conversationSync';
 import {
   beginTurn,
@@ -196,12 +197,6 @@ const createNewThread = (projectId: string, providerId?: string, modelId?: strin
   directory: null,
   accessMode: 'ask',
 });
-
-// Attachments are inlined so any OpenAI-compatible model can read them.
-const toRequestContent = (message: Message) =>
-  [message.content, ...(message.attachments ?? []).map((file) => `<file name="${file.name}">\n${file.content}\n</file>`)]
-    .filter(Boolean)
-    .join('\n\n');
 
 export default function App() {
   const [assistant, setAssistant] = useState<AssistantSettings>({ name: 'Antimatter', personality: '' });
@@ -1045,11 +1040,7 @@ export default function App() {
       })
     );
 
-    const requestMessages = [...(activeThread?.messages ?? []), userMessage].map((message) => ({
-      id: message.id,
-      role: message.role,
-      content: toRequestContent(message),
-    }));
+    const requestMessages = conversationRequestMessages(activeThread?.messages ?? [], userMessage);
     const request = {
       messages: requestMessages,
       model: selectedModel.id,
