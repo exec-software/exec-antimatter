@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Two actual composer submissions through Electron IPC, without an inference server. */
+/** Two actual composer submissions through Electron IPC; live transport is explicitly opt-in. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -14,28 +14,44 @@ const root = path.resolve(path.dirname(filename), '..');
 const reloadBetweenTurns = process.argv.includes('--reload-between-turns');
 const restartBetweenTurns = process.argv.includes('--restart-between-turns');
 const providerSse = process.argv.includes('--provider-sse');
+const liveArgs = process.argv.filter((arg) => arg.startsWith('--live-base-url='));
+assert.ok(!process.argv.includes('--live-base-url'), 'live-base-url requires =http://127.0.0.1:PORT/v1');
+const liveBaseUrl = liveArgs[0]?.slice('--live-base-url='.length) ?? null;
+const prepareLive = process.argv.includes('--prepare-live');
+assert.ok(liveArgs.length <= 1, 'choose one live endpoint');
+if (liveArgs.length) {
+  assert.match(liveBaseUrl, /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/, 'live endpoint must be an explicit 127.0.0.1 HTTP port and /v1 path');
+  const endpoint = new URL(liveBaseUrl);
+  assert.ok(endpoint.port && Number(endpoint.port) <= 65535, 'live endpoint requires a canonical explicit port');
+}
+assert.ok(!prepareLive || liveBaseUrl, 'prepare-live requires live-base-url');
 const interruptionArgs = process.argv.filter((arg) => arg.startsWith('--interrupt-first='));
 const interruptFirst = interruptionArgs[0]?.slice('--interrupt-first='.length) ?? null;
 assert.ok(interruptionArgs.length <= 1 && (!interruptionArgs.length || ['cancel', 'error'].includes(interruptFirst)), 'interrupt-first must be cancel or error');
 assert.ok(!interruptFirst || providerSse, 'interrupt-first requires provider-sse');
 assert.ok(!(reloadBetweenTurns && restartBetweenTurns), 'choose reload or restart, not both');
+assert.ok(!liveBaseUrl || (!providerSse && !interruptFirst && !reloadBetweenTurns && !restartBetweenTurns), 'live mode cannot combine with replay, interruption, reload or restart');
+const processSeconds = liveBaseUrl ? 355 : 90;
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 if (!process.versions.electron) {
   const { build } = await import('esbuild');
   const { default: electron } = await import('electron');
   const output = await fs.mkdtemp(path.join(os.tmpdir(), 'antimatter-hag-conversation-'));
   console.log(`HAG conversation UI smoke output: ${output}`);
-  const inputs = new Set(['scripts/smoke-hag-conversation.mjs', 'test/fixtures/hag-generated-history.json']);
+  const inputs = new Set(['scripts/smoke-hag-conversation.mjs', 'test/fixtures/hag-generated-history.json',
+    ...(liveBaseUrl ? ['package.json', 'package-lock.json'] : [])]);
   for (const [entry, outfile, platform] of [
     ['src/preload/index.ts', 'preload.cjs', 'node'],
     ['src/main/conversations.ts', 'conversations.cjs', 'node'],
     ['test/fixtures/hag-conversation-renderer.tsx', 'fixture.js', 'browser'],
     ...(providerSse ? [['test/fixtures/hag-conversation-host.ts', 'host.cjs', 'node']] : []),
+    ...(liveBaseUrl ? [['test/fixtures/hag-conversation-live-host.ts', 'live-host.cjs', 'node']] : []),
   ]) {
     const result = await build({ absWorkingDir: root, entryPoints: [entry], outfile: path.join(output, outfile),
       bundle: true, platform, format: platform === 'node' ? 'cjs' : 'esm',
       external: platform === 'node' ? ['electron'] : [], metafile: true, logLevel: 'warning' });
-    for (const input of Object.keys(result.metafile.inputs)) if (!input.startsWith('node_modules/')) inputs.add(input);
+    for (const input of Object.keys(result.metafile.inputs)) if (liveBaseUrl || !input.startsWith('node_modules/')) inputs.add(input);
+    if (liveBaseUrl) await fs.writeFile(path.join(output, `${outfile}.meta.json`), JSON.stringify(result.metafile, null, 2) + '\n');
   }
   const sources = {};
   for (const input of [...inputs].sort()) sources[input] = createHash('sha256').update(await fs.readFile(path.resolve(root, input))).digest('hex');
@@ -43,24 +59,41 @@ if (!process.versions.electron) {
   await fs.copyFile(path.join(root, 'test/fixtures/hag-generated-history.json'), path.join(output, 'replies.json'));
   await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src data:"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
   for (const name of ['config', 'cache', 'state', 'data', 'runtime', 'tmp']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
+  const environment = { ELECTRON_RUN_AS_NODE: '',
+    XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
+    XDG_STATE_HOME: path.join(output, 'state'), XDG_DATA_HOME: path.join(output, 'data'),
+    XDG_RUNTIME_DIR: path.join(output, 'runtime'), TMPDIR: path.join(output, 'tmp') };
+  const launcher = liveBaseUrl ? path.join(output, 'launcher.mjs') : filename;
+  if (liveBaseUrl) {
+    await fs.copyFile(filename, launcher);
+    const artifacts = {};
+    for (const name of (await fs.readdir(output)).sort()) {
+      if ((await fs.stat(path.join(output, name))).isFile()) artifacts[name] = sha256(await fs.readFile(path.join(output, name)));
+    }
+    await fs.writeFile(path.join(output, 'prepared-live.json'), JSON.stringify({
+      profile: 'antimatter-ui-history-c2048', backendQualified: false, baseUrl: liveBaseUrl,
+      processSeconds, requestSeconds: 240, maximumRequests: 2, artifacts,
+      command: [electron, '--no-sandbox', '--ozone-platform=headless', launcher, '--fixture', output, `--live-base-url=${liveBaseUrl}`],
+      environment,
+    }, null, 2) + '\n');
+    if (prepareLive) { console.log('Prepared live client; no endpoint contacted. External containment and admission are required for qualification.'); process.exit(0); }
+  }
   // One deadline covers both processes; the second launch cannot reset the budget.
-  const endBy = Date.now() + 90_000;
+  const endBy = Date.now() + processSeconds * 1000;
   const launch = async (phase) => {
-    assert.ok(Date.now() < endBy, 'HAG UI smoke exceeded 90 seconds');
+    assert.ok(Date.now() < endBy, `HAG UI smoke exceeded ${processSeconds} seconds`);
     const startedAt = Date.now();
-    const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', filename, '--fixture', output,
+    const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', launcher, '--fixture', output,
       ...(reloadBetweenTurns ? ['--reload-between-turns'] : []),
       ...(providerSse ? ['--provider-sse'] : []),
+      ...(liveBaseUrl ? [`--live-base-url=${liveBaseUrl}`] : []),
       ...(interruptFirst ? [`--interrupt-first=${interruptFirst}`] : []),
       ...(phase ? ['--restart-between-turns', '--phase', phase] : [])], {
-      stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '',
-        XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
-        XDG_STATE_HOME: path.join(output, 'state'), XDG_DATA_HOME: path.join(output, 'data'),
-        XDG_RUNTIME_DIR: path.join(output, 'runtime'), TMPDIR: path.join(output, 'tmp') },
+      stdio: 'inherit', env: { ...process.env, ...environment },
     });
     let timedOut = false, killDeadline;
     const deadline = setTimeout(() => {
-      timedOut = true; console.error('HAG UI smoke exceeded 90 seconds.'); child.kill();
+      timedOut = true; console.error(`HAG UI smoke exceeded ${processSeconds} seconds.`); child.kill();
       killDeadline = setTimeout(() => child.kill('SIGKILL'), 2_000);
     }, Math.max(1, endBy - Date.now()));
     try {
@@ -102,6 +135,8 @@ if (!process.versions.electron) {
   } else await launch();
 } else {
   const { app, BrowserWindow, ipcMain, session } = await import('electron');
+  // Also bound a prepared client launched directly by an external stage supervisor.
+  setTimeout(() => { console.error('HAG UI process deadline exceeded.'); app.exit(1); }, processSeconds * 1000).unref();
   const output = process.argv[process.argv.indexOf('--fixture') + 1];
   const phase = restartBetweenTurns ? process.argv[process.argv.indexOf('--phase') + 1] : null;
   assert.ok(!restartBetweenTurns || ['first', 'second'].includes(phase), 'restart requires a fixture phase');
@@ -116,7 +151,7 @@ if (!process.versions.electron) {
   const captured = JSON.parse(await fs.readFile(path.join(output, 'replies.json'), 'utf8'));
   const model = captured.turns[0].request.model;
   const provider = { id: 'hag-ui-fixture', name: 'HAG fixture', kind: 'beholdd', protocol: 'openai-chat',
-    baseUrl: 'http://hag-ui.invalid/v1', credentialConfigured: false, supportsStreaming: true,
+    baseUrl: liveBaseUrl ?? 'http://hag-ui.invalid/v1', credentialConfigured: false, supportsStreaming: true,
     models: [{ id: model, name: model }] };
   const expectedProviderError = `${provider.name} stream failed: fixture stream failure (fixture_error)`;
   const replyText = (turn) => {
@@ -127,7 +162,8 @@ if (!process.versions.electron) {
     ? interruptFirst === 'cancel' ? '\n\n_Stopped._' : `\n\nError: ${expectedProviderError}` : '');
   const expectedMessages = (turn) => captured.turns[turn].request.messages
     .filter((message) => message.role !== 'system')
-    .map((message) => message.role === 'assistant' && interruptFirst ? { ...message, content: completedText(0) } : message);
+    .map((message) => message.role === 'assistant' && (interruptFirst || liveBaseUrl)
+      ? { ...message, content: liveBaseUrl ? providerHost.records[0].result.content : completedText(0) } : message);
   const appearance = { theme: 'dark', promptDock: false };
   const person = { name: 'Fixture', pronouns: '', about: '', updatedAt: 1 };
   const requests = [], pending = [], errors = [], channels = [], checkpoints = [], loads = [], rendererCheckpoints = [];
@@ -137,7 +173,8 @@ if (!process.versions.electron) {
   const providerHost = providerSse
     ? (await import(pathToFileURL(path.join(output, 'host.cjs')).href)).createProviderHost(
       path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload), interruptFirst)
-    : null;
+    : liveBaseUrl ? (await import(pathToFileURL(path.join(output, 'live-host.cjs')).href)).createLiveProviderHost(
+      path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload)) : null;
   const authorize = (event) => {
     assert.equal(event.sender, window.webContents);
     assert.equal(event.senderFrame, window.webContents.mainFrame);
@@ -209,8 +246,8 @@ if (!process.versions.electron) {
     window.webContents.on('preload-error', (_event, _file, error) => errors.push(String(error)));
     window.webContents.on('render-process-gone', (_event, detail) => errors.push(JSON.stringify(detail)));
     const run = (code) => window.webContents.executeJavaScript(code);
-    const waitFor = async (description, predicate) => {
-      const deadline = Date.now() + 15_000;
+    const waitFor = async (description, predicate, milliseconds = 15_000) => {
+      const deadline = Date.now() + milliseconds;
       while (Date.now() < deadline) {
         assert.deepEqual(errors, [], `renderer errors while waiting for ${description}`);
         if (await predicate()) return;
@@ -284,47 +321,73 @@ if (!process.versions.electron) {
           assert.equal(request.messages[1].id, firstRequest.requestId);
         }
         const raw = replyText(turn);
-        window.webContents.send('chat:stream-data', { id: 'unrelated-run', content: 'DO NOT INCLUDE' });
         const chunks = [raw.slice(0, 3), raw.slice(3, 14), raw.slice(14)];
-        if (providerHost) {
-          await waitFor('provider SSE transport', () => providerHost.ready(turn));
-          providerHost.emitContent(turn);
+        if (liveBaseUrl) {
+          // Actual transport owns all content and completion. In particular JSON fallback
+          // can complete before the renderer saves a separate streaming checkpoint.
+          await waitFor('live provider settled', () => providerHost.records[turn]?.settled && providerHost.idle(), 245_000);
+          const record = providerHost.records[turn];
+          assert.equal(record.completed, true); assert.equal(record.outcome, 'finished');
+          assert.equal(record.result.content, raw);
+          assert.equal(record.contentChunks.join(''), raw);
+          assert.ok(record.contentChunks.length > 0);
         } else {
-          window.webContents.send('chat:reasoning', { id: request.requestId, content: 'SEPARATE REASONING MUST NOT BECOME HISTORY' });
-          for (const content of chunks) window.webContents.send('chat:stream-data', { id: request.requestId, content });
+          window.webContents.send('chat:stream-data', { id: 'unrelated-run', content: 'DO NOT INCLUDE' });
+          if (providerHost) {
+            await waitFor('provider SSE transport', () => providerHost.ready(turn));
+            providerHost.emitContent(turn);
+          } else {
+            window.webContents.send('chat:reasoning', { id: request.requestId, content: 'SEPARATE REASONING MUST NOT BECOME HISTORY' });
+            for (const content of chunks) window.webContents.send('chat:stream-data', { id: request.requestId, content });
+          }
+          await waitFor('streamed reply checkpoint', () => storedMessages(request.threadId).at(-1)?.content === raw);
+          await waitFor('visible assistant reply', () => run(`(() => {
+            const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
+            return replies.length === ${turn + 1} && replies.at(-1).textContent.includes(${JSON.stringify(interruptFirst && turn === 0 ? 'ready' : 'ready.')});
+          })()`));
+          assert.deepEqual(storedMessages(request.threadId).map((message) => message.id), [...request.messages.map((message) => message.id), request.requestId]);
+          const streaming = storedMessages(request.threadId).at(-1);
+          assert.equal(streaming.id, request.requestId); assert.equal(streaming.meta.chunks, chunks.length);
+          assert.equal(streaming.meta.finishedAt, undefined);
+          assert.equal(await run('Boolean(document.querySelector(\'[aria-label="Stop generating"]\'))'), true);
+          // Resolving chat:stream is the preload completion signal. In SSE mode only the
+          // production provider/loop can resolve it, after consuming the released terminal frame.
+          if (providerHost) {
+            assert.equal(providerHost.records.at(-1).completed, false);
+            if (interruptFirst && turn === 0) {
+              if (interruptFirst === 'cancel') await run('document.querySelector(\'[aria-label="Stop generating"]\').click()');
+              else providerHost.fail(turn);
+              await waitFor('interrupted provider settled', () => providerHost.records.at(-1).settled && providerHost.idle());
+            } else providerHost.complete(turn);
+          } else pending[requestIndex]();
         }
-        await waitFor('streamed reply checkpoint', () => storedMessages(request.threadId).at(-1)?.content === raw);
-        await waitFor('visible assistant reply', () => run(`(() => {
-          const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
-          return replies.length === ${turn + 1} && replies.at(-1).textContent.includes(${JSON.stringify(interruptFirst && turn === 0 ? 'ready' : 'ready.')});
-        })()`));
-        assert.deepEqual(storedMessages(request.threadId).map((message) => message.id), [...request.messages.map((message) => message.id), request.requestId]);
-        const streaming = storedMessages(request.threadId).at(-1);
-        assert.equal(streaming.id, request.requestId); assert.equal(streaming.meta.chunks, chunks.length);
-        assert.equal(streaming.meta.finishedAt, undefined);
-        assert.equal(await run('Boolean(document.querySelector(\'[aria-label="Stop generating"]\'))'), true);
-        // Resolving chat:stream is the preload completion signal. In SSE mode only the
-        // production provider/loop can resolve it, after consuming the released terminal frame.
-        if (providerHost) {
-          assert.equal(providerHost.records.at(-1).completed, false);
-          if (interruptFirst && turn === 0) {
-            if (interruptFirst === 'cancel') await run('document.querySelector(\'[aria-label="Stop generating"]\').click()');
-            else providerHost.fail(turn);
-            await waitFor('interrupted provider settled', () => providerHost.records.at(-1).settled && providerHost.idle());
-          } else providerHost.complete(turn);
-        } else pending[requestIndex]();
         await waitFor('completed reply checkpoint', () => Boolean(storedMessages(request.threadId).at(-1)?.meta.finishedAt));
         await waitFor('released composer', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\'))'));
         const finished = storedMessages(request.threadId).at(-1);
         assert.equal(finished.content, completedText(turn));
         assert.equal(finished.meta.failed, interruptFirst === 'error' && turn === 0);
-        assert.equal(finished.meta.chunks, chunks.length + (interruptFirst === 'cancel' && turn === 0 ? 1 : 0));
+        assert.equal(finished.meta.chunks, liveBaseUrl ? providerHost.records[turn].contentChunks.length
+          : chunks.length + (interruptFirst === 'cancel' && turn === 0 ? 1 : 0));
         assert.ok(finished.meta.finishedAt >= finished.meta.createdAt);
+        if (liveBaseUrl) {
+          assert.deepEqual(storedMessages(request.threadId).map((message) => message.id), [...request.messages.map((message) => message.id), request.requestId]);
+          await waitFor('visible live assistant reply', () => run(`(() => {
+            const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
+            return replies.length === ${turn + 1} && replies.at(-1).textContent.includes('ready.');
+          })()`));
+          const incoming = () => rendererCheckpoints.find((checkpoint) => checkpoint.threads
+            .find((thread) => thread.id === request.threadId)?.messages.at(-1)?.id === request.requestId
+            && checkpoint.threads.find((thread) => thread.id === request.threadId).messages.at(-1)?.meta.finishedAt);
+          await waitFor('completed live renderer checkpoint', () => Boolean(incoming()));
+          assert.deepEqual(incoming().threads.find((thread) => thread.id === request.threadId).messages,
+            storedMessages(request.threadId));
+        }
         if (providerHost) {
           const record = providerHost.records.at(-1);
           assert.equal(record.completed, !(interruptFirst && turn === 0));
           assert.equal(record.outcome, interruptFirst && turn === 0 ? interruptFirst === 'cancel' ? 'cancelled' : 'error' : 'finished');
-          assert.equal(record.settled, true); assert.equal(record.transportClosed, true); assert.equal(record.abortListenerRemoved, true);
+          assert.equal(record.settled, true); assert.equal(record.transportClosed, true);
+          if (!liveBaseUrl) assert.equal(record.abortListenerRemoved, true);
           if (interruptFirst && turn === 0) {
             assert.equal(record.completionReleased, false); assert.equal(record.result, null); assert.ok(record.checkpointed > 0);
             assert.equal(record.cancelRequests, interruptFirst === 'cancel' ? 1 : 0);
@@ -360,22 +423,27 @@ if (!process.versions.electron) {
       assert.deepEqual(cancellations, interruptedHere && interruptFirst === 'cancel' ? [{ runId: requests[0].requestId, accepted: true }] : []);
       if (providerHost) {
         assert.equal(providerHost.records.length, requests.length);
-        assert.ok(providerHost.records.every((record) => record.settled && record.outcome && record.wire && record.transportFragments > 3));
+        assert.ok(providerHost.records.every((record) => record.settled && record.outcome && record.wire
+          && record.transportFragments >= (liveBaseUrl ? 1 : 4)));
         assert.equal(providerHost.idle(), true);
       }
       const report = { passed: true, actualApp: true, actualPreload: true, actualConversationStore: true,
-        networkBlocked: true, hardwareAcceleration: false, modelExecution: false, versions: process.versions, requests,
+        networkBlocked: !liveBaseUrl, rendererNetworkBlocked: true, hardwareAcceleration: false,
+        modelExecution: liveBaseUrl ? 'external-endpoint-unverified' : false, versions: process.versions, requests,
         persisted, checkpointCount: checkpoints.length, hydrationCount: loads.length, reload, restart, process: processIdentity,
-        providerPipeline: providerHost ? { transport: 'in-process-sse-fixture', turns: providerHost.records } : null,
+        providerPipeline: providerHost ? { transport: liveBaseUrl ? 'loopback-http' : 'in-process-sse-fixture', turns: providerHost.records } : null,
+        live: liveBaseUrl ? { profile: 'antimatter-ui-history-c2048', baseUrl: liveBaseUrl,
+          backendQualified: false, processSeconds, requestSeconds: 240, maximumRequests: 2 } : null,
         interruption: interruptFirst ? { kind: interruptFirst, consoleErrors, providerErrors, cancellations } : null,
         channels: [...new Set(channels)].sort(),
         captureProvenance: captured.provenance };
       await fs.writeFile(path.join(output, phase ? `report-${phase}.json` : 'report.json'), JSON.stringify(report, null, 2) + '\n');
       console.log(phase ? `HAG conversation UI smoke phase ${phase} passed.`
         : `HAG conversation UI smoke passed: two composer submissions, real preload IPC, chunk routing, completion, durable raw history, and second-request identity${reload ? '; renderer reload and disk hydration verified' : ''}.`);
-      if (providerHost) { console.log('Production request preparation, tool loop, provider SSE and transcript checks passed.'); providerHost.dispose(); }
+      if (providerHost) { console.log('Production request preparation, tool loop, provider transport and transcript checks passed.'); providerHost.dispose(); }
       window.destroy(); app.exit(0);
     } catch (error) {
+      providerHost?.dispose();
       console.error(error, errors);
       await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, consoleErrors, providerErrors, cancellations, requests, channels, reload, restart, process: processIdentity, loads, rendererCheckpoints, providerPipeline: providerHost?.records,
         text: window.isDestroyed() ? null : await run('document.body.textContent').catch(() => null) }, null, 2));
