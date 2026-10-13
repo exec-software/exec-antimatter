@@ -8,7 +8,7 @@ The desktop app is built with Electron, Vite, and React. A native Jetpack Compos
 now lives in [`android/`](android/README.md); it is the mobile foundation for authenticated remote
 workspaces while inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux v9
+## Linux v10
 
 This is the v9 source line. The latest packaged tester build remains v2 until a new binary
 release is explicitly assembled and published; use the managed share's latest pointer or
@@ -493,9 +493,28 @@ disabled. Live mode cannot combine with replay or lifecycle flags. A passing
 client report alone does **not** qualify the external backend or identify it as
 HAG; it explicitly reports `backendQualified:false`.
 
+The separate opt-in Stop/reuse profile is prepared with
+`npm run test:hag-ui -- --live-base-url=http://127.0.0.1:PORT/v1 --live-stop-reuse --prepare-live`.
+Its `antimatter-ui-stop-reuse-c2048` fixture first asks for a count with M64,
+waits for actual numeric answer text in the renderer, and clicks **Stop generating**.
+The real provider must observe the request's abort signal and close its unfinished
+SSE body before the fixture accepts cancellation. It records the partial transcript,
+Stop notice, transport bytes and ordered timestamps. Natural completion, timeout,
+a terminal SSE frame, and an unaccepted or repeated Stop do not qualify.
+
+The fixture then clicks **New chat** and verifies an empty, different conversation
+before sending a fresh `ready` prompt with M16 to the same endpoint. The fresh
+request has no cancelled history, must not resume the old transcript, and must
+match the retained ready reply and usage. Both requests retain C2048, omitted
+temperature, the 240-second request bound, and one 355-second process bound.
+There is no successful first-response oracle and no claim about resuming a
+cancelled conversation. The external supervisor must independently prove backend
+cancellation, reset and warm reuse; the client report still has
+`backendQualified:false`. Existing history and replay modes are unchanged.
+
 ## Version
 
-Current release: **v9** (compatibility package 9.0.0).
+Current release: **v10** (compatibility package 10.0.0).
 
 Antimatter follows Execute's rolling release scheme: **v2 → v3 → v4**, with no public minor or
 patch releases. `VERSION` is authoritative. Every change committed to the default branch earns
