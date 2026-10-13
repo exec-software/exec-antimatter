@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import type { ModelRuntimeProfile, ModelRuntimeProfilePatch, ModelRuntimeProfileState, RuntimeProfileSettings } from '../api/modelRuntimeProfiles';
-import { isLocalRuntimeBinding, validateLocalRuntimeSettings, type LocalRuntimeBinding, type LocalRuntimeServiceManager } from './localRuntimeService';
+import { isLocalRuntimeBinding, modelInArgv, validateLocalRuntimeSettings, type LocalRuntimeBinding, type LocalRuntimeServiceManager } from './localRuntimeService';
+import { discoverQuantVariants, modelRootFor } from './quantVariants';
 import { migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 interface ProfileRecord {
@@ -38,7 +39,10 @@ const name = (value: string): string => {
 export function validateRuntimeProfileSettings(value: RuntimeProfileSettings): RuntimeProfileSettings {
   return validateLocalRuntimeSettings(value);
 }
-const sameSettings = (a: RuntimeProfileSettings, b: RuntimeProfileSettings): boolean => a.contextTokens === b.contextTokens && a.parallel === b.parallel;
+// modelPath participates: a profile that differs only by quantization is a different profile, and
+// comparing without it would report a pending quant switch as already satisfied.
+const sameSettings = (a: RuntimeProfileSettings, b: RuntimeProfileSettings): boolean =>
+  a.contextTokens === b.contextTokens && a.parallel === b.parallel && (a.modelPath ?? null) === (b.modelPath ?? null);
 const endpoint = (value: string): string => {
   const url = new URL(value);
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
@@ -202,7 +206,27 @@ export class ModelRuntimeProfileStore {
     return { sourceId, modelId, ...support, captured: !!record, busy: !!this.dependencies.busy(sourceId),
       applying: this.isApplying(sourceId), profiles: clone(record?.profiles ?? []),
       activeProfileId: selected && !record?.pendingProfileId && !this.uncertain.has(key(sourceId, modelId)) && (!actual || sameSettings(selected, actual)) ? selected.id : null,
-      actual: actual ? clone(actual) : null };
+      actual: actual ? clone(actual) : null,
+      quantizations: this.quantizations(record) };
+  }
+
+  /**
+   * Quantizations beside the service's own weights. Anchored on the BASELINE command rather than
+   * on whatever is serving now, so switching to Q4_K does not change what the card offers next
+   * time. Discovery touches the disk, so a failure yields no choices rather than an error: a card
+   * that cannot enumerate quantizations should simply not offer the control.
+   */
+  private quantizations(record: ProfileRecord | undefined) {
+    if (!record) return [];
+    try {
+      const baseline = modelInArgv(record.binding.baselineArgv);
+      const root = baseline ? modelRootFor(baseline) : null;
+      const found = root ? discoverQuantVariants(root) : [];
+      // One quantization is not a choice; offering it invites a pointless restart.
+      return found.length > 1 ? found : [];
+    } catch {
+      return [];
+    }
   }
 
   async state(sourceId: string, modelId: string): Promise<ModelRuntimeProfileState> {
@@ -299,7 +323,14 @@ export class ModelRuntimeProfileStore {
     if (profile.id === record.pendingProfileId) throw new Error('Refresh or restore the interrupted profile switch before editing that profile.');
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('The engine profile changes are invalid.');
     const updated: ModelRuntimeProfile = { ...profile, name: patch.name === undefined ? profile.name : name(patch.name),
-      ...validateRuntimeProfileSettings({ contextTokens: patch.contextTokens ?? profile.contextTokens, parallel: patch.parallel ?? profile.parallel }), updatedAt: Date.now() };
+      ...validateRuntimeProfileSettings({
+        contextTokens: patch.contextTokens ?? profile.contextTokens,
+        parallel: patch.parallel ?? profile.parallel,
+        // undefined leaves the profile's own choice alone; null clears it.
+        ...(patch.modelPath === undefined
+          ? (profile.modelPath === undefined ? {} : { modelPath: profile.modelPath })
+          : (patch.modelPath === null ? {} : { modelPath: patch.modelPath })),
+      }), updatedAt: Date.now() };
     this.commit({ ...record, profiles: record.profiles.map((entry) => entry.id === profileId ? updated : entry) });
     this.changed(sourceId, modelId);
     return this.publicState(sourceId, modelId, { supported: true });
