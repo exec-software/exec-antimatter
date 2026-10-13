@@ -93,6 +93,7 @@ import * as person from './memory/person';
 import * as memoryStore from './memory/store';
 import { withMemory } from './memory/tools';
 import { mergeInstructions, withSituation, type Situation } from './prompt';
+import { prepareInteractiveRequest } from './interactiveRequest';
 import { HubService } from './hub/service';
 import { detectInstallation } from './updates/installation';
 import {
@@ -1851,16 +1852,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   };
   const systemPromptForMode = (effectiveMode: AccessMode) => withSituation(ownForMode(effectiveMode),
     situation(effectiveMode, tools?.enabledTools().map((entry) => entry.tool.name) ?? [], workspace, workspaceConfirmed, profile.maxOutputTokens));
-  const grounded: Message[] = [
-    {
-      id: 'system',
-      role: 'system',
-      content: systemPromptForMode(runAccess.get(runId) ?? mode),
-    },
-    ...conversation.filter((message) => message.role !== 'system'),
-  ];
-
-  const initialFit = fitToBudget(grounded, budget);
+  const { grounded, fit: initialFit, request: initialRequest } = prepareInteractiveRequest(
+    request, conversation, systemPromptForMode(runAccess.get(runId) ?? mode), profile, budget
+  );
   let fit = initialFit;
   let messages = initialFit.messages;
   let initiallySummarized = false;
@@ -1943,7 +1937,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
 
     const result = await runToolLoop({
       provider,
-      request: { ...request, messages, maxTokens: profile.maxOutputTokens, maxToolCalls: profile.maxToolCallsPerMessage, thinkingLevel: profile.thinkingLevel },
+      request: { ...initialRequest, messages },
       runId,
       mode,
       currentMode: () => runAccess.get(runId) ?? mode,
