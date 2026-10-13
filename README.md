@@ -439,6 +439,13 @@ It starts its own private virtual display and temporary profile, blocks network 
 real spelling corrections, draft preservation, undo/redo, submission, and steering. It does not
 open your desktop application or read your conversations or personal dictionary.
 
+`npm run test:hag-ui` checks two real composer submissions through the production App,
+Electron preload and conversation store using captured HAG reply text. It runs headlessly
+with hardware acceleration disabled, network access blocked and a private temporary profile.
+It verifies reply rendering, IPC chunk/completion handling, persisted raw history and the
+second outgoing request; it does not start inference or exercise the provider/SSE transport.
+The printed temporary directory contains the report and source hashes.
+
 ## Version
 
 Current release: **v9** (compatibility package 9.0.0).

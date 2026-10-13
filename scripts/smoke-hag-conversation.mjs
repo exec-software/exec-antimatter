@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+/** Two actual composer submissions through Electron IPC, without an inference server. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
+
+const filename = fileURLToPath(import.meta.url);
+const root = path.resolve(path.dirname(filename), '..');
+if (!process.versions.electron) {
+  const { build } = await import('esbuild');
+  const { default: electron } = await import('electron');
+  const output = await fs.mkdtemp(path.join(os.tmpdir(), 'antimatter-hag-conversation-'));
+  console.log(`HAG conversation UI smoke output: ${output}`);
+  const inputs = new Set(['scripts/smoke-hag-conversation.mjs', 'test/fixtures/hag-generated-history.json']);
+  for (const [entry, outfile, platform] of [
+    ['src/preload/index.ts', 'preload.cjs', 'node'],
+    ['src/main/conversations.ts', 'conversations.cjs', 'node'],
+    ['test/fixtures/hag-conversation-renderer.tsx', 'fixture.js', 'browser'],
+  ]) {
+    const result = await build({ absWorkingDir: root, entryPoints: [entry], outfile: path.join(output, outfile),
+      bundle: true, platform, format: platform === 'node' ? 'cjs' : 'esm',
+      external: platform === 'node' ? ['electron'] : [], metafile: true, logLevel: 'warning' });
+    for (const input of Object.keys(result.metafile.inputs)) if (!input.startsWith('node_modules/')) inputs.add(input);
+  }
+  const sources = {};
+  for (const input of [...inputs].sort()) sources[input] = createHash('sha256').update(await fs.readFile(path.resolve(root, input))).digest('hex');
+  await fs.writeFile(path.join(output, 'source-hashes.json'), JSON.stringify(sources, null, 2) + '\n');
+  await fs.copyFile(path.join(root, 'test/fixtures/hag-generated-history.json'), path.join(output, 'replies.json'));
+  await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src data:"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
+  for (const name of ['config', 'cache', 'state', 'data', 'runtime', 'tmp']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
+  const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', filename, '--fixture', output], {
+    stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '',
+      XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
+      XDG_STATE_HOME: path.join(output, 'state'), XDG_DATA_HOME: path.join(output, 'data'),
+      XDG_RUNTIME_DIR: path.join(output, 'runtime'), TMPDIR: path.join(output, 'tmp') },
+  });
+  let timedOut = false;
+  let killDeadline;
+  const deadline = setTimeout(() => {
+    timedOut = true; console.error('HAG UI smoke exceeded 90 seconds.'); child.kill();
+    killDeadline = setTimeout(() => child.kill('SIGKILL'), 2_000);
+  }, 90_000);
+  child.on('error', (error) => { clearTimeout(deadline); clearTimeout(killDeadline); console.error(error); process.exitCode = 1; });
+  child.on('exit', (code) => { clearTimeout(deadline); clearTimeout(killDeadline); process.exitCode = timedOut ? 1 : code ?? 1; });
+} else {
+  const { app, BrowserWindow, ipcMain, session } = await import('electron');
+  const output = process.argv[process.argv.indexOf('--fixture') + 1];
+  app.setPath('userData', path.join(output, 'user-data'));
+  app.disableHardwareAcceleration();
+  const store = await import(pathToFileURL(path.join(output, 'conversations.cjs')).href);
+  store.useStorePath(path.join(output, 'user-data', 'conversations.json'));
+  const captured = JSON.parse(await fs.readFile(path.join(output, 'replies.json'), 'utf8'));
+  const model = captured.turns[0].request.model;
+  const provider = { id: 'hag-ui-fixture', name: 'HAG fixture', kind: 'beholdd', protocol: 'openai-chat',
+    baseUrl: 'http://hag-ui.invalid/v1', credentialConfigured: false, supportsStreaming: true,
+    models: [{ id: model, name: model }] };
+  const appearance = { theme: 'dark', promptDock: false };
+  const person = { name: 'Fixture', pronouns: '', about: '', updatedAt: 1 };
+  const requests = [], pending = [], errors = [], channels = [], checkpoints = [];
+  let window;
+  const authorize = (event) => {
+    assert.equal(event.sender, window.webContents);
+    assert.equal(event.senderFrame, window.webContents.mainFrame);
+  };
+  const handle = (channel, answer) => ipcMain.handle(channel, (event, ...args) => {
+    authorize(event); channels.push(channel); return answer(...args);
+  });
+  ipcMain.on('appearance:initial', (event) => { authorize(event); event.returnValue = appearance; });
+  const responses = {
+    'appearance:get': appearance,
+    'setup:get': { assistant: { name: 'Antimatter', personality: '' }, completedAt: 1, showOnStartup: false },
+    'providers:list': [provider], 'providers:readiness': { state: 'ready' },
+    'model:get': { providerId: provider.id, modelId: model }, 'user:get': person,
+    'mcp:workspaceState': { path: null, confirmed: true }, 'mcp:setWorkspace': null,
+    'bot-chat:state': { enabled: false, generation: 0, channels: [], targets: [] },
+    'memory:state': { settings: { enabled: false, instructions: false }, person, location: '', workspace: '', current: '',
+      project: { root: '', directory: '', notes: [], instructions: [] }, user: { directory: '', notes: [] }, projects: [] },
+    'notifications:turnFinished': { sound: null }, 'hub:downloads': [],
+    'updates:state': { install: { kind: 'development' } },
+    'agents:list': [], 'agents:tasks': [],
+    'agents:activity': { active: [], counts: { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 }, busy: false },
+    'snitch:config': { root: null }, 'snitch:projects': [], 'snitch:pipeline': [],
+  };
+  for (const [channel, value] of Object.entries(responses)) handle(channel, () => structuredClone(value));
+  handle('model:set', (providerId, modelId) => ({ providerId, modelId }));
+  handle('chat-coordination:state', (threadId) => ({ threadId, workspace: null, peers: [], messages: [] }));
+  handle('conversations:load', () => store.load());
+  handle('conversations:save', (next) => {
+    const saved = store.save(next); checkpoints.push(structuredClone(saved)); return saved;
+  });
+  handle('chat:stream', (request) => {
+    assert.ok(requests.length < 2, 'only two fixture requests are allowed');
+    requests.push(structuredClone(request));
+    return new Promise((resolve) => pending.push(resolve));
+  });
+
+  app.whenReady().then(async () => {
+    const isolated = session.fromPartition(`hag-conversation-${process.pid}`);
+    isolated.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+    isolated.setPermissionCheckHandler(() => false);
+    isolated.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('file:') && !details.url.startsWith('data:') }));
+    window = new BrowserWindow({ show: false, width: 1280, height: 900,
+      webPreferences: { session: isolated, preload: path.join(output, 'preload.cjs'),
+        nodeIntegration: false, contextIsolation: true, sandbox: false, offscreen: true, backgroundThrottling: false } });
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.webContents.on('will-navigate', (event) => event.preventDefault());
+    window.webContents.on('console-message', (event) => { if (event.level === 'error') errors.push(event.message); });
+    window.webContents.on('preload-error', (_event, _file, error) => errors.push(String(error)));
+    window.webContents.on('render-process-gone', (_event, detail) => errors.push(JSON.stringify(detail)));
+    const run = (code) => window.webContents.executeJavaScript(code);
+    const waitFor = async (description, predicate) => {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        assert.deepEqual(errors, [], `renderer errors while waiting for ${description}`);
+        if (await predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(`Timed out: ${description}`);
+    };
+    const storedMessages = (threadId) => store.load().threads.find((thread) => thread.id === threadId)?.messages ?? [];
+    const submit = async (text) => {
+      await run(`(() => { const input = document.querySelector('textarea[aria-label="Message"]');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
+        input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await waitFor('enabled composer send button', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\') && !document.querySelector(\'[aria-label="Send message"]\').disabled)'));
+      await run('document.querySelector(\'[aria-label="Send message"]\').click()');
+    };
+    try {
+      await window.loadFile(path.join(output, 'index.html'));
+      await waitFor('hydrated editor', async () => checkpoints.length > 0 && await run('Boolean(document.querySelector(\'textarea[aria-label="Message"]\'))'));
+      for (let turn = 0; turn < 2; turn++) {
+        const fixture = captured.turns[turn];
+        await submit(fixture.request.messages.at(-1).content);
+        await waitFor(`turn ${turn + 1} IPC request`, () => requests.length === turn + 1);
+        const request = requests[turn];
+        assert.equal(request.model, model); assert.equal(request.providerId, provider.id);
+        assert.equal(request.responseMessageId, request.requestId);
+        assert.equal(request.maxTokens, undefined); assert.equal(request.useTools, true);
+        assert.deepEqual(request.messages.map(({ role, content }) => ({ role, content })), fixture.request.messages.filter((message) => message.role !== 'system'));
+        assert.ok(request.messages.every((message) => Object.keys(message).sort().join(',') === 'content,id,role'));
+        if (turn) {
+          assert.equal(request.threadId, requests[0].threadId);
+          assert.notEqual(request.requestId, requests[0].requestId);
+          assert.equal(request.messages[0].id, requests[0].messages[0].id);
+          assert.equal(request.messages[1].id, requests[0].requestId);
+        }
+        const raw = fixture.response.choices[0].message.content;
+        window.webContents.send('chat:stream-data', { id: 'unrelated-run', content: 'DO NOT INCLUDE' });
+        window.webContents.send('chat:reasoning', { id: request.requestId, content: 'SEPARATE REASONING MUST NOT BECOME HISTORY' });
+        const chunks = [raw.slice(0, 3), raw.slice(3, 14), raw.slice(14)];
+        for (const content of chunks) window.webContents.send('chat:stream-data', { id: request.requestId, content });
+        await waitFor('streamed reply checkpoint', () => storedMessages(request.threadId).at(-1)?.content === raw);
+        await waitFor('visible assistant reply', () => run(`(() => {
+          const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
+          return replies.length === ${turn + 1} && /\\bready\\./.test(replies.at(-1).textContent);
+        })()`));
+        assert.deepEqual(storedMessages(request.threadId).map((message) => message.id), [...request.messages.map((message) => message.id), request.requestId]);
+        const streaming = storedMessages(request.threadId).at(-1);
+        assert.equal(streaming.id, request.requestId); assert.equal(streaming.meta.chunks, chunks.length);
+        assert.equal(streaming.meta.finishedAt, undefined);
+        assert.equal(await run('Boolean(document.querySelector(\'[aria-label="Stop generating"]\'))'), true);
+        pending[turn](); // Resolving chat:stream is the production preload's completion signal.
+        await waitFor('completed reply checkpoint', () => Boolean(storedMessages(request.threadId).at(-1)?.meta.finishedAt));
+        await waitFor('released composer', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\'))'));
+        const finished = storedMessages(request.threadId).at(-1);
+        assert.equal(finished.content, raw); assert.equal(finished.meta.failed, false);
+        assert.ok(finished.meta.finishedAt >= finished.meta.createdAt);
+      }
+      assert.equal(requests.length, 2);
+      const persisted = JSON.parse(await fs.readFile(store.location(), 'utf8'));
+      assert.deepEqual(persisted.threads[0].messages.map(({ role, content }) => ({ role, content })), [
+        ...captured.turns[1].request.messages.filter((message) => message.role !== 'system'),
+        { role: 'assistant', content: captured.turns[1].response.choices[0].message.content },
+      ]);
+      assert.deepEqual(errors, []);
+      const report = { passed: true, actualApp: true, actualPreload: true, actualConversationStore: true,
+        networkBlocked: true, hardwareAcceleration: false, modelExecution: false, versions: process.versions, requests,
+        persisted, checkpointCount: checkpoints.length, channels: [...new Set(channels)].sort(),
+        captureProvenance: captured.provenance };
+      await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+      console.log('HAG conversation UI smoke passed: two composer submissions, real preload IPC, chunk routing, completion, durable raw history, and second-request identity.');
+      window.destroy(); app.exit(0);
+    } catch (error) {
+      console.error(error, errors);
+      await fs.writeFile(path.join(output, 'failure.json'), JSON.stringify({ error: String(error), errors, requests, channels,
+        text: window.isDestroyed() ? null : await run('document.body.textContent').catch(() => null) }, null, 2));
+      window.destroy(); app.exit(1);
+    }
+  }).catch((error) => { console.error(error); app.exit(1); });
+}
