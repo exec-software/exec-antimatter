@@ -14,6 +14,10 @@ const root = path.resolve(path.dirname(filename), '..');
 const reloadBetweenTurns = process.argv.includes('--reload-between-turns');
 const restartBetweenTurns = process.argv.includes('--restart-between-turns');
 const providerSse = process.argv.includes('--provider-sse');
+const interruptionArgs = process.argv.filter((arg) => arg.startsWith('--interrupt-first='));
+const interruptFirst = interruptionArgs[0]?.slice('--interrupt-first='.length) ?? null;
+assert.ok(interruptionArgs.length <= 1 && (!interruptionArgs.length || ['cancel', 'error'].includes(interruptFirst)), 'interrupt-first must be cancel or error');
+assert.ok(!interruptFirst || providerSse, 'interrupt-first requires provider-sse');
 assert.ok(!(reloadBetweenTurns && restartBetweenTurns), 'choose reload or restart, not both');
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 if (!process.versions.electron) {
@@ -47,6 +51,7 @@ if (!process.versions.electron) {
     const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', filename, '--fixture', output,
       ...(reloadBetweenTurns ? ['--reload-between-turns'] : []),
       ...(providerSse ? ['--provider-sse'] : []),
+      ...(interruptFirst ? [`--interrupt-first=${interruptFirst}`] : []),
       ...(phase ? ['--restart-between-turns', '--phase', phase] : [])], {
       stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '',
         XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
@@ -82,6 +87,10 @@ if (!process.versions.electron) {
     const report = { ...second, requests: [...first.requests, ...second.requests],
       providerPipeline: providerSse ? { ...second.providerPipeline,
         turns: [...first.providerPipeline.turns, ...second.providerPipeline.turns] } : null,
+      interruption: interruptFirst ? { kind: interruptFirst,
+        consoleErrors: [...first.interruption.consoleErrors, ...second.interruption.consoleErrors],
+        providerErrors: [...first.interruption.providerErrors, ...second.interruption.providerErrors],
+        cancellations: [...first.interruption.cancellations, ...second.interruption.cancellations] } : null,
       checkpointCount: first.checkpointCount + second.checkpointCount,
       hydrationCount: first.hydrationCount + second.hydrationCount,
       channels: [...new Set([...first.channels, ...second.channels])].sort(),
@@ -109,14 +118,25 @@ if (!process.versions.electron) {
   const provider = { id: 'hag-ui-fixture', name: 'HAG fixture', kind: 'beholdd', protocol: 'openai-chat',
     baseUrl: 'http://hag-ui.invalid/v1', credentialConfigured: false, supportsStreaming: true,
     models: [{ id: model, name: model }] };
+  const expectedProviderError = `${provider.name} stream failed: fixture stream failure (fixture_error)`;
+  const replyText = (turn) => {
+    const raw = captured.turns[turn].response.choices[0].message.content;
+    return interruptFirst && turn === 0 ? raw.slice(0, -1) : raw;
+  };
+  const completedText = (turn) => replyText(turn) + (interruptFirst && turn === 0
+    ? interruptFirst === 'cancel' ? '\n\n_Stopped._' : `\n\nError: ${expectedProviderError}` : '');
+  const expectedMessages = (turn) => captured.turns[turn].request.messages
+    .filter((message) => message.role !== 'system')
+    .map((message) => message.role === 'assistant' && interruptFirst ? { ...message, content: completedText(0) } : message);
   const appearance = { theme: 'dark', promptDock: false };
   const person = { name: 'Fixture', pronouns: '', about: '', updatedAt: 1 };
   const requests = [], pending = [], errors = [], channels = [], checkpoints = [], loads = [], rendererCheckpoints = [];
+  const consoleErrors = [], providerErrors = [], cancellations = [];
   let reload = null, restart = null;
   let window;
   const providerHost = providerSse
     ? (await import(pathToFileURL(path.join(output, 'host.cjs')).href)).createProviderHost(
-      path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload))
+      path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload), interruptFirst)
     : null;
   const authorize = (event) => {
     assert.equal(event.sender, window.webContents);
@@ -158,8 +178,16 @@ if (!process.versions.electron) {
     assert.ok(requests.length < (phase ? 1 : 2), 'unexpected extra fixture request');
     requests.push(structuredClone(request));
     if (providerHost) return providerHost.stream(request, (prior ? 1 : 0) + requests.length - 1)
-      .catch((error) => { errors.push(String(error)); throw error; });
+      .catch((error) => {
+        if (providerHost.records.at(-1)?.outcome === 'error' && error.message === expectedProviderError) providerErrors.push(error.message);
+        else errors.push(String(error));
+        throw error;
+      });
     return new Promise((resolve) => pending.push(resolve));
+  });
+  handle('chat:cancel', (runId) => {
+    assert.ok(providerHost, 'cancellation requires the provider fixture');
+    const accepted = providerHost.cancel(runId); cancellations.push({ runId, accepted }); return accepted;
   });
 
   app.whenReady().then(async () => {
@@ -172,7 +200,12 @@ if (!process.versions.electron) {
         nodeIntegration: false, contextIsolation: true, sandbox: false, offscreen: true, backgroundThrottling: false } });
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
-    window.webContents.on('console-message', (event) => { if (event.level === 'error') errors.push(event.message); });
+    window.webContents.on('console-message', (event) => {
+      if (event.level !== 'error') return;
+      if (interruptFirst === 'error' && providerErrors.length === 1
+          && event.message.startsWith('Stream failed:') && event.message.endsWith(expectedProviderError)) consoleErrors.push(event.message);
+      else errors.push(event.message);
+    });
     window.webContents.on('preload-error', (_event, _file, error) => errors.push(String(error)));
     window.webContents.on('render-process-gone', (_event, detail) => errors.push(JSON.stringify(detail)));
     const run = (code) => window.webContents.executeJavaScript(code);
@@ -204,7 +237,7 @@ if (!process.versions.electron) {
       }
       await waitFor('restored reply and idle composer', () => run(`(() => {
         const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
-        return replies.length === 1 && /\\bready\\./.test(replies[0].textContent)
+        return replies.length === 1 && replies[0].textContent.includes(${JSON.stringify(interruptFirst ? 'ready' : 'ready.')})
           && Boolean(document.querySelector('[aria-label="Send message"]'));
       })()`));
       assert.equal(requests.length, expectedRequests, 'restoration must not start inference');
@@ -241,7 +274,7 @@ if (!process.versions.electron) {
         assert.equal(request.model, model); assert.equal(request.providerId, provider.id);
         assert.equal(request.responseMessageId, request.requestId);
         assert.equal(request.maxTokens, undefined); assert.equal(request.useTools, true);
-        assert.deepEqual(request.messages.map(({ role, content }) => ({ role, content })), fixture.request.messages.filter((message) => message.role !== 'system'));
+        assert.deepEqual(request.messages.map(({ role, content }) => ({ role, content })), expectedMessages(turn));
         assert.ok(request.messages.every((message) => Object.keys(message).sort().join(',') === 'content,id,role'));
         if (turn) {
           const firstRequest = prior ? prior.requests[0] : requests[0];
@@ -250,7 +283,7 @@ if (!process.versions.electron) {
           assert.equal(request.messages[0].id, firstRequest.messages[0].id);
           assert.equal(request.messages[1].id, firstRequest.requestId);
         }
-        const raw = fixture.response.choices[0].message.content;
+        const raw = replyText(turn);
         window.webContents.send('chat:stream-data', { id: 'unrelated-run', content: 'DO NOT INCLUDE' });
         const chunks = [raw.slice(0, 3), raw.slice(3, 14), raw.slice(14)];
         if (providerHost) {
@@ -263,7 +296,7 @@ if (!process.versions.electron) {
         await waitFor('streamed reply checkpoint', () => storedMessages(request.threadId).at(-1)?.content === raw);
         await waitFor('visible assistant reply', () => run(`(() => {
           const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
-          return replies.length === ${turn + 1} && /\\bready\\./.test(replies.at(-1).textContent);
+          return replies.length === ${turn + 1} && replies.at(-1).textContent.includes(${JSON.stringify(interruptFirst && turn === 0 ? 'ready' : 'ready.')});
         })()`));
         assert.deepEqual(storedMessages(request.threadId).map((message) => message.id), [...request.messages.map((message) => message.id), request.requestId]);
         const streaming = storedMessages(request.threadId).at(-1);
@@ -274,14 +307,32 @@ if (!process.versions.electron) {
         // production provider/loop can resolve it, after consuming the released terminal frame.
         if (providerHost) {
           assert.equal(providerHost.records.at(-1).completed, false);
-          providerHost.complete(turn);
+          if (interruptFirst && turn === 0) {
+            if (interruptFirst === 'cancel') await run('document.querySelector(\'[aria-label="Stop generating"]\').click()');
+            else providerHost.fail(turn);
+            await waitFor('interrupted provider settled', () => providerHost.records.at(-1).settled && providerHost.idle());
+          } else providerHost.complete(turn);
         } else pending[requestIndex]();
         await waitFor('completed reply checkpoint', () => Boolean(storedMessages(request.threadId).at(-1)?.meta.finishedAt));
         await waitFor('released composer', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\'))'));
         const finished = storedMessages(request.threadId).at(-1);
-        assert.equal(finished.content, raw); assert.equal(finished.meta.failed, false);
+        assert.equal(finished.content, completedText(turn));
+        assert.equal(finished.meta.failed, interruptFirst === 'error' && turn === 0);
+        assert.equal(finished.meta.chunks, chunks.length + (interruptFirst === 'cancel' && turn === 0 ? 1 : 0));
         assert.ok(finished.meta.finishedAt >= finished.meta.createdAt);
-        if (providerHost) assert.equal(providerHost.records.at(-1).completed, true);
+        if (providerHost) {
+          const record = providerHost.records.at(-1);
+          assert.equal(record.completed, !(interruptFirst && turn === 0));
+          assert.equal(record.outcome, interruptFirst && turn === 0 ? interruptFirst === 'cancel' ? 'cancelled' : 'error' : 'finished');
+          assert.equal(record.settled, true); assert.equal(record.transportClosed, true); assert.equal(record.abortListenerRemoved, true);
+          if (interruptFirst && turn === 0) {
+            assert.equal(record.completionReleased, false); assert.equal(record.result, null); assert.ok(record.checkpointed > 0);
+            assert.equal(record.cancelRequests, interruptFirst === 'cancel' ? 1 : 0);
+            assert.equal(record.abortObserved, interruptFirst === 'cancel');
+            assert.equal(record.bodyCancelled, interruptFirst === 'error');
+            await waitFor('visible interruption notice', () => run(`document.body.textContent.includes(${JSON.stringify(interruptFirst === 'cancel' ? 'Stopped.' : expectedProviderError)})`));
+          }
+        }
         if (reloadBetweenTurns && turn === 0) {
           const disk = JSON.parse(await fs.readFile(store.location(), 'utf8'));
           const saved = disk.threads.find((thread) => thread.id === request.threadId);
@@ -298,20 +349,25 @@ if (!process.versions.electron) {
       assert.equal(Boolean(reload), reloadBetweenTurns);
       assert.equal(Boolean(restart), phase === 'second');
       const persisted = JSON.parse(await fs.readFile(store.location(), 'utf8'));
-      const lastFixture = captured.turns[endTurn - 1];
       assert.deepEqual(persisted.threads[0].messages.map(({ role, content }) => ({ role, content })), [
-        ...lastFixture.request.messages.filter((message) => message.role !== 'system'),
-        { role: 'assistant', content: lastFixture.response.choices[0].message.content },
+        ...expectedMessages(endTurn - 1),
+        { role: 'assistant', content: completedText(endTurn - 1) },
       ]);
       assert.deepEqual(errors, []);
+      const interruptedHere = interruptFirst && !prior;
+      assert.equal(consoleErrors.length, interruptedHere && interruptFirst === 'error' ? 1 : 0);
+      assert.equal(providerErrors.length, consoleErrors.length);
+      assert.deepEqual(cancellations, interruptedHere && interruptFirst === 'cancel' ? [{ runId: requests[0].requestId, accepted: true }] : []);
       if (providerHost) {
         assert.equal(providerHost.records.length, requests.length);
-        assert.ok(providerHost.records.every((record) => record.completed && record.wire && record.transportFragments > 3));
+        assert.ok(providerHost.records.every((record) => record.settled && record.outcome && record.wire && record.transportFragments > 3));
+        assert.equal(providerHost.idle(), true);
       }
       const report = { passed: true, actualApp: true, actualPreload: true, actualConversationStore: true,
         networkBlocked: true, hardwareAcceleration: false, modelExecution: false, versions: process.versions, requests,
         persisted, checkpointCount: checkpoints.length, hydrationCount: loads.length, reload, restart, process: processIdentity,
         providerPipeline: providerHost ? { transport: 'in-process-sse-fixture', turns: providerHost.records } : null,
+        interruption: interruptFirst ? { kind: interruptFirst, consoleErrors, providerErrors, cancellations } : null,
         channels: [...new Set(channels)].sort(),
         captureProvenance: captured.provenance };
       await fs.writeFile(path.join(output, phase ? `report-${phase}.json` : 'report.json'), JSON.stringify(report, null, 2) + '\n');
@@ -321,7 +377,7 @@ if (!process.versions.electron) {
       window.destroy(); app.exit(0);
     } catch (error) {
       console.error(error, errors);
-      await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, requests, channels, reload, restart, process: processIdentity, loads, rendererCheckpoints, providerPipeline: providerHost?.records,
+      await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, consoleErrors, providerErrors, cancellations, requests, channels, reload, restart, process: processIdentity, loads, rendererCheckpoints, providerPipeline: providerHost?.records,
         text: window.isDestroyed() ? null : await run('document.body.textContent').catch(() => null) }, null, 2));
       window.destroy(); app.exit(1);
     }
