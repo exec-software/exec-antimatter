@@ -67,6 +67,12 @@ request. No model download, peer provisioning, or inference starts just by openi
 
 ## Inference servers
 
+A stopped local engine that Antimatter can start on demand leaves the new-chat composer available.
+The first prompt starts the service through the normal request preflight. Checking readiness does
+not start or adopt a service: Antimatter verifies a matching local configuration first. Missing or
+ambiguous services and unavailable external sources still report a problem, and a server actively
+loading its model still holds requests until it is ready.
+
 **Settings → Models & providers → Inference servers** lists the two servers this app starts on
 the loopback and can stop or restart:
 

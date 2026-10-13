@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { engineEndpoint, execStartArgv, isAddressableUnit, LocalEngineLifecycle, parseUnitFacts, portInArgv } from '../src/main/localEngineLifecycle';
+import { readSourceWithStartup } from '../src/main/sourceReadiness';
+import { sourceReadinessBlock } from '../renderer/src/lib/sourceReadiness';
+import { ProviderManager } from '../src/api/providers';
 
 const EXEC_START = (binary: string, port: number, extra = ''): string =>
   `{ path=${binary} ; argv[]=${binary} -m /models/M.gguf --ctx-size 32768 --parallel 1${extra} --host 127.0.0.1 --port ${port} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`;
@@ -20,6 +23,7 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
     model: options.model === undefined ? 'qwen3-coder-30b' : options.model,
     busy: false, applying: false, servedModels: ['qwen3-coder-30b'],
     unhealthy: false, failOnStart: false,
+    missingFiles: new Set<string>(),
     conflicts: options.conflicts ?? {} as Record<string, string[]>,
   };
   const find = (unit: string) => state.units.find((entry) => entry.unit === unit);
@@ -59,6 +63,7 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
       return { data: state.servedModels.map((id) => ({ id })) };
     },
     portFree: async () => state.portFree,
+    fileAvailable: (path) => !state.missingFiles.has(path),
     now: () => state.clock,
     sleep: async (ms) => { state.clock += ms; },
     startupTimeoutMs: 10_000,
@@ -135,6 +140,81 @@ test('nothing is started until a request needs it, and then exactly once', async
   await ensure();
   assert.deepEqual(verbs(state.commands).filter((verb) => verb === 'start'), []);
   assert.equal(lifecycle.owns('local-qwen3-coder-30b'), true);
+});
+
+test('readiness permits an idle managed engine without starting it; the first provider request starts exactly once', async (t) => {
+  const f = world();
+  const source = { id: f.source.sourceId, name: 'Configured local engine', baseUrl: f.source.baseUrl,
+    apiKey: '', kind: 'llama-cpp' as const, supportsStreaming: true,
+    models: [{ id: f.source.model!, name: 'Configured model' }] };
+  for (let i = 0; i < 3; i++) {
+    const readiness = await readSourceWithStartup(source, () => f.lifecycle.startability(f.source), async () => ({ state: 'unreachable' }));
+    assert.equal(readiness.state, 'startable'); assert.equal(sourceReadinessBlock(readiness), undefined);
+  }
+  assert.ok(f.state.commands.every((args) => ['show', 'list-unit-files'].includes(args[0])));
+  assert.deepEqual(f.lifecycle.states(), []);
+  const manager = ProviderManager.fromConfigs([source]);
+  manager.usePrepareProvider(() => f.lifecycle.ensureRunning(f.source));
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let requests = 0;
+  globalThis.fetch = async () => {
+    assert.equal(f.find('llama-coder.service')!.state, 'active', 'preflight must finish before message transmission');
+    requests += 1;
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'Started successfully.' } }] }), { status: 200 });
+  };
+  const request = { providerId: source.id, model: f.source.model!, messages: [{ id: 'first', role: 'user' as const, content: 'Hello.' }] };
+  assert.equal(await manager.getProvider(source.id)!.chat(request), 'Started successfully.');
+  assert.equal(requests, 1);
+  assert.equal(f.state.commands.filter((args) => args[0] === 'start').length, 1);
+  await f.lifecycle.stopOnQuit();
+});
+
+test('verified failed engines allow explicit retry but real startup errors reach the caller before inference', async (t) => {
+  const f = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'failed' }] });
+  assert.equal((await f.lifecycle.startability(f.source)).state, 'startable');
+  f.state.failOnStart = true;
+  const manager = ProviderManager.fromConfigs([{ id: f.source.sourceId, name: 'Local', baseUrl: f.source.baseUrl,
+    apiKey: '', supportsStreaming: true, models: [{ id: f.source.model!, name: 'Local model' }] }]);
+  manager.usePrepareProvider(() => f.lifecycle.ensureRunning(f.source));
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async () => { throw new Error('must not send inference after failed startup'); };
+  await assert.rejects(manager.getProvider(f.source.sourceId)!.chat({ providerId: f.source.sourceId, model: f.source.model!, messages: [] }), /failed to start/);
+  const retry = await f.lifecycle.startability(f.source);
+  assert.equal(retry.state, 'startable'); assert.match(retry.detail!, /failed to start.*retry/s);
+});
+
+test('readiness rejects missing/ambiguous services, missing files, occupied ports, and remembered external ownership', async () => {
+  for (const units of [[], [{ unit: 'other.service', port: 8086, binary: '/bin/python' }],
+    [{ unit: 'one.service', port: 8086 }, { unit: 'two.service', port: 8086 }]]) {
+    const f = world({ units });
+    assert.equal((await f.lifecycle.startability(f.source)).state, 'unreachable');
+    assert.ok(f.state.commands.every((args) => ['show', 'list-unit-files'].includes(args[0])));
+  }
+  for (const missing of [BINARY, '/models/M.gguf']) {
+    const f = world(); f.state.missingFiles.add(missing);
+    assert.equal((await f.lifecycle.startability(f.source)).state, 'unreachable');
+  }
+  const occupied = world(); occupied.state.portFree = false;
+  assert.match((await occupied.lifecycle.startability(occupied.source)).detail!, /Something else/);
+  const external = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'active' }] });
+  await external.ensure(); external.find('llama-coder.service')!.state = 'inactive';
+  assert.match((await external.lifecycle.startability(external.source)).detail!, /managed outside/);
+  assert.ok(external.state.commands.every((args) => ['show', 'list-unit-files'].includes(args[0])));
+  assert.equal((await world().lifecycle.startability({ sourceId: 'remote', baseUrl: 'https://remote.example/v1' })).state, 'unreachable');
+});
+
+test('reopening after idle release permits another first request, without adopting changed source configuration', async () => {
+  const f = world(); await f.ensure();
+  assert.equal((await f.lifecycle.startability({ ...f.source, baseUrl: 'http://127.0.0.1:9090/v1' })).state, 'unreachable');
+  await f.lifecycle.background(); f.lifecycle.foreground();
+  const before = f.state.commands.filter((args) => args[0] === 'start').length;
+  assert.equal((await f.lifecycle.startability(f.source)).state, 'startable');
+  assert.equal(f.state.commands.filter((args) => args[0] === 'start').length, before);
+  await f.ensure();
+  assert.equal(f.state.commands.filter((args) => args[0] === 'start').length, before + 1);
+  await f.lifecycle.stopOnQuit();
 });
 
 test('a failed unit is reset before being started again', async () => {

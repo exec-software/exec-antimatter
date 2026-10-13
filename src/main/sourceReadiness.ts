@@ -13,11 +13,11 @@ import type { ProviderConfig } from '../api/types';
  * *not* claim matter as much as the one it does.
  */
 
-export type ReadinessState = 'ready' | 'loading' | 'unreachable' | 'unknown';
+export type ReadinessState = 'ready' | 'startable' | 'loading' | 'unreachable' | 'unknown';
 
 export interface SourceReadiness {
   state: ReadinessState;
-  /** The server's own words, when it gave any. Never a phrase invented here. */
+  /** A server status or an actionable explanation from the app-owned startup lifecycle. */
   detail?: string;
 }
 
@@ -39,15 +39,20 @@ const healthEndpoint = (baseUrl: string): string =>
  */
 const LOADING = /loading model|model is loading|still loading/i;
 
-async function boundedText(response: Response): Promise<string> {
+async function boundedText(response: Response, signal: AbortSignal): Promise<string> {
+  signal.throwIfAborted();
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > MAX_HEALTH_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
+    void response.body?.cancel().catch(() => undefined);
     return '';
   }
   if (!response.body) return '';
 
   const reader = response.body.getReader();
+  // Cancel the reader directly: some fetch implementations lose abort propagation after
+  // headers. Cleanup must not itself become an unbounded await in this polling path.
+  const cancel = (): void => { void reader.cancel().catch(() => undefined); };
+  signal.addEventListener('abort', cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -56,14 +61,16 @@ async function boundedText(response: Response): Promise<string> {
       if (done) break;
       total += value.byteLength;
       if (total > MAX_HEALTH_BYTES) {
-        await reader.cancel().catch(() => undefined);
+        cancel();
         return '';
       }
       chunks.push(value);
     }
   } finally {
+    signal.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
+  signal.throwIfAborted();
 
   const joined = new Uint8Array(total);
   let offset = 0;
@@ -140,7 +147,7 @@ export async function readSourceReadiness(
       headers: source.apiKey ? { Authorization: `Bearer ${source.apiKey}` } : undefined,
       signal: controller.signal,
     });
-    return classifyHealth(response.status, await boundedText(response));
+    return classifyHealth(response.status, await boundedText(response, controller.signal));
   } catch (error) {
     // A host that is still mapping a 237 GiB checkpoint can leave a connection unanswered, so a
     // timeout is not evidence of anything in particular. Refusal is: nothing is listening.
@@ -151,4 +158,16 @@ export async function readSourceReadiness(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** A failed health probe is eligible for first-request startup only through its actual owner. */
+export async function readSourceWithStartup(
+  source: Pick<ProviderConfig, 'baseUrl' | 'apiKey'>,
+  startup: () => SourceReadiness | Promise<SourceReadiness>,
+  read: typeof readSourceReadiness = readSourceReadiness,
+): Promise<SourceReadiness> {
+  const result = await read(source);
+  if (result.state !== 'unreachable') return result;
+  try { return await startup(); }
+  catch (error) { return { state: 'unreachable', detail: error instanceof Error ? error.message : String(error) }; }
 }

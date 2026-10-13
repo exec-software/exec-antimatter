@@ -115,8 +115,10 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
   });
   t.after(() => host.stop());
 
+  assert.equal(host.hasEventConsumers(), false);
   const state = await host.configure({ enabled: true, address: '127.0.0.1', port });
   assert.equal(state.running, true);
+  assert.equal(host.hasEventConsumers(), false);
   assert.match(state.certificatePin ?? '', /^sha256\//);
 
   const browser = await httpsJson({ port, path: '/v1/bootstrap', origin: 'https://attacker.invalid' });
@@ -145,6 +147,7 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
     },
   });
   assert.equal(pairing.status, 201);
+  assert.equal(host.hasEventConsumers(), true);
   assert.equal(pairing.peerPin, state.certificatePin);
   const credential = pairing.body.credential as { token: string };
   const pairedDevice = pairing.body.device as { id: string };
@@ -218,6 +221,7 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
   assert.equal(revoked.status, 200);
   assert.ok(disconnected.includes(`${pairedDevice.id}:revoked`));
   assert.ok(host.state().devices.find((device) => device.id === pairedDevice.id)?.revokedAt);
+  assert.equal(host.hasEventConsumers(), false);
 
   const secondOffer = await host.createPairingOffer();
   const secondParameters = new URLSearchParams(host.pairingCode(secondOffer.id)?.split('?', 2)[1] ?? '');
@@ -235,10 +239,12 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
     },
   });
   assert.equal(secondPairing.status, 201);
+  assert.equal(host.hasEventConsumers(), true);
   const secondDevice = secondPairing.body.device as { id: string };
   const dangling = await host.createPairingOffer();
   assert.ok(host.pairingCode(dangling.id));
   await host.configure({ enabled: false });
+  assert.equal(host.hasEventConsumers(), false);
   assert.equal(host.pairingCode(dangling.id), null);
   assert.ok(disconnected.includes(`${secondDevice.id}:disabled`));
 });

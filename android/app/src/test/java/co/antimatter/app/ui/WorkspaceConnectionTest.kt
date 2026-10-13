@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.*
@@ -501,6 +502,194 @@ class WorkspaceConnectionTest {
         assertTrue(drafts.values.isEmpty())
     }
 
+    @Test fun `event gap waits for one snapshot before resuming from its accepted cursor`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        gateway.snapshotWait = gate
+        gateway.snapshotCursor = EventCursor("epoch", 2)
+        gateway.snapshotMessages = listOf(ChatMessage("response", MessageRole.ASSISTANT, "AB", 1))
+        gateway.frames.send(delta(2, "B")) // Missing sequence1 requires a snapshot.
+        gateway.frames.send(delta(3, "C"))
+        runCurrent()
+        assertEquals(2, gateway.snapshotRequests.size) // initial snapshot + exactly one recovery
+        assertEquals(listOf(EventCursor("epoch", 0)), gateway.eventRequests)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals("ABC", viewModel.state.value.activeConversation!!.messages.single().content)
+        assertEquals(EventCursor("epoch", 2), gateway.eventRequests.last())
+        gateway.frames.send(delta(3, "C"))
+        runCurrent()
+        assertEquals("ABC", viewModel.state.value.activeConversation!!.messages.single().content)
+        assertEquals(1, gateway.activeEventCollectors)
+    }
+
+    @Test fun `failed invalidation reload retries before consuming more events`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("keep my draft")
+        gateway.snapshotError = networkFailure()
+        gateway.frames.send(WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
+            1, "host", null, null, EventCursor("epoch", 1), "catalog.changed", WorkspaceEvent.CatalogChanged("2"),
+        )))
+        runCurrent()
+        assertEquals(ConnectionPhase.ERROR, viewModel.state.value.activeWorkspace!!.phase)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(1, gateway.eventRequests.size)
+        assertEquals(3, gateway.snapshotRequests.size)
+        gateway.snapshotError = null
+        gateway.snapshotCursor = EventCursor("epoch", 2)
+        gateway.snapshotMessages = listOf(ChatMessage("response", MessageRole.ASSISTANT, "recovered", 1))
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace!!.phase)
+        assertEquals("recovered", viewModel.state.value.activeConversation!!.messages.single().content)
+        assertEquals("keep my draft", viewModel.state.value.draft.text)
+        assertEquals(EventCursor("epoch", 2), gateway.eventRequests.last())
+    }
+
+    @Test fun `foreground recovery reconnects an offline paired computer without resending commands`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { connectError = networkFailure() }
+        val credentials = MemoryStore(saved)
+        val viewModel = vm(credentials, gateway)
+        runCurrent()
+        gateway.connectError = null
+        viewModel.resumeConnections()
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace!!.phase)
+        assertEquals(2, gateway.connectCount)
+        assertEquals(0, gateway.sendCount)
+        assertEquals(saved, credentials.load("host").getOrThrow())
+    }
+
+    @Test fun `foreground recovery never silently retries revoked credentials`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply {
+            connectError = RemoteWorkspaceException(RemoteFailureCode.AUTHENTICATION, "Revoked", false)
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.resumeConnections()
+        runCurrent()
+        assertEquals(1, gateway.connectCount)
+        assertTrue(viewModel.state.value.workspaces.single().requiresPairing)
+    }
+
+    @Test fun `changed known thread refreshes its transcript and active turn from another device`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        gateway.snapshotCursor = EventCursor("epoch", 1)
+        gateway.snapshotMessages = listOf(ChatMessage("user", MessageRole.USER, "sent on desktop", 1))
+        gateway.snapshotTurns = listOf(ActiveTurn("host", "thread", "run", "response", startedAtMillis = 1))
+        gateway.frames.send(WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
+            1, "host", "project", "thread", EventCursor("epoch", 1), "thread.changed",
+            WorkspaceEvent.ThreadChanged(ConversationSummary("thread", "host", "project", "Real chat", false, false, 1, "2")),
+        )))
+        runCurrent()
+        assertEquals("sent on desktop", viewModel.state.value.activeConversation!!.messages.single().content)
+        assertEquals("run", viewModel.state.value.activeTurns[ThreadKey("host", "thread")]?.requestId)
+        assertEquals(EventCursor("epoch", 1), gateway.eventRequests.last())
+    }
+
+    @Test fun `newer thread snapshot during reconnect cannot leave event polling stopped`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val stale = gateway.snapshot("host", "thread").getOrThrow()
+        val pending = CompletableDeferred<WorkspaceSnapshot>()
+        gateway.nextSnapshot = pending
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(0, gateway.activeEventCollectors)
+        gateway.snapshotCursor = EventCursor("epoch", 2)
+        gateway.snapshotMessages = listOf(ChatMessage("response", MessageRole.ASSISTANT, "AB", 1))
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        pending.complete(stale)
+        runCurrent()
+        assertEquals(1, gateway.activeEventCollectors)
+        assertEquals(EventCursor("epoch", 2), gateway.eventRequests.last())
+        gateway.frames.send(delta(3, "C"))
+        runCurrent()
+        assertEquals("ABC", viewModel.state.value.activeConversation!!.messages.single().content)
+    }
+
+    @Test fun `reconnect snapshot for old selection cannot skip newer selected transcript events`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply {
+            additionalConversation = Conversation("second", "Second", "Antimatter", "host", model,
+                AccessMode.ASK, false, 0, emptyList(), projectId = "project", revision = "1")
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        val stale = gateway.snapshot("host", "thread").getOrThrow().copy(cursor = EventCursor("epoch", 7))
+        val pending = CompletableDeferred<WorkspaceSnapshot>()
+        gateway.nextSnapshot = pending
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        gateway.snapshotCursor = EventCursor("epoch", 5)
+        gateway.additionalConversation = gateway.additionalConversation!!.copy(
+            messages = listOf(ChatMessage("response", MessageRole.ASSISTANT, "ABCDE", 1)))
+        viewModel.selectConversation(ThreadKey("host", "second"))
+        runCurrent()
+        pending.complete(stale)
+        runCurrent()
+        assertEquals(ThreadKey("host", "second"), viewModel.state.value.activeConversationKey)
+        assertEquals(EventCursor("epoch", 5), gateway.eventRequests.last())
+        gateway.frames.send(delta(6, "F", "second"))
+        gateway.frames.send(delta(7, "G", "second"))
+        runCurrent()
+        assertEquals("ABCDEFG", viewModel.state.value.activeConversation!!.messages.single().content)
+        assertEquals(1, gateway.activeEventCollectors)
+    }
+
+    @Test fun `discarded invalidation snapshot must recover current selection before restarting events`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply {
+            additionalConversation = Conversation("second", "Second", "Antimatter", "host", model,
+                AccessMode.ASK, false, 0, emptyList(), projectId = "project", revision = "1")
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        val stale = gateway.snapshot("host", "thread").getOrThrow().copy(cursor = EventCursor("epoch", 3))
+        val pending = CompletableDeferred<WorkspaceSnapshot>()
+        gateway.nextSnapshot = pending
+        gateway.frames.send(WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
+            1, "host", null, null, EventCursor("epoch", 1), "catalog.changed", WorkspaceEvent.CatalogChanged("2"),
+        )))
+        runCurrent()
+        gateway.snapshotError = networkFailure()
+        viewModel.selectConversation(ThreadKey("host", "second"))
+        runCurrent()
+        pending.complete(stale)
+        runCurrent()
+        assertEquals(1, gateway.eventRequests.size)
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals("second", gateway.snapshotRequests.last())
+        assertEquals(1, gateway.eventRequests.size) // failed current-selection recovery still pauses replay
+        gateway.snapshotError = null
+        gateway.snapshotCursor = EventCursor("epoch", 2)
+        gateway.additionalConversation = gateway.additionalConversation!!.copy(
+            messages = listOf(ChatMessage("response", MessageRole.ASSISTANT, "AB", 1)))
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(EventCursor("epoch", 2), gateway.eventRequests.last())
+        gateway.frames.send(delta(3, "C", "second"))
+        runCurrent()
+        assertEquals("ABC", viewModel.state.value.activeConversation!!.messages.single().content)
+    }
+
+    private fun delta(sequence: Long, content: String, threadId: String = "thread") = WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
+        1, "host", "project", threadId, EventCursor("epoch", sequence), "text.delta",
+        WorkspaceEvent.TextDelta("run", "response", content),
+    ))
+
     private fun networkFailure() = RemoteWorkspaceException(RemoteFailureCode.NETWORK, "Computer unreachable.", true)
 
     private fun pairingCode(): String = "ANTIMATTER-PAIRING-V1?" + mapOf(
@@ -546,6 +735,12 @@ class WorkspaceConnectionTest {
         var emptyProject = false
         var onPair: () -> Unit = {}
         var snapshotWait: CompletableDeferred<Unit>? = null
+        var nextSnapshot: CompletableDeferred<WorkspaceSnapshot>? = null
+        var snapshotCursor = EventCursor("epoch", 0)
+        var snapshotMessages = emptyList<ChatMessage>()
+        var snapshotTurns = emptyList<ActiveTurn>()
+        val frames = Channel<WorkspaceStreamFrame>(Channel.UNLIMITED)
+        val eventRequests = mutableListOf<EventCursor?>()
         var lastCommand: WorkspaceCommand? = null
         var additionalConversation: Conversation? = null
         var createdProjectId = "project"
@@ -561,7 +756,7 @@ class WorkspaceConnectionTest {
         private fun host() = RemoteHost("host", "My workstation", endpoint.baseUrl, ConnectionPhase.ONLINE,
             "Connected", setOf(WorkspaceCapability.CHAT))
         private fun conversation() = Conversation("thread", threadTitle, "Antimatter", "host", model,
-            AccessMode.ASK, threadPinned, 1, emptyList(), projectId = createdProjectId, revision = "1")
+            AccessMode.ASK, threadPinned, 1, snapshotMessages, projectId = createdProjectId, revision = "1")
         override suspend fun pair(offer: PairingOffer, request: PairingRequest): Result<PairingResult> {
             pairCount++
             pairError?.let { return Result.failure(it) }
@@ -576,6 +771,9 @@ class WorkspaceConnectionTest {
         override suspend fun disconnect(hostId: String) = Result.success(Unit)
         override suspend fun snapshot(hostId: String, selectedThreadId: String?): Result<WorkspaceSnapshot> {
             snapshotRequests += selectedThreadId
+            val pending = nextSnapshot
+            nextSnapshot = null
+            if (pending != null) return Result.success(pending.await())
             snapshotWait?.await()
             snapshotError?.let { return Result.failure(it) }
             val selected = additionalConversation?.takeIf { it.id == selectedThreadId } ?: conversation()
@@ -588,7 +786,7 @@ class WorkspaceConnectionTest {
                     WorkspaceProject("other", "host", "Other project", revision = "1", capabilities = projectCapabilities)),
                 listOf(InferenceModel("host", model, "Coder", "Provider")), listOfNotNull(additionalSummary),
                 if (emptyProject) null else ThreadSnapshot("host", requireNotNull(selected.projectId), selected, "1"),
-                emptyList(), EventCursor("epoch", 0)))
+                snapshotTurns, snapshotCursor))
         }
         override suspend fun thread(hostId: String, projectId: String, threadId: String) =
             Result.success(ThreadSnapshot(hostId, projectId, conversation(), "1"))
@@ -608,8 +806,9 @@ class WorkspaceConnectionTest {
                 "thread", (command as? WorkspaceCommand.CreateThread)?.clientThreadId, "1"))
         }
         override fun events(hostId: String, after: EventCursor?): Flow<WorkspaceStreamFrame> = flow {
+            eventRequests += after
             activeEventCollectors++
-            try { awaitCancellation() } finally { activeEventCollectors-- }
+            try { for (frame in frames) emit(frame) } finally { activeEventCollectors-- }
         }
         override suspend fun createAttachment(hostId: String, projectId: String, request: AttachmentUploadRequest): Result<AttachmentUpload> = error("unused")
         override suspend fun uploadAttachment(hostId: String, upload: AttachmentUpload, content: ByteArray): Result<RemoteAsset> = error("unused")

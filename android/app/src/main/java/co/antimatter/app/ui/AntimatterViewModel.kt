@@ -613,6 +613,13 @@ class AntimatterViewModel(
         existing?.let { selectConversation(it.threadKey) }
     }
 
+    /** Reconcile after Android resumes a sleeping process; never resubmit a chat command. */
+    fun resumeConnections() {
+        _state.value.workspaces.filter { !it.isPreview && !it.requiresPairing }.forEach {
+            reconnectWorkspace(it.id)
+        }
+    }
+
     fun reconnectWorkspace(hostId: String) {
         val remote = gateway ?: return
         val store = credentialStore ?: return
@@ -1041,24 +1048,36 @@ class AntimatterViewModel(
             if (it.id == stored.hostId) it.copy(phase = ConnectionPhase.CONNECTING, detail = "Connecting…", requiresPairing = false) else it
         }) }
         remote.connect(stored.endpoint, stored.credential).getOrElse { error ->
+            if (connectionGenerations[stored.hostId].orZero() != generation) return
             markHostError(stored.hostId, error.message ?: "This computer is unreachable. Check that Antimatter is running and both devices are on the same network or VPN.",
                 requiresPairing = needsNewPairing(error))
             return
         }
+        if (connectionGenerations[stored.hostId].orZero() != generation) return
         val requestedAt = eventCursors[stored.hostId]
-        val snapshot = remote.snapshot(stored.hostId, selectedThreadIdForHost(_state.value, stored.hostId)).getOrElse { error ->
+        val requestedThreadId = selectedThreadIdForHost(_state.value, stored.hostId)
+        val snapshotSelectedAt = selectionGeneration
+        val snapshot = remote.snapshot(stored.hostId, requestedThreadId).getOrElse { error ->
+            if (connectionGenerations[stored.hostId].orZero() != generation) return
             markHostError(stored.hostId, error.message ?: "The host could not be loaded.", requiresPairing = needsNewPairing(error))
             return
         }
-        if (!applySnapshot(
+        val selectionMatches = selectionGeneration == snapshotSelectedAt ||
+            requestedThreadId == selectedThreadIdForHost(_state.value, stored.hostId)
+        val applied = selectionMatches && applySnapshot(
             snapshot,
             makeActive = selectionGeneration == selectedAt && (
                 makeActive || _state.value.activeWorkspaceId == null || _state.value.activeWorkspace?.isPreview == true
             ),
             requestedAt = requestedAt,
             generation = generation,
-        )) return
-        startEventPolling(stored.hostId)
+        )
+        // A thread selection can accept a newer snapshot while reconnect is in flight. Its
+        // cursor is already authoritative, but reconnect still owns restarting the stopped poll.
+        if (connectionGenerations[stored.hostId].orZero() == generation &&
+            _state.value.workspaces.any { it.id == stored.hostId } && eventCursors[stored.hostId] != null) {
+            startEventPolling(stored.hostId, needsInitialSnapshot = !applied)
+        }
     }
 
     private fun applySnapshot(
@@ -1149,23 +1168,44 @@ class AntimatterViewModel(
         return true
     }
 
-    private fun startEventPolling(hostId: String) {
+    private class RestartEventPolling : RuntimeException()
+
+    private fun startEventPolling(hostId: String, needsInitialSnapshot: Boolean = false) {
         val remote = gateway ?: return
         eventJobs.remove(hostId)?.cancel()
+        val generation = connectionGenerations[hostId].orZero()
         eventJobs[hostId] = viewModelScope.launch {
             var retryDelay = 1_000L
-            while (isActive) {
+            var needsSnapshot = needsInitialSnapshot
+            while (isActive && connectionGenerations[hostId].orZero() == generation) {
                 try {
-                    remote.events(hostId, eventCursors[hostId]).collect { frame ->
-                        when (frame) {
-                            is WorkspaceStreamFrame.Event -> applyEvent(frame.envelope)
-                            is WorkspaceStreamFrame.Reset -> refreshHost(hostId).getOrThrow()
-                        }
+                    if (needsSnapshot) {
+                        refreshForPolling(hostId, generation)
+                        needsSnapshot = false
                     }
+                    remote.events(hostId, eventCursors[hostId]).collect { frame ->
+                        if (connectionGenerations[hostId].orZero() != generation) throw CancellationException()
+                        val resync = when (frame) {
+                            is WorkspaceStreamFrame.Event -> applyEvent(frame.envelope)
+                            is WorkspaceStreamFrame.Reset -> true
+                        }
+                        if (resync) {
+                            // Stop this replay at the gap/invalidation. Later frames must never
+                            // advance a transport-local cursor past an unapplied snapshot.
+                            refreshForPolling(hostId, generation)
+                            throw RestartEventPolling()
+                        }
+                        retryDelay = 1_000L
+                    }
+                    retryDelay = 1_000L
+                    // A completed stream without a reset must not spin on a broken transport.
+                    delay(100)
+                } catch (_: RestartEventPolling) {
                     retryDelay = 1_000L
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
+                    if (connectionGenerations[hostId].orZero() != generation) return@launch
                     val retryable = shouldRetryEventPolling(error)
                     markHostError(
                         hostId,
@@ -1177,19 +1217,30 @@ class AntimatterViewModel(
                         requiresPairing = needsNewPairing(error),
                     )
                     if (!retryable) break
+                    needsSnapshot = true
                     delay(retryDelay)
                     retryDelay = (retryDelay * 2L).coerceAtMost(30_000L)
-                    refreshHost(hostId).getOrNull()
                 }
             }
         }
+    }
+
+    private suspend fun refreshForPolling(hostId: String, generation: Long) {
+        while (connectionGenerations[hostId].orZero() == generation &&
+            _state.value.workspaces.any { it.id == hostId }) {
+            if (refreshHost(hostId).getOrThrow()) return
+            // Navigation can discard a successful HTTP response. It is not recovery until
+            // a snapshot for the current transcript is accepted; avoid a tight retry loop.
+            delay(100)
+        }
+        throw CancellationException()
     }
 
     private suspend fun refreshHost(
         hostId: String,
         selectedThreadId: String? = selectedThreadIdForHost(_state.value, hostId),
         makeActive: Boolean = false,
-    ): Result<Unit> {
+    ): Result<Boolean> {
         val remote = gateway ?: return Result.failure(IllegalStateException("Remote transport is unavailable."))
         // Bootstrap summaries are intentionally light. Ask the host to include the open transcript
         // when resynchronizing this host so an epoch reset cannot leave stale messages on screen.
@@ -1197,7 +1248,12 @@ class AntimatterViewModel(
         val generation = connectionGenerations[hostId] ?: 0L
         val selectedAt = selectionGeneration
         return remote.snapshot(hostId, selectedThreadId).map { snapshot ->
-            if (!applySnapshot(snapshot, makeActive = makeActive && selectionGeneration == selectedAt, requestedAt = requestedAt, generation = generation)) return@map Unit
+            // This snapshot contains only the requested transcript. Once navigation changes,
+            // accepting its global cursor could skip events for the newly opened transcript.
+            if (selectionGeneration != selectedAt && selectedThreadId != selectedThreadIdForHost(_state.value, hostId)) {
+                return@map false
+            }
+            applySnapshot(snapshot, makeActive = makeActive && selectionGeneration == selectedAt, requestedAt = requestedAt, generation = generation)
         }
     }
 
@@ -1216,25 +1272,21 @@ class AntimatterViewModel(
         return remote.send(command)
     }
 
-    private fun applyEvent(envelope: WorkspaceEventEnvelope) {
+    /** True means the polling owner must resynchronize before consuming another frame. */
+    private fun applyEvent(envelope: WorkspaceEventEnvelope): Boolean {
         val current = eventCursors[envelope.hostId]
         when (classifyCursor(current, envelope.cursor)) {
-            CursorDisposition.DUPLICATE -> return
-            CursorDisposition.RESYNC -> {
-                viewModelScope.launch { refreshHost(envelope.hostId).getOrNull() }
-                return
-            }
+            CursorDisposition.DUPLICATE -> return false
+            CursorDisposition.RESYNC -> return true
             CursorDisposition.APPLY -> Unit
         }
-        eventCursors[envelope.hostId] = envelope.cursor
-        if (envelope.event is WorkspaceEvent.CatalogChanged) {
-            viewModelScope.launch { refreshHost(envelope.hostId).getOrNull() }
-            return
+        if (envelope.event is WorkspaceEvent.CatalogChanged || envelope.event is WorkspaceEvent.ThreadChanged) {
+            // Summaries do not include the user message or active turn. Refresh even a known
+            // thread so turns started by another device become visible and controllable.
+            return true
         }
-        if (envelope.event is WorkspaceEvent.ThreadChanged && !hasThread(envelope.hostId, envelope.event.summary.id)) {
-            viewModelScope.launch { refreshHost(envelope.hostId).getOrNull() }
-            return
-        }
+        if (envelope.threadId != null && !hasThread(envelope.hostId, envelope.threadId) &&
+            envelope.event !is WorkspaceEvent.ThreadDeleted) return true
         _state.update { state -> reduceEvent(state, envelope) }
         if (envelope.event is WorkspaceEvent.ThreadDeleted) {
             envelope.threadId?.let { threadId ->
@@ -1243,11 +1295,10 @@ class AntimatterViewModel(
                 persistDraft(key, "")
             }
         }
-        if (envelope.event is WorkspaceEvent.CommandFailed) {
-            // A 202 receipt only proves durable acceptance. Dispatch failure requires an
-            // authoritative refresh because the command may have applied no visible mutation.
-            viewModelScope.launch { refreshHost(envelope.hostId).getOrNull() }
-        }
+        // A receipt only proves acceptance; refresh if durable dispatch later failed.
+        if (envelope.event is WorkspaceEvent.CommandFailed) return true
+        eventCursors[envelope.hostId] = envelope.cursor
+        return false
     }
 
     private fun hasThread(hostId: String, threadId: String): Boolean = _state.value.conversations.any {

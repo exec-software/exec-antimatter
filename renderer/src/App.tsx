@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { LeftRail } from './components/layout/LeftRail';
 import { ChatHeader } from './components/layout/ChatHeader';
 import { ChatHistory } from './components/chat/ChatHistory';
-import { ConversationCard } from './components/chat/ConversationCard';
+import { ConversationOverlay } from './components/chat/ConversationOverlay';
 import { ConversationUiProvider } from './components/chat/conversationUi';
 import { PreviewPanelProvider } from './plugins/preview/context';
-import { SubagentSheet } from './components/chat/SubagentSheet';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
@@ -15,6 +14,7 @@ import { BotChatPage, type PublicBotChatDraft } from './components/botChat/BotCh
 import { useBotChatState } from './lib/useBotChat';
 import { SourceLoadingOverlay } from './components/status/SourceLoadingOverlay';
 import { useSourceReadiness } from './components/status/useSourceReadiness';
+import { sourceReadinessBlock } from './lib/sourceReadiness';
 import { SettingsPage } from './components/settings/SettingsPage';
 import type { SettingsTarget } from './components/settings/navigation';
 import { SetupWizard } from './components/setup/SetupWizard';
@@ -43,6 +43,7 @@ import { WhatsNewPage } from './components/whatsnew/WhatsNewPage';
 import { HubPage } from './components/hub/HubPage';
 import { Avatar } from './environment/avatar/Avatar';
 import { AtlasView } from './components/views/AtlasView';
+import { FlowView } from './components/views/FlowView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
 import { Dock, DropConsole, FloatingLayer, PromptSurface, revealToolWindow, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
@@ -57,6 +58,7 @@ import {
   dropSteer,
   endTurn,
   forget as forgetTurn,
+  noteAlive,
   noteContext,
   noteError,
   queueSteer,
@@ -108,7 +110,7 @@ const PROJECTS: Project[] = [
   { id: 'research', name: 'Research', description: 'Experiments and notes' },
 ];
 
-const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code'];
+const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code', 'flow'];
 const VIEW_MODE_KEY = 'antimatter.viewMode';
 const PANEL_KEY = 'antimatter.conversationPanel';
 /**
@@ -421,10 +423,10 @@ export default function App() {
   // so the overlay below holds the whole window shut rather than merely warning.
   const { readiness, loadingSince } = useSourceReadiness(resolvedProvider?.id);
   const sourceLoading = readiness.state === 'loading' && loadingSince !== null;
-  // Deliberately weaker than the overlay. Sending to a source that is not listening costs a
-  // click, not a fifteen-minute reload, and someone whose host just fell over may well be in
-  // the app to go and fix it — so the composer closes and says why, and nothing else does.
+  // An installed, app-manageable idle engine is startable: its first turn performs startup.
+  // Unreachable remains reserved for sources whose startup cannot be verified or controlled.
   const sourceUnreachable = readiness.state === 'unreachable';
+  const sourceBlockedReason = sourceReadinessBlock(readiness);
   const pinnedMessageIds = useMemo(
     () => new Set(pinned.filter((entry) => entry.threadId === activeThreadId).map((entry) => entry.messageId)),
     [pinned, activeThreadId]
@@ -825,9 +827,7 @@ export default function App() {
   useEffect(
     () =>
       window.electronAPI.onChatAlive((beat) =>
-        changeTurns((current) =>
-          updateStats(current, beat.id, (stats) => ({ ...stats, lastAliveAt: beat.at, aliveNote: beat.note ?? stats.aliveNote }))
-        )
+        changeTurns((current) => noteAlive(current, beat))
       ),
     [changeTurns]
   );
@@ -992,6 +992,10 @@ export default function App() {
     // One turn per conversation. Another conversation already working is not this one's problem
     // — the main process reserves turns the same way, and refuses a second one on this thread.
     if (!activeThreadId || runOf(turnsRef.current, activeThreadId) || restartPreparingRef.current) return false;
+    if (sourceBlockedReason) {
+      changeTurns((current) => noteError(current, activeThreadId, sourceBlockedReason));
+      return false;
+    }
 
     const selectedProvider = resolvedProvider;
     if (!selectedProvider || !selectedModel) {
@@ -1617,6 +1621,8 @@ export default function App() {
         return <ResearchView key={thread.id} {...shared} />;
       case 'code':
         return <CodeView key={thread.id} messages={thread.messages} />;
+      case 'flow':
+        return <FlowView key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
       default:
         return (
           <ChatHistory
@@ -1788,35 +1794,11 @@ export default function App() {
                         renderConversation(activeThread)
                       )}
 
-                      {/*
-                        Floats over the transcript's right edge, where the transcript keeps room
-                        free for it. A run opened from the transcript shows even with the panel
-                        hidden, over the transcript, until it is closed.
-                      */}
-                      {activeThread && !coordinationOpen && viewMode === 'transcript' && !emptyState && (panelShown || openSubagentId) && (
-                        <div className="pointer-events-none absolute bottom-3 right-4 top-3 flex flex-col items-end">
-                          {openSubagentId ? (
-                            <SubagentSheet
-                              key={openSubagentId}
-                              width={sheetWidth}
-                              taskId={openSubagentId}
-                              subagent={openSubagent}
-                              turnIsActive={
-                                activeThreadIsStreaming &&
-                                activeThread.messages[activeThread.messages.length - 1]?.id === openSubagent?.messageId
-                              }
-                              onClose={() => setOpenSubagentId(null)}
-                            />
-                          ) : (
-                            <ConversationCard
-                              width={panelWidth}
-                              messages={activeThread.messages}
-                              isActive={activeThreadIsStreaming}
-                              onOpenSubagent={showSubagent}
-                              onAttach={() => composerRef.current?.openFiles()}
-                            />
-                          )}
-                        </div>
+                      {activeThread && !coordinationOpen && !emptyState && (
+                        <ConversationOverlay panelShown={panelShown} panelWidth={panelWidth} sheetWidth={sheetWidth}
+                          messages={activeThread.messages} isActive={activeThreadIsStreaming}
+                          taskId={openSubagentId} subagent={openSubagent} onOpenSubagent={showSubagent}
+                          onCloseSubagent={() => setOpenSubagentId(null)} onAttach={() => composerRef.current?.openFiles()} />
                       )}
                       {activeThread && <ChatCoordinationPanel
                         api={window.electronAPI.chatCoordination}
@@ -1888,14 +1870,10 @@ export default function App() {
                     }
                     disabledReason={
                       !restartPreparing && !activeThreadIsStreaming
-                        ? (modelUnavailableReason ??
-                          (sourceLoading
-                            ? 'This source is still loading its model.'
-                            : sourceUnreachable
-                              ? 'This source is not answering. Check that its server is running.'
-                              : undefined))
+                        ? (modelUnavailableReason ?? sourceBlockedReason)
                         : undefined
                     }
+                    sourceHint={!activeThreadIsStreaming && !modelUnavailableReason && readiness.state === 'startable' ? readiness.detail : undefined}
                     streaming={activeThreadIsStreaming}
                     onStop={handleStopTurn}
                     placeholder={`Write a message for ${assistant.name}`}

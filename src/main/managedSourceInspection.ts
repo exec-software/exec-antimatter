@@ -44,9 +44,14 @@ export async function inspectManagedSource(source: InferenceSource, persist: boo
 /** An inactive router may be started by a later request; it is not an unreachable source. */
 export async function managedSourceReadiness(sourceId: string, deps: ConnectionAccess & {
   read(source: { baseUrl: string; apiKey: string }): Promise<SourceReadiness>;
+  startup?(): SourceReadiness | Promise<SourceReadiness>;
 }): Promise<SourceReadiness> {
+  const inactive = async (): Promise<SourceReadiness> => {
+    try { return await deps.startup?.() ?? { state: 'unknown' }; }
+    catch (error) { return { state: 'unreachable', detail: error instanceof Error ? error.message : String(error) }; }
+  };
   const connection = deps.connectionFor(sourceId);
-  if (!connection) return { state: 'unknown' };
+  if (!connection) return inactive();
   const result = await deps.read(connection);
-  return unchanged(connection, deps.connectionFor(sourceId)) ? result : { state: 'unknown' };
+  return unchanged(connection, deps.connectionFor(sourceId)) ? result : inactive();
 }

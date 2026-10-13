@@ -1,4 +1,4 @@
-import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { Children, isValidElement, memo, type ReactElement, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { prepareMarkdownFragment } from '../../lib/markdown';
@@ -30,8 +30,15 @@ const codeFromPre = (children: ReactNode): { code: string; language: string } | 
 };
 
 /** CommonMark/GFM prose with the restrained hierarchy used by the transcript. */
-export function MarkdownContent({ content, start = 0, end = content.length, fullContent = content, tone = 'default' }: Props) {
+export function MarkdownContent(props: Props) {
   const { importedHistory } = useConversationUi();
+  return <MarkdownDocument {...props} importedHistory={Boolean(importedHistory)} />;
+}
+
+// Context changes can reach this child even when its message is memoized. Parse only new prose
+// or a changed import policy; the policy must still suppress images when viewing imported text.
+const MarkdownDocument = memo(function MarkdownDocument({ content, start = 0, end = content.length, fullContent = content, tone = 'default', importedHistory,
+}: Props & { importedHistory: boolean }) {
   const markdown = prepareMarkdownFragment(fullContent, start, end);
 
   return (
@@ -113,4 +120,4 @@ export function MarkdownContent({ content, start = 0, end = content.length, full
       </Markdown>
     </div>
   );
-}
+});

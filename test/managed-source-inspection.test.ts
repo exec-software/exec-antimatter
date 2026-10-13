@@ -103,3 +103,16 @@ test('managed readiness is unknown while inactive and uses the owned credential 
     read: async () => { current = null; return { state: 'ready' }; },
   }), { state: 'unknown' });
 });
+
+test('inactive managed workloads require startup validation and never probe the shared port', async () => {
+  for (const [startup, expected] of [
+    [() => ({ state: 'startable' as const }), 'startable'],
+    [() => { throw new Error('A verified model shard is missing.'); }, 'unreachable'],
+  ] as const) {
+    const result = await managedSourceReadiness(source.id, {
+      connectionFor: () => null, startup,
+      read: async () => { throw new Error('inactive shared port must never be probed'); },
+    });
+    assert.equal(result.state, expected);
+  }
+});

@@ -540,8 +540,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     const processLine = (line: string): boolean => {
       const trimmed = line.trim();
 
-      // `: keep-alive` and friends. An SSE comment is the server saying it is still working,
-      // which during a tool generation is the only thing it will say for a long while.
+      // `: keep-alive` and friends confirm a responding stream, not inference progress.
       if (trimmed.startsWith(':')) {
         onAlive?.();
         return false;

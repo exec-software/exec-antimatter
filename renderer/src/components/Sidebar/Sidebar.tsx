@@ -5,6 +5,7 @@ import type { ChatImportSource } from '../../../../src/api/chatImports';
 import { importedChatSource, importedSidebarGroupExpanded, isPinnedThread, loadImportedSidebarGroups, saveImportedSidebarGroups, sidebarLists } from '../../lib/pins';
 import type { Point } from '../../lib/menu';
 import { ContextMenu, type MenuEntry } from '../ContextMenu';
+import { DEFAULT_SIDEBAR_VISIBILITY, type SidebarVisibility } from '../../lib/sidebarVisibility';
 
 interface Props {
   threads: Thread[];
@@ -30,6 +31,8 @@ interface Props {
   working: ReadonlySet<string>;
   /** Opens a review/import flow; selecting a group never reads source files automatically. */
   onImportChats?: (source: ChatImportSource) => void;
+  /** Hidden chat sections temporarily reappear when they contain search matches. */
+  visibility?: SidebarVisibility;
 }
 
 const formatTime = (timestamp: number) =>
@@ -68,7 +71,7 @@ const rowClass = (isActive: boolean) =>
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section>
+    <section aria-label={title}>
       <p className="mb-1.5 px-0.5 text-[11px] font-medium uppercase tracking-wide text-ink-3">{title}</p>
       <div className="grid grid-cols-1 gap-0.5">{children}</div>
     </section>
@@ -132,6 +135,7 @@ export default function Sidebar({
   drafts,
   working,
   onImportChats,
+  visibility = DEFAULT_SIDEBAR_VISIBILITY,
 }: Props) {
   /** The row being renamed in place, if any. */
   const [editing, setEditing] = useState<string | null>(null);
@@ -142,6 +146,11 @@ export default function Sidebar({
 
   const lists = sidebarLists(threads, pinned, { projectId: activeProjectId, query: search });
   const query = search.trim();
+  const hiddenSearchMatches = !!query && (
+    (!visibility.pinned && lists.pinned.length > 0)
+    || (!visibility.recent && lists.recent.length > 0)
+    || (['claude', 'codex', 'opencode'] as const).some((source) => !visibility[`imported-${source}`] && lists.imported[source].length > 0)
+  );
 
   /**
    * Right-click, or the keyboard's menu key, on any conversation row. From the keyboard there is
@@ -222,7 +231,8 @@ export default function Sidebar({
 
   return (
     <div className="flex flex-col gap-4 p-3">
-      <Section title="Pinned">
+      {hiddenSearchMatches && <p className="px-2.5 text-[11px] leading-relaxed text-ink-3">Matching chats in hidden sections are shown while searching.</p>}
+      {(visibility.pinned || (!!query && lists.pinned.length > 0)) && <Section title="Pinned">
         {lists.pinned.length === 0 ? (
           <EmptyRow>{query ? 'No matching pins.' : 'Nothing pinned. Right-click a conversation to pin it.'}</EmptyRow>
         ) : (
@@ -299,9 +309,9 @@ export default function Sidebar({
             );
           })
         )}
-      </Section>
+      </Section>}
 
-      <Section title="Projects">
+      {visibility.projects && <Section title="Projects">
         {projects.map((project) => {
           const isActive = project.id === activeProjectId;
           const count = threads.filter((thread) => thread.projectId === project.id).length;
@@ -322,11 +332,12 @@ export default function Sidebar({
             </button>
           );
         })}
-      </Section>
+      </Section>}
 
       {(['claude', 'codex', 'opencode'] as const).map((source) => {
         const title = source === 'claude' ? 'Claude chats' : source === 'codex' ? 'Codex chats' : 'OpenCode chats';
         const rows = lists.imported[source];
+        if (!visibility[`imported-${source}`] && !(query && rows.length > 0)) return null;
         const searchExpanded = !!query && rows.length > 0;
         const expanded = importedSidebarGroupExpanded(importedGroups[source], query, rows.length);
         const contentId = `sidebar-imported-${source}`;
@@ -359,13 +370,13 @@ export default function Sidebar({
         </section>;
       })}
 
-      <Section title="Recent">
+      {(visibility.recent || (!!query && lists.recent.length > 0)) && <Section title="Recent">
         {lists.recent.length === 0 ? (
           <EmptyRow>{query ? 'No matching conversations.' : 'No recent conversations yet.'}</EmptyRow>
         ) : (
           lists.recent.map((thread) => conversationRow(thread))
         )}
-      </Section>
+      </Section>}
 
       {menu && menuThread && (
         <ContextMenu at={menu.at} label={`${menuThread.title} actions`} entries={menuEntries(menuThread)} onClose={closeMenu} />

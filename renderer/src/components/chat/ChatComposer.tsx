@@ -22,6 +22,8 @@ interface Props {
   disabled?: boolean;
   /** Explains a disabled source/model without making the user infer it from an inert button. */
   disabledReason?: string;
+  /** Nonblocking lifecycle information, such as an engine waiting for its first request. */
+  sourceHint?: string;
   /** A turn is in flight; the send control becomes a stop control. */
   streaming?: boolean;
   onStop?: () => void;
@@ -86,6 +88,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     onSubmit,
     disabled = false,
     disabledReason,
+    sourceHint,
     streaming = false,
     onStop,
     placeholder = 'Send a message...',
@@ -383,6 +386,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
           <p className="mt-2 px-1 text-[11px] text-danger">{skippedNote}</p>
         ) : disabledReason ? (
           <p className="mt-2 px-1 text-[11px] text-danger">{disabledReason}</p>
+        ) : sourceHint ? (
+          <p className="mt-2 px-1 text-[11px] text-ink-3" role="status">{sourceHint}</p>
         ) : (
           <p className="mt-2 px-1 text-[11px] text-ink-3">Enter to send · Shift+Enter for a new line</p>
         )}

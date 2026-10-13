@@ -252,6 +252,11 @@ export class RemoteWorkspaceHost {
     return this.eventsFor(deviceId).cursor();
   }
 
+  /** Paired devices need replay even while disconnected; an unpaired/stopped host does not. */
+  hasEventConsumers(): boolean {
+    return this.server?.listening === true && this.pairing.listDevices(false).length > 0;
+  }
+
   emitAll(event: JsonValue): void {
     if (!this.server?.listening) return;
     for (const device of this.pairing.listDevices(false)) {

@@ -1,4 +1,4 @@
-import type { ContextReport, ProviderConfig, StreamStats } from '../types';
+import type { ContextReport, LivenessNote, ProviderConfig, StreamStats } from '../types';
 
 /**
  * Which conversations are working, and what each of them is doing.
@@ -172,6 +172,20 @@ export function updateStats(
   if (!threadId) return turns;
   const turn = turns[threadId];
   return { ...turns, [threadId]: { ...turn, stats: change(turn.stats) } };
+}
+
+/** Limit redundant presentation updates; providers and main-process watchdogs keep every beat. */
+export function noteAlive(turns: LiveTurns, beat: { id: string; at: number; note?: LivenessNote }): LiveTurns {
+  const threadId = threadOf(turns, beat.id);
+  if (!threadId) return turns;
+  const turn = turns[threadId];
+  const stats = turn.stats;
+  const note = beat.note;
+  const changed = note !== undefined && (note.label !== stats.aliveNote?.label || note.model !== stats.aliveNote?.model || note.seconds !== stats.aliveNote?.seconds);
+  const elapsed = beat.at - stats.lastAliveAt;
+  if (stats.lastAliveAt && !changed && elapsed >= 0 && elapsed < 1_000) return turns;
+  // No trailing timer: a quiet, stopped or replaced run must never generate synthetic activity.
+  return { ...turns, [threadId]: { ...turn, stats: { ...stats, lastAliveAt: beat.at, aliveNote: note ?? stats.aliveNote } } };
 }
 
 /**

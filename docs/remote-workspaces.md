@@ -137,6 +137,15 @@ The host either replays the retained range or declares the cursor/epoch expired 
 fresh authoritative snapshot through the bootstrap/snapshot operation. Duplicate cursors are ignored; gaps or epoch changes trigger
 resynchronization. Mobile network loss is normal and never means cancellation.
 
+Snapshot recovery is serialized with event consumption: later events wait until the replacement
+snapshot has been applied. Foreground return refreshes the saved connection without resubmitting
+commands, and cancelling an old poll closes its socket. Transient TLS transport failures retry;
+certificate identity failures still require deliberate re-pairing.
+
+Host snapshots include text and tool activity already emitted at their cursor, even before a
+desktop renderer checkpoint. Mobile-owned text batches are flushed before projection; failed
+persistence returns a retryable error instead of a snapshot that silently skips text.
+
 An approval request includes a redacted caution reason and a complete, canonical action
 description suitable for a human decision. It does not rely on the transcript's potentially
 truncated arguments preview. Approval decisions are allow-once or decline; broader policy changes

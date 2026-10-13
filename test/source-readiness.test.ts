@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import test from 'node:test';
-import { classifyHealth, healthDetail, readSourceReadiness } from '../src/main/sourceReadiness';
+import { classifyHealth, healthDetail, readSourceReadiness, readSourceWithStartup } from '../src/main/sourceReadiness';
 
 const LOADING_BODY = JSON.stringify({
   error: { message: 'Loading model', type: 'unavailable_error', code: 503 },
@@ -86,6 +86,31 @@ test('a refused connection is unreachable, not loading', async () => {
 test('an unparseable base URL does not block', async () => {
   const readiness = await readSourceReadiness({ baseUrl: 'not a url', apiKey: '' });
   assert.equal(readiness.state, 'unknown');
+});
+
+test('only an unreachable source consults its authoritative startup owner; loading remains protected', async () => {
+  const source = { baseUrl: 'http://127.0.0.1:8086/v1', apiKey: '' };
+  for (const state of ['ready', 'loading', 'unknown'] as const) {
+    assert.equal((await readSourceWithStartup(source, () => { throw new Error('must not override live status'); }, async () => ({ state }))).state, state);
+  }
+  assert.equal((await readSourceWithStartup(source, () => ({ state: 'startable' }), async () => ({ state: 'unreachable' }))).state, 'startable');
+  assert.deepEqual(await readSourceWithStartup(source, () => { throw new Error('Runtime is not installed.'); }, async () => ({ state: 'unreachable' })),
+    { state: 'unreachable', detail: 'Runtime is not installed.' });
+});
+
+test('a health body that stalls after headers cannot leave a readiness poll pending', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  let cancelled = false;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{')); },
+    cancel() { cancelled = true; return new Promise(() => {}); },
+  }), { status: 200 });
+  const result = await Promise.race([
+    readSourceReadiness({ baseUrl: 'http://127.0.0.1:8086/v1', apiKey: '' }, 15),
+    new Promise<never>((_resolve, reject) => { const timer = setTimeout(() => reject(new Error('Readiness poll stalled')), 1000); timer.unref(); }),
+  ]);
+  assert.equal(result.state, 'unknown'); assert.equal(cancelled, true);
 });
 
 function listen(handler: (url: string, res: import('node:http').ServerResponse) => void): Promise<Server> {

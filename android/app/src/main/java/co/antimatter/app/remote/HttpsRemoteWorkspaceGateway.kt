@@ -13,11 +13,12 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -329,7 +330,7 @@ class HttpsRemoteWorkspaceGateway(
         val body: ByteArray,
     )
 
-    private fun request(
+    private suspend fun request(
         endpoint: WorkspaceEndpoint,
         pin: CertificatePin,
         authorization: String,
@@ -359,21 +360,29 @@ class HttpsRemoteWorkspaceGateway(
                 setRequestProperty("Content-Type", contentType ?: "application/octet-stream")
             }
         }
-        try {
-            body?.let { payload -> connection.outputStream.use { it.write(payload) } }
-            val status = connection.responseCode
-            val limit = if (status in 200..299) maximumResponseBytes else MAX_ERROR_BYTES
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val responseBody = stream?.use { readBounded(it, limit) } ?: ByteArray(0)
-            if (status !in 200..299) throw httpFailure(status, responseBody, pairing = path == "/v1/pair")
-            val headers = buildMap {
-                for ((name, values) in connection.headerFields) {
-                    if (name != null && !values.isNullOrEmpty()) put(name, values.first())
+        // Await the blocking socket in a child so cancelling a reconnect/foreground refresh
+        // closes the actual connection immediately, rather than waiting for its read timeout.
+        return coroutineScope {
+            currentCoroutineContext().ensureActive()
+            val response = async(Dispatchers.IO) {
+                body?.let { payload -> connection.outputStream.use { it.write(payload) } }
+                val status = connection.responseCode
+                val limit = if (status in 200..299) maximumResponseBytes else MAX_ERROR_BYTES
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val responseBody = stream?.use { readBounded(it, limit) } ?: ByteArray(0)
+                if (status !in 200..299) throw httpFailure(status, responseBody, pairing = path == "/v1/pair")
+                val headers = buildMap {
+                    for ((name, values) in connection.headerFields) {
+                        if (name != null && !values.isNullOrEmpty()) put(name, values.first())
+                    }
                 }
+                HttpResponse(status, headers, responseBody)
             }
-            return HttpResponse(status, headers, responseBody)
-        } finally {
-            connection.disconnect()
+            try {
+                response.await()
+            } finally {
+                connection.disconnect()
+            }
         }
     }
 
@@ -443,10 +452,12 @@ class HttpsRemoteWorkspaceGateway(
         return RemoteWorkspaceException(code, safeMessage, retryable, status)
     }
 
-    private fun mapFailure(error: Throwable): Throwable {
+    internal fun mapFailure(error: Throwable): Throwable {
         if (error is CancellationException) return error
         if (error is RemoteWorkspaceException) return error
-        if (error is SSLHandshakeException || error.hasCause<CertificateException>()) {
+        // TLS handshakes can fail when Wi-Fi drops or a sleeping connection is closed.
+        // Only a certificate failure establishes a pin/identity problem requiring pairing.
+        if (error.hasCause<CertificateException>()) {
             return RemoteWorkspaceException(
                 RemoteFailureCode.TLS_PIN_MISMATCH,
                 "The host certificate does not match the paired device. Pair again only if you intentionally reset the host.",

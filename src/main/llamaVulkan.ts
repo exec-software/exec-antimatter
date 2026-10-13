@@ -1,12 +1,13 @@
 import { app } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { isAbsolute, join } from 'node:path';
 import type { InferenceSource } from './sourceStore';
 import { ensurePrivateDirectory, writePrivateFileAtomic } from './privateState';
+import type { SourceReadiness } from './sourceReadiness';
 
 export const SOURCE_ID = 'bundled-llama-vulkan';
 export const SOURCE_NAME = 'llama.cpp compatibility (Vulkan)';
@@ -393,6 +394,27 @@ const publicStatus = (): LlamaVulkanStatus => {
 };
 
 export const status = (): LlamaVulkanStatus => publicStatus();
+
+/** Read-only evidence for an inactive owned router, with no credentials or port adoption. */
+export function managedModelStartupReadiness(modelPath: string | null, binaryPath: string): SourceReadiness {
+  try {
+    if (!modelPath || !isAbsolute(modelPath) || !statSync(modelPath).isFile()) throw new Error('The managed model file is unavailable.');
+    accessSync(modelPath, constants.R_OK);
+    if (!isAbsolute(binaryPath) || !statSync(binaryPath).isFile()) throw new Error('The managed llama-server runtime is not installed.');
+    accessSync(binaryPath, constants.R_OK | constants.X_OK);
+    return { state: 'startable', detail: 'This local workload will start when you send a message.' };
+  } catch {
+    return { state: 'unreachable', detail: 'The managed model or llama-server runtime is missing or unreadable. Check its installation in Models.' };
+  }
+}
+
+export function startupReadiness(selection?: ManagedModel): SourceReadiness {
+  if (shuttingDown) return { state: 'unreachable', detail: 'Antimatter is shutting down.' };
+  try {
+    return managedModelStartupReadiness(selection?.modelPath ?? configuredModelPath(process.env, true),
+      join(vendorRoot(), 'runtime', 'llama-server'));
+  } catch (error) { return { state: 'unreachable', detail: error instanceof Error ? error.message : String(error) }; }
+}
 
 async function startUnlocked(selection?: ManagedModel): Promise<LlamaVulkanConnection> {
   const modelPath = selection?.modelPath ?? configuredModelPath(process.env, true);
