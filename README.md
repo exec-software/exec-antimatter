@@ -441,9 +441,10 @@ open your desktop application or read your conversations or personal dictionary.
 
 `npm run test:hag-ui` checks two real composer submissions through the production App,
 Electron preload and conversation store using captured HAG reply text. It runs headlessly
-with hardware acceleration disabled, network access blocked and a private temporary profile.
+with hardware acceleration disabled, renderer network requests blocked and a private temporary profile.
 It verifies reply rendering, IPC chunk/completion handling, persisted raw history and the
-second outgoing request; it does not start inference or exercise the provider/SSE transport.
+second outgoing request. It does not start inference; the default mode supplies IPC
+events directly, while the optional provider mode below also exercises SSE parsing.
 The printed temporary directory contains the report and source hashes.
 Add `-- --reload-between-turns` to reload the renderer after the first completed
 reply and verify disk hydration, restored completion metadata and exact message
@@ -455,6 +456,13 @@ the same private profile. It checks restored history and completion metadata,
 then verifies the second submission. The two modes are mutually exclusive. This
 tests a complete fixture process restart; production main-process services and
 graceful shutdown hooks remain outside the synthetic host.
+Add `-- --provider-sse` to route composer requests through production request
+preparation, the tool loop, OpenAI-compatible provider and transcript persistence.
+This mode replaces fetch in the isolated fixture host with controlled, fragmented
+SSE replies and checks the exact HAG request body and 128-token output budget.
+It combines with either lifecycle flag, for example:
+`npm run test:hag-ui -- --provider-sse --restart-between-turns`.
+It still uses no inference server and does not boot the production main entry point.
 
 ## Version
 
