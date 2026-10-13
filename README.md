@@ -470,6 +470,29 @@ from both saved conversation and host transcript. These cases check the partial
 text, stop/error notice, completion state and exact follow-up history. The fixture
 adapter mirrors main's cancellation/error boundary; it does not boot `streamChat`.
 
+For the separate live client, use
+`npm run test:hag-ui -- --live-base-url=http://127.0.0.1:PORT/v1 --prepare-live`.
+This builds an isolated client and writes `prepared-live.json` with the launch
+command, source/dependency-input hashes and bundle hashes, without contacting the
+endpoint. An external qualification supervisor must verify these inputs and
+provide server containment, prompt admission, CPU/native parity, healthy resets,
+crash monitoring and process retirement. The client does not start a server or
+establish an SSH tunnel. Its `antimatter-ui-history-c2048` evidence is separate
+from the historical nonstreaming generated-history profile.
+
+Omitting `--prepare-live` builds and runs against the explicitly selected loopback
+endpoint. It sends at most two requests through the real UI/provider pipeline,
+with C2048/M128, `stream:true` and omitted temperature. Each request, including
+its body, has a 240-second deadline; the desktop process has one 355-second
+deadline across both turns. Retries, redirects and other routes are rejected.
+The first actual reply must match the retained oracle before turn two can start;
+its raw text becomes second-turn history. Both JSON and SSE responses are
+recorded with usage, finish reason, raw transport, callback counts and durable
+renderer checkpoints. The renderer remains offline with GPU acceleration
+disabled. Live mode cannot combine with replay or lifecycle flags. A passing
+client report alone does **not** qualify the external backend or identify it as
+HAG; it explicitly reports `backendQualified:false`.
+
 ## Version
 
 Current release: **v9** (compatibility package 9.0.0).
