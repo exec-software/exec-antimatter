@@ -8,8 +8,14 @@ import { promisify } from 'node:util';
 import { MODEL_RUNTIME_PROFILE_LIMITS as LIMITS } from '../api/modelRuntimeProfiles';
 import { writePrivateFileAtomic } from './privateState';
 
-/** Context tokens are per inference slot. llama-server's --ctx-size is the total across slots. */
-export interface LocalRuntimeSettings { contextTokens: number; parallel: number }
+/** Context tokens are per inference slot. llama-server's --ctx-size is the total across slots.
+ *
+ *  `modelPath` is the quantization axis: absent means "whatever the unit's own -m says", which is
+ *  every profile written before quant switching existed. Present means this profile re-points the
+ *  engine at a different file of the same model. It is kept optional, and serialized last, so the
+ *  `# Settings:` metadata of an existing override stays byte-identical — `verifyOwnedOverride`
+ *  compares the whole rendered file, so a gratuitous key would invalidate every saved profile. */
+export interface LocalRuntimeSettings { contextTokens: number; parallel: number; modelPath?: string }
 export interface LocalExecutableIdentity { path: string; dev: number; ino: number; size: number; mtimeMs: number }
 /** Host-private persisted evidence, never an IPC payload or a model-supplied configuration. */
 export interface LocalRuntimeBinding {
@@ -54,13 +60,30 @@ const errorMessage = (error: unknown): string => error instanceof Error ? error.
 const cleanText = (value: unknown, max = 512): value is string => typeof value === 'string' &&
   value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
 
+/**
+ * A weights file this may be pointed at. Existence is deliberately NOT required here: validation
+ * also runs when parsing an override already on disk, and a deleted checkpoint must still be
+ * parseable so the baseline can be restored rather than the unit left stranded.
+ */
+function validateModelPath(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw new Error('A profile model path must be plain text under 4096 characters.');
+  }
+  if (!isAbsolute(value)) throw new Error('A profile model path must be absolute.');
+  if (!/\.gguf$/i.test(value)) throw new Error('A profile model path must be a .gguf file.');
+  return value;
+}
+
 export function validateLocalRuntimeSettings(value: LocalRuntimeSettings): LocalRuntimeSettings {
   if (!value || !Number.isSafeInteger(value.contextTokens) || value.contextTokens < LIMITS.minContextTokens || value.contextTokens > LIMITS.maxContextTokens ||
       !Number.isSafeInteger(value.parallel) || value.parallel < 1 || value.parallel > LIMITS.maxParallel ||
       value.contextTokens * value.parallel > LIMITS.maxTotalContextTokens) {
     throw new Error('Engine settings require 512–2,097,152 context tokens per slot, 1–16 slots, and at most 2,097,152 total context tokens.');
   }
-  return { contextTokens: value.contextTokens, parallel: value.parallel };
+  // Key order is contractual: modelPath last, omitted when absent, so JSON.stringify of a
+  // pre-quant profile is unchanged.
+  return { contextTokens: value.contextTokens, parallel: value.parallel,
+           ...(value.modelPath === undefined ? {} : { modelPath: validateModelPath(value.modelPath) }) };
 }
 
 function endpointOf(value: string): string {
@@ -161,6 +184,9 @@ export function runtimeProfileArgv(baseline: string[], settings: LocalRuntimeSet
   const changes = [
     { names: ['--ctx-size', '-c'], value: String(valid.contextTokens * valid.parallel) },
     { names: ['--parallel', '-np'], value: String(valid.parallel) },
+    // Only when the profile names one. Absent leaves the unit's own -m untouched, which is what
+    // every pre-quant profile must keep doing.
+    ...(valid.modelPath ? [{ names: ['--model', '-m'], value: valid.modelPath }] : []),
   ];
   for (const { names, value } of changes) {
     let found = false;
@@ -177,6 +203,11 @@ export function runtimeProfileArgv(baseline: string[], settings: LocalRuntimeSet
   }
   return argv;
 }
+/** The weights an argv points at, or undefined when it names none. */
+export function modelInArgv(argv: string[]): string | undefined {
+  return option(argv, ['--model', '-m']);
+}
+
 function settingsInArgv(argv: string[]): LocalRuntimeSettings {
   const context = option(argv, ['--ctx-size', '-c']);
   const parallel = option(argv, ['--parallel', '-np']);
@@ -189,19 +220,35 @@ function systemdWord(value: string): string {
   if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error('The original command contains unsupported control characters.');
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 }
-export function runtimeProfileOverride(binding: LocalRuntimeBinding, argv: string[]): string {
+export function runtimeProfileOverride(binding: LocalRuntimeBinding, argv: string[],
+                                       settings: LocalRuntimeSettings): string {
+  const valid = validateLocalRuntimeSettings(settings);
+  // Defence in depth: the argv being written must actually carry the allocation being recorded.
+  const inArgv = settingsInArgv(argv);
+  if (inArgv.contextTokens !== valid.contextTokens || inArgv.parallel !== valid.parallel) {
+    throw new Error('The app-owned profile command does not match its recorded engine allocation.');
+  }
+  if (valid.modelPath && modelInArgv(argv) !== valid.modelPath) {
+    throw new Error('The app-owned profile command does not match its recorded model path.');
+  }
   // ':' suppresses systemd's environment expansion; doubled '%' suppresses specifier expansion.
   // No shell is involved, so literal $, quotes, spaces, and shell punctuation remain argv data.
-  return `${HEADER}# Binding: ${hash(binding)}\n# Settings: ${JSON.stringify(settingsInArgv(argv))}\n[Service]\nExecStart=\nExecStart=:${argv.map(systemdWord).join(' ')}\n`;
+  return `${HEADER}# Binding: ${hash(binding)}\n# Settings: ${JSON.stringify(valid)}\n[Service]\nExecStart=\nExecStart=:${argv.map(systemdWord).join(' ')}\n`;
+}
+
+/** The settings an override on disk records, which is the only authority for its model path:
+ *  `/props` reports context and slots but never which file they were loaded from. */
+export function overrideSettings(contents: string): LocalRuntimeSettings {
+  const metadata = /^# Settings: (.+)$/m.exec(contents)?.[1];
+  return validateLocalRuntimeSettings(JSON.parse(metadata ?? 'null'));
 }
 
 /** No live process is needed to prove this is one exact override generated for this binding. */
 function verifyOwnedOverride(binding: LocalRuntimeBinding, contents: string): void {
-  const metadata = /^# Settings: (.+)$/m.exec(contents)?.[1];
   let settings: LocalRuntimeSettings;
-  try { settings = validateLocalRuntimeSettings(JSON.parse(metadata ?? 'null')); }
+  try { settings = overrideSettings(contents); }
   catch { throw new Error('The stopped engine’s profile override has no valid Antimatter settings record. It was left untouched.'); }
-  if (contents !== runtimeProfileOverride(binding, runtimeProfileArgv(binding.baselineArgv, settings))) {
+  if (contents !== runtimeProfileOverride(binding, runtimeProfileArgv(binding.baselineArgv, settings), settings)) {
     throw new Error('The stopped engine’s profile override changed outside Antimatter. It was left untouched.');
   }
 }
@@ -303,10 +350,25 @@ export class LocalRuntimeServiceManager {
     const current = this.processFor(unit);
     if (!equal(current.executable, binding.executable)) throw new Error('The registered llama-server executable changed.');
     const override = this.file(this.owned(binding.unit));
-    const settings = await this.settings(binding);
-    if (override === null && !equal(settings, binding.baseline)) throw new Error('The original engine no longer reports its saved baseline context and parallel slots.');
+    const live = await this.settings(binding);
+    if (override === null && !equal(live, binding.baseline)) throw new Error('The original engine no longer reports its saved baseline context and parallel slots.');
+    // `/props` reports context and slots but never the file they came from, so the override's own
+    // record is the only authority for an active quantization. Context and slots stay verified
+    // against the live engine; only the model path is taken from the override, and the argv
+    // comparison below is what proves that path is the one actually running.
+    // An override that cannot be parsed is not an error to raise here: it means the file was
+    // changed outside Antimatter, and the argv/contents comparison below is what says so. Raising
+    // a settings-validation error instead would mask a foreign edit as a malformed-config error.
+    let recorded: LocalRuntimeSettings | null = null;
+    if (override !== null) {
+      try { recorded = overrideSettings(override); } catch { recorded = null; }
+    }
+    const settings = recorded?.modelPath
+      ? validateLocalRuntimeSettings({ ...live, modelPath: recorded.modelPath })
+      : live;
     const expectedArgv = override === null ? binding.baselineArgv : runtimeProfileArgv(binding.baselineArgv, settings);
-    if (!equal(current.argv, expectedArgv) || (override !== null && override !== runtimeProfileOverride(binding, expectedArgv))) {
+    if (!equal(current.argv, expectedArgv) ||
+        (override !== null && override !== runtimeProfileOverride(binding, expectedArgv, settings))) {
       throw new Error('The running command or Antimatter profile override changed outside the saved profile.');
     }
     const after = await this.unit(binding.unit);
@@ -380,8 +442,18 @@ export class LocalRuntimeServiceManager {
         let settings: LocalRuntimeSettings | null = null;
         try { settings = await this.settings(binding); } catch (error) { last = errorMessage(error); }
         if (settings) {
-          if (!equal(settings, expected)) throw new Error(`The restarted server reported ${settings.contextTokens} tokens per slot and ${settings.parallel} slots instead of the selected profile.`);
-          return settings;
+          // Only the allocation is checked against the live server, because only the allocation
+          // is something it reports: `/props` gives n_ctx and total_slots and never the file the
+          // weights came from. The model path is verified above, and more strongly — the argv
+          // equality check compares the exact `-m` the process was started with.
+          if (settings.contextTokens !== expected.contextTokens || settings.parallel !== expected.parallel) {
+            throw new Error(`The restarted server reported ${settings.contextTokens} tokens per slot and ${settings.parallel} slots instead of the selected profile.`);
+          }
+          // Report the live-verified allocation together with the path the argv check proved is
+          // running, so a caller sees the quantization it asked for rather than silently losing it.
+          return expected.modelPath
+            ? validateLocalRuntimeSettings({ ...settings, modelPath: expected.modelPath })
+            : settings;
         }
       }
       await (this.options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(500);
@@ -451,7 +523,7 @@ export class LocalRuntimeServiceManager {
     const before = await this.inspected(binding);
     const expected = requested ?? binding.baseline;
     const argv = requested ? runtimeProfileArgv(binding.baselineArgv, requested) : binding.baselineArgv;
-    const contents = requested ? runtimeProfileOverride(binding, argv) : null;
+    const contents = requested ? runtimeProfileOverride(binding, argv, requested) : null;
     if (equal(before.settings, expected) && before.override === contents) return before.settings;
     await this.idle(binding, before.settings);
     const boundary = await this.unit(binding.unit);

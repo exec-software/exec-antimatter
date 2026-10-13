@@ -287,3 +287,98 @@ test('failed baseline startup retains the restored original configuration and pe
   assert.deepEqual(await f.manager.restore(binding), binding.baseline);
   assert.equal(f.state.restartCount, 3);
 });
+
+// Quantization switching. `modelPath` is the second axis a profile can move: same model entry,
+// different weights file. These fix the compatibility guarantee that made it safe to add -- the
+// rendered override for a profile WITHOUT a model path has to stay byte-identical, because
+// verifyOwnedOverride compares the whole file and every saved profile predates this field.
+
+test('a profile without a model path leaves the unit’s own -m untouched', (t) => {
+  const argv = ['/bin/llama-server', '-m', '/models/DeepSeek.gguf', '--ctx-size', '131072', '--parallel', '1'];
+  const got = runtimeProfileArgv(argv, { contextTokens: 16384, parallel: 2 });
+  assert.equal(got[got.indexOf('-m') + 1], '/models/DeepSeek.gguf');
+  assert.equal(got.filter((value) => value === '-m' || value === '--model').length, 1);
+});
+
+test('a profile naming a model path rewrites -m in place', (t) => {
+  const argv = ['/bin/llama-server', '-m', '/models/Q6_K/m.gguf', '--ctx-size', '131072', '--parallel', '1'];
+  const got = runtimeProfileArgv(argv, { contextTokens: 131072, parallel: 1, modelPath: '/models/Q4_K/m.gguf' });
+  assert.equal(got[got.indexOf('-m') + 1], '/models/Q4_K/m.gguf');
+  assert.equal(got.filter((value) => value === '-m' || value === '--model').length, 1);
+  assert.equal(got.length, argv.length);
+});
+
+test('the --model=value form and a unit with no -m at all are both handled', (t) => {
+  const joined = runtimeProfileArgv(
+    ['/bin/llama-server', '--model=/models/old.gguf', '--ctx-size', '4096', '--parallel', '1'],
+    { contextTokens: 4096, parallel: 1, modelPath: '/models/new.gguf' });
+  assert.ok(joined.includes('--model=/models/new.gguf'));
+  const absent = runtimeProfileArgv(
+    ['/bin/llama-server', '--ctx-size', '4096', '--parallel', '1'],
+    { contextTokens: 4096, parallel: 1, modelPath: '/models/new.gguf' });
+  assert.equal(absent[absent.indexOf('--model') + 1], '/models/new.gguf');
+});
+
+test('a model path must be absolute, a .gguf, and free of control characters', (t) => {
+  const base = { contextTokens: 4096, parallel: 1 };
+  for (const modelPath of ['models/rel.gguf', '/models/weights.safetensors', '/models/dir',
+                           '/models/a\nb.gguf', '', '/models/' + 'x'.repeat(5000) + '.gguf']) {
+    assert.throws(() => runtimeProfileArgv(['/bin/llama-server', '--ctx-size', '4096', '--parallel', '1'],
+      { ...base, modelPath }), /model path/, `accepted ${JSON.stringify(modelPath.slice(0, 40))}`);
+  }
+});
+
+test('a pre-quant override renders byte-identically, so saved profiles stay verifiable', async (t) => {
+  const f = world(t);
+  const binding = await f.discover();
+  const settings: LocalRuntimeSettings = { contextTokens: 32768, parallel: 2 };
+  const rendered = runtimeProfileOverride(binding, runtimeProfileArgv(binding.baselineArgv, settings), settings);
+  // The recorded metadata must carry exactly the two historical keys, in order, and nothing else.
+  assert.match(rendered, /^# Settings: \{"contextTokens":32768,"parallel":2\}$/m);
+  assert.doesNotMatch(rendered, /modelPath/);
+});
+
+test('an override that switches quantization records the path it switched to', async (t) => {
+  const f = world(t);
+  const binding = await f.discover();
+  const settings: LocalRuntimeSettings = { contextTokens: 32768, parallel: 2, modelPath: '/models/Q4_K/m.gguf' };
+  const rendered = runtimeProfileOverride(binding, runtimeProfileArgv(binding.baselineArgv, settings), settings);
+  // modelPath is serialized LAST, which is what keeps the two-key form above unchanged.
+  assert.match(rendered, /^# Settings: \{"contextTokens":32768,"parallel":2,"modelPath":"\/models\/Q4_K\/m\.gguf"\}$/m);
+});
+
+test('an override may not misreport the command it is writing', async (t) => {
+  const f = world(t);
+  const binding = await f.discover();
+  const argv = runtimeProfileArgv(binding.baselineArgv, { contextTokens: 32768, parallel: 2 });
+  // Claiming a model path the argv does not contain must be refused rather than recorded.
+  assert.throws(() => runtimeProfileOverride(binding, argv,
+    { contextTokens: 32768, parallel: 2, modelPath: '/models/Q4_K/m.gguf' }), /model path/);
+  // Claiming an allocation the argv does not carry is refused the same way.
+  assert.throws(() => runtimeProfileOverride(binding, argv,
+    { contextTokens: 8192, parallel: 2 }), /engine allocation/);
+});
+
+test('applying a quantization switch restarts onto the new weights and reads back', async (t) => {
+  const f = world(t);
+  const binding = await f.discover();
+  const settings: LocalRuntimeSettings = { contextTokens: 32768, parallel: 2, modelPath: '/models/Q4_K/m.gguf' };
+  const applied = await f.manager.apply(binding, settings);
+  assert.deepEqual(applied, settings);
+  // The live command is now pointed at the new file.
+  assert.equal(f.state.argv[f.state.argv.indexOf('-m') + 1], '/models/Q4_K/m.gguf');
+  assert.deepEqual(f.state.argv, runtimeProfileArgv(binding.baselineArgv, settings));
+  // And inspection recovers it from the override, which is the only place it is recorded:
+  // /props reports context and slots but never which file they were loaded from.
+  assert.deepEqual(await f.manager.inspect(binding), settings);
+});
+
+test('restoring the baseline puts the original weights back', async (t) => {
+  const f = world(t);
+  const binding = await f.discover();
+  await f.manager.apply(binding, { contextTokens: 32768, parallel: 2, modelPath: '/models/Q4_K/m.gguf' });
+  const restored = await f.manager.restore(binding);
+  assert.equal(restored.modelPath, undefined);
+  assert.deepEqual(f.state.argv, binding.baselineArgv);
+  assert.equal(f.state.argv[f.state.argv.indexOf('-m') + 1], '/models/DeepSeek.gguf');
+});
