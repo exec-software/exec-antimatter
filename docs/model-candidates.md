@@ -144,11 +144,28 @@ recurrent with state that is O(1) in sequence length. At 4 KiB per token per att
 is ~64 KiB/token, so the full native 262,144 window costs ~16 GiB — the whole model at maximum
 context is ~37 GiB of a 96 GiB carveout. This is the cheapest full-context model held.
 
-Wired on 2026-10-12: `llama-openmythos.service` on :8090, source `local-openmythos-27b`, two
-workloads (`full-window`, `co-resident`), and the `openmythos-security` orchestration profile.
-Two things were learned doing it and are recorded in the unit: this architecture aborts on the
-first request under `--spec-type draft-mtp`, and `--jinja` is mandatory because the packed
-template emits `<tool_call><function=...>` XML and opens `<think>` unconditionally.
+Wired and served on 2026-10-12: `llama-openmythos.service` on :8090, source
+`local-openmythos-27b`, two workloads (`full-window`, `co-resident`), and the
+`openmythos-security` orchestration profile. Two things were learned doing it and are recorded in
+the unit: this architecture aborts on the first request under `--spec-type draft-mtp`, and
+`--jinja` is mandatory because the packed template emits `<tool_call><function=...>` XML and
+opens `<think>` unconditionally.
+
+Measured on first boot: ready in ~10 s, **40.4 GiB resident** against a predicted ~37, full
+262,144 window in one slot. `cache_reuse` is refused by this context, as a hybrid should refuse
+it. Reasoning returns separately in `reasoning_content`; a tool call came back as a real
+`finish_reason=tool_calls` with parsed arguments rather than as prose.
+
+**It runs at 7.2 tok/s, and that number is the most instructive thing here.** It is slow next to
+DeepSeek V4 Flash on the same box, and the reason is the active-parameter rule running backwards:
+this model is effectively dense, so every token reads all 20.6 GiB of weights. 22.1 GB/token at
+7.2 tok/s is ~159 GB/s, about 62% of the platform's theoretical LPDDR5X bandwidth — a healthy
+figure, not a fault. DeepSeek has 10x the total parameters and is far faster because it reads only
+a 13B-active slice.
+
+So on this one model, **a lower quant buys speed and not merely disk** — the opposite of every MoE
+in this fleet, where quant level barely moves tok/s. Q5_K predicts ~8.3 tok/s and Q4_K ~9.6, both
+already published in the same repo. Re-time at Q4_K before assuming Q6_K is the right rung.
 
 The fleet already has a `security` role in every orchestration profile, and it has always been
 bound to whichever coder was loaded. This is the first held checkpoint with an actual claim to it.
