@@ -18,6 +18,9 @@ const liveArgs = process.argv.filter((arg) => arg.startsWith('--live-base-url=')
 assert.ok(!process.argv.includes('--live-base-url'), 'live-base-url requires =http://127.0.0.1:PORT/v1');
 const liveBaseUrl = liveArgs[0]?.slice('--live-base-url='.length) ?? null;
 const prepareLive = process.argv.includes('--prepare-live');
+const liveStopReuse = process.argv.includes('--live-stop-reuse');
+const liveProfile = liveStopReuse ? 'antimatter-ui-stop-reuse-c2048' : 'antimatter-ui-history-c2048';
+assert.ok(!liveStopReuse || liveBaseUrl, 'live-stop-reuse requires live-base-url');
 assert.ok(liveArgs.length <= 1, 'choose one live endpoint');
 if (liveArgs.length) {
   assert.match(liveBaseUrl, /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/, 'live endpoint must be an explicit 127.0.0.1 HTTP port and /v1 path');
@@ -38,7 +41,8 @@ if (!process.versions.electron) {
   const { default: electron } = await import('electron');
   const output = await fs.mkdtemp(path.join(os.tmpdir(), 'antimatter-hag-conversation-'));
   console.log(`HAG conversation UI smoke output: ${output}`);
-  const inputs = new Set(['scripts/smoke-hag-conversation.mjs', 'test/fixtures/hag-generated-history.json',
+  const replyFixture = liveStopReuse ? 'test/fixtures/hag-stop-reuse.json' : 'test/fixtures/hag-generated-history.json';
+  const inputs = new Set(['scripts/smoke-hag-conversation.mjs', replyFixture,
     ...(liveBaseUrl ? ['package.json', 'package-lock.json'] : [])]);
   for (const [entry, outfile, platform] of [
     ['src/preload/index.ts', 'preload.cjs', 'node'],
@@ -56,7 +60,7 @@ if (!process.versions.electron) {
   const sources = {};
   for (const input of [...inputs].sort()) sources[input] = createHash('sha256').update(await fs.readFile(path.resolve(root, input))).digest('hex');
   await fs.writeFile(path.join(output, 'source-hashes.json'), JSON.stringify(sources, null, 2) + '\n');
-  await fs.copyFile(path.join(root, 'test/fixtures/hag-generated-history.json'), path.join(output, 'replies.json'));
+  await fs.copyFile(path.join(root, replyFixture), path.join(output, 'replies.json'));
   await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src data:"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
   for (const name of ['config', 'cache', 'state', 'data', 'runtime', 'tmp']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
   const environment = { ELECTRON_RUN_AS_NODE: '',
@@ -71,9 +75,10 @@ if (!process.versions.electron) {
       if ((await fs.stat(path.join(output, name))).isFile()) artifacts[name] = sha256(await fs.readFile(path.join(output, name)));
     }
     await fs.writeFile(path.join(output, 'prepared-live.json'), JSON.stringify({
-      profile: 'antimatter-ui-history-c2048', backendQualified: false, baseUrl: liveBaseUrl,
+      profile: liveProfile, backendQualified: false, baseUrl: liveBaseUrl,
       processSeconds, requestSeconds: 240, maximumRequests: 2, artifacts,
-      command: [electron, '--no-sandbox', '--ozone-platform=headless', launcher, '--fixture', output, `--live-base-url=${liveBaseUrl}`],
+      command: [electron, '--no-sandbox', '--ozone-platform=headless', launcher, '--fixture', output, `--live-base-url=${liveBaseUrl}`,
+        ...(liveStopReuse ? ['--live-stop-reuse'] : [])],
       environment,
     }, null, 2) + '\n');
     if (prepareLive) { console.log('Prepared live client; no endpoint contacted. External containment and admission are required for qualification.'); process.exit(0); }
@@ -87,6 +92,7 @@ if (!process.versions.electron) {
       ...(reloadBetweenTurns ? ['--reload-between-turns'] : []),
       ...(providerSse ? ['--provider-sse'] : []),
       ...(liveBaseUrl ? [`--live-base-url=${liveBaseUrl}`] : []),
+      ...(liveStopReuse ? ['--live-stop-reuse'] : []),
       ...(interruptFirst ? [`--interrupt-first=${interruptFirst}`] : []),
       ...(phase ? ['--restart-between-turns', '--phase', phase] : [])], {
       stdio: 'inherit', env: { ...process.env, ...environment },
@@ -155,10 +161,11 @@ if (!process.versions.electron) {
     models: [{ id: model, name: model }] };
   const expectedProviderError = `${provider.name} stream failed: fixture stream failure (fixture_error)`;
   const replyText = (turn) => {
-    const raw = captured.turns[turn].response.choices[0].message.content;
+    const raw = liveStopReuse && turn === 0 ? providerHost.records[0]?.contentChunks.join('') ?? ''
+      : captured.turns[turn].response.choices[0].message.content;
     return interruptFirst && turn === 0 ? raw.slice(0, -1) : raw;
   };
-  const completedText = (turn) => replyText(turn) + (interruptFirst && turn === 0
+  const completedText = (turn) => replyText(turn) + (liveStopReuse && turn === 0 ? '\n\n_Stopped._' : interruptFirst && turn === 0
     ? interruptFirst === 'cancel' ? '\n\n_Stopped._' : `\n\nError: ${expectedProviderError}` : '');
   const expectedMessages = (turn) => captured.turns[turn].request.messages
     .filter((message) => message.role !== 'system')
@@ -168,13 +175,14 @@ if (!process.versions.electron) {
   const person = { name: 'Fixture', pronouns: '', about: '', updatedAt: 1 };
   const requests = [], pending = [], errors = [], channels = [], checkpoints = [], loads = [], rendererCheckpoints = [];
   const consoleErrors = [], providerErrors = [], cancellations = [];
-  let reload = null, restart = null;
+  let reload = null, restart = null, stopReuse = null;
   let window;
   const providerHost = providerSse
     ? (await import(pathToFileURL(path.join(output, 'host.cjs')).href)).createProviderHost(
       path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload), interruptFirst)
     : liveBaseUrl ? (await import(pathToFileURL(path.join(output, 'live-host.cjs')).href)).createLiveProviderHost(
-      path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload)) : null;
+      path.join(output, 'user-data'), provider, captured, (channel, payload) => window.webContents.send(channel, payload),
+      liveStopReuse ? 'stop-reuse' : 'history') : null;
   const authorize = (event) => {
     assert.equal(event.sender, window.webContents);
     assert.equal(event.senderFrame, window.webContents.mainFrame);
@@ -313,16 +321,42 @@ if (!process.versions.electron) {
         assert.equal(request.maxTokens, undefined); assert.equal(request.useTools, true);
         assert.deepEqual(request.messages.map(({ role, content }) => ({ role, content })), expectedMessages(turn));
         assert.ok(request.messages.every((message) => Object.keys(message).sort().join(',') === 'content,id,role'));
-        if (turn) {
+        if (turn && !liveStopReuse) {
           const firstRequest = prior ? prior.requests[0] : requests[0];
           assert.equal(request.threadId, firstRequest.threadId);
           assert.notEqual(request.requestId, firstRequest.requestId);
           assert.equal(request.messages[0].id, firstRequest.messages[0].id);
           assert.equal(request.messages[1].id, firstRequest.requestId);
         }
-        const raw = replyText(turn);
+        let raw = replyText(turn);
         const chunks = [raw.slice(0, 3), raw.slice(3, 14), raw.slice(14)];
-        if (liveBaseUrl) {
+        if (liveStopReuse && turn === 0) {
+          await waitFor('visible live numeric content and Stop button', async () => {
+            const record = providerHost.records[0];
+            assert.ok(!record?.settled, 'first live request finished before Stop');
+            return record?.contentChunks.length > 0 && await run(`(() => {
+              const reply = document.querySelector('article[aria-label$=" response"] .font-chat-surface');
+              return Boolean(reply && reply.getClientRects().length && /\\d/.test(reply.innerText) && document.querySelector('[aria-label="Stop generating"]'));
+            })()`);
+          }, 240_000);
+          const record = providerHost.records[0];
+          assert.equal(record.transportClosed, false);
+          assert.equal(record.responseEof, false);
+          stopReuse = { firstThreadId: request.threadId, firstRequestId: request.requestId,
+            stop: await run(`(() => {
+              const reply = document.querySelector('article[aria-label$=" response"] .font-chat-surface');
+              const button = document.querySelector('[aria-label="Stop generating"]');
+              if (!reply || !reply.getClientRects().length || !/\\d/.test(reply.innerText) || !button) throw new Error('Stop requires visible numeric content');
+              const evidence = { clickedAt: Date.now(), visibleTextBeforeStop: reply.innerText };
+              button.click(); return evidence;
+            })()`) };
+          await waitFor('stopped live transport settled', () => record.settled && providerHost.idle());
+          assert.equal(record.completed, false); assert.equal(record.outcome, 'cancelled');
+          assert.equal(record.cancelRequests, 1); assert.equal(record.abortObserved, true);
+          assert.equal(record.transportClosed, true); assert.equal(record.responseEof, false);
+          assert.equal(record.result, null); assert.ok(record.checkpointed > 0);
+          raw = record.contentChunks.join('');
+        } else if (liveBaseUrl) {
           // Actual transport owns all content and completion. In particular JSON fallback
           // can complete before the renderer saves a separate streaming checkpoint.
           await waitFor('live provider settled', () => providerHost.records[turn]?.settled && providerHost.idle(), 245_000);
@@ -366,14 +400,15 @@ if (!process.versions.electron) {
         const finished = storedMessages(request.threadId).at(-1);
         assert.equal(finished.content, completedText(turn));
         assert.equal(finished.meta.failed, interruptFirst === 'error' && turn === 0);
-        assert.equal(finished.meta.chunks, liveBaseUrl ? providerHost.records[turn].contentChunks.length
+        assert.equal(finished.meta.chunks, liveBaseUrl ? providerHost.records[turn].contentChunks.length + (liveStopReuse && turn === 0 ? 1 : 0)
           : chunks.length + (interruptFirst === 'cancel' && turn === 0 ? 1 : 0));
         assert.ok(finished.meta.finishedAt >= finished.meta.createdAt);
         if (liveBaseUrl) {
           assert.deepEqual(storedMessages(request.threadId).map((message) => message.id), [...request.messages.map((message) => message.id), request.requestId]);
           await waitFor('visible live assistant reply', () => run(`(() => {
             const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
-            return replies.length === ${turn + 1} && replies.at(-1).textContent.includes('ready.');
+            return replies.length === ${liveStopReuse ? 1 : turn + 1}
+              && replies.at(-1).textContent.includes(${JSON.stringify(liveStopReuse && turn === 0 ? 'Stopped.' : 'ready.')});
           })()`));
           const incoming = () => rendererCheckpoints.find((checkpoint) => checkpoint.threads
             .find((thread) => thread.id === request.threadId)?.messages.at(-1)?.id === request.requestId
@@ -384,8 +419,9 @@ if (!process.versions.electron) {
         }
         if (providerHost) {
           const record = providerHost.records.at(-1);
-          assert.equal(record.completed, !(interruptFirst && turn === 0));
-          assert.equal(record.outcome, interruptFirst && turn === 0 ? interruptFirst === 'cancel' ? 'cancelled' : 'error' : 'finished');
+          assert.equal(record.completed, !((interruptFirst || liveStopReuse) && turn === 0));
+          assert.equal(record.outcome, liveStopReuse && turn === 0 ? 'cancelled'
+            : interruptFirst && turn === 0 ? interruptFirst === 'cancel' ? 'cancelled' : 'error' : 'finished');
           assert.equal(record.settled, true); assert.equal(record.transportClosed, true);
           if (!liveBaseUrl) assert.equal(record.abortListenerRemoved, true);
           if (interruptFirst && turn === 0) {
@@ -395,6 +431,26 @@ if (!process.versions.electron) {
             assert.equal(record.bodyCancelled, interruptFirst === 'error');
             await waitFor('visible interruption notice', () => run(`document.body.textContent.includes(${JSON.stringify(interruptFirst === 'cancel' ? 'Stopped.' : expectedProviderError)})`));
           }
+        }
+        if (liveStopReuse && turn === 0) {
+          await waitFor('visible Stop notice', () => run("document.body.textContent.includes('Stopped.')"));
+          stopReuse.stoppedCheckpoint = structuredClone(finished);
+          stopReuse.newChatClickedAt = await run(`(() => {
+            const buttons = [...document.querySelectorAll('button')].filter((button) => button.textContent.trim() === 'New chat');
+            if (buttons.length !== 1) throw new Error('Expected the actual New chat button');
+            const clickedAt = Date.now(); buttons[0].click(); return clickedAt;
+          })()`);
+          await waitFor('fresh empty conversation checkpoint', () => {
+            const saved = store.load();
+            return saved.activeThreadId !== request.threadId
+              && saved.threads.find((thread) => thread.id === saved.activeThreadId)?.messages.length === 0;
+          });
+          const saved = store.load();
+          stopReuse.secondThreadId = saved.activeThreadId;
+          stopReuse.freshCheckpoint = structuredClone(saved.threads.find((thread) => thread.id === saved.activeThreadId));
+          assert.equal(requests.length, 1, 'New chat must not dispatch inference');
+          await waitFor('fresh empty conversation view', () => run(`document.querySelectorAll('article[aria-label$=" response"]').length === 0
+            && Boolean(document.querySelector('[aria-label="Send message"]'))`));
         }
         if (reloadBetweenTurns && turn === 0) {
           const disk = JSON.parse(await fs.readFile(store.location(), 'utf8'));
@@ -412,7 +468,17 @@ if (!process.versions.electron) {
       assert.equal(Boolean(reload), reloadBetweenTurns);
       assert.equal(Boolean(restart), phase === 'second');
       const persisted = JSON.parse(await fs.readFile(store.location(), 'utf8'));
-      assert.deepEqual(persisted.threads[0].messages.map(({ role, content }) => ({ role, content })), [
+      if (liveStopReuse) {
+        assert.equal(requests[1].threadId, stopReuse.secondThreadId);
+        assert.notEqual(requests[1].threadId, requests[0].threadId);
+        assert.equal(requests[1].messages.length, 1);
+        assert.equal(providerHost.records[1].resumed, false);
+        assert.deepEqual(persisted.threads.find((thread) => thread.id === requests[0].threadId).messages
+          .map(({ role, content }) => ({ role, content })), [
+          ...expectedMessages(0), { role: 'assistant', content: completedText(0) },
+        ]);
+      }
+      assert.deepEqual(persisted.threads.find((thread) => thread.id === requests.at(-1).threadId).messages.map(({ role, content }) => ({ role, content })), [
         ...expectedMessages(endTurn - 1),
         { role: 'assistant', content: completedText(endTurn - 1) },
       ]);
@@ -420,7 +486,7 @@ if (!process.versions.electron) {
       const interruptedHere = interruptFirst && !prior;
       assert.equal(consoleErrors.length, interruptedHere && interruptFirst === 'error' ? 1 : 0);
       assert.equal(providerErrors.length, consoleErrors.length);
-      assert.deepEqual(cancellations, interruptedHere && interruptFirst === 'cancel' ? [{ runId: requests[0].requestId, accepted: true }] : []);
+      assert.deepEqual(cancellations, liveStopReuse || interruptedHere && interruptFirst === 'cancel' ? [{ runId: requests[0].requestId, accepted: true }] : []);
       if (providerHost) {
         assert.equal(providerHost.records.length, requests.length);
         assert.ok(providerHost.records.every((record) => record.settled && record.outcome && record.wire
@@ -432,20 +498,22 @@ if (!process.versions.electron) {
         modelExecution: liveBaseUrl ? 'external-endpoint-unverified' : false, versions: process.versions, requests,
         persisted, checkpointCount: checkpoints.length, hydrationCount: loads.length, reload, restart, process: processIdentity,
         providerPipeline: providerHost ? { transport: liveBaseUrl ? 'loopback-http' : 'in-process-sse-fixture', turns: providerHost.records } : null,
-        live: liveBaseUrl ? { profile: 'antimatter-ui-history-c2048', baseUrl: liveBaseUrl,
+        live: liveBaseUrl ? { profile: liveProfile, baseUrl: liveBaseUrl,
           backendQualified: false, processSeconds, requestSeconds: 240, maximumRequests: 2 } : null,
-        interruption: interruptFirst ? { kind: interruptFirst, consoleErrors, providerErrors, cancellations } : null,
+        interruption: liveStopReuse || interruptFirst ? { kind: liveStopReuse ? 'cancel' : interruptFirst, consoleErrors, providerErrors, cancellations } : null,
+        stopReuse,
         channels: [...new Set(channels)].sort(),
         captureProvenance: captured.provenance };
       await fs.writeFile(path.join(output, phase ? `report-${phase}.json` : 'report.json'), JSON.stringify(report, null, 2) + '\n');
       console.log(phase ? `HAG conversation UI smoke phase ${phase} passed.`
+        : liveStopReuse ? 'HAG live Stop/reuse client passed: actual Stop after visible content, aborted transport, and fresh conversation reuse.'
         : `HAG conversation UI smoke passed: two composer submissions, real preload IPC, chunk routing, completion, durable raw history, and second-request identity${reload ? '; renderer reload and disk hydration verified' : ''}.`);
       if (providerHost) { console.log('Production request preparation, tool loop, provider transport and transcript checks passed.'); providerHost.dispose(); }
       window.destroy(); app.exit(0);
     } catch (error) {
       providerHost?.dispose();
       console.error(error, errors);
-      await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, consoleErrors, providerErrors, cancellations, requests, channels, reload, restart, process: processIdentity, loads, rendererCheckpoints, providerPipeline: providerHost?.records,
+      await fs.writeFile(path.join(output, phase ? `failure-${phase}.json` : 'failure.json'), JSON.stringify({ error: String(error), errors, consoleErrors, providerErrors, cancellations, requests, channels, reload, restart, stopReuse, process: processIdentity, loads, rendererCheckpoints, providerPipeline: providerHost?.records,
         text: window.isDestroyed() ? null : await run('document.body.textContent').catch(() => null) }, null, 2));
       window.destroy(); app.exit(1);
     }

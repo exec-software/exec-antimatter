@@ -1,10 +1,14 @@
-# Antimatter v9
+# Antimatter v10
 
 This source update adds Ny development tools, consistent accent colors, streaming Live voice,
 and guided model setup, and includes the latest resizable sidebar. The package compatibility
-version is 9.0.0. Updating these source pins does not publish installers or replace existing
+version is 10.0.0. Updating these source pins does not publish installers or replace existing
 release artifacts.
 
+- **HAG development qualification:** the opt-in live editor smoke can click Stop after
+  visible count-up content, verify the HTTP abort, and submit a fresh conversation.
+  The external Beholdd gate still has to prove native cancellation, healthy reset and
+  CPU parity on reuse; the client alone does not claim backend qualification.
 - **Ny workspace:** create starter projects, discover or select a coherent Ny SDK, edit with
   highlighting and snippets, and use SDK completion, hover, definition lookup, and a searchable
   symbol outline. Check, Build, Run, and Debug save modified files and use the real toolchain.

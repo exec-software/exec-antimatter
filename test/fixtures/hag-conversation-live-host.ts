@@ -13,6 +13,16 @@ import type captured from './hag-generated-history.json';
 
 const REQUEST_DEADLINE_MS = 240_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
+export type LiveFixture = { turns: Array<{
+  request: Omit<typeof captured.turns[number]['request'], 'temperature'> & { temperature?: number };
+  response: typeof captured.turns[number]['response'] | null;
+}> };
+export type LiveMode = 'history' | 'stop-reuse';
+
+/** Hidden thinking markup alone is not visible content eligible for Stop. */
+export function hasVisibleCount(content: string): boolean {
+  return /\d/.test(content.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, ''));
+}
 
 /** Require an explicitly forwarded local listener; never resolve a hostname or follow redirects. */
 export function validateLiveBaseUrl(baseUrl: string): string {
@@ -51,6 +61,12 @@ export interface LiveTurnRecord {
   error: string | null;
   checkpointed: number;
   cancelRequests: number;
+  firstContentAt: number | null;
+  cancelRequestedAt: number | null;
+  abortObserved: boolean;
+  abortObservedAt: number | null;
+  abortListenerRemoved: boolean;
+  transportClosedAt: number | null;
   timedOut: boolean;
   bodyCancelled: boolean;
   transportClosed: boolean;
@@ -68,8 +84,9 @@ export interface LiveTurnRecord {
 export function createLiveProviderHost(
   directory: string,
   source: ProviderConfig,
-  fixture: typeof captured,
+  fixture: LiveFixture,
   send: (channel: string, payload: unknown) => void,
+  mode: LiveMode = 'history',
 ) {
   const baseUrl = validateLiveBaseUrl(source.baseUrl);
   const endpoint = `${baseUrl}/chat/completions`;
@@ -79,14 +96,24 @@ export function createLiveProviderHost(
   assert.equal(fixture.turns.length, 2);
   assert.equal(source.models[0].id, fixture.turns[0].request.model);
   const model = source.models[0].id;
+  assert.ok(mode === 'history' || mode === 'stop-reuse');
+  const stopReuse = mode === 'stop-reuse';
+  assert.deepEqual(fixture.turns.map((turn) => turn.request.max_tokens), stopReuse ? [64, 16] : [128, 128]);
+  assert.ok(fixture.turns[1].response, 'the successful reuse reply needs an oracle');
+  if (stopReuse) assert.equal(fixture.turns[0].response, null, 'the cancelled request has no response oracle');
+  else assert.ok(fixture.turns[0].response);
   profiles.useConfigPath(join(directory, 'profiles.json'));
   transcripts.useRoot(join(directory, 'transcripts'));
-  profiles.setOverride(source.id, model, { contextTokens: 2048, maxOutputTokens: 128, compaction: 'drop' });
-  const profile = profiles.withEngineContext(profiles.resolve({
-    providerId: source.id, modelId: model, serverContextTokens: 2048,
-  }), 2048);
-  assert.equal(profile.contextTokens, 2048);
-  assert.equal(profile.maxOutputTokens, 128);
+  const turnProfile = (turn: number) => {
+    const maxOutputTokens = fixture.turns[turn].request.max_tokens;
+    profiles.setOverride(source.id, model, { contextTokens: 2048, maxOutputTokens, compaction: 'drop' });
+    const profile = profiles.withEngineContext(profiles.resolve({
+      providerId: source.id, modelId: model, serverContextTokens: 2048,
+    }), 2048);
+    assert.equal(profile.contextTokens, 2048);
+    assert.equal(profile.maxOutputTokens, maxOutputTokens);
+    return profile;
+  };
   // No prepare callback: source lifecycle/automatic model launch is outside this fixture.
   const provider = new OpenAICompatibleProvider({ ...source, apiKey: '' });
   const records: LiveTurnRecord[] = [];
@@ -108,14 +135,23 @@ export function createLiveProviderHost(
     assert.ok(init?.signal && !init.signal.aborted, 'live fetch needs the turn abort signal');
     assert.equal(record.wire, null);
     const { temperature: _temperature, ...expected } = structuredClone(fixture.turns[record.turn].request);
-    if (record.turn === 1) {
+    if (record.turn === 1 && !stopReuse) {
       assert.ok(records[0].completed && records[0].result, 'turn two requires an observed successful first reply');
       expected.messages.find((message) => message.role === 'assistant')!.content = records[0].result.content;
     }
     const body = JSON.parse(String(init.body));
     assert.deepEqual(body, { ...expected, stream: true }, 'live provider wire contract changed');
     record.wire = body;
-    const response = await originalFetch(input, init);
+    const signal = init.signal;
+    const onAbort = () => { record.abortObserved = true; record.abortObservedAt = Date.now(); };
+    signal.addEventListener('abort', onAbort, { once: true });
+    const removeAbortListener = () => {
+      signal.removeEventListener('abort', onAbort);
+      record.abortListenerRemoved = true;
+    };
+    let response: Response;
+    try { response = await originalFetch(input, init); }
+    catch (error) { removeAbortListener(); throw error; }
     record.responseStatus = response.status;
     record.contentType = response.headers.get('content-type');
     record.transport = record.contentType?.toLowerCase().includes('text/event-stream') ? 'sse' : 'json';
@@ -128,6 +164,8 @@ export function createLiveProviderHost(
       closed = true;
       record.rawResponse += decoder.decode();
       record.transportClosed = true;
+      record.transportClosedAt = Date.now();
+      removeAbortListener();
       reader.releaseLock();
     };
     // Capture the same bounded bytes the provider consumes, without an unconsumed tee branch.
@@ -203,8 +241,10 @@ export function createLiveProviderHost(
     assert.ok(record.transportClosed && record.transportBytes > 0);
     assert.equal(record.finishReason, 'stop');
     assert.equal(record.servedModel, model);
-    assert.deepEqual(record.usage, fixture.turns[record.turn].response.usage);
-    assert.equal(content, fixture.turns[record.turn].response.choices[0].message.content);
+    const oracle = fixture.turns[record.turn].response;
+    assert.ok(oracle, 'a successful response needs an oracle');
+    assert.deepEqual(record.usage, oracle.usage);
+    assert.equal(content, oracle.choices[0].message.content);
     assert.equal(content, record.contentChunks.join(''), 'provider callbacks must preserve actual response content');
     assert.equal(record.providerResult?.content, content);
     assert.equal(record.providerResult?.finishReason, record.finishReason);
@@ -215,13 +255,54 @@ export function createLiveProviderHost(
     assert.equal(metrics.completionTokens, record.usage!.completion_tokens);
   };
 
+  const verifyCancellation = (record: LiveTurnRecord) => {
+    assert.ok(stopReuse && record.turn === 0, 'only this profile admits a cancelled first request');
+    assert.equal(record.cancelRequests, 1);
+    assert.equal(record.timedOut, false);
+    assert.equal(record.completed, false);
+    assert.equal(record.providerResult, null);
+    assert.equal(record.responseStatus, 200);
+    assert.equal(record.transport, 'sse');
+    assert.equal(record.responseEof, false, 'Stop must precede normal EOF');
+    assert.ok(record.abortObserved && record.abortListenerRemoved && record.transportClosed);
+    assert.ok(record.firstContentAt !== null && record.cancelRequestedAt !== null
+      && record.abortObservedAt !== null && record.transportClosedAt !== null);
+    assert.ok(record.firstContentAt <= record.cancelRequestedAt
+      && record.cancelRequestedAt <= record.abortObservedAt
+      && record.abortObservedAt <= record.transportClosedAt);
+    assert.ok(hasVisibleCount(record.contentChunks.join('')), 'Stop requires actual visible numeric content');
+    assert.ok(record.checkpointed > 0, 'the interrupted tool loop must preserve its partial transcript');
+    // Cancellation may cut an in-flight frame in half. Inspect every complete data line;
+    // the broker independently binds the retained upstream prefix and socket shutdown.
+    const lines = record.rawResponse.split('\n');
+    lines.pop();
+    for (const line of lines) {
+      if (!line.trim().startsWith('data:')) continue;
+      const raw = line.trim().slice(5).trimStart();
+      assert.notEqual(raw, '[DONE]', 'Stop cannot qualify after a completion sentinel');
+      if (!raw) continue;
+      const payload = JSON.parse(raw);
+      assert.ok(!payload.error && !payload.usage, 'a stopped prefix cannot contain completion/error metadata');
+      assert.equal(payload.model, model);
+      for (const choice of payload.choices ?? []) {
+        assert.ok(!choice.finish_reason, 'Stop cannot qualify after a terminal frame');
+        assert.ok(!choice.delta?.tool_calls?.length, 'the stopped reply cannot request tools');
+      }
+    }
+  };
+
   return {
     records,
     idle: () => active === null && aborters.size === 0,
     cancel(runId: string) {
       const controller = aborters.get(runId);
       if (!controller || active?.requestId !== runId) return false;
+      if (stopReuse) {
+        if (active.turn !== 0 || active.cancelRequests || active.settled || active.transportClosed
+            || !hasVisibleCount(active.contentChunks.join(''))) return false;
+      }
       active.cancelRequests++;
+      active.cancelRequestedAt = Date.now();
       controller.abort();
       return true;
     },
@@ -240,7 +321,16 @@ export function createLiveProviderHost(
         assert.equal(request.maxTokens, undefined);
         assert.equal(request.temperature, undefined);
         const expected = structuredClone(fixture.turns[turn].request.messages.filter((message) => message.role !== 'system'));
-        if (turn === 1) {
+        if (turn === 1 && stopReuse) {
+          const first = records[0];
+          assert.ok(first.settled && first.outcome === 'cancelled' && first.transportClosed,
+            'the cancelled request must settle and close before reuse');
+          verifyCancellation(first);
+          assert.notEqual(request.threadId, first.request.threadId, 'reuse requires an actual fresh conversation');
+          assert.notEqual(request.requestId, first.requestId);
+          assert.equal(request.messages.length, 1, 'cancelled history must not enter the fresh request');
+          assert.notEqual(request.messages[0].id, first.request.messages[0].id);
+        } else if (turn === 1) {
           const first = records[0];
           assert.ok(first.completed && first.result, 'first reply must pass before another request');
           expected.find((message) => message.role === 'assistant')!.content = first.result.content;
@@ -251,7 +341,9 @@ export function createLiveProviderHost(
         }
         assert.deepEqual(request.messages.map(({ role, content }) => ({ role, content })), expected);
         const resumed = transcripts.resume(request.threadId, request.messages);
-        assert.equal(resumed !== null, turn === 1, 'turn two must resume the production transcript');
+        assert.equal(resumed !== null, turn === 1 && !stopReuse,
+          stopReuse ? 'fresh reuse must not resume the cancelled transcript' : 'turn two must resume the production transcript');
+        const profile = turnProfile(turn);
         const instructions = 'Use the existing project conventions.\n'.repeat(60).slice(0, 2048);
         const mode = request.accessMode ?? 'ask';
         const system = withSituation(renderInstructions([{
@@ -266,7 +358,9 @@ export function createLiveProviderHost(
           transportFragments: 0, transportBytes: 0, responseStatus: null, contentType: null, transport: null,
           rawResponse: '', usage: null, finishReason: null, servedModel: null, providerResult: null, metrics: [],
           contentChunks: [], reasoning: '', completed: false, settled: false, outcome: null, error: null,
-          checkpointed: 0, cancelRequests: 0, timedOut: false, bodyCancelled: false, transportClosed: false,
+          checkpointed: 0, cancelRequests: 0, firstContentAt: null, cancelRequestedAt: null,
+          abortObserved: false, abortObservedAt: null, abortListenerRemoved: false, transportClosedAt: null,
+          timedOut: false, bodyCancelled: false, transportClosed: false,
           responseEof: false, startedAt: Date.now(), settledAt: null, deadlineMs: REQUEST_DEADLINE_MS, result: null };
         records.push(record);
         active = record;
@@ -292,7 +386,10 @@ export function createLiveProviderHost(
           request: prepared.request, runId: request.requestId, mode, signal: controller.signal,
           toolRuntime: { enabledTools: () => [], callTool: async () => assert.fail('no tool dispatch expected') },
           fit: (messages, tools) => fitToBudget(messages, promptBudget(profile, tools)),
-          onContent: (content) => { current.contentChunks.push(content); send('chat:stream-data', { id: request.requestId, content }); },
+          onContent: (content) => {
+            if (content && current.firstContentAt === null) current.firstContentAt = Date.now();
+            current.contentChunks.push(content); send('chat:stream-data', { id: request.requestId, content });
+          },
           onReasoning: (content) => { current.reasoning += content; send('chat:reasoning', { id: request.requestId, content }); },
           onMetrics: (event) => current.metrics.push(structuredClone(event)),
           onTranscript: remember,
@@ -300,6 +397,7 @@ export function createLiveProviderHost(
           requestApproval: async () => assert.fail('no approval expected'),
         });
         assert.equal(current.timedOut, false, 'live turn exceeded 240 seconds');
+        assert.ok(!stopReuse || turn !== 0, 'the first Stop/reuse request must not finish normally');
         assert.equal(result.reason, 'finished');
         assert.equal(result.rounds, 1);
         assert.equal(result.toolCalls, 0);
@@ -311,6 +409,17 @@ export function createLiveProviderHost(
         current.completed = true;
         current.outcome = 'finished';
       } catch (error) {
+        if (stopReuse && turn === 0 && record && controller?.signal.aborted && record.cancelRequests === 1 && !record.timedOut) {
+          try {
+            verifyCancellation(record);
+            record.error = String(error);
+            record.outcome = 'cancelled';
+            // Match streamChat's thin cancellation boundary. The production tool loop,
+            // provider and fetch supplied all preceding bytes and the partial checkpoint.
+            send('chat:stream-data', { id: request.requestId, content: '\n\n_Stopped._' });
+            return;
+          } catch (invalidCancellation) { error = invalidCancellation; }
+        }
         failed = true;
         if (record) {
           record.error = String(error);

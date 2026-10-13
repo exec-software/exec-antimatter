@@ -9,15 +9,17 @@ import { OpenAICompatibleProvider } from '../src/api/providers/openai';
 import type { ChatRequest, ProviderConfig } from '../src/api/types';
 import * as profiles from '../src/main/modelProfiles';
 import * as transcripts from '../src/main/transcripts';
-import { createLiveProviderHost, validateLiveBaseUrl } from './fixtures/hag-conversation-live-host';
+import { createLiveProviderHost, hasVisibleCount, validateLiveBaseUrl, type LiveFixture, type LiveMode } from './fixtures/hag-conversation-live-host';
 import fixture from './fixtures/hag-generated-history.json';
+import stopFixture from './fixtures/hag-stop-reuse.json';
 
 // Only this test's ephemeral loopback server is contacted. It returns captured bytes and
 // never starts Beholdd, a model, Electron, or any native inference backend.
 type Wire = { method: string | undefined; url: string | undefined; body: Record<string, unknown> };
 type Reply = (response: ServerResponse, turn: number) => void | Promise<void>;
 
-async function setup(t: TestContext, reply: Reply, onEvent?: (channel: string, payload: any) => void) {
+async function setup(t: TestContext, reply: Reply, onEvent?: (channel: string, payload: any) => void,
+  liveFixture: LiveFixture = fixture, mode: LiveMode = 'history') {
   const directory = mkdtempSync(join(tmpdir(), 'hag-live-host-test-'));
   const oldProfiles = profiles.storeLocation(), oldTranscripts = transcripts.location();
   const requests: Wire[] = [], serverErrors: unknown[] = [];
@@ -53,14 +55,15 @@ async function setup(t: TestContext, reply: Reply, onEvent?: (channel: string, p
     rmSync(directory, { recursive: true, force: true });
     assert.deepEqual(serverErrors, [], 'the fake server must not fail independently of the client');
   });
-  host = createLiveProviderHost(directory, source, fixture, (channel, payload) => {
+  host = createLiveProviderHost(directory, source, liveFixture, (channel, payload) => {
     events.push({ channel, payload });
     onEvent?.(channel, payload);
-  });
+  }, mode);
   const request = (turn: number, rawParent = fixture.turns[0].response.choices[0].message.content): ChatRequest => ({
-    providerId: source.id, model: source.models[0].id, threadId: 'live-editor-thread',
+    providerId: source.id, model: source.models[0].id, threadId: mode === 'stop-reuse' ? `fresh-thread-${turn}` : 'live-editor-thread',
     requestId: `answer-${turn}`, responseMessageId: `answer-${turn}`, accessMode: 'read', useTools: true,
-    messages: [
+    messages: mode === 'stop-reuse' ? [{ id: `user-${turn}`, role: 'user',
+      content: liveFixture.turns[turn].request.messages.at(-1)!.content }] : [
       { id: 'user-0', role: 'user', content: fixture.turns[0].request.messages.at(-1)!.content },
       ...(turn === 1 ? [
         { id: 'answer-0', role: 'assistant' as const, content: rawParent },
@@ -312,4 +315,137 @@ test('live host admits only the exact explicit loopback endpoint shape', () => {
     'http://user:secret@127.0.0.1:31877/v1', 'http://127.0.0.1:31877/v1/',
     'http://127.0.0.1:31877/v1?extra=1', 'http://127.0.0.1:31877/v1#fragment',
   ]) assert.throws(() => validateLiveBaseUrl(invalid), undefined, invalid);
+});
+
+
+function stopPrefix(content = '<think>\n\n</think>\n\n1 2') {
+  const frame = (delta: Record<string, unknown>, finish: string | null = null) =>
+    `data: ${JSON.stringify({ id: 'stopped-reply', object: 'chat.completion.chunk',
+      model: stopFixture.turns[0].request.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  return frame({ role: 'assistant' }) + frame({ content });
+}
+
+async function stopContext(t: TestContext, prefix = stopPrefix()) {
+  const content = deferred(), closed = deferred();
+  const context = await setup(t, (response, turn) => {
+    response.setHeader('Content-Type', 'text/event-stream');
+    if (turn === 1) { response.end(sseReply(0)); return; }
+    response.once('close', closed.resolve);
+    response.flushHeaders();
+    response.write(prefix);
+  }, (channel, payload) => {
+    if (channel === 'chat:stream-data' && hasVisibleCount(payload.content)) content.resolve();
+  }, stopFixture, 'stop-reuse');
+  return { ...context, contentReceived: content.promise, responseClosed: closed.promise };
+}
+
+test('explicit live Stop/reuse closes a real socket after numeric content then admits a fresh conversation',
+  { timeout: 5_000 }, async (t) => {
+    const { host, request, requests, events, contentReceived, responseClosed } = await stopContext(t);
+    const stopped = host.stream(request(0), 0);
+    await contentReceived;
+    assert.equal(host.cancel('unrelated'), false);
+    assert.equal(host.records[0].settled, false);
+    assert.equal(host.cancel('answer-0'), true);
+    assert.equal(host.cancel('answer-0'), false, 'a repeated Stop must not count twice');
+    await stopped;
+    await responseClosed;
+    const first = host.records[0];
+    assert.equal(first.completed, false);
+    assert.equal(first.outcome, 'cancelled');
+    assert.equal(first.cancelRequests, 1);
+    assert.equal(first.abortObserved, true);
+    assert.equal(first.abortListenerRemoved, true);
+    assert.equal(first.transportClosed, true);
+    assert.equal(first.responseEof, false);
+    assert.equal(first.timedOut, false);
+    assert.ok(first.checkpointed > 0);
+    assert.equal(first.result, null);
+    assert.ok(first.firstContentAt! <= first.cancelRequestedAt!);
+    assert.ok(first.cancelRequestedAt! <= first.abortObservedAt!);
+    assert.ok(first.abortObservedAt! <= first.transportClosedAt!);
+    assert.ok(first.transportClosedAt! <= first.settledAt!);
+    assert.equal(events.filter((event) => event.channel === 'chat:stream-data').at(-1)!.payload.content, '\n\n_Stopped._');
+    assert.equal(host.idle(), true);
+    await host.stream(request(1), 1);
+    assert.equal(host.records[1].resumed, false);
+    assert.equal(host.records[1].completed, true);
+    assert.equal(host.records[1].outcome, 'finished');
+    assert.equal(host.records[1].result!.content, stopFixture.turns[1].response!.choices[0].message.content);
+    assert.deepEqual(requests.map((wire) => wire.body), stopFixture.turns.map((turn) => turn.request));
+    assert.deepEqual(host.records.map((record) => [record.maxTokens, record.attemptCount, record.providerCalls]),
+      [[64, 1, 1], [16, 1, 1]]);
+    await assert.rejects(host.stream(request(1), 2));
+    assert.equal(requests.length, 2);
+  });
+
+for (const corruption of ['thread', 'history', 'user-id'] as const) {
+  test(`live Stop/reuse rejects reuse with cancelled ${corruption} before another socket opens`,
+    { timeout: 5_000 }, async (t) => {
+      const { host, request, requests, contentReceived, responseClosed } = await stopContext(t);
+      const stopped = host.stream(request(0), 0);
+      await contentReceived;
+      assert.equal(host.cancel('answer-0'), true);
+      await stopped; await responseClosed;
+      const changed = request(1);
+      if (corruption === 'thread') changed.threadId = request(0).threadId;
+      if (corruption === 'history') changed.messages.unshift(...request(0).messages,
+        { id: 'answer-0', role: 'assistant', content: '1 2\n\n_Stopped._' });
+      if (corruption === 'user-id') changed.messages[0].id = request(0).messages[0].id;
+      await assert.rejects(host.stream(changed, 1));
+      assert.equal(requests.length, 1);
+    });
+}
+
+test('live Stop/reuse rejects natural first completion instead of calling it cancellation',
+  { timeout: 5_000 }, async (t) => {
+    const { host, request, requests } = await setup(t, (response) => {
+      response.setHeader('Content-Type', 'text/event-stream'); response.end(sseReply(0));
+    }, undefined, stopFixture, 'stop-reuse');
+    await assert.rejects(host.stream(request(0), 0), /must not finish normally/);
+    assert.equal(host.records[0].outcome, 'error');
+    assert.equal(host.cancel('answer-0'), false);
+    await assert.rejects(host.stream(request(1), 1));
+    assert.equal(requests.length, 1);
+  });
+
+test('live Stop/reuse refuses Stop before real numeric answer content', { timeout: 5_000 }, async (t) => {
+  const hidden = deferred(), closed = deferred();
+  let reply: ServerResponse | undefined;
+  const { host, request } = await setup(t, (response) => {
+    reply = response; response.once('close', closed.resolve);
+    response.setHeader('Content-Type', 'text/event-stream'); response.flushHeaders();
+    response.write(stopPrefix('<think>123</think>'));
+  }, (channel) => { if (channel === 'chat:stream-data') hidden.resolve(); }, stopFixture, 'stop-reuse');
+  const stopped = host.stream(request(0), 0);
+  await hidden.promise;
+  assert.equal(host.cancel('answer-0'), false);
+  assert.equal(host.records[0].cancelRequests, 0);
+  // A separate socket write supplies the actual answer; wait for its provider callback.
+  reply!.write(stopPrefix('1 2'));
+  const end = Date.now() + 1_000;
+  while (!hasVisibleCount(host.records[0].contentChunks.join('')) && Date.now() < end)
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  assert.ok(hasVisibleCount(host.records[0].contentChunks.join('')));
+  assert.equal(host.cancel('answer-0'), true);
+  await stopped; await closed.promise;
+});
+
+test('live Stop/reuse rejects a terminal frame in the cancelled prefix', { timeout: 5_000 }, async (t) => {
+  const terminal = `data: ${JSON.stringify({ model: stopFixture.turns[0].request.model,
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`;
+  const { host, request, requests, contentReceived } = await stopContext(t, stopPrefix() + terminal);
+  const rejected = assert.rejects(host.stream(request(0), 0), /terminal/);
+  await contentReceived;
+  assert.equal(host.cancel('answer-0'), true);
+  await rejected;
+  await assert.rejects(host.stream(request(1), 1));
+  assert.equal(requests.length, 1);
+});
+
+test('visible Stop admission ignores hidden and unterminated thinking content', () => {
+  assert.equal(hasVisibleCount('<think>1 2'), false);
+  assert.equal(hasVisibleCount('<think>123</think>'), false);
+  assert.equal(hasVisibleCount('<think>123</think>1'), true);
+  assert.equal(hasVisibleCount('1 2 3'), true);
 });
