@@ -445,6 +445,10 @@ with hardware acceleration disabled, network access blocked and a private tempor
 It verifies reply rendering, IPC chunk/completion handling, persisted raw history and the
 second outgoing request; it does not start inference or exercise the provider/SSE transport.
 The printed temporary directory contains the report and source hashes.
+Add `-- --reload-between-turns` to reload the renderer after the first completed
+reply and verify disk hydration, restored completion metadata and exact message
+IDs/content in the second submission. This keeps the fixture host running; it
+does not test a full application restart.
 
 ## Version
 
