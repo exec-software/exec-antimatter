@@ -685,4 +685,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // The recovery shell changed: it is driven by these pushes so a page that loaded late still
   // catches up, and a page that watches keeps rendering without polling.
   onRecoveryState: (callback: (state: unknown) => void) => subscribe('recovery:state', callback),
+
+  // Detached OS windows for floating tool windows.
+  detached: {
+    create: (toolWindowId: string, bounds?: { x: number; y: number; width: number; height: number }) =>
+      ipcRenderer.invoke('detached:create', toolWindowId, bounds),
+    close: (toolWindowId: string) => ipcRenderer.invoke('detached:close', toolWindowId),
+    bounds: (toolWindowId: string) => ipcRenderer.invoke('detached:bounds', toolWindowId),
+    list: () => ipcRenderer.invoke('detached:list'),
+    isDetachable: (toolWindowId: string) => ipcRenderer.invoke('detached:is-detachable', toolWindowId),
+    dock: (toolWindowId: string) => ipcRenderer.invoke('detached:dock', toolWindowId),
+  },
+  onDetachedBounds: (callback: (event: { toolWindowId: string; bounds: { x: number; y: number; width: number; height: number } }) => void) =>
+    subscribe('detached:bounds', callback),
+  onDetachedReady: (callback: (event: { toolWindowId: string }) => void) =>
+    subscribe('detached:ready', callback),
+  onDetachedClose: (callback: (event: { toolWindowId: string; bounds?: { x: number; y: number; width: number; height: number } }) => void) =>
+    subscribe('detached:close', callback),
 });
