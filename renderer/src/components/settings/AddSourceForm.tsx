@@ -154,6 +154,7 @@ export function AddSourceForm({ onAdded, prefill }: Props) {
           id: model.id,
           name: model.name,
           ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+          ...(model.maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens: model.maxEvaluatedTokens } : {}),
           ...(model.vision !== undefined ? { vision: model.vision } : {}),
         })),
         supportsStreaming: true,

@@ -19,11 +19,13 @@ const unchanged = (before: ManagedConnection, after: ManagedConnection | null): 
 /** Ephemeral router credentials are used only by the probe, never by the persistence path. */
 export async function inspectManagedSource(source: InferenceSource, persist: boolean, deps: ConnectionAccess & {
   probe(baseUrl: string, apiKey?: string, protocol?: WireProtocol): Promise<ProbeResult>;
+  current(id: string): InferenceSource | null;
   save(source: InferenceSource): InferenceSource;
 }): Promise<SourceRefreshResult> {
   const connection = deps.connectionFor(source.id);
   if (!connection) return { probe: unavailable(), saved: null };
   return refreshSource(source, persist, {
+    current: deps.current,
     save: (next) => {
       if (!unchanged(connection, deps.connectionFor(source.id))) throw new Error('Select this workload first, then refresh its connection.');
       return deps.save(next);

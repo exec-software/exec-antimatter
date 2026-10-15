@@ -60,6 +60,8 @@ export function discoverableConversationModels<T extends Model>(protocol: WirePr
  * context and capability metadata follow later server observations, including an explicit
  * `vision: false` (which is stronger than not saying). A value explicitly curated in the Model
  * Library is the exception: refreshes must not silently replace the user's declared contract.
+ * Execution caps are separate server facts: explicit numbers or null replace them regardless
+ * of a curated context window. Omission is an incomplete observation and retains the prior cap.
  */
 export function persistedModel(model: ProbedModel, previous?: Model): Model {
   // `manuallyDeclared` predates the explicit provenance flags in development stores. Treat only
@@ -71,6 +73,9 @@ export function persistedModel(model: ProbedModel, previous?: Model): Model {
   const visionCurated =
     previous?.visionCurated === true || (previous?.manuallyDeclared === true && previous.vision !== undefined);
   const contextWindow = contextCurated ? previous?.contextWindow : (model.contextWindow ?? previous?.contextWindow);
+  const maxEvaluatedTokens = model.maxEvaluatedTokens === undefined
+    ? previous?.maxEvaluatedTokens
+    : model.maxEvaluatedTokens;
   const vision = visionCurated ? previous?.vision : (model.vision ?? previous?.vision);
   return {
     id: model.id,
@@ -78,6 +83,7 @@ export function persistedModel(model: ProbedModel, previous?: Model): Model {
     ...(previous?.architecture !== undefined ? { architecture: previous.architecture } : {}),
     ...(previous?.quantization !== undefined ? { quantization: previous.quantization } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens } : {}),
     ...(vision !== undefined ? { vision } : {}),
     ...(previous?.manuallyDeclared !== undefined ? { manuallyDeclared: previous.manuallyDeclared } : {}),
     ...(previous?.nameCurated ? { nameCurated: true } : {}),
@@ -136,6 +142,7 @@ export function mergeProbedModels(configured: Model[], observed: ProbedModel[]):
       merged.architecture === model.architecture &&
       merged.quantization === model.quantization &&
       merged.contextWindow === model.contextWindow &&
+      merged.maxEvaluatedTokens === model.maxEvaluatedTokens &&
       merged.vision === model.vision &&
       merged.manuallyDeclared === model.manuallyDeclared &&
       merged.nameCurated === model.nameCurated &&
@@ -234,6 +241,21 @@ function reportedContext(entry: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
+/** A fixed execution cap is not a model context guess and must never be coerced or rounded. */
+function reportedMaxEvaluatedTokens(entry: Record<string, unknown>): number | null | undefined {
+  const limits = entry.execution_limits;
+  if (limits === undefined) return undefined;
+  if (limits === null || typeof limits !== 'object' || Array.isArray(limits)) {
+    throw new Error('invalid model execution_limits: expected an object');
+  }
+  const value = (limits as Record<string, unknown>).max_evaluated_tokens;
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error('invalid model execution_limits.max_evaluated_tokens: expected a positive safe integer or null');
+  }
+  return value;
+}
+
 /**
  * Asks a source what it is serving. All supported connectors expose `GET {baseUrl}/models`, but
  * Anthropic authenticates that request with its own header and API-version contract.
@@ -326,6 +348,7 @@ export async function probeSource(
         name: typeof entry.display_name === 'string' ? entry.display_name : undefined,
         loaded: typeof entry.loaded === 'boolean' ? entry.loaded : undefined,
         contextWindow: reportedContext(entry),
+        maxEvaluatedTokens: reportedMaxEvaluatedTokens(entry),
         vision: reportedVision(entry),
       }))
       .filter((entry) => entry.id)
@@ -334,6 +357,7 @@ export async function probeSource(
         name: entry.name || entry.id,
         loaded: entry.loaded,
         contextWindow: entry.contextWindow,
+        ...(entry.maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens: entry.maxEvaluatedTokens } : {}),
         vision: entry.vision,
       }));
     const models = discoverableConversationModels(protocol, catalog);

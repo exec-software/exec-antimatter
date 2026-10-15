@@ -50,6 +50,15 @@ function optionalPositiveInteger(value: unknown, what: string): number | undefin
   return Number(value);
 }
 
+/** Keep the discovery distinction between an unknown cap and an explicit no-cap observation. */
+function optionalExecutionCap(value: unknown, what: string): number | null | undefined {
+  if (value === undefined || value === null) return value;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${what} must be a positive safe integer or null.`);
+  }
+  return value;
+}
+
 function model(value: unknown, index: number): Model {
   const candidate = record(value, `Model ${index + 1}`);
   const id = text(candidate.id, `Model ${index + 1} id`, 2_048);
@@ -57,6 +66,7 @@ function model(value: unknown, index: number): Model {
   const architecture = optionalText(candidate.architecture, `Model ${index + 1} architecture`, 160);
   const quantization = optionalText(candidate.quantization, `Model ${index + 1} quantization`, 160);
   const contextWindow = optionalPositiveInteger(candidate.contextWindow, `Model ${index + 1} context window`);
+  const maxEvaluatedTokens = optionalExecutionCap(candidate.maxEvaluatedTokens, `Model ${index + 1} execution limit`);
   if (candidate.vision !== undefined && typeof candidate.vision !== 'boolean') {
     throw new Error(`Model ${index + 1} vision capability must be true or false.`);
   }
@@ -66,6 +76,7 @@ function model(value: unknown, index: number): Model {
     ...(architecture ? { architecture } : {}),
     ...(quantization ? { quantization } : {}),
     ...(contextWindow ? { contextWindow } : {}),
+    ...(maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens } : {}),
     ...(typeof candidate.vision === 'boolean' ? { vision: candidate.vision } : {}),
   };
 }

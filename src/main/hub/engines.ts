@@ -196,6 +196,8 @@ function downloadModel(record: DownloadRecord, siblings: Model[], id: string, cu
     ...(architecture ? { architecture } : {}),
     ...(quantization ? { quantization } : {}),
     ...(effectiveContext ? { contextWindow: effectiveContext } : {}),
+    // Capacity belongs to this observed server/model pair, never to a sibling or GGUF file.
+    ...(current?.maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens: current.maxEvaluatedTokens } : {}),
     ...(current?.vision !== undefined ? { vision: current.vision } : {}),
     ...(current?.manuallyDeclared !== undefined ? { manuallyDeclared: current.manuallyDeclared } : {}),
     ...(current?.contextWindowCurated ? { contextWindowCurated: true } : {}),

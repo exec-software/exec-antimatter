@@ -74,8 +74,7 @@ export function runShellCommand(
 /** The model/context profile for one provider-model, like the chat window computes it. */
 function profileFor(providerManager: ProviderManager, providerId: string, modelId: string) {
   const source = providerManager.listProviders().find((entry) => entry.id === providerId);
-  const reported = source?.models.find((model) => model.id === modelId)?.contextWindow ?? null;
-  return modelProfiles.resolve({ providerId, modelId, serverContextTokens: reported });
+  return modelProfiles.resolveSourceProfile(source?.models ?? [], providerId, modelId);
 }
 
 export interface RecoveryApp {
