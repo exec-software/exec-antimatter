@@ -344,9 +344,48 @@ test('a long turn cannot grow its digest without bound', () => {
 
   assert.ok(digest.split('\n').filter((line) => line.startsWith('- ')).length <= 24);
   assert.match(digest, /\(and 176 earlier calls not listed\)/);
-  // The newest calls are the ones worth keeping: they are the work still being built on.
+  // Both ends survive, and the elision sits between them.
+  //
+  // This used to keep only the newest calls, on the reasoning that they are the
+  // work still being built on. That is true and it is not sufficient: a long
+  // session lost track of which directory it was working in, because the calls
+  // that established the ground had aged out while the recent ones only showed
+  // where the conversation had drifted. The oldest calls say where the work
+  // lives; the newest say what it is doing. Keeping one end loses the other.
   assert.match(digest, /file-199\.ts/);
-  assert.equal(digest.includes('file-0.ts'), false);
+  assert.match(digest, /file-0\.ts/);
+  const lines = digest.split('\n');
+  const gap = lines.findIndex((line) => line.startsWith('(and 176 earlier'));
+  const oldest = lines.findIndex((line) => line.includes('file-0.ts'));
+  const newest = lines.findIndex((line) => line.includes('file-199.ts'));
+  assert.ok(oldest < gap && gap < newest, 'the elision belongs between the ends it separates');
+  // The middle is what goes: neither end should reach halfway through the span.
+  assert.equal(digest.includes('file-100.ts'), false);
+});
+
+test('the oldest calls survive repeated compaction, not just the first', () => {
+  // The reported failure was a two-hour session, which compacts many times. A
+  // digest that preserved its oldest end only on the first pass would lose the
+  // ground on the second, so the carry-forward has to be cumulative at both
+  // ends rather than only at the recent one.
+  const span = (from: number, count: number): Message[] =>
+    Array.from({ length: count }, (_, index) => ({
+      id: `a${from + index}`,
+      role: 'assistant' as const,
+      content: '',
+      toolCalls: [call('edit_file', { path: `project/file-${from + index}.ts` })],
+    }));
+
+  let marker = compactionNotice(60, compactionDigest(span(0, 60)));
+  for (let round = 1; round <= 5; round += 1) {
+    marker = compactionNotice(60, compactionDigest([marker, ...span(round * 60, 60)]));
+  }
+
+  // 360 calls later, the first file is still named.
+  assert.match(marker.content, /project\/file-0\.ts/);
+  // And so is the most recent.
+  assert.match(marker.content, /project\/file-359\.ts/);
+  assert.ok(marker.content.split('\n').filter((line) => line.startsWith('- ')).length <= 24);
 });
 
 test('the gap marker is worth one more old exchange, but never worth overflowing', () => {
