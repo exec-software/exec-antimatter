@@ -288,8 +288,23 @@ const digestSubject = (rawArguments: string): string => {
   return '';
 };
 
-/** How many action lines a digest carries. Older ones become a count, so it cannot grow forever. */
+/** How many action lines a digest carries. The rest become a count, so it cannot grow forever. */
 const DIGEST_LINES = 24;
+/**
+ * How many of those lines come from the beginning of the span.
+ *
+ * Keeping only the most recent calls is what lets a long session forget where it
+ * is working. The oldest calls are the ones that establish the ground — which
+ * directory the work lives in, which file was made first — and the newest only
+ * show where the conversation has most recently drifted. A model reading a
+ * digest of nothing but recent calls infers the project directory from the
+ * drift, and starts writing somewhere else.
+ *
+ * So the digest keeps both ends and elides the middle, which is the same shape
+ * `fitToBudget` already uses on the messages themselves: preserve the opening,
+ * preserve the recent tail, compact what is between them.
+ */
+const DIGEST_OLDEST = 8;
 const DIGEST_HEADING = 'Actions from the compacted part of this conversation, oldest first:';
 
 /**
@@ -336,16 +351,32 @@ export function compactionDigest(dropped: readonly Message[]): string | undefine
   }
 
   if (!prose.length && !lines.length) return undefined;
+
+  // Elide from the middle, keeping both ends. See DIGEST_OLDEST.
+  let gap: string[] = [];
   if (lines.length > DIGEST_LINES) {
     elided += lines.length - DIGEST_LINES;
-    lines.splice(0, lines.length - DIGEST_LINES);
+    lines.splice(DIGEST_OLDEST, lines.length - DIGEST_LINES);
   }
+  if (elided) {
+    // Wording and leading shape are load-bearing: the carry-forward parser above
+    // recognises an elision line by this prefix, so a later digest that replaces
+    // this one keeps the count instead of silently resetting it to zero.
+    gap = [`(and ${elided} earlier ${elided === 1 ? 'call' : 'calls'} not listed)`];
+  }
+
+  const rendered = elided && lines.length > DIGEST_OLDEST
+    ? [
+        ...lines.slice(0, DIGEST_OLDEST).map((line) => `- ${line}`),
+        ...gap,
+        ...lines.slice(DIGEST_OLDEST).map((line) => `- ${line}`),
+      ]
+    : [...lines.map((line) => `- ${line}`), ...gap];
 
   const actions = lines.length
     ? [
         DIGEST_HEADING,
-        ...lines.map((line) => `- ${line}`),
-        ...(elided ? [`(and ${elided} earlier ${elided === 1 ? 'call' : 'calls'} not listed)`] : []),
+        ...rendered,
         'These ran. Their output is gone, not their effect — check the workspace before ' +
           'concluding that work described here was never done.',
       ].join('\n')
