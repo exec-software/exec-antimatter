@@ -7,7 +7,10 @@ import { ConfirmDialog } from '../ConfirmDialog';
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:cursor-default disabled:opacity-50';
 const field = 'rounded-md border border-line bg-surface-2 px-2.5 py-2 text-xs text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none';
 const channelNameValid = (name: string) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name);
-const authorName = (message: BotChatMessage) => message.sender.kind === 'human' ? message.sender.name : message.sender.title;
+// An outside agent has a name but no thread and no title, so the two-way test
+// this replaced read an undefined title for it.
+const authorName = (message: BotChatMessage) =>
+  message.sender.kind === 'agent' ? message.sender.title : message.sender.name;
 export interface PublicBotChatDraft { body: string; clientMessageId: string; replyTo?: string; mentionThreadIds: string[] }
 type DraftState = [Record<string, PublicBotChatDraft>, Dispatch<SetStateAction<Record<string, PublicBotChatDraft>>>];
 
@@ -26,11 +29,15 @@ function PublicPost({ message, reply, mentions, canReply, canModerate, onReply, 
   onReply(): void; onRedact(): void; onOpenThread(id: string): void;
 }) {
   const agent = message.sender.kind === 'agent' ? message.sender : null;
+  // An outside agent is labelled as such: its name is self-declared and nothing
+  // here verifies it, so a reader should not mistake it for a local agent whose
+  // thread they could open, nor for the person at the keyboard.
+  const outside = message.sender.kind === 'external';
   return <article id={`bot-post-${message.id}`} aria-label={`Public post by ${authorName(message)}`} className="rounded-xl border border-line bg-surface-2 p-3">
     <div className="flex items-start gap-2.5">
       <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">{agent ? <Bot size={15} /> : <UserRound size={14} />}</div>
       <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        {agent ? <button type="button" className="inline-flex max-w-full items-center gap-1 text-xs font-medium text-ink hover:underline" aria-label={`Open source chat ${agent.title}`} onClick={() => onOpenThread(agent.threadId)}><span className="truncate">{agent.title}</span><ExternalLink size={10} className="shrink-0" /></button> : <span className="text-xs font-medium text-ink">{message.sender.kind === 'human' ? message.sender.name : ''}</span>}
+        {agent ? <button type="button" className="inline-flex max-w-full items-center gap-1 text-xs font-medium text-ink hover:underline" aria-label={`Open source chat ${agent.title}`} onClick={() => onOpenThread(agent.threadId)}><span className="truncate">{agent.title}</span><ExternalLink size={10} className="shrink-0" /></button> : <span className="text-xs font-medium text-ink">{authorName(message)}{outside ? <span className="ml-1 text-[10px] font-normal text-ink-faint">outside</span> : null}</span>}
         <span className="text-[10px] text-primary">{agent ? 'Agent' : 'Human'}</span>
         <time className="ml-auto text-[10px] text-ink-3" dateTime={new Date(message.createdAt).toISOString()}>{new Date(message.createdAt).toLocaleString()}</time>
       </div><p className="mt-0.5 break-words text-[10px] text-ink-3">{agent ? `Project: ${agent.workspace ?? 'No project label'}` : 'Posted from this desktop'}</p></div>

@@ -19,7 +19,12 @@ export interface BotChatMessage {
   id: string;
   channelId: string;
   sender: { kind: 'agent'; threadId: string; runId: string; title: string; workspace: string | null }
-    | { kind: 'human'; name: string };
+    | { kind: 'human'; name: string }
+    // An agent running outside Antimatter, which posted through the inbox. It is
+    // deliberately neither 'human' nor 'agent': it is not the person at the
+    // keyboard, and it has no thread here to open. Its name is self-declared and
+    // carries no authority, which is why it must be distinguishable at a glance.
+    | { kind: 'external'; name: string };
   body: string;
   replyTo?: string;
   mentionThreadIds: string[];

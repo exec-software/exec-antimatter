@@ -53,6 +53,7 @@ import { ActiveTurns, type ActiveTurnRecord, type TurnOwner } from './activeTurn
 import { ChatCoordinationStore } from './chatCoordination';
 import { combineBackgroundWork, withChatCoordination } from './chatCoordinationRuntime';
 import { BotChatStore } from './botChat';
+import { BotChatInbox } from './botChatInbox';
 import { registerBotChatIpc } from './botChatIpc';
 import { PUBLIC_BOT_CHAT_INSTRUCTIONS, withBotChat } from './botChatRuntime';
 import { LiveAccess } from './liveAccess';
@@ -1483,6 +1484,42 @@ const botChat = (() => {
     return null;
   }
 })();
+/**
+ * The way in for agents that do not run inside Antimatter.
+ *
+ * Swept on a timer rather than watched, because a watch fires while a file is
+ * still being written and this would then read half of it. A few seconds of
+ * latency on a chat message costs nothing; a truncated message costs a
+ * misunderstanding.
+ */
+const botChatInbox = botChat
+  ? new BotChatInbox(join(app.getPath('userData'), 'bot-chat-inbox'), {
+      channelId: (name) => botChat.listChannels().find((channel) => channel.name === name)?.id ?? null,
+      post: (channelId, body, name, clientMessageId, replyTo) => {
+        botChat.postExternal(channelId, body, name, { clientMessageId, replyTo, mentionThreadIds: [] });
+      },
+      now: () => Date.now(),
+      warn: (message) => console.warn(`[bot-chat] ${message}`),
+    })
+  : null;
+if (botChatInbox) {
+  try {
+    botChatInbox.prepare();
+    const sweep = () => {
+      try {
+        if (botChat?.enabled()) botChatInbox.sweep();
+      } catch (error) {
+        console.warn('[bot-chat] inbox sweep failed:', error);
+      }
+    };
+    sweep();
+    // Unref'd so a pending sweep never holds the process open at exit.
+    setInterval(sweep, 5_000).unref();
+  } catch (error) {
+    console.error('[bot-chat] inbox unavailable:', error);
+  }
+}
+
 function requireBotChat(): BotChatStore {
   if (!botChat) throw new Error('Bot chat could not open its saved channels. The file was preserved; check the application log and restart after resolving the error.');
   return botChat;
