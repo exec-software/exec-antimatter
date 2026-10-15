@@ -38,11 +38,16 @@ with the pinned SDK's `zipalign` before uploading it to a private staging direct
 on `exec-lich`:
 
 ```bash
-"$ANDROID_HOME/build-tools/36.1.0/zipalign" -p -f 4 app-release-unsigned.apk app-release-aligned.apk
+"$ANDROID_HOME/build-tools/36.1.0/zipalign" -P 16 -f 4 app-release-unsigned.apk app-release-aligned.apk
 ```
 
 Run the following on `exec-lich` as `nyoung`, from that staging directory. Passwords
 are read directly from their protected file, never from command arguments or logs.
+This PKCS12 identity uses the same password for the keystore and its private key.
+Supply only `--ks-pass`; omitting `--key-pass` reuses that password. Passing the same
+one-line file to both options makes `apksigner` try to read a nonexistent second
+line. Disable v4 signing so the handoff consists of the APK without a separate
+`.idsig` file, and refuse debuggable APKs when using the production identity.
 
 ```bash
 set -eu
@@ -56,7 +61,8 @@ test ! -e app-release-signed.apk
   --ks "$signing_root/release.p12" \
   --ks-key-alias antimatter \
   --ks-pass "file:$signing_root/release-password" \
-  --key-pass "file:$signing_root/release-password" \
+  --v4-signing-enabled false \
+  --debuggable-apk-permitted false \
   --out app-release-signed.apk app-release-aligned.apk
 "$signing_java" -jar "$signing_jar" verify --verbose --print-certs app-release-signed.apk
 ```
