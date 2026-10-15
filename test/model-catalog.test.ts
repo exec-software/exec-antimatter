@@ -140,3 +140,18 @@ test('hiding and restoring are source-scoped, survive discovery, and preserve mo
   assert.throws(() => updateModelMetadata(source, 'server-model', { name: 'Server model', deployment: 'other' as never }), /category/);
   assert.throws(() => updateModelMetadata(source, 'server-model', { name: 'Server model', hidden: 'yes' as never }), /Hidden/);
 });
+
+test('metadata edits preserve observed execution limits and cannot replace them', () => {
+  for (const maxEvaluatedTokens of [128, null]) {
+    const source = configured();
+    source.models[0].maxEvaluatedTokens = maxEvaluatedTokens;
+    const renamed = updateModelMetadata(source, 'server-model', {
+      name: 'Renamed', contextWindow: 131_072,
+      // IPC input cannot promote a server fact into an editable preference.
+      ...({ maxEvaluatedTokens: 8192 } as object),
+    });
+    assert.equal(renamed.models[0].maxEvaluatedTokens, maxEvaluatedTokens);
+    assert.equal(renamed.models[0].contextWindow, 131_072);
+    assert.equal(source.models[0].name, 'Server model');
+  }
+});

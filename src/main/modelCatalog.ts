@@ -93,6 +93,8 @@ export function updateModelMetadata(
   const next: Model = {
     id: current.id,
     ...nextMetadata,
+    // This is observed runtime capacity, never an editable Library preference.
+    ...(current.maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens: current.maxEvaluatedTokens } : {}),
     ...(current.manuallyDeclared ? { manuallyDeclared: true } : {}),
     ...(current.nameCurated || patch.name.trim() !== current.name ? { nameCurated: true } : {}),
     ...((patch.hidden ?? current.hidden) !== undefined ? { hidden: patch.hidden ?? current.hidden } : {}),

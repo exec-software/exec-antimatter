@@ -18,6 +18,7 @@ const observed = { ok: true, latencyMs: 10, models: [
 test('inactive managed inspections are actionable and perform no requests or persistence', async () => {
   for (const persist of [false, true]) {
     const result = await inspectManagedSource(source, persist, {
+      current: () => source,
       connectionFor: () => null,
       probe: async () => { throw new Error('must not probe a shared inactive port'); },
       save: () => { throw new Error('must not save'); },
@@ -31,6 +32,7 @@ test('inactive managed inspections are actionable and perform no requests or per
 test('managed refresh uses ephemeral authentication while preserving only the stored credential and exact model', async () => {
   let stored: InferenceSource | undefined;
   const result = await inspectManagedSource(source, true, {
+    current: () => source,
     connectionFor: (id) => id === source.id ? connection : null,
     probe: async (url, key, protocol) => {
       assert.equal(url, connection.baseUrl);
@@ -53,12 +55,14 @@ test('managed refresh uses ephemeral authentication while preserving only the st
 
 test('a connection test does not persist or replace an inactive workload catalog', async () => {
   const result = await inspectManagedSource(source, false, {
+    current: () => source,
     connectionFor: () => connection, probe: async () => observed,
     save: () => { throw new Error('tests must not save'); },
   });
   assert.equal(result.probe.ok, true);
   assert.equal(result.saved, null);
   const mismatch = await inspectManagedSource(source, true, {
+    current: () => source,
     connectionFor: () => connection,
     probe: async () => ({ ...observed, models: [observed.models[1]] }),
     save: () => { throw new Error('a different workload must not be adopted'); },
@@ -70,6 +74,7 @@ test('a connection test does not persist or replace an inactive workload catalog
 test('a switched process generation invalidates the observation before saving', async () => {
   let current: ManagedConnection | null = connection;
   const result = await inspectManagedSource(source, true, {
+    current: () => source,
     connectionFor: () => current,
     probe: async () => { current = { ...connection, apiKey: 'replacement-process-key' }; return observed; },
     save: () => { throw new Error('stale observations must not save'); },
@@ -82,6 +87,7 @@ test('a switched process generation invalidates the observation before saving', 
 test('the persistence boundary checks ownership again after the asynchronous probe returns', async () => {
   let reads = 0;
   await assert.rejects(inspectManagedSource(source, true, {
+    current: () => source,
     connectionFor: () => ++reads <= 2 ? connection : null,
     probe: async () => observed,
     save: () => { throw new Error('retired observations must not reach storage'); },

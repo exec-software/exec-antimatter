@@ -157,6 +157,41 @@ function registration(patch: Partial<Registration>): Registration {
   return { target: 'bundled', sourceId: null, sourceName: 'x', status: 'registered', modelId: null, detail: null, at: 0, ...patch };
 }
 
+test('registered download decoration preserves only the existing model execution cap', () => {
+  for (const maxEvaluatedTokens of [128, null, undefined]) {
+    const current: Model = {
+      id: 'served', name: 'Server model', contextWindow: 131072,
+      ...(maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens } : {}),
+    };
+    const source: InferenceSource = {
+      id: 'local', name: 'Beholdd', kind: 'beholdd', apiKey: '',
+      baseUrl: 'http://127.0.0.1:6768/v1', supportsStreaming: true, createdAt: 1,
+      models: [current],
+    };
+    const existing = downloadRecord({
+      path: '/hub/served.gguf', modelId: 'downloaded', architecture: 'qwen3', quantization: 'Q8_0',
+      registrations: [registration({ sourceId: source.id, modelId: current.id })],
+    });
+    const unrelated = downloadRecord({
+      path: '/hub/other.gguf', modelId: 'other',
+      registrations: [registration({ target: 'external', sourceId: source.id, modelId: '/hub/other.gguf' })],
+    });
+
+    const decorated = withRegisteredModels(source, [existing, unrelated]);
+    assert.notEqual(decorated.models[0], current, 'download metadata must exercise reconstruction');
+    assert.equal(decorated.models[0].architecture, 'qwen3');
+    assert.equal(decorated.models[0].quantization, 'Q8_0');
+    assert.equal(decorated.models[0].maxEvaluatedTokens, maxEvaluatedTokens);
+    assert.equal(Object.hasOwn(decorated.models[0], 'maxEvaluatedTokens'), maxEvaluatedTokens !== undefined);
+    assert.equal(Object.hasOwn(decorated.models[1], 'maxEvaluatedTokens'), false,
+      'a new path model must not inherit an observed sibling cap');
+    assert.equal(current.architecture, undefined, 'source input remains unchanged');
+    assert.equal(current.maxEvaluatedTokens, maxEvaluatedTokens);
+    assert.equal(withRegisteredModels(decorated, [existing, unrelated]), decorated,
+      'unchanged repeated decoration preserves source identity');
+  }
+});
+
 function harness(root: string, options: { records: DownloadRecord[]; busyPolls?: number; ownership?: 'app' | 'external'; health?: unknown }) {
   const basePath = join(root, 'config.v2.yaml');
   writeFileSync(basePath, BASE_YAML);

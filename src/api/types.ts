@@ -127,6 +127,8 @@ export interface Model {
   /** User-curated storage/weight format, e.g. `Q4_K_M`, `Q8_0`, or `BF16`. */
   quantization?: string;
   contextWindow?: number;
+  /** Server execution ceiling, independent of curated context metadata. Null clears a prior cap. */
+  maxEvaluatedTokens?: number | null;
   /**
    * Whether this model can be shown a picture, as its own server reported it. Undefined means
    * the server did not say, which is not the same as no — see probe.ts.

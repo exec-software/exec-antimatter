@@ -48,6 +48,45 @@ test('prompt budget reserves the actual serialized tool definitions', () => {
   );
 });
 
+test('C128 prompt estimates reserve output without the ordinary 512-token floor', () => {
+  const capped = { ...profile, contextTokens: 128, maxEvaluatedTokens: 128, maxOutputTokens: 32 };
+  assert.equal(promptBudget(capped, []), 86);
+  assert.equal(promptBudget(capped, false), 86);
+  assert.equal(promptBudget(capped, true), 86, 'legacy boolean tools do not claim serialized size');
+  assert.equal(promptBudget({ ...capped, contextTokens: 8_192 }, []), 86, 'the server cap also bounds stale larger windows');
+  assert.equal(promptBudget({ ...capped, contextTokens: 64 }, []), 28);
+  assert.equal(promptBudget({ ...capped, maxOutputTokens: 127 }, []), 0);
+  assert.equal(promptBudget({ ...capped, maxOutputTokens: 128 }, []), 0);
+  assert.equal(promptBudget({ ...capped, maxOutputTokens: 129 }, []), 0);
+  assert.equal(promptBudget({ ...capped, contextTokens: 1, maxEvaluatedTokens: 1, maxOutputTokens: 1 }, []), 0);
+});
+
+test('capped budgets account for actual tool definitions and expose mandatory overflow', () => {
+  const capped = { ...profile, contextTokens: 128, maxEvaluatedTokens: 128, maxOutputTokens: 32 };
+  const tools = [definition('Run one command.')];
+  const expected = Math.max(0, Math.floor((128 - 32 - toolDefinitionTokens(tools)) * 0.9));
+  assert.equal(promptBudget(capped, tools), expected);
+  assert.ok(expected < promptBudget(capped, []));
+  const budget = promptBudget(capped, [definition('Large tool instructions. '.repeat(100))]);
+  assert.equal(budget, 0);
+  const mandatory: Message[] = [
+    { id: 'system', role: 'system', content: 'Keep the safety instructions.' },
+    { id: 'current', role: 'user', content: 'Answer this request.' },
+  ];
+  const fit = fitToBudget(mandatory, budget);
+  assert.deepEqual(fit.messages, mandatory);
+  assert.equal(fit.overflowTokens, conversationTokens(mandatory));
+  assert.ok(fit.overflowTokens > 0);
+});
+
+test('absent or malformed execution caps preserve the uncapped prompt budget', () => {
+  const small = { ...profile, contextTokens: 128, maxOutputTokens: 32 };
+  for (const cap of [undefined, 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(promptBudget({ ...small, maxEvaluatedTokens: cap }, []), 512);
+  }
+  assert.equal(promptBudget(profile, []), 8_100);
+});
+
 const toolCall = (id: string) => ({
   id,
   type: 'function' as const,

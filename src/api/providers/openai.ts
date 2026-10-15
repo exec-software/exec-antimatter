@@ -3,6 +3,7 @@ import { InferenceMeter } from './metrics';
 import { BaseProvider } from './base';
 import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
+import { conversationTokens, toolDefinitionTokens } from '../tokenEstimate';
 import {
   boundedResponseJson,
   boundedResponseText,
@@ -229,6 +230,30 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 
   private body(request: ChatRequest, stream: boolean): Record<string, unknown> {
+    const capacity = this.config.models.find((model) => model.id === request.model)?.maxEvaluatedTokens;
+    if (capacity !== undefined && capacity !== null) {
+      // Discovery validates this, but stored source JSON may predate or bypass discovery.
+      if (!Number.isSafeInteger(capacity) || capacity <= 0) {
+        throw new Error(`${this.config.name} reports an invalid execution limit. Refresh the source before trying again.`);
+      }
+      const output = request.maxTokens;
+      if (output !== undefined && (!Number.isSafeInteger(output) || output <= 0)) {
+        throw new Error('The requested output limit must be a positive whole number.');
+      }
+      const prompt = conversationTokens(request.messages) + toolDefinitionTokens(request.tools ?? []);
+      // Beholdd admits P + M - 1 <= C. These shared planning estimates are not exact
+      // tokenization; an admitted request may still receive the server's precise 400 refusal.
+      const estimatedPositions = Math.max(1, prompt) + (output === undefined ? 0 : output - 1);
+      if (estimatedPositions > capacity) {
+        throw new Error(
+          `${this.config.name} model "${request.model}" has a ${capacity}-token execution limit. ` +
+          `This request needs an estimated ${prompt} prompt tokens` +
+          (output === undefined ? '.' : ` and asks for ${output} output tokens.`) +
+          ' Shorten the conversation or tools, lower the output limit, or select a model with more capacity. ' +
+          '(context_length_exceeded)'
+        );
+      }
+    }
     return {
       model: request.model,
       ...thinkingParameters(this.config, request),
@@ -236,8 +261,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
       // Only sent when asked for: beholdd v2 accepts temperature omitted or exactly 0, and
       // every other server applies its own default when the field is absent.
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-      ...(thinkingSupport(this.config, request.model).mechanism === 'effort' && !['llama-cpp', 'ollama'].includes(this.config.kind ?? '')
-        ? { max_completion_tokens: request.maxTokens ?? 4096 } : { max_tokens: request.maxTokens ?? 4096 }),
+      // A capped server chooses an omitted ceiling after exact tokenization. Explicit
+      // ceilings retain the connector's output field and are never silently reduced.
+      ...(capacity != null && request.maxTokens === undefined ? {} :
+        thinkingSupport(this.config, request.model).mechanism === 'effort' && !['llama-cpp', 'ollama'].includes(this.config.kind ?? '')
+          ? { max_completion_tokens: request.maxTokens ?? 4096 } : { max_tokens: request.maxTokens ?? 4096 }),
       stream,
       ...(stream && ['openai', 'llama-cpp', 'ollama', 'opencode-zen'].includes(this.config.kind ?? '')
         ? { stream_options: { include_usage: true } } : {}),
@@ -406,13 +434,15 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 
   override async chat(chatRequest: ChatRequest, signal?: AbortSignal): Promise<string> {
+    // Refuse impossible plans before a managed-source hook can load a model or switch runtimes.
+    const body = this.body(chatRequest, false);
     const end = this.track?.();
     try {
       // Reserve the source before preparation. A managed-source preflight may need to stop a
       // different local runtime, and that decision must see requests which are preparing as well
       // as requests already on the wire.
       const connection = await this.prepare?.();
-      const response = await this.post(this.body(chatRequest, false), signal, connection);
+      const response = await this.post(body, signal, connection);
       const data = (await boundedResponseJson(response)) as any;
       const error = responseError(data);
       if (error) throw new Error(`${this.config.name} request failed: ${redactProviderSecrets(error, connection?.apiKey, this.config.apiKey)}`);
@@ -428,10 +458,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
     onAlive?: LivenessCallback,
     signal?: AbortSignal
   ): Promise<StreamResult> {
+    const body = this.body(chatRequest, true);
     const end = this.track?.();
     try {
       const connection = await this.prepare?.();
-      return await this.streamOnce(chatRequest, callback, onAlive, signal, connection);
+      return await this.streamOnce(chatRequest, body, callback, onAlive, signal, connection);
     } finally {
       end?.();
     }
@@ -439,13 +470,14 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
   private async streamOnce(
     chatRequest: ChatRequest,
+    body: Record<string, unknown>,
     callback: StreamCallback,
     onAlive?: LivenessCallback,
     signal?: AbortSignal,
     connection?: PreparedProviderConnection | void
   ): Promise<StreamResult> {
     const meter = new InferenceMeter(chatRequest.requestId ?? chatRequest.model, callback);
-    const response = await this.post(this.body(chatRequest, true), signal, connection, onAlive);
+    const response = await this.post(body, signal, connection, onAlive);
 
     const streamed = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') ?? false;
     const partials: PartialToolCall[] = [];

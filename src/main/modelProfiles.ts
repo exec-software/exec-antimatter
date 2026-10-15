@@ -9,7 +9,7 @@ import {
   type ModelWorkloadsView,
   type WorkloadSettings,
 } from '../api/modelWorkloads';
-import type { ThinkingLevel } from '../api/types';
+import type { Model, ThinkingLevel } from '../api/types';
 import { existsSync, readFileSync } from 'node:fs';
 import { DEFAULT_MAX_TOOL_CALLS, toolCallCap } from '../api/toolArguments';
 import { homedir } from 'node:os';
@@ -26,13 +26,13 @@ import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } f
  *
  * A profile is per model, not per app. It is resolved from the most specific thing that knows:
  *
- *   override   what you set by hand in Settings, which always wins
+ *   override   what you set by hand in Settings
  *   server     what the server reported when the source was probed — the only authority
  *   known      a table of published windows, matched on the model id
  *   default    a deliberately small, safe guess for a model nobody recognises
  *
- * The source is carried through to the UI so a number nobody verified never looks like one
- * that was measured.
+ * A separately reported execution cap bounds all of these, including an override. The source
+ * is carried through to the UI so a number nobody verified never looks like one that was measured.
  */
 
 export type ProfileSource = 'override' | 'server' | 'known' | 'default';
@@ -44,6 +44,8 @@ export interface ModelProfile {
   instructions?: string;
   /** Total tokens the model can attend to, prompt plus completion. */
   contextTokens: number;
+  /** Server's hard evaluated-position cap; prompt estimates do not establish exact admission. */
+  maxEvaluatedTokens?: number;
   /** Ceiling on one reply. Never more than a sensible slice of the window. */
   maxOutputTokens: number;
   /** The most tool calls one reply of this model's may ask for at once. */
@@ -304,14 +306,19 @@ const knownOutput = (modelId: string): number | null =>
   KNOWN_OUTPUT.find(([pattern]) => pattern.test(modelId))?.[1] ?? null;
 
 /** A reply may use a quarter of the window, within reason, so the prompt keeps the rest. */
-const defaultOutput = (contextTokens: number): number =>
-  Math.max(OUTPUT_FLOOR, Math.min(OUTPUT_CEILING, Math.floor(contextTokens * OUTPUT_SHARE)));
+const defaultOutput = (contextTokens: number, executionCapped = false): number =>
+  Math.max(executionCapped ? 1 : OUTPUT_FLOOR, Math.min(OUTPUT_CEILING, Math.floor(contextTokens * OUTPUT_SHARE)));
+
+const executionCap = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
 
 export interface ResolveInput {
   providerId: string;
   modelId: string;
   /** What the source reported for this model when it was last probed, if anything. */
   serverContextTokens?: number | null;
+  /** Fixed execution storage reported by the server, independent of curated context metadata. */
+  serverMaxEvaluatedTokens?: number | null;
   /**
    * Which workload to resolve. Absent, or naming one that is gone, falls back to the model's
    * default — a conversation whose workload was deleted keeps answering rather than breaking.
@@ -319,19 +326,24 @@ export interface ResolveInput {
   workloadId?: string;
 }
 
-export function resolve({ providerId, modelId, serverContextTokens, workloadId }: ResolveInput): ModelProfile {
+export function resolve({ providerId, modelId, serverContextTokens, serverMaxEvaluatedTokens, workloadId }: ResolveInput): ModelProfile {
   const override = settingsFor(providerId, modelId, workloadId);
   const fromServer = positive(serverContextTokens);
   const fromKnown = knownContext(modelId);
 
-  const contextTokens = positive(override.contextTokens) ?? fromServer ?? fromKnown ?? DEFAULT_CONTEXT;
-  const contextSource: ProfileSource = positive(override.contextTokens)
-    ? 'override'
-    : fromServer
-      ? 'server'
-      : fromKnown
-        ? 'known'
-        : 'default';
+  const requestedContext = positive(override.contextTokens) ?? fromServer ?? fromKnown ?? DEFAULT_CONTEXT;
+  const maxEvaluatedTokens = executionCap(serverMaxEvaluatedTokens);
+  const contextTokens = maxEvaluatedTokens === null ? requestedContext : Math.min(requestedContext, maxEvaluatedTokens);
+  const limitedByExecution = maxEvaluatedTokens !== null && maxEvaluatedTokens <= requestedContext;
+  const contextSource: ProfileSource = limitedByExecution
+    ? 'server'
+    : positive(override.contextTokens)
+      ? 'override'
+      : fromServer
+        ? 'server'
+        : fromKnown
+          ? 'known'
+          : 'default';
 
   const overrideOutput = positive(override.maxOutputTokens);
   const overrideToolCalls = positive(override.maxToolCallsPerMessage);
@@ -339,27 +351,41 @@ export function resolve({ providerId, modelId, serverContextTokens, workloadId }
   // A model-specific cap is a ceiling on the share, never a floor under it: a 16k window's
   // quarter is smaller than any entry in the table and stays smaller.
   const fromKnownOutput = knownOutput(modelId);
-  const output = overrideOutput ?? Math.min(fromKnownOutput ?? OUTPUT_CEILING, defaultOutput(contextTokens));
+  const outputDefault = defaultOutput(contextTokens, maxEvaluatedTokens !== null);
+  const output = overrideOutput ?? Math.min(fromKnownOutput ?? OUTPUT_CEILING, outputDefault);
   return {
     modelId,
     thinkingLevel: isThinkingLevel(override.thinkingLevel) ? override.thinkingLevel : 'default',
     instructions: typeof override.instructions === 'string' ? override.instructions.trim() : '',
     contextTokens,
+    ...(maxEvaluatedTokens === null ? {} : { maxEvaluatedTokens }),
     // An override is still bounded by the window: asking for more output than the model can
     // hold is not a preference, it is a request the server will reject.
     maxOutputTokens: Math.min(output, contextTokens),
     maxToolCallsPerMessage: toolCallCap(overrideToolCalls ?? fromKnownToolCalls ?? DEFAULT_MAX_TOOL_CALLS),
     contextSource,
-    outputSource: overrideOutput
-      ? 'override'
-      : fromKnownOutput && fromKnownOutput < defaultOutput(contextTokens)
-        ? 'known'
-        : contextSource === 'override'
-          ? 'override'
+    outputSource: limitedByExecution && output > contextTokens
+      ? 'server'
+      : overrideOutput
+        ? 'override'
+        : fromKnownOutput && fromKnownOutput < outputDefault
+          ? 'known'
           : contextSource,
     toolCallSource: overrideToolCalls ? 'override' : fromKnownToolCalls ? 'known' : 'default',
     compaction: override.compaction ?? 'summarize',
   };
+}
+
+/** Effective server profile for an exact source catalog and model; never use for editable preferences. */
+export function resolveSourceProfile(
+  models: readonly Model[], providerId: string, modelId: string, workloadId?: string
+): ModelProfile {
+  const model = models.find((entry) => entry.id === modelId);
+  return resolve({
+    providerId, modelId, workloadId,
+    serverContextTokens: model?.contextWindow,
+    serverMaxEvaluatedTokens: model?.maxEvaluatedTokens,
+  });
 }
 
 /**

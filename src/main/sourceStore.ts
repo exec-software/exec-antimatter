@@ -98,6 +98,7 @@ const publicModel = (model: Model): Model => ({
   ...(model.architecture !== undefined ? { architecture: model.architecture } : {}),
   ...(model.quantization !== undefined ? { quantization: model.quantization } : {}),
   ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),
+  ...(model.maxEvaluatedTokens !== undefined ? { maxEvaluatedTokens: model.maxEvaluatedTokens } : {}),
   ...(model.vision !== undefined ? { vision: model.vision } : {}),
   ...(model.manuallyDeclared !== undefined ? { manuallyDeclared: model.manuallyDeclared } : {}),
   ...(model.deployment !== undefined ? { deployment: model.deployment } : {}),

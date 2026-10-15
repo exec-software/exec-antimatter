@@ -25,6 +25,27 @@ test('validates and canonicalizes a new native source without trusting renderer-
   assert.deepEqual(source.models, [{ id: 'gpt-test', name: 'GPT Test', contextWindow: 128_000 }]);
 });
 
+test('new source creation preserves discovered execution limits including explicit null', () => {
+  for (const maxEvaluatedTokens of [1, 128, Number.MAX_SAFE_INTEGER, null]) {
+    const source = validateNewSource({
+      ...base, kind: 'beholdd', protocol: 'openai-chat',
+      models: [{ id: 'qwen3', name: 'Qwen', contextWindow: 131_072, maxEvaluatedTokens }],
+    }, new Set());
+    assert.deepEqual(source.models, [{ id: 'qwen3', name: 'Qwen', contextWindow: 131_072, maxEvaluatedTokens }]);
+  }
+  const unknown = validateNewSource({ ...base, models: [{ id: 'legacy' }] }, new Set());
+  assert.deepEqual(unknown.models, [{ id: 'legacy', name: 'legacy' }]);
+  assert.equal(Object.hasOwn(unknown.models[0], 'maxEvaluatedTokens'), false);
+});
+
+test('new source creation refuses malformed execution limits instead of coercing or losing them', () => {
+  for (const maxEvaluatedTokens of [0, -1, 128.5, '128', true, false, {}, [], NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => validateNewSource({
+      ...base, models: [{ id: 'qwen3', contextWindow: 131_072, maxEvaluatedTokens }],
+    }, new Set()), /execution limit must be a positive safe integer or null/);
+  }
+});
+
 test('rejects unknown and connector-incompatible protocols', () => {
   assert.throws(
     () => validateNewSource({ ...base, protocol: 'future-wire' }, new Set()),

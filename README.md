@@ -350,6 +350,13 @@ closed if their exact source/model disappears; Antimatter will not silently send
 through another provider. Existing BYOK keys can be rotated without changing the source identity
 or orphaning model and agent bindings.
 
+Beholdd's advertised execution limit also bounds model planning, independently of a model's
+published or manually configured context window. A HAG source advertising 2048 evaluated tokens
+defaults to a 512-token reply reservation. Requests whose estimated prompt, tools and reply exceed
+that capacity are refused before starting the source; Beholdd still checks the exact token count.
+Refresh an existing source to learn its current limit. See [execution-limit handling](docs/beholdd-execution-limits.md)
+for the bounded HAG integration and its remaining editor-context limitation.
+
 The **Discover** tab searches Hugging Face — by name, task and popularity, GGUF by default — and
 shows each repository's architecture, size and context window before anything is downloaded,
 because the architecture is what decides whether an engine here can run it. Pick a quantization

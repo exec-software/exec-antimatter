@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { resolve, setOverride, useConfigPath, withEngineContext } from '../src/main/modelProfiles';
+import { createWorkload, listWorkloads, resolve, resolveSourceProfile, setOverride, useConfigPath, withEngineContext } from '../src/main/modelProfiles';
 import { promptBudget } from '../src/main/context';
 
 const scratch = (t: { after(fn: () => unknown): void }) => {
@@ -67,6 +67,134 @@ test('a window the server reported is believed over the published one', (t) => {
   });
   assert.equal(served.contextTokens, 32_768);
   assert.equal(served.contextSource, 'server');
+});
+
+test('a fixed C128 execution cap bounds the model window and reserves a quarter for output', (t) => {
+  scratch(t);
+
+  const profile = resolve({
+    providerId: 'beholdd',
+    modelId: 'qwen3-0.6b',
+    serverMaxEvaluatedTokens: 128,
+  });
+  assert.equal(profile.maxEvaluatedTokens, 128);
+  assert.equal(profile.contextTokens, 128);
+  assert.equal(profile.contextSource, 'server');
+  assert.equal(profile.maxOutputTokens, 32);
+  assert.equal(profile.outputSource, 'server');
+});
+
+test('context and output overrides cannot enlarge the execution cap', (t) => {
+  scratch(t);
+  const input = { providerId: 'beholdd', modelId: 'qwen3-0.6b', serverMaxEvaluatedTokens: 128 };
+
+  setOverride(input.providerId, input.modelId, { contextTokens: 8_192, maxOutputTokens: 4_096 });
+  const bounded = resolve({ ...input, serverContextTokens: 32_768 });
+  assert.equal(bounded.contextTokens, 128);
+  assert.equal(bounded.maxOutputTokens, 128);
+  assert.equal(bounded.contextSource, 'server');
+  assert.equal(bounded.outputSource, 'server');
+  assert.equal(bounded.maxEvaluatedTokens, 128);
+
+  setOverride(input.providerId, input.modelId, { contextTokens: 64, maxOutputTokens: 8 });
+  const narrower = resolve(input);
+  assert.equal(narrower.contextTokens, 64);
+  assert.equal(narrower.maxOutputTokens, 8);
+  assert.equal(narrower.contextSource, 'override');
+  assert.equal(narrower.outputSource, 'override');
+  assert.equal(narrower.maxEvaluatedTokens, 128, 'a smaller preference does not erase the server limit');
+
+  setOverride(input.providerId, input.modelId, null);
+  assert.equal(resolve({ ...input, serverContextTokens: 64 }).contextTokens, 64);
+});
+
+test('execution caps admit exact positive safe integers without rounding or coercion', (t) => {
+  scratch(t);
+  const input = { providerId: 'beholdd', modelId: 'unknown', serverContextTokens: 128 };
+  const original = resolve(input);
+  assert.equal(original.maxOutputTokens, 128, 'uncapped small-window behavior is unchanged');
+  assert.ok(!('maxEvaluatedTokens' in original));
+  for (const invalid of [undefined, null, 0, -1, 0.5, 128.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1, '128', true, {}]) {
+    assert.deepEqual(resolve({ ...input, serverMaxEvaluatedTokens: invalid as number | null | undefined }), original);
+  }
+  for (const capacity of [1, 2, 4, 128, Number.MAX_SAFE_INTEGER]) {
+    const profile = resolve({ ...input, serverMaxEvaluatedTokens: capacity });
+    assert.equal(profile.maxEvaluatedTokens, capacity);
+    assert.equal(profile.contextTokens, Math.min(128, capacity));
+    assert.ok(profile.maxOutputTokens >= 1 && profile.maxOutputTokens <= profile.contextTokens);
+  }
+});
+
+test('execution limits stay source-scoped and absent limits preserve existing defaults', (t) => {
+  scratch(t);
+  const modelId = 'qwen3-0.6b';
+  const limited = resolve({ providerId: 'hag', modelId, serverMaxEvaluatedTokens: 128 });
+  const unlimited = resolve({ providerId: 'cpu', modelId });
+  assert.equal(limited.contextTokens, 128);
+  assert.equal(unlimited.contextTokens, 131_072);
+  assert.equal(unlimited.maxOutputTokens, 32_768);
+  assert.ok(!('maxEvaluatedTokens' in unlimited));
+  assert.deepEqual(resolve({ providerId: 'cpu', modelId, serverMaxEvaluatedTokens: null }), unlimited);
+});
+
+test('execution caps bound the selected workload without rewriting saved settings', (t) => {
+  scratch(t);
+  const input = { providerId: 'hag', modelId: 'qwen3-0.6b', serverContextTokens: 131_072 };
+  createWorkload(input.providerId, input.modelId, {
+    name: 'Default', settings: { contextTokens: 32_768, maxOutputTokens: 8_192 },
+  });
+  createWorkload(input.providerId, input.modelId, {
+    name: 'Review', settings: {
+      contextTokens: 65_536, maxOutputTokens: 64, maxToolCallsPerMessage: 3,
+      instructions: 'Review the supplied change.', thinkingLevel: 'high', compaction: 'drop',
+    },
+  });
+  const saved = listWorkloads(input.providerId, input.modelId);
+  const selected = { ...input, workloadId: 'review' };
+  const profile = resolve({ ...selected, serverMaxEvaluatedTokens: 2_048 });
+  assert.equal(profile.contextTokens, 2_048);
+  assert.equal(profile.contextSource, 'server');
+  assert.equal(profile.maxOutputTokens, 64, 'the selected workload keeps its smaller reply ceiling');
+  assert.equal(profile.maxToolCallsPerMessage, 3);
+  assert.equal(profile.instructions, 'Review the supplied change.');
+  assert.equal(profile.thinkingLevel, 'high');
+  assert.equal(profile.compaction, 'drop');
+  assert.deepEqual(listWorkloads(input.providerId, input.modelId), saved);
+  assert.equal(resolve(selected).contextTokens, 65_536, 'saved preferences remain available without the runtime cap');
+  assert.equal(resolve({ ...selected, serverMaxEvaluatedTokens: null }).contextTokens, 65_536);
+  assert.equal(resolve(input).contextTokens, 32_768, 'resolving another workload does not change the default');
+});
+
+test('local engine and server execution limits both bound the effective workload', (t) => {
+  scratch(t);
+  const input = { providerId: 'hag', modelId: 'qwen3-0.6b', serverContextTokens: 131_072 };
+  const bounded = resolve({ ...input, serverMaxEvaluatedTokens: 2_048 });
+  assert.equal(bounded.maxOutputTokens, 512);
+  assert.equal(promptBudget(bounded, []), 1_382);
+  assert.deepEqual(withEngineContext(bounded, 32_768), bounded, 'a larger local allocation cannot widen the execution cap');
+  const smallerEngine = withEngineContext(bounded, 1_024);
+  assert.equal(smallerEngine.contextTokens, 1_024);
+  assert.equal(smallerEngine.maxEvaluatedTokens, 2_048, 'the separate server observation remains intact');
+  assert.equal(smallerEngine.maxOutputTokens, 256);
+  assert.equal(promptBudget(smallerEngine, []), 691);
+  assert.equal(withEngineContext(resolve(input), 32_768).contextTokens, 32_768,
+    'clearing the server observation still respects the current local engine allocation');
+});
+
+test('effective source profiles keep observed limits separate from curated metadata and other models', (t) => {
+  scratch(t);
+  const modelId = 'qwen3-0.6b';
+  const models = [
+    { id: modelId, name: modelId, contextWindow: 131_072, contextWindowCurated: true, maxEvaluatedTokens: 2_048 },
+    { id: 'other', name: 'Other model', contextWindow: 8_192 },
+  ];
+  assert.equal(resolveSourceProfile(models, 'hag', modelId).contextTokens, 2_048);
+  assert.equal(resolveSourceProfile(models, 'hag', 'other').contextTokens, 8_192);
+  const otherSource = resolveSourceProfile([{ id: modelId, name: modelId }], 'cpu', modelId);
+  assert.equal(otherSource.contextTokens, 131_072);
+  assert.equal(otherSource.maxEvaluatedTokens, undefined);
+  assert.equal(resolveSourceProfile([], 'hag', modelId).maxEvaluatedTokens, undefined);
+  assert.equal(models[0].contextWindow, 131_072, 'effective resolution never replaces curated context metadata');
 });
 
 test('a model that floods its batches gets a narrower one than the default', (t) => {

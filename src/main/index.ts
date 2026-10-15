@@ -164,7 +164,7 @@ import {
 import { createTracker, registerTracker } from './orchestrator/tracker';
 import { loadWorkflow } from './orchestrator/workflow';
 import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
-import { mergeProbedModels, persistedModel, probeSource } from './probe';
+import { persistedModel, probeSource } from './probe';
 import { devParentPid, watchDevParent } from './devParentWatch';
 import { readSourceReadiness, readSourceWithStartup, type SourceReadiness } from './sourceReadiness';
 import { beholddStartupReadiness } from './beholddReadiness';
@@ -986,6 +986,7 @@ const inspectStoredSource = async (id: string, persist: boolean) => {
   if (!source) throw new Error(`Inference source "${id}" is not configured.`);
   const deps = {
     probe: probeSource,
+    current: sourceStore.find,
     save: (next: InferenceSource) => sourceStore.save(hub.withRegisteredModels(next)),
   };
   const result = id === llamaVulkan.SOURCE_ID || isWorkloadSource(id)
@@ -1201,8 +1202,11 @@ ipcMain.handle('memory:open-instructions', async (_event, target: unknown, path:
  */
 function savedProfileFor(providerId: string, modelId: string, workloadId?: string) {
   const source = providerManager.listProviders().find((entry) => entry.id === providerId);
-  const reported = source?.models.find((model) => model.id === modelId)?.contextWindow ?? null;
-  return modelProfiles.resolve({ providerId, modelId, serverContextTokens: reported, workloadId });
+  const model = source?.models.find((entry) => entry.id === modelId);
+  return modelProfiles.resolve({
+    providerId, modelId, workloadId,
+    serverContextTokens: model?.contextWindow,
+  });
 }
 
 /**
@@ -1213,7 +1217,9 @@ function savedProfileFor(providerId: string, modelId: string, workloadId?: strin
 function profileFor(providerId: string, modelId: string, workloadId?: string) {
   assertRuntimeProfileReady(providerId);
   const chosen = workloadId ?? selectedWorkloadFor(providerId, modelId);
-  return modelProfiles.withEngineContext(savedProfileFor(providerId, modelId, chosen), runtimeProfiles?.contextLimit(providerId, modelId) ?? null);
+  const source = providerManager.listProviders().find((entry) => entry.id === providerId);
+  const effective = modelProfiles.resolveSourceProfile(source?.models ?? [], providerId, modelId, chosen);
+  return modelProfiles.withEngineContext(effective, runtimeProfiles?.contextLimit(providerId, modelId) ?? null);
 }
 
 /** The workload the live selection names for this exact model, when it still exists. */
@@ -1223,7 +1229,7 @@ function selectedWorkloadFor(providerId: string, modelId: string): string | unde
   return modelProfiles.hasWorkload(providerId, modelId, choice.workloadId) ? choice.workloadId : undefined;
 }
 
-// Editors round-trip saved preferences. Exposing an engine's temporary cap here would make an
+// Editors round-trip saved preferences. Exposing a server's temporary cap here would make an
 // unrelated instruction edit persist the smaller context/reply budget over Straight shot.
 /**
  * ADR 0001 split the `profiles:` prefix, which named two unrelated stores. These channels are
@@ -4872,37 +4878,24 @@ ipcMain.handle('workspace:choose-file', async (_event, options?: { title?: strin
 });
 
 /**
- * Adds models a source has gained since it was configured.
- *
- * Deliberately additive. `sources.json` is the user's list: they may have pruned it, and a probe
- * that replaced it would undo that every launch, while a probe against a server still starting
- * would blank the picker entirely. Adding what is genuinely new has neither failure mode, and it
- * is the half that cannot be done by hand. Models that should leave the list are removed where
- * they actually became untrue — the hub marking a vanished download not-ready.
+ * Refresh startup catalogs through the same source identity and observation-order checks as
+ * manual refresh. A slow startup observation must not restore a deleted source or an older cap.
  */
 async function adoptNewModels(sources: InferenceSource[]): Promise<void> {
   for (const source of sources) {
     if ((source.kind ?? 'beholdd') !== 'beholdd') continue;
-    let discovered;
     try {
-      discovered = await probeSource(source.baseUrl, source.apiKey || undefined, source.protocol);
+      const result = await refreshSource(source, true, {
+        current: sourceStore.find,
+        probe: probeSource,
+        save: sourceStore.save,
+      });
+      if (!result.saved) continue;
+      providerManager.addConfig(result.saved);
+      console.log(`[sources] ${result.saved.name}: refreshed model metadata`);
     } catch {
       continue;
     }
-    if (!discovered.ok || discovered.models.length === 0) continue;
-
-    const models = mergeProbedModels(source.models, discovered.models);
-    if (models === source.models) continue;
-
-    const known = new Set(source.models.map((model) => model.id));
-    const added = models.filter((model) => !known.has(model.id));
-    const saved = sourceStore.save({ ...source, models });
-    providerManager.addConfig(saved);
-    console.log(
-      added.length
-        ? `[sources] ${source.name}: adopted ${added.map((model) => model.id).join(', ')} and refreshed model metadata`
-        : `[sources] ${source.name}: refreshed model metadata`
-    );
   }
 }
 

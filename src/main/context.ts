@@ -1,5 +1,8 @@
 import type { Message, ToolDefinition } from '../api/types';
+import { conversationTokens, messageTokens, toolDefinitionTokens } from '../api/tokenEstimate';
 import type { ModelProfile } from './modelProfiles';
+
+export { CHARS_PER_TOKEN, estimateTokens, messageTokens, conversationTokens, toolDefinitionTokens } from '../api/tokenEstimate';
 
 /**
  * Keeping a conversation inside the model's window.
@@ -13,18 +16,6 @@ import type { ModelProfile } from './modelProfiles';
  * because that is where the conversation actually is. The middle is what gets compacted.
  */
 
-/**
- * Tokens per character, for planning only.
- *
- * There is no tokenizer here — one per model family would be a large dependency for a number
- * that only has to be close. English averages about four characters per token and code rather
- * fewer, so this errs low (more tokens per character than reality) on purpose: overestimating
- * the prompt compacts a little early, while underestimating it overflows the window, and only
- * one of those is recoverable.
- */
-export const CHARS_PER_TOKEN = 3.2;
-/** Every message carries role and delimiter tokens the content does not account for. */
-const PER_MESSAGE_OVERHEAD = 4;
 /** Leave the window this much slack, for the toolset growing and the estimate being an estimate. */
 const SAFETY = 0.1;
 /** Preferred recent tail; a tight budget may keep fewer rather than knowingly overflow. */
@@ -47,25 +38,6 @@ const MIN_RECENT = 4;
  * that survived.
  */
 const COMPACTION_TARGET = 0.7;
-
-export const estimateTokens = (text: string): number => Math.ceil(text.length / CHARS_PER_TOKEN);
-
-export const messageTokens = (message: Message): number =>
-  estimateTokens(message.content ?? '') +
-  PER_MESSAGE_OVERHEAD +
-  (message.toolCalls?.length ? estimateTokens(JSON.stringify(message.toolCalls)) : 0);
-
-export const conversationTokens = (messages: Message[]): number =>
-  messages.reduce((total, message) => total + messageTokens(message), 0);
-
-/**
- * Tool definitions are part of every inference request, so their real serialized size belongs in
- * the budget. Counting the definitions that are actually offered also means a specialist with
- * three tools gets that space back while a newly connected forty-tool server cannot overflow a
- * stale fixed allowance.
- */
-export const toolDefinitionTokens = (tools: readonly ToolDefinition[]): number =>
-  tools.length ? estimateTokens(JSON.stringify(tools)) + PER_MESSAGE_OVERHEAD : 0;
 
 export interface FitResult {
   messages: Message[];
@@ -92,6 +64,12 @@ export interface FitResult {
  */
 export function promptBudget(profile: ModelProfile, tools: boolean | readonly ToolDefinition[]): number {
   const reserved = profile.maxOutputTokens + (Array.isArray(tools) ? toolDefinitionTokens(tools) : 0);
+  const cap = profile.maxEvaluatedTokens;
+  if (typeof cap === 'number' && Number.isSafeInteger(cap) && cap > 0) {
+    // Keep the full reply reservation: the server's final-token evaluation credit is not
+    // extra room for an approximate tokenizer. An exhausted budget must remain exhausted.
+    return Math.max(0, Math.floor((Math.min(profile.contextTokens, cap) - reserved) * (1 - SAFETY)));
+  }
   return Math.max(512, Math.floor((profile.contextTokens - reserved) * (1 - SAFETY)));
 }
 
