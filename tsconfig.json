@@ -21,6 +21,9 @@
     "forceConsistentCasingInFileNames": true
   },
   "include": ["renderer/src"],
-  "exclude": ["src/main", "src/preload", "vite.config.ts"],
+  // dist and dist-electron hold emitted .d.ts files. Without excluding them a
+  // stale build output shadows the source it came from, and the checker
+  // reports a phantom error on correct code -- or, worse, misses a real one.
+  "exclude": ["src/main", "src/preload", "vite.config.ts", "dist", "dist-electron"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

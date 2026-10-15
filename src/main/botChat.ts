@@ -408,8 +408,17 @@ export class BotChatStore {
     const mentionThreadIds = [...new Set((options.mentionThreadIds ?? []).map((target) => validId(target)))].sort();
     if (options.replyTo !== undefined) validId(options.replyTo);
     const requestHash = createHash('sha256').update(JSON.stringify([channelId, content, options.replyTo ?? null, mentionThreadIds])).digest('hex');
-    const duplicate = this.stored.messages.find((message) => message.clientMessageId === options.clientMessageId &&
-      message.sender.kind === sender.kind && (sender.kind === 'human' || (message.sender.kind === 'agent' && message.sender.threadId === sender.threadId && message.sender.runId === sender.runId)));
+    // Matched per kind rather than "human, or else agent". With a third kind
+    // that shorthand reads an outside sender as an agent and compares a
+    // threadId it does not have.
+    const sameSender = (other: BotChatMessage['sender']): boolean => {
+      if (other.kind !== sender.kind) return false;
+      if (sender.kind === 'agent') return other.kind === 'agent' && other.threadId === sender.threadId && other.runId === sender.runId;
+      if (sender.kind === 'external') return other.kind === 'external' && other.name === sender.name;
+      return true; // there is one person, so a human occurrence identifies itself
+    };
+    const duplicate = this.stored.messages.find((message) =>
+      message.clientMessageId === options.clientMessageId && sameSender(message.sender));
     if (duplicate) {
       if (duplicate.requestHash !== requestHash) throw new Error('This message occurrence was already used for different content.');
       return publicMessage(duplicate);
@@ -426,7 +435,7 @@ export class BotChatStore {
     if (sender.kind === 'agent') this.enrollment(next, sender.threadId, scope!);
     if (next.messages.length >= BOT_CHAT_LIMITS.messages) {
       const removable = next.messages.findIndex((message) => !message.mentions.some((mention) => mention.status === 'queued') &&
-        (message.sender.kind === 'human' || this.dependencies.activeRun(message.sender.threadId) !== message.sender.runId));
+        (message.sender.kind !== 'agent' || this.dependencies.activeRun(message.sender.threadId) !== message.sender.runId));
       if (removable < 0) throw new Error('Public Bot chat retention is full of active messages. Try again after active turns finish.');
       next.messages.splice(removable, 1);
     }
