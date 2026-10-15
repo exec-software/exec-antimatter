@@ -843,7 +843,7 @@ class AntimatterViewModel(
             return
         }
         viewModelScope.launch {
-            sendRemoteCommand(gateway,
+            val sendResult = sendRemoteCommand(gateway,
                 WorkspaceCommand.StartTurn(
                     hostId = host.id,
                     projectId = projectId,
@@ -858,8 +858,9 @@ class AntimatterViewModel(
                     attachmentIds = assetIds,
                     accessMode = conversation.accessMode,
                 ),
-            ).getOrElse { error ->
-                if (connectionGenerations[host.id].orZero() != sendGeneration || host.id !in pairedHostIds && draftStore != null) return@launch
+            )
+            sendResult.onFailure { error ->
+                if (connectionGenerations[host.id].orZero() != sendGeneration || host.id !in pairedHostIds && draftStore != null) return@onFailure
                 failLocalTurn(threadKey, active, error.message ?: "The remote turn could not be started.")
                 _state.update { current ->
                     val draft = current.drafts[threadKey]
@@ -868,9 +869,38 @@ class AntimatterViewModel(
                     } else current
                 }
                 refreshHost(host.id, conversation.id).getOrNull()
-                return@launch
+                return@onFailure
             }
-            if (connectionGenerations[host.id].orZero() == sendGeneration) clearAcceptedDraft(threadKey)
+            if (connectionGenerations[host.id].orZero() != sendGeneration) return@launch
+            clearAcceptedDraft(threadKey)
+            // If no event confirms the turn within a short window, the poll loop may be dead.
+            // Schedule a one-shot refresh that is cancelled by any incoming event for this thread.
+            val pollJob = viewModelScope.launch {
+                delay(3_000)
+                if (connectionGenerations[host.id].orZero() != sendGeneration) return@launch
+                val stillActive = _state.value.activeTurns[threadKey]
+                if (stillActive?.requestId == active.requestId) {
+                    refreshHost(host.id, conversation.id).onSuccess { applied ->
+                        if (!applied) {
+                            failLocalTurn(threadKey, active, "The turn did not start. The host may have rejected the request.")
+                        }
+                    }
+                }
+            }
+            // Cancel the recovery refresh as soon as the first event for this turn arrives.
+            viewModelScope.launch {
+                try {
+                    _state.collect { state ->
+                        val turn = state.activeTurns[threadKey]
+                        if (turn?.requestId != active.requestId) {
+                            pollJob.cancel()
+                            return@collect
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    // ignore
+                }
+            }
         }
     }
 
@@ -1072,6 +1102,13 @@ class AntimatterViewModel(
             requestedAt = requestedAt,
             generation = generation,
         )
+        // The snapshot cursor is authoritative regardless of whether navigation state changed.
+        // A late snapshot can still provide the transport cursor needed to start event polling.
+        if (!applied && selectionMatches && shouldApplyNetworkSnapshot(
+            eventCursors[stored.hostId], requestedAt, snapshot.cursor
+        )) {
+            eventCursors[stored.hostId] = snapshot.cursor
+        }
         // A thread selection can accept a newer snapshot while reconnect is in flight. Its
         // cursor is already authoritative, but reconnect still owns restarting the stopped poll.
         if (connectionGenerations[stored.hostId].orZero() == generation &&
@@ -1144,6 +1181,13 @@ class AntimatterViewModel(
             val activeProject = summaries.firstOrNull { it.threadKey == activeKey }?.projectId
                 ?: snapshot.projects.firstOrNull { it.isDefault }?.id
                 ?: snapshot.projects.firstOrNull()?.id
+            val localTurns = state.activeTurns.filterKeys { it.hostId == snapshot.host.id }
+            val snapshotTurns = snapshot.activeTurns.associateBy { ThreadKey(snapshot.host.id, it.threadId) }
+            // Preserve locally-started turns that are not yet confirmed by the snapshot.
+            // The snapshot may be taken after a ThreadChanged event, missing in-flight turns
+            // that the host is still processing. Local turns are removed only when their own
+            // TurnFinished/TurnFailed events arrive, or when the connection is forgotten.
+            val mergedTurns = snapshotTurns + localTurns.filterKeys { key -> key !in snapshotTurns }
             state.copy(
                 workspaces = state.workspaces.filterNot { it.id == snapshot.host.id } + snapshot.host,
                 projects = state.projects.filterNot { it.hostId == snapshot.host.id } + snapshot.projects,
@@ -1157,8 +1201,7 @@ class AntimatterViewModel(
                 drafts = state.drafts.filterKeys { key ->
                     key.hostId != snapshot.host.id || summaries.any { it.threadKey == key }
                 },
-                activeTurns = state.activeTurns.filterKeys { it.hostId != snapshot.host.id } +
-                    snapshot.activeTurns.associateBy { ThreadKey(snapshot.host.id, it.threadId) },
+                activeTurns = state.activeTurns.filterKeys { it.hostId != snapshot.host.id } + mergedTurns,
             )
         }
         (draftsBefore - _state.value.drafts.keys).forEach { key ->
@@ -1183,7 +1226,15 @@ class AntimatterViewModel(
                         refreshForPolling(hostId, generation)
                         needsSnapshot = false
                     }
-                    remote.events(hostId, eventCursors[hostId]).collect { frame ->
+                    val cursor = eventCursors[hostId]
+                    if (cursor == null) {
+                        markHostError(hostId, "Event cursor is missing. Reconnecting to restore event position.")
+                        needsSnapshot = true
+                        delay(retryDelay)
+                        retryDelay = (retryDelay * 2L).coerceAtMost(30_000L)
+                        continue
+                    }
+                    remote.events(hostId, cursor).collect { frame ->
                         if (connectionGenerations[hostId].orZero() != generation) throw CancellationException()
                         val resync = when (frame) {
                             is WorkspaceStreamFrame.Event -> applyEvent(frame.envelope)
