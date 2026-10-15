@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame } from 'electron';
 import { REMOTE_IPC } from '../api/remoteIpc';
+import type { RemoteDesktopTurnsSnapshot } from '../api/remoteDesktopTurns';
 import { NODE_AGENT_IPC } from '../api/nodeAgent';
 import packageMetadata from '../../package.json';
 import { createAboutInfo } from '../api/about';
@@ -185,6 +186,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   chat: {
     complete: (request: ChatRequest): Promise<string> => ipcRenderer.invoke('chat:complete', request),
     startStream: (request: ChatRequest): Promise<void> => ipcRenderer.invoke('chat:stream', request),
+    remoteTurns: (): Promise<RemoteDesktopTurnsSnapshot> => ipcRenderer.invoke('chat:remote-turns-get'),
     /** Stops a turn in flight. Returns false when it had already finished. */
     cancel: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:cancel', runId),
     /** Queues a note for the running turn. `now` cuts the current generation short. */
@@ -592,6 +594,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onChatCarbon: (callback: (event: { threadId: string; id: string; path: string }) => void) =>
     subscribe('chat:carbon', callback),
 
+  onRemoteTurnsChanged: (callback: (snapshot: RemoteDesktopTurnsSnapshot) => void) =>
+    subscribe('chat:remote-turns-changed', callback),
+
   // A queued steer was taken up by the model.
   onChatSteered: (callback: (event: { id: string; note: string; at: number }) => void) =>
     subscribe('chat:steered', callback),
@@ -686,20 +691,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // catches up, and a page that watches keeps rendering without polling.
   onRecoveryState: (callback: (state: unknown) => void) => subscribe('recovery:state', callback),
 
-  // Detached OS windows for floating tool windows.
+  // Host-validated detached-panel bridge; every subscription returns its cleanup.
   detached: {
-    create: (toolWindowId: string, bounds?: { x: number; y: number; width: number; height: number }) =>
-      ipcRenderer.invoke('detached:create', toolWindowId, bounds),
-    close: (toolWindowId: string) => ipcRenderer.invoke('detached:close', toolWindowId),
-    bounds: (toolWindowId: string) => ipcRenderer.invoke('detached:bounds', toolWindowId),
+    create: (id: string, bounds?: import('../api/detachedWindows').DetachedBounds) => ipcRenderer.invoke('detached:create', id, bounds),
+    close: (id: string) => ipcRenderer.invoke('detached:close', id),
+    dock: (id: string) => ipcRenderer.invoke('detached:dock', id),
+    focus: (id: string) => ipcRenderer.invoke('detached:focus', id),
     list: () => ipcRenderer.invoke('detached:list'),
-    isDetachable: (toolWindowId: string) => ipcRenderer.invoke('detached:is-detachable', toolWindowId),
-    dock: (toolWindowId: string) => ipcRenderer.invoke('detached:dock', toolWindowId),
-  },
-  onDetachedBounds: (callback: (event: { toolWindowId: string; bounds: { x: number; y: number; width: number; height: number } }) => void) =>
-    subscribe('detached:bounds', callback),
-  onDetachedReady: (callback: (event: { toolWindowId: string }) => void) =>
-    subscribe('detached:ready', callback),
-  onDetachedClose: (callback: (event: { toolWindowId: string; bounds?: { x: number; y: number; width: number; height: number } }) => void) =>
-    subscribe('detached:close', callback),
+    ready: () => ipcRenderer.invoke('detached:ready'),
+    publishShell: (snapshot: import('../api/detachedWindows').DetachedShellSnapshot) => ipcRenderer.invoke('detached:publish-shell', snapshot),
+    action: (action: import('../api/detachedWindows').DetachedShellAction) => ipcRenderer.invoke('detached:action', action),
+    resolveAction: (id: string, choice: import('../api/detachedWindows').DetachedModelChoice | null) => ipcRenderer.invoke('detached:resolve-action', id, choice),
+    onBounds: (callback: (event: import('../api/detachedWindows').DetachedWindowState) => void) => subscribe('detached:bounds', callback),
+    onChanged: (callback: (event: import('../api/detachedWindows').DetachedWindowChange) => void) => subscribe('detached:changed', callback),
+    onShell: (callback: (event: import('../api/detachedWindows').DetachedShellUpdate) => void) => subscribe('detached:shell', callback),
+    onAction: (callback: (event: import('../api/detachedWindows').DetachedActionRequest) => void) => subscribe('detached:action', callback),
+  } satisfies import('../api/detachedWindows').DetachedWindowsAPI,
 });

@@ -3,12 +3,27 @@
 The Android client is a native Jetpack Compose application inside the Antimatter repository. It
 uses the same flat Clay roles as the desktop renderer and treats a paired desktop host as the
 authority for inference, tools, files, credentials, orchestration, and active turns.
-Current release: **v10** (compatibility package 10.0.0).
+Public Android release: **v1**.
 
-The current Android package version is `10.0.0`, synchronized with the desktop compatibility identity;
-the monotonically increasing versionCode remains separate from the public Execute release label.
+Current release: **v11** (compatibility package 11.0.0).
 
-The current companion preview provides the mobile application shell and its real remote-host path:
+The current Android package version is `11.0.0`, synchronized with the desktop compatibility identity;
+the monotonically increasing versionCode remains separate from the public Android label. The drawer
+shows Android v1, and Settings includes the package build for support. The mobile public label does
+not reset the package identity or Android's upgrade counter.
+
+Production APKs are distributed with the desktop build on exec-lich's read-only
+`releases/antimatter` share. Copy `Antimatter-Android-v1-<package-version>.apk` and the accompanying
+`SHA256SUMS`/`android-release.json` from the published artifacts folder, verify the APK's SHA-256,
+then open the APK on the Android device to install it. Android may ask you to allow installation
+from the application used to open the file. The provenance records the production signer and
+the desktop source commit; unsigned or debug APKs are not production releases.
+
+An existing production installation upgrades with the same signing key and a higher versionCode.
+A debug-signed test installation has a different signer and cannot upgrade in place to this
+production APK. Preserve its data and pairing until a deliberate migration is arranged.
+
+The Android companion provides the mobile application shell and its remote-host path:
 
 - conversation drawer with Pinned, Projects, and Recent sections;
 - chronological transcript with tool activity anchored beside the assistant text that caused it;
@@ -55,6 +70,17 @@ rename/pin/delete synchronization; a suggested follow-up remaining a draft; and 
 closing the process. Keystore-backed encryption is device-tested separately from JVM cipher and
 lifecycle tests. Notifications while the app is closed are not supported yet. The build gate does
 not replace these network, camera, lifecycle, and signing checks.
+
+For turn synchronization, exercise both directions in the same conversation: finish a desktop
+turn, send a phone follow-up, steer and stop it from desktop, then send another desktop turn and
+steer/stop it from the phone. Reopen each client during an active turn and after a completion it
+missed. Verify that the running indicator clears, response text appears once, rejected sends keep
+their draft, and reconnecting does not create another inference request. A successful reconnect
+must not be replaced by an error from an earlier connection attempt.
+
+`node scripts/smoke-hag-conversation.mjs --remote-turns` exercises desktop phone-turn mirroring,
+distinct control/response identities, steering, cancellation, reload, and duplicate-text protection
+through the actual App and preload with an isolated host-store fixture and no model execution.
 
 ## Connect to your computer
 

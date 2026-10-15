@@ -4,15 +4,15 @@ A multi-model AI coding assistant that brings a ChatGPT-style interface to an ex
 workspace. Use native OpenAI Responses, Anthropic Messages, OpenCode Zen, local engines, and
 OpenAI-compatible gateways through one source-scoped model library.
 
-The desktop app is built with Electron, Vite, and React. A native Jetpack Compose Android client
-now lives in [`android/`](android/README.md); it is the mobile foundation for authenticated remote
-workspaces while inference, tools, files, and credentials remain on the paired Antimatter host.
+The desktop app is built with Electron, Vite, and React. The native Jetpack Compose
+[Android v1 companion](android/README.md) connects to authenticated remote workspaces while
+inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux v10
+## Linux v11
 
-This is the v9 source line. The latest packaged tester build remains v2 until a new binary
-release is explicitly assembled and published; use the managed share's latest pointer or
-GitHub's latest release below.
+Desktop v11 and Android v1 share compatibility build 11.0.0. The managed share's latest pointer
+identifies the published build; its artifact folder includes the signed Android APK alongside
+the Linux installers. See the [release notes](releases/RELEASE_NOTES.md) for changes and scope.
 
 The packaged release targets x86_64 systems running Ubuntu 22.04+, Debian 12+, or another
 GNU/Linux distribution with glibc 2.34 or newer. Open the managed `releases/antimatter` share,
@@ -514,7 +514,7 @@ cancellation, reset and warm reuse; the client report still has
 
 ## Version
 
-Current release: **v10** (compatibility package 10.0.0).
+Current release: **v11** (compatibility package 11.0.0).
 
 Antimatter follows Execute's rolling release scheme: **v2 → v3 → v4**, with no public minor or
 patch releases. `VERSION` is authoritative. Every change committed to the default branch earns

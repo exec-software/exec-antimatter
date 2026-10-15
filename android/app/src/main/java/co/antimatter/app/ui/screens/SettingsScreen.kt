@@ -30,7 +30,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import co.antimatter.app.R
 import co.antimatter.app.ui.theme.ClayBorder
 import co.antimatter.app.ui.theme.ClayRaised
 import co.antimatter.app.ui.theme.ClaySurface
@@ -82,7 +84,13 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                 )
             }
-            item { SettingsInfo(Icons.Outlined.Info, "Antimatter for Android", "$versionName • Native Compose") }
+            item {
+                SettingsInfo(
+                    Icons.Outlined.Info,
+                    "Antimatter for Android",
+                    stringResource(R.string.android_release_details, stringResource(R.string.android_public_version), versionName),
+                )
+            }
         }
     }
 }

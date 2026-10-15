@@ -119,6 +119,7 @@ export default defineConfig({
         recovery: resolve(__dirname, 'renderer/src/recovery.html'),
         about: resolve(__dirname, 'renderer/src/about.html'),
         avatar: resolve(__dirname, 'renderer/src/avatar.html'),
+        detached: resolve(__dirname, 'renderer/src/detached.html'),
       },
     },
   },

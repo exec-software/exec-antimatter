@@ -41,6 +41,8 @@ export interface QueuedSteer {
 export interface LiveTurn {
   /** The run in flight. Null once it has settled; the rest of the record stays readable. */
   runId: string | null;
+  /** Remote text is persisted by main; retain its identities after completion to ignore late deltas. */
+  remote?: { runId: string; responseMessageId: string };
   /**
    * The source that actually received this turn. The picker can move on mid-turn — from a tool
    * window, say — and the status line must keep describing where the words are coming from.

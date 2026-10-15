@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import co.antimatter.app.R
 import co.antimatter.app.domain.AntimatterUiState
 import co.antimatter.app.domain.AppDestination
 import co.antimatter.app.domain.ConnectionPhase
@@ -246,7 +248,11 @@ fun AppDrawer(
             ) {
                 Icon(Icons.Outlined.SmartToy, contentDescription = null, tint = ClayTextSubtle, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Android alpha", color = ClayTextSubtle, style = MaterialTheme.typography.labelMedium)
+                Text(
+                    stringResource(R.string.android_release_label, stringResource(R.string.android_public_version)),
+                    color = ClayTextSubtle,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
         }
     }

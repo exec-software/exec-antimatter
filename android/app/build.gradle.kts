@@ -17,8 +17,8 @@ android {
         applicationId = "co.antimatter.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10007
-        versionName = "10.0.0"
+        versionCode = 10008
+        versionName = "11.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

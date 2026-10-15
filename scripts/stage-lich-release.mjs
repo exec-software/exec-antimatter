@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isReleaseIdentity } from './lib/release-version.mjs';
+import { assertAndroidReleaseReady } from './lib/android-release.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHARE_INCOMING = '/mnt/builds/antimatter/.incoming';
@@ -112,6 +113,8 @@ const identities = new Map(assets.map((name) => [name, name === 'SHA256SUMS' ? s
 for (const name of covered) {
   if (sha256(path.join(opts.dist, name)) !== sums.get(name)) fail(`${name} does not match SHA256SUMS`);
 }
+try { assertAndroidReleaseReady(ROOT, opts.dist, manifest); }
+catch (error) { fail(error.message); }
 
 // ── The checkout it claims to come from ──────────────────────────────────────────────────────────
 if (capture('git', ['status', '--porcelain', '--untracked-files=all'])) fail('refusing to stage from a dirty worktree');

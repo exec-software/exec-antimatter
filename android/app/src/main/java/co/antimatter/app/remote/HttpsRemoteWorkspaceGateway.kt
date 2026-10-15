@@ -38,12 +38,15 @@ class HttpsRemoteWorkspaceGateway(
     private val requestTimeoutMillis: Int = 35_000,
     private val eventWaitMillis: Int = 25_000,
 ) : RemoteWorkspaceGateway {
-    private data class Session(
+    private class Session(
+        val hostId: String,
         val endpoint: WorkspaceEndpoint,
         val credential: WorkspaceCredential,
         val workspaceId: String,
     )
 
+    private val sessionLock = Any()
+    private val connectionAttempts = mutableMapOf<String, Long>()
     private val sessions = ConcurrentHashMap<String, Session>()
     private val socketFactories = ConcurrentHashMap<String, SSLSocketFactory>()
 
@@ -55,9 +58,11 @@ class HttpsRemoteWorkspaceGateway(
                 false,
             )
         }
+        val attempt = beginConnection(offer.endpoint)
         val body = RemoteJsonCodec.pairingRequest(offer, request)
         val response = request(
             endpoint = offer.endpoint,
+            connectionAttempt = attempt,
             pin = offer.certificatePin,
             authorization = "Pair ${offer.oneTimeSecret}",
             method = "POST",
@@ -70,20 +75,24 @@ class HttpsRemoteWorkspaceGateway(
         currentCoroutineContext().ensureActive()
         val endpoint = namedEndpoint(result.host.name, offer.endpoint)
         val stored = StoredHostCredential(result.host.id, endpoint, result.credential)
-        credentialStore.save(stored).getOrElse { error ->
-            if (error is CancellationException) throw error
-            // The one-time offer has already been consumed. Tell the user which stage failed;
-            // retrying the same code cannot repair a credential that never reached durable storage.
-            throw RemoteWorkspaceException(
-                RemoteFailureCode.INTERNAL,
-                "The computer accepted pairing, but this phone could not save its connection. " +
-                    "Check available storage, then remove this device on the computer and generate a new QR code.",
-                false,
-                cause = error,
-            )
+        val context = currentCoroutineContext()
+        synchronized(sessionLock) {
+            requireConnectionAttempt(offer.endpoint, attempt)
+            context.ensureActive()
+            credentialStore.save(stored).getOrElse { error ->
+                if (error is CancellationException) throw error
+                // The one-time offer has already been consumed; retrying it cannot repair storage.
+                throw RemoteWorkspaceException(
+                    RemoteFailureCode.INTERNAL,
+                    "The computer accepted pairing, but this phone could not save its connection. " +
+                        "Check available storage, then remove this device on the computer and generate a new QR code.",
+                    false,
+                    cause = error,
+                )
+            }
+            context.ensureActive()
+            sessions[result.host.id] = Session(result.host.id, endpoint, result.credential, result.workspaceId)
         }
-        currentCoroutineContext().ensureActive()
-        sessions[result.host.id] = Session(endpoint, result.credential, result.workspaceId)
         result
     }
 
@@ -99,8 +108,10 @@ class HttpsRemoteWorkspaceGateway(
                 RemoteFailureCode.AUTHENTICATION, "The device credential has expired. Pair this computer again.", false,
             )
         }
+        val attempt = beginConnection(endpoint)
         val response = request(
             endpoint = endpoint,
+            connectionAttempt = attempt,
             pin = pin,
             authorization = "Bearer ${credential.bearerToken}",
             method = "GET",
@@ -111,23 +122,33 @@ class HttpsRemoteWorkspaceGateway(
         credential.workspaceId?.let { require(it == snapshot.workspaceId) { "The connected workspace changed identity." } }
         currentCoroutineContext().ensureActive()
         val namedEndpoint = namedEndpoint(snapshot.host.name, endpoint)
-        if (namedEndpoint.name != endpoint.name) {
-            // The credential is already saved; refreshing a display name must not turn a healthy
-            // connection into a failure when storage is temporarily full or unavailable.
-            credentialStore.save(StoredHostCredential(snapshot.host.id, namedEndpoint, credential)).onFailure {
-                if (it is CancellationException) throw it
+        val context = currentCoroutineContext()
+        synchronized(sessionLock) {
+            requireConnectionAttempt(endpoint, attempt)
+            context.ensureActive()
+            if (namedEndpoint.name != endpoint.name) {
+                // Cosmetic metadata storage must not turn a healthy connection into a failure.
+                credentialStore.save(StoredHostCredential(snapshot.host.id, namedEndpoint, credential)).onFailure {
+                    if (it is CancellationException) throw it
+                }
             }
+            context.ensureActive()
+            sessions[snapshot.host.id] = Session(snapshot.host.id, namedEndpoint, credential, snapshot.workspaceId)
         }
-        currentCoroutineContext().ensureActive()
-        sessions[snapshot.host.id] = Session(namedEndpoint, credential, snapshot.workspaceId)
         snapshot.host
     }
 
     override suspend fun disconnect(hostId: String): Result<Unit> = remoteResult {
         // Forget locally even when the computer is offline. Revoking the host credential remains
         // best effort, but an unreachable listener cannot keep an in-memory session usable.
-        val session = sessions.remove(hostId)
-        credentialStore.remove(hostId).getOrThrow()
+        val session = synchronized(sessionLock) {
+            val removed = sessions.remove(hostId)
+            // A process-restart bootstrap can be in flight before there is an active session.
+            val endpoint = removed?.endpoint ?: credentialStore.load(hostId).getOrNull()?.endpoint
+            endpoint?.let { beginConnection(it) }
+            credentialStore.remove(hostId).getOrThrow()
+            removed
+        }
         if (session != null) {
             request(
                 endpoint = session.endpoint,
@@ -144,9 +165,7 @@ class HttpsRemoteWorkspaceGateway(
         val session = requireSession(hostId)
         val query = selectedThreadId?.let { "?threadId=${queryComponent(it)}" }.orEmpty()
         val response = request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
+            session = session,
             method = "GET",
             path = "/v1/bootstrap$query",
             maximumResponseBytes = MAX_JSON_BYTES,
@@ -161,9 +180,7 @@ class HttpsRemoteWorkspaceGateway(
         requireIdentifier(threadId, "thread")
         val session = requireSession(hostId)
         val response = request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
+            session = session,
             method = "GET",
             path = "/v1/threads/${pathSegment(threadId)}",
             maximumResponseBytes = MAX_JSON_BYTES,
@@ -176,9 +193,7 @@ class HttpsRemoteWorkspaceGateway(
     override suspend fun send(command: WorkspaceCommand): Result<CommandReceipt> = remoteResult {
         val session = requireSession(command.hostId)
         val response = request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
+            session = session,
             method = "POST",
             path = "/v1/commands",
             body = RemoteJsonCodec.command(command, session.workspaceId).toByteArray(StandardCharsets.UTF_8),
@@ -196,11 +211,11 @@ class HttpsRemoteWorkspaceGateway(
             emit(WorkspaceStreamFrame.Reset(hostId, StreamResetReason.MISSING_CURSOR, null, null))
             return@flow
         }
+        val session = requireSession(hostId)
         while (currentCoroutineContext().isActive) {
             currentCoroutineContext().ensureActive()
             val frames = withContext(Dispatchers.IO) {
                 try {
-                    val session = requireSession(hostId)
                     val parameters = buildList {
                         cursor?.let {
                             add("epoch=${queryComponent(it.epoch)}")
@@ -209,9 +224,7 @@ class HttpsRemoteWorkspaceGateway(
                         add("waitMs=$eventWaitMillis")
                     }.joinToString("&")
                     val response = request(
-                        endpoint = session.endpoint,
-                        pin = requirePin(session),
-                        authorization = bearer(session),
+                        session = session,
                         method = "GET",
                         path = "/v1/events?$parameters",
                         readTimeoutMillis = eventWaitMillis + 10_000,
@@ -219,10 +232,12 @@ class HttpsRemoteWorkspaceGateway(
                     )
                     RemoteJsonCodec.streamFrames(response.body.toString(StandardCharsets.UTF_8), hostId, session.workspaceId)
                 } catch (error: Throwable) {
+                    currentCoroutineContext().ensureActive()
                     throw mapFailure(error)
                 }
             }
             for (frame in frames) {
+                requireCurrentSession(session)
                 emit(frame)
                 when (frame) {
                     is WorkspaceStreamFrame.Event -> cursor = frame.envelope.cursor
@@ -242,9 +257,7 @@ class HttpsRemoteWorkspaceGateway(
         require(request.mediaType.isNotBlank() && request.mediaType.length <= 200) { "The attachment media type is invalid." }
         val session = requireSession(hostId)
         val response = request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
+            session = session,
             method = "POST",
             path = "/v1/uploads",
             body = RemoteJsonCodec.attachmentRequest(projectId, request).toByteArray(StandardCharsets.UTF_8),
@@ -264,9 +277,7 @@ class HttpsRemoteWorkspaceGateway(
         require(upload.expiresAtMillis > System.currentTimeMillis()) { "The attachment upload has expired." }
         val session = requireSession(hostId)
         request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
+            session = session,
             method = "PUT",
             path = "/v1/uploads/${pathSegment(upload.uploadId)}",
             body = content,
@@ -274,9 +285,7 @@ class HttpsRemoteWorkspaceGateway(
             maximumResponseBytes = MAX_ERROR_BYTES,
         )
         val completed = request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
+            session = session,
             method = "POST",
             path = "/v1/uploads/${pathSegment(upload.uploadId)}/complete",
             body = ByteArray(0),
@@ -290,9 +299,7 @@ class HttpsRemoteWorkspaceGateway(
         requireIdentifier(assetId, "asset")
         val session = requireSession(hostId)
         val response = request(
-            endpoint = session.endpoint,
-            pin = requirePin(session),
-            authorization = bearer(session),
+            session = session,
             method = "GET",
             path = "/v1/assets/${pathSegment(assetId)}",
             maximumResponseBytes = MAX_ASSET_BYTES,
@@ -312,7 +319,58 @@ class HttpsRemoteWorkspaceGateway(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
+            currentCoroutineContext().ensureActive()
             Result.failure(mapFailure(error))
+        }
+    }
+
+    private fun beginConnection(endpoint: WorkspaceEndpoint): Long = synchronized(sessionLock) {
+        (connectionAttempts[endpoint.baseUrl].orZero() + 1L).also {
+            connectionAttempts[endpoint.baseUrl] = it
+        }
+    }
+
+    private fun Long?.orZero(): Long = this ?: 0L
+
+    private fun requireConnectionAttempt(endpoint: WorkspaceEndpoint, attempt: Long) {
+        if (connectionAttempts[endpoint.baseUrl] != attempt) {
+            throw CancellationException("This connection attempt was superseded.")
+        }
+    }
+
+    private fun requireCurrentSession(session: Session) {
+        if (sessions[session.hostId] !== session) {
+            throw CancellationException("This remote session was replaced or forgotten.")
+        }
+    }
+
+    /** A response belongs to the session that issued it, including failures and empty polls. */
+    private suspend fun request(
+        session: Session,
+        method: String,
+        path: String,
+        body: ByteArray? = null,
+        contentType: String? = null,
+        readTimeoutMillis: Int = requestTimeoutMillis,
+        maximumResponseBytes: Int,
+    ): HttpResponse {
+        requireCurrentSession(session)
+        try {
+            return request(
+                endpoint = session.endpoint,
+                pin = requirePin(session),
+                authorization = bearer(session),
+                method = method,
+                path = path,
+                body = body,
+                contentType = contentType,
+                readTimeoutMillis = readTimeoutMillis,
+                maximumResponseBytes = maximumResponseBytes,
+            )
+        } finally {
+            // Suppress even a late network/authentication error from an obsolete connection.
+            // It cannot describe the replacement session's health.
+            requireCurrentSession(session)
         }
     }
 
@@ -334,6 +392,7 @@ class HttpsRemoteWorkspaceGateway(
         endpoint: WorkspaceEndpoint,
         pin: CertificatePin,
         authorization: String,
+        connectionAttempt: Long? = null,
         method: String,
         path: String,
         body: ByteArray? = null,
@@ -362,26 +421,32 @@ class HttpsRemoteWorkspaceGateway(
         }
         // Await the blocking socket in a child so cancelling a reconnect/foreground refresh
         // closes the actual connection immediately, rather than waiting for its read timeout.
-        return coroutineScope {
-            currentCoroutineContext().ensureActive()
-            val response = async(Dispatchers.IO) {
-                body?.let { payload -> connection.outputStream.use { it.write(payload) } }
-                val status = connection.responseCode
-                val limit = if (status in 200..299) maximumResponseBytes else MAX_ERROR_BYTES
-                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-                val responseBody = stream?.use { readBounded(it, limit) } ?: ByteArray(0)
-                if (status !in 200..299) throw httpFailure(status, responseBody, pairing = path == "/v1/pair")
-                val headers = buildMap {
-                    for ((name, values) in connection.headerFields) {
-                        if (name != null && !values.isNullOrEmpty()) put(name, values.first())
+        return try {
+            coroutineScope {
+                currentCoroutineContext().ensureActive()
+                val response = async(Dispatchers.IO) {
+                    body?.let { payload -> connection.outputStream.use { it.write(payload) } }
+                    val status = connection.responseCode
+                    val limit = if (status in 200..299) maximumResponseBytes else MAX_ERROR_BYTES
+                    val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                    val responseBody = stream?.use { readBounded(it, limit) } ?: ByteArray(0)
+                    if (status !in 200..299) throw httpFailure(status, responseBody, pairing = path == "/v1/pair")
+                    val headers = buildMap {
+                        for ((name, values) in connection.headerFields) {
+                            if (name != null && !values.isNullOrEmpty()) put(name, values.first())
+                        }
                     }
+                    HttpResponse(status, headers, responseBody)
                 }
-                HttpResponse(status, headers, responseBody)
+                try {
+                    response.await()
+                } finally {
+                    connection.disconnect()
+                }
             }
-            try {
-                response.await()
-            } finally {
-                connection.disconnect()
+        } finally {
+            if (connectionAttempt != null) synchronized(sessionLock) {
+                requireConnectionAttempt(endpoint, connectionAttempt)
             }
         }
     }

@@ -1,9 +1,23 @@
-# Antimatter v10
+# Antimatter v11
 
-This source update adds Ny development tools, consistent accent colors, streaming Live voice,
-and guided model setup, and includes the latest resizable sidebar. The package compatibility
-version is 10.0.0. Updating these source pins does not publish installers or replace existing
-release artifacts.
+Desktop **v11** brings the recent workspace, Ny, model, voice, and coordination work into a
+Linux x86_64 release. The Android companion graduates to **v1**, with repaired connection and
+turn synchronization. Both use compatibility build **11.0.0**; Android's upgrade counter is
+**10008**. Public mobile and desktop release labels are independent.
+
+- **Android connection recovery:** old requests and failed connection attempts can no longer
+  replace a newer healthy session. Foreground return and cold startup recover the paired host,
+  and a successful reconnect clears its obsolete connection warning. Recovery does not resend
+  accepted prompts; failed sends retain their drafts.
+- **Phone and desktop turn control:** the host now publishes remote turn ownership before
+  streaming begins and retains it through durable completion. Desktop shows phone-started work,
+  including Stop, steering, and diagnostics. Reopening a chat restores active ownership without
+  duplicating text, settling live tools prematurely, or losing a newer transcript. Phone control
+  waits for a starting turn to be accepted and can target an existing desktop-owned turn.
+- **Android v1 distribution:** the drawer and About screen use the stable public label, with
+  the compatibility build available for support. The release APK uses a dedicated production
+  signing identity, and distribution verifies its certificate, package metadata, and unchanged
+  application payload against the tested unsigned build.
 
 - **HAG development qualification:** the opt-in live editor smoke can click Stop after
   visible count-up content, verify the HTTP abort, and submit a fresh conversation.
@@ -20,7 +34,10 @@ release artifacts.
   Mapped instructions link back to source files inside the selected project.
 - **Appearance and layout:** the chosen accent now reaches primary controls, the editor, terminal,
   About window, desktop companion, and recovery screen. The sidebar supports drag and keyboard
-  resizing and remembers its width.
+  resizing, remembers its width, and lets users hide unused sections. Orange is available in the
+  accent presets. Atlas provides searchable exchange navigation; the new Flow view follows
+  actions, agents, and decisions alongside Transcript, Research, and Code. Eligible tool panels
+  can detach into separate windows, retain their position, and dock back into the workspace.
 - **Live voice:** streaming input provides partial captions, and compatible speech output begins
   playback before the full response finishes. Interruption and bounded audio queues improve
   responsiveness. Voice still requires explicitly configured, compatible local or remote services.
@@ -31,9 +48,28 @@ release artifacts.
 - **Diagnostics and delegation:** the inference overlay displays observed time to first token
   and server-reported prefill/decode measurements. Child-agent scheduling respects the configured
   request capacity so single-slot local servers can delegate work.
+- **Engine profiles:** supported local llama.cpp model cards expose context per slot and parallel
+  slots. Preserve a Straight shot baseline and switch to an Orchestration copy when the engine
+  is idle. Applying a profile reloads and verifies the engine before requests resume.
+- **Chat coordination:** explicitly connected chats in the same project can read visible history
+  and exchange attributed notes until the connection is revoked. Experimental Bot chat adds
+  monitored channels shared within this installation. Both preserve each chat's permissions;
+  posting does not automatically start an idle model.
 
 See the [Ny guide](../docs/ny-language-support.md), [Live voice guide](../docs/live-voice.md),
-and [setup guide](../docs/personalization-and-setup.md) for capabilities and current limits.
+[setup guide](../docs/personalization-and-setup.md),
+[engine profile guide](../docs/model-runtime-profiles.md), and
+[Android guide](../android/README.md) for capabilities and current limits.
+
+Android uses the paired desktop for inference; it does not run the model on the phone. Host asset
+transfer, terminal/subagent management, durable background notifications, and an Internet relay
+remain outside this mobile release. Existing debug APKs cannot upgrade in place to the new
+production signing identity; Android requires a separate migration/reinstallation, which removes
+local pairing and drafts. Do not uninstall a test build until those local data are no longer needed.
+
+Physical-device checks covered the retained pairing, foreground recovery, and cold restart.
+Automated transport and renderer tests cover turn/control races without model execution. These
+checks do not establish GPU throughput or explain a particular model's thermal behavior.
 
 ---
 

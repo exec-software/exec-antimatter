@@ -42,14 +42,7 @@ if (!supportedNode) {
 
 const dirty = capture('git', ['status', '--porcelain', '--untracked-files=all']);
 if (dirty) {
-  if (process.env.ANTIMATTER_ALLOW_DIRTY_RELEASE !== '1') {
-    throw new Error('Release builds require a clean worktree; commit the reviewed release inputs first');
-  }
-  console.warn('[release] Running a disposable dirty-tree rehearsal without dependency isolation.');
-  run(process.execPath, ['scripts/build-release.mjs'], {
-    env: { ...process.env, ANTIMATTER_DIRTY_RELEASE_REHEARSAL: '1' },
-  });
-  process.exit(0);
+  throw new Error('Release builds require a clean worktree and isolated native compatibility build; commit the reviewed inputs first. Dirty-tree release rehearsals are no longer supported.');
 }
 
 const commit = capture('git', ['rev-parse', 'HEAD']);
@@ -90,6 +83,9 @@ try {
   capture('npm', ['ls', '--all'], { cwd: checkout, env: isolatedEnvironment });
   console.log('verified installed npm dependency tree');
 
+  console.log('\n=== Rebuilding native terminal against the pinned compatibility baseline');
+  run(process.execPath, ['scripts/rebuild-native.mjs', '--release'], { cwd: checkout, env: isolatedEnvironment });
+
   console.log('\n=== Assembling and testing the isolated release');
   run(process.execPath, ['scripts/build-release.mjs'], {
     cwd: checkout,
@@ -100,6 +96,8 @@ try {
   if (!fs.statSync(isolatedDist, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`isolated assembler did not create ${isolatedDist}`);
   }
+  // Copy the complete tree, including the nonpublished .android-input APK/receipt from the
+  // tested source revision. A protected signer finishes this handoff before release staging.
 
   fs.mkdirSync(RELEASES, { recursive: true });
   const stagedDist = path.join(RELEASES, `.dist-stage-${process.pid}-${randomUUID()}`);
@@ -122,6 +120,7 @@ try {
   }
 
   console.log(`\nVerified release copied to ${DIST}`);
+  console.log('Android production signing is still required: sign .android-input/app-release-unsigned.apk, then run scripts/import-android-release.mjs.');
 } finally {
   if (worktreeAdded) {
     try {

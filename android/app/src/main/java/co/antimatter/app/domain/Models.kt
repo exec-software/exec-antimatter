@@ -257,6 +257,8 @@ data class AntimatterUiState(
     val pendingThreadChanges: Set<ThreadKey> = emptySet(),
     val openPreview: PreviewRef? = null,
     val notice: String? = null,
+    /** Only transient connection errors have an owner; recovery must not erase other notices. */
+    val connectionNoticeHostId: String? = null,
 ) {
     val activeConversation: Conversation?
         get() = activeConversationKey?.let { key -> conversations.firstOrNull { it.threadKey == key } }

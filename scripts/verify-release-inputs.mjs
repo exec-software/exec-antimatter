@@ -7,12 +7,13 @@
  * Keeping this check separate from assembly makes those duplicated values reviewable while still
  * ensuring a maintainer cannot accidentally publish an installer with stale hashes or filenames.
  */
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { releaseChannel, rollingPackageVersion } from './lib/release-version.mjs';
+import { androidReleaseIdentity } from './lib/android-release.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASES = path.join(ROOT, 'releases');
@@ -96,6 +97,10 @@ const androidApplicationId = androidBuild.match(/^\s*applicationId = "([^"]+)"$/
 assertEqual(androidVersionName, packageJson.version, 'Android versionName');
 assert(Number.isSafeInteger(androidVersionCode) && androidVersionCode > 0, 'Android versionCode must be a positive integer');
 assertEqual(androidApplicationId, packageJson.build?.appId, 'Android applicationId');
+androidReleaseIdentity(ROOT);
+const androidSigningPolicy = JSON.parse(read(path.join(RELEASES, 'android-signing.json')));
+const androidCertificate = new X509Certificate(read(path.join(RELEASES, 'android-release-certificate.pem')));
+assertEqual(androidCertificate.fingerprint256.replaceAll(':', '').toLowerCase(), androidSigningPolicy.certificateSha256, 'Android production signing certificate');
 assert(
   androidReadme.includes(`\`${packageJson.version}\``),
   `android/README.md does not name package version ${packageJson.version}`

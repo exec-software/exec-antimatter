@@ -16,6 +16,7 @@ function scratchProject(t: { after(fn: () => unknown): void }, script: string): 
   copyFileSync(join(process.cwd(), 'scripts', 'bump-version.sh'), join(root, 'project', 'scripts', 'bump-version.sh'));
   mkdirSync(join(root, 'project', 'scripts', 'lib'), { recursive: true });
   copyFileSync(join(process.cwd(), 'scripts', 'lib', 'release-version.mjs'), join(root, 'project', 'scripts', 'lib', 'release-version.mjs'));
+  copyFileSync(join(process.cwd(), 'scripts', 'lib', 'android-release.mjs'), join(root, 'project', 'scripts', 'lib', 'android-release.mjs'));
   return root;
 }
 
@@ -32,6 +33,22 @@ function run(project: string, script: string, args: string[]) {
   // From elsewhere: both scripts work on their own checkout, not on whichever directory invoked them.
   return spawnSync(process.execPath, [join(project, 'scripts', script), ...args], { cwd: tmpdir(), encoding: 'utf8' });
 }
+
+test('dirty release rehearsal refuses before installing dependencies or building native modules', (t) => {
+  const project = join(scratchProject(t, 'release-linux.mjs'), 'project');
+  git(project, ['init', '--quiet']);
+  git(project, ['config', 'user.email', 'release-test@example.invalid']);
+  git(project, ['config', 'user.name', 'Release Test']);
+  git(project, ['add', '.']);
+  git(project, ['commit', '--quiet', '-m', 'release']);
+  write(join(project, 'uncommitted.txt'), 'not a reviewed release');
+  const result = spawnSync(process.execPath, [join(project, 'scripts/release-linux.mjs')], {
+    encoding: 'utf8', env: { ...process.env, ANTIMATTER_ALLOW_DIRTY_RELEASE: '1' },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /clean worktree and isolated native compatibility build/);
+  assert.equal(existsSync(join(project, 'node_modules')), false);
+});
 
 test('release:version moves every pin to the next alpha and nothing else', (t) => {
   const project = join(scratchProject(t, 'set-release-version.mjs'), 'project');
@@ -265,6 +282,14 @@ function release(t: { after(fn: () => unknown): void }, version = '0.1.0-alpha.2
 
 const stage = (box: Release, extra: string[] = []) =>
   run(box.project, 'stage-lich-release.mjs', ['--dist', box.dist, '--incoming', box.incoming, '--managed', box.managed, ...extra]);
+
+test('release:lich refuses an unsigned combined release before touching the build share', (t) => {
+  const box = release(t, '11.0.0', 'v11');
+  const result = stage(box);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Android production signature is pending/);
+  assert.equal(existsSync(box.incoming), false);
+});
 
 test('release:lich stages a stable v1 with the same exact-asset and integrity checks', (t) => {
   const box = release(t, '1.0.0');

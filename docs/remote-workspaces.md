@@ -98,6 +98,17 @@ must never start a second inference run or repeat a tool side effect:
 - steer a live turn;
 - resolve one approval.
 
+The host owns active-turn identity for both desktop and phone submissions. A paired device may
+control a desktop-owned turn in the permitted project; a phone-owned turn remains restricted to
+its originating device. Project membership comes from the current conversation, including for
+desktop submissions that do not carry a remote project ID.
+
+The desktop subscribes to a revisioned snapshot of phone-owned turns before reading the initial
+snapshot. This restores running indicators, Stop, and steering even if the desktop renderer loads
+mid-turn. Controls use the request/run ID; transcript and reasoning use the visible response ID.
+Main persists remote text and tool activity, so the desktop takes that authoritative transcript
+instead of appending the same raw deltas a second time. Mirroring never submits another model request.
+
 The host durably records acceptance and the normalized private command payload before dispatch.
 Pending and interrupted dispatches are recovered serially before the listener becomes reachable.
 Conversation mutations write a command effect marker in the same atomic replacement as the
@@ -141,6 +152,12 @@ Snapshot recovery is serialized with event consumption: later events wait until 
 snapshot has been applied. Foreground return refreshes the saved connection without resubmitting
 commands, and cancelling an old poll closes its socket. Transient TLS transport failures retry;
 certificate identity failures still require deliberate re-pairing.
+
+An authoritative snapshot clears turns whose terminal event was missed. Only a locally submitted
+start that the snapshot could not yet have observed may remain provisional; old active turns are
+not preserved indefinitely. A lost command reply is retried under the original command identity,
+and a rejected send keeps its draft. Responses from replaced connection sessions cannot update the
+new session's state or cursor.
 
 Host snapshots include text and tool activity already emitted at their cursor, even before a
 desktop renderer checkpoint. Mobile-owned text batches are flushed before projection; failed
