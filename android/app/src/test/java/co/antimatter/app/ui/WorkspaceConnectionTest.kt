@@ -30,7 +30,7 @@ class WorkspaceConnectionTest {
     @Before fun setUp() { Dispatchers.setMain(dispatcher) }
     @After fun tearDown() { owner.clear(); Dispatchers.resetMain() }
 
-    private fun vm(store: MemoryStore, gateway: FakeGateway, drafts: DraftStore? = null): AntimatterViewModel = AntimatterViewModel(
+    private fun vm(store: MemoryStore, gateway: RemoteWorkspaceGateway, drafts: DraftStore? = null): AntimatterViewModel = AntimatterViewModel(
         gateway = gateway, credentialStore = store, storageDispatcher = dispatcher,
         draftStore = drafts,
     ).also { owner.put("app", it) }
@@ -70,6 +70,54 @@ class WorkspaceConnectionTest {
         runCurrent()
         assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
         assertEquals(2, gateway.connectCount)
+    }
+
+    @Test fun `successful recovery clears its obsolete connection notice`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { connectError = networkFailure() }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        assertEquals("Computer unreachable.", viewModel.state.value.notice)
+        assertEquals("host", viewModel.state.value.connectionNoticeHostId)
+        gateway.connectError = null
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+        assertNull(viewModel.state.value.notice)
+        assertNull(viewModel.state.value.connectionNoticeHostId)
+    }
+
+    @Test fun `recovery preserves an unrelated notice even when its text matches the connection error`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { connectError = networkFailure() }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.notify("Computer unreachable.")
+        gateway.connectError = null
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+        assertEquals("Computer unreachable.", viewModel.state.value.notice)
+        assertNull(viewModel.state.value.connectionNoticeHostId)
+    }
+
+    @Test fun `one host recovery and its old snackbar cannot clear another hosts identical error`() = runTest(dispatcher) {
+        val otherEndpoint = WorkspaceEndpoint.parse("Other computer", "https://127.0.0.2:43128").getOrThrow()
+        val base = FakeGateway().apply { connectError = networkFailure() }
+        val gateway = object : RemoteWorkspaceGateway by base {
+            override suspend fun connect(endpoint: WorkspaceEndpoint, credential: WorkspaceCredential): Result<RemoteHost> =
+                if (endpoint.baseUrl == otherEndpoint.baseUrl) Result.failure(networkFailure()) else base.connect(endpoint, credential)
+        }
+        val viewModel = vm(MemoryStore(saved, StoredHostCredential("other-host", otherEndpoint, credential)), gateway)
+        runCurrent()
+        assertEquals("other-host", viewModel.state.value.connectionNoticeHostId)
+        base.connectError = null
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.workspaces.first { it.id == "host" }.phase)
+        assertEquals("Computer unreachable.", viewModel.state.value.notice)
+        assertEquals("other-host", viewModel.state.value.connectionNoticeHostId)
+        viewModel.dismissNotice("Computer unreachable.", "host")
+        assertEquals("Computer unreachable.", viewModel.state.value.notice)
+        assertEquals("other-host", viewModel.state.value.connectionNoticeHostId)
     }
 
     @Test fun `failed bootstrap after successful pairing retries the saved credential`() = runTest(dispatcher) {
@@ -685,6 +733,301 @@ class WorkspaceConnectionTest {
         assertEquals("ABC", viewModel.state.value.activeConversation!!.messages.single().content)
     }
 
+    @Test fun `reconnect snapshot clears a completed run when its terminal event was missed`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply {
+            snapshotTurns = listOf(ActiveTurn("host", "thread", "old", "response", projectId = "project"))
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        assertTrue(viewModel.state.value.isStreaming)
+        gateway.snapshotTurns = emptyList()
+        gateway.snapshotCursor = EventCursor("new-epoch", 0)
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        viewModel.updateDraft("next turn")
+        assertNull(viewModel.state.value.activeTurn)
+        assertTrue(viewModel.state.value.canSend)
+        viewModel.send()
+        runCurrent()
+        assertEquals("next turn", (gateway.lastCommand as WorkspaceCommand.StartTurn).content)
+    }
+
+    @Test fun `snapshot predating send receipt preserves pending start but a later snapshot settles it`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { commandWait = CompletableDeferred() }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("start")
+        viewModel.send()
+        runCurrent()
+        val run = requireNotNull(viewModel.state.value.activeTurn)
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        assertEquals(run.requestId, viewModel.state.value.activeTurn?.requestId)
+        val oldSnapshot = gateway.snapshot("host", "thread").getOrThrow()
+        val pending = CompletableDeferred<WorkspaceSnapshot>()
+        gateway.nextSnapshot = pending
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        gateway.commandWait!!.complete(Unit)
+        runCurrent()
+        pending.complete(oldSnapshot)
+        runCurrent()
+        assertEquals(run.requestId, viewModel.state.value.activeTurn?.requestId)
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        assertNull(viewModel.state.value.activeTurn)
+    }
+
+    @Test fun `reconnect clears an obsolete pending send even when its old request is cancelled`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val reply = CompletableDeferred<Result<CommandReceipt>>()
+        gateway.nextCommandResult = reply
+        viewModel.updateDraft("start")
+        viewModel.send()
+        runCurrent()
+        assertNotNull(viewModel.state.value.activeTurn)
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        reply.cancel()
+        runCurrent()
+        assertNull(viewModel.state.value.activeTurn)
+        viewModel.updateDraft("retry")
+        assertTrue(viewModel.state.value.canSend)
+        viewModel.send()
+        runCurrent()
+        assertNotNull(viewModel.state.value.activeTurn)
+    }
+
+    @Test fun `reconnect during ambiguous-command retry never resubmits through the new session`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { commandError = networkFailure() }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("start once")
+        viewModel.send()
+        runCurrent()
+        assertEquals(1, gateway.sendCount)
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals(1, gateway.sendCount)
+        assertNull(viewModel.state.value.activeTurn)
+    }
+
+    @Test fun `matching stream activity cancels start recovery and completion permits the next send`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("start")
+        viewModel.send()
+        runCurrent()
+        val run = requireNotNull(viewModel.state.value.activeTurn)
+        val snapshots = gateway.snapshotRequests.size
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.Liveness(run.requestId, false)))
+        runCurrent()
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals(snapshots, gateway.snapshotRequests.size)
+        assertEquals(run.requestId, viewModel.state.value.activeTurn?.requestId)
+        gateway.frames.send(turnEvent(run, 2, WorkspaceEvent.TurnFinished(run.requestId, run.responseMessageId, "stop")))
+        runCurrent()
+        viewModel.updateDraft("another")
+        assertTrue(viewModel.state.value.canSend)
+        viewModel.send()
+        runCurrent()
+        assertEquals(2, gateway.sendCount)
+    }
+
+    @Test fun `unconfirmed accepted send refreshes once and trusts missing active turn`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("start")
+        viewModel.send()
+        runCurrent()
+        val snapshots = gateway.snapshotRequests.size
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals(snapshots + 1, gateway.snapshotRequests.size)
+        assertNull(viewModel.state.value.activeTurn)
+        assertFalse(viewModel.state.value.notice.orEmpty().contains("did not start"))
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertEquals(snapshots + 1, gateway.snapshotRequests.size)
+    }
+
+    @Test fun `stop waits for its pending start receipt before cancelling the host run`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val startReply = CompletableDeferred<Result<CommandReceipt>>()
+        gateway.nextCommandResult = startReply
+        viewModel.updateDraft("start")
+        viewModel.send()
+        runCurrent()
+        val command = gateway.lastCommand as WorkspaceCommand.StartTurn
+        viewModel.stopTurn()
+        runCurrent()
+        assertEquals(1, gateway.sendCount)
+        assertTrue(viewModel.state.value.activeTurn!!.cancellationRequested)
+        startReply.complete(Result.success(CommandReceipt(command.commandId, command.requestId, CommandDisposition.ACCEPTED)))
+        runCurrent()
+        assertEquals(2, gateway.sendCount)
+        assertEquals(command.requestId, (gateway.lastCommand as WorkspaceCommand.CancelTurn).requestId)
+    }
+
+    @Test fun `steering waits for positive start confirmation without waiting for inference completion`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val startReply = CompletableDeferred<Result<CommandReceipt>>()
+        gateway.nextCommandResult = startReply
+        viewModel.updateDraft("start")
+        viewModel.send()
+        runCurrent()
+        val command = gateway.lastCommand as WorkspaceCommand.StartTurn
+        val run = requireNotNull(viewModel.state.value.activeTurn)
+        viewModel.updateDraft("change direction")
+        viewModel.submitSteer()
+        runCurrent()
+        assertEquals(1, gateway.sendCount)
+        assertEquals("change direction", viewModel.state.value.draft.text)
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.Liveness(run.requestId, false)))
+        runCurrent()
+        assertEquals(2, gateway.sendCount)
+        assertEquals("change direction", (gateway.lastCommand as WorkspaceCommand.SteerTurn).note)
+        assertEquals("", viewModel.state.value.draft.text)
+        assertEquals(run.requestId, viewModel.state.value.activeTurn?.requestId)
+        startReply.complete(Result.success(CommandReceipt(command.commandId, command.requestId, CommandDisposition.ACCEPTED)))
+        runCurrent()
+    }
+
+    @Test fun `late failed stop cannot revive a finished run or replace the next run`() = runTest(dispatcher) {
+        val run = ActiveTurn("host", "thread", "old", "response", projectId = "project")
+        val gateway = FakeGateway().apply { snapshotTurns = listOf(run) }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val stopReply = CompletableDeferred<Result<CommandReceipt>>()
+        gateway.nextCommandResult = stopReply
+        viewModel.stopTurn()
+        viewModel.stopTurn()
+        runCurrent()
+        assertEquals(1, gateway.sendCount)
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.TurnFinished(run.requestId, run.responseMessageId, "stop")))
+        runCurrent()
+        viewModel.updateDraft("next")
+        viewModel.send()
+        runCurrent()
+        viewModel.stopTurn()
+        runCurrent()
+        val next = requireNotNull(viewModel.state.value.activeTurn)
+        assertEquals(3, gateway.sendCount)
+        assertTrue(next.cancellationRequested)
+        stopReply.complete(Result.failure(IllegalStateException("old cancellation failed")))
+        runCurrent()
+        assertEquals(next, viewModel.state.value.activeTurn)
+        assertFalse(viewModel.state.value.notice.orEmpty().contains("old cancellation failed"))
+    }
+
+    @Test fun `already finished steering preserves draft and reconciles stale run`() = runTest(dispatcher) {
+        val run = ActiveTurn("host", "thread", "old", "response", projectId = "project")
+        val gateway = FakeGateway().apply { snapshotTurns = listOf(run) }
+        val drafts = MemoryDraftStore()
+        val viewModel = vm(MemoryStore(saved), gateway, drafts)
+        runCurrent()
+        gateway.snapshotTurns = emptyList()
+        gateway.commandDisposition = CommandDisposition.ALREADY_FINISHED
+        viewModel.updateDraft("keep this follow-up")
+        viewModel.submitSteer()
+        runCurrent()
+        assertEquals("keep this follow-up", viewModel.state.value.draft.text)
+        assertEquals("keep this follow-up", drafts.values[ThreadKey("host", "thread")])
+        assertTrue(viewModel.state.value.canSend)
+        assertNull(viewModel.state.value.activeTurn)
+    }
+
+    @Test fun `already finished stop reconciles stale turn without changing draft`() = runTest(dispatcher) {
+        val run = ActiveTurn("host", "thread", "old", "response", projectId = "project")
+        val gateway = FakeGateway().apply { snapshotTurns = listOf(run) }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        gateway.snapshotTurns = emptyList()
+        gateway.commandDisposition = CommandDisposition.ALREADY_FINISHED
+        viewModel.updateDraft("next")
+        viewModel.stopTurn()
+        runCurrent()
+        assertNull(viewModel.state.value.activeTurn)
+        assertEquals("next", viewModel.state.value.draft.text)
+    }
+
+    @Test fun `positive stream confirmation clears accepted saved draft even when both receipts are lost`() = runTest(dispatcher) {
+        val drafts = MemoryDraftStore()
+        val gateway = FakeGateway().apply { commandWait = CompletableDeferred() }
+        val viewModel = vm(MemoryStore(saved), gateway, drafts)
+        runCurrent()
+        viewModel.updateDraft("accepted once")
+        runCurrent()
+        viewModel.send()
+        runCurrent()
+        val run = requireNotNull(viewModel.state.value.activeTurn)
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.TextDelta(run.requestId, run.responseMessageId, "answer")))
+        runCurrent()
+        assertTrue(drafts.values.isEmpty())
+        gateway.snapshotTurns = listOf(run)
+        gateway.snapshotCursor = EventCursor("epoch", 1)
+        gateway.commandError = networkFailure()
+        gateway.commandWait!!.complete(Unit)
+        runCurrent()
+        advanceTimeBy(301)
+        runCurrent()
+        assertEquals(2, gateway.sendCount)
+        assertEquals(run.requestId, viewModel.state.value.activeTurn?.requestId)
+        assertEquals("", viewModel.state.value.draft.text)
+        assertTrue(drafts.values.isEmpty())
+    }
+
+    @Test fun `failed send does not schedule accepted-turn recovery`() = runTest(dispatcher) {
+        val gateway = FakeGateway().apply { commandError = IllegalStateException("rejected") }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("retry")
+        viewModel.send()
+        runCurrent()
+        val snapshots = gateway.snapshotRequests.size
+        advanceTimeBy(3_001)
+        runCurrent()
+        assertEquals(snapshots, gateway.snapshotRequests.size)
+        assertEquals("retry", viewModel.state.value.draft.text)
+        assertNull(viewModel.state.value.activeTurn)
+    }
+
+    @Test fun `late failed reconnect bootstrap cannot replace a newer online snapshot with error`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val pending = CompletableDeferred<Result<WorkspaceSnapshot>>()
+        gateway.nextSnapshotResult = pending
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        gateway.snapshotCursor = EventCursor("epoch", 0)
+        gateway.snapshotTurns = listOf(ActiveTurn("host", "thread", "run", "response", projectId = "project"))
+        viewModel.selectConversation(ThreadKey("host", "thread"))
+        runCurrent()
+        pending.complete(Result.failure(networkFailure()))
+        runCurrent()
+        assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
+        assertEquals(1, gateway.activeEventCollectors)
+        assertEquals(EventCursor("epoch", 0), gateway.eventRequests.last())
+        assertEquals("run", viewModel.state.value.activeTurn?.requestId)
+        assertNull(viewModel.state.value.notice)
+    }
+
+    private fun turnEvent(run: ActiveTurn, sequence: Long, event: WorkspaceEvent) = WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
+        1, run.workspaceId, run.projectId, run.threadId, EventCursor("epoch", sequence), "turn.event", event,
+    ))
+
     private fun delta(sequence: Long, content: String, threadId: String = "thread") = WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
         1, "host", "project", threadId, EventCursor("epoch", sequence), "text.delta",
         WorkspaceEvent.TextDelta("run", "response", content),
@@ -736,6 +1079,7 @@ class WorkspaceConnectionTest {
         var onPair: () -> Unit = {}
         var snapshotWait: CompletableDeferred<Unit>? = null
         var nextSnapshot: CompletableDeferred<WorkspaceSnapshot>? = null
+        var nextSnapshotResult: CompletableDeferred<Result<WorkspaceSnapshot>>? = null
         var snapshotCursor = EventCursor("epoch", 0)
         var snapshotMessages = emptyList<ChatMessage>()
         var snapshotTurns = emptyList<ActiveTurn>()
@@ -748,6 +1092,8 @@ class WorkspaceConnectionTest {
         var activeEventCollectors = 0
         var sendCount = 0
         var commandError: Throwable? = null
+        var nextCommandResult: CompletableDeferred<Result<CommandReceipt>>? = null
+        var commandDisposition = CommandDisposition.ACCEPTED
         var commandWait: CompletableDeferred<Unit>? = null
         var applyMetadataCommands = true
         var projectCapabilities = setOf(WorkspaceCapability.CHAT)
@@ -771,6 +1117,9 @@ class WorkspaceConnectionTest {
         override suspend fun disconnect(hostId: String) = Result.success(Unit)
         override suspend fun snapshot(hostId: String, selectedThreadId: String?): Result<WorkspaceSnapshot> {
             snapshotRequests += selectedThreadId
+            val result = nextSnapshotResult
+            nextSnapshotResult = null
+            if (result != null) return result.await()
             val pending = nextSnapshot
             nextSnapshot = null
             if (pending != null) return Result.success(pending.await())
@@ -793,6 +1142,9 @@ class WorkspaceConnectionTest {
         override suspend fun send(command: WorkspaceCommand): Result<CommandReceipt> {
             sendCount++
             lastCommand = command
+            val result = nextCommandResult
+            nextCommandResult = null
+            if (result != null) return result.await()
             commandWait?.await()
             commandError?.let { return Result.failure(it) }
             if (command is WorkspaceCommand.CreateThread) { createdProjectId = command.projectId; emptyProject = false }
@@ -802,7 +1154,7 @@ class WorkspaceConnectionTest {
                 is WorkspaceCommand.DeleteThread -> emptyProject = true
                 else -> Unit
             }
-            return Result.success(CommandReceipt(command.commandId, null, CommandDisposition.ACCEPTED,
+            return Result.success(CommandReceipt(command.commandId, null, commandDisposition,
                 "thread", (command as? WorkspaceCommand.CreateThread)?.clientThreadId, "1"))
         }
         override fun events(hostId: String, after: EventCursor?): Flow<WorkspaceStreamFrame> = flow {

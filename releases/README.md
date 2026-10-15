@@ -1,9 +1,10 @@
 # Antimatter Linux releases
 
-Current release: **v10** (compatibility package 10.0.0).
+Current release: **v11** (compatibility package 11.0.0).
 
-This is the artifact contract for the v9 source line, not a publication receipt. The latest
-published tester binaries remain v2; use their accompanying installer/README until v9 is built.
+This is the assembly contract for desktop v11 and Android v1. Publication is confirmed by the
+build server's `antimatter/latest.json` and each build's manifest and checksums; this source guide
+is not a publication receipt. Use the instructions accompanying the published build you download.
 
 These files define the user-local Linux x86_64 release for Antimatter. The target
 platforms are Ubuntu 22.04 or newer and Debian 12 or newer with GNU libc 2.34 or newer. The
@@ -24,20 +25,22 @@ Allow about 30.25 GiB for the default model download, plus the app and temporary
 For GPU inference, select **llama.cpp compatibility (Vulkan)** in the Model Library. Native
 Beholdd is the CPU source; the bundled Vulkan runtime still needs a working system GPU driver.
 
-## Install from the private GitHub release
+## Optional private GitHub distribution
 
-Invited testers must authenticate the GitHub CLI before downloading assets; anonymous release URLs
+This alternate path is available only after a maintainer runs `release:publish` for the same build.
+Publication on exec-lich does not create a GitHub release; use the managed share unless the GitHub
+release has also been published. Invited testers must authenticate the GitHub CLI before downloading assets; anonymous release URLs
 for this private repository return `404`. Download the installer and all of its required sibling
 inputs locally rather than piping a network response into a shell:
 
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
-gh release download v10.0.0 \
+gh release download v11.0.0 \
   --repo exec-software/exec-antimatter \
   --pattern install.sh \
   --pattern uninstall.sh \
-  --pattern Antimatter-10.0.0-linux-x86_64.tar.gz \
+  --pattern Antimatter-11.0.0-linux-x86_64.tar.gz \
   --pattern SHA256SUMS \
   --pattern beholdd.streaming.yaml \
   --pattern co.antimatter.app.svg \
@@ -46,7 +49,7 @@ chmod 755 "$antimatter_release_dir/install.sh"
 "$antimatter_release_dir/install.sh"
 ```
 
-If `Antimatter-10.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
+If `Antimatter-11.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
 local assets are used. Otherwise the installer downloads them from the same GitHub release. The
 tarball is the preferred Linux payload: it contains the unpacked application and does not require
 AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
@@ -56,9 +59,11 @@ session; the installer does not attempt an anonymous GitHub download.
 
 | Asset | Purpose |
 | --- | --- |
-| `Antimatter-10.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
-| `Antimatter-10.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
-| `beholdd-10.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
+| `Antimatter-11.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-11.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-11.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
+| `Antimatter-Android-v1-11.0.0.apk` | Production-signed Android v1, compatibility package 11.0.0 |
+| `ANDROID_README.md`, `android-release.json` | Mobile installation guidance and source/APK/signer provenance |
 | `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
 | `beholdd.streaming.yaml`, `co.antimatter.app.svg` | Hash-pinned installer support files |
 | `model-manifest.json`, `release-manifest.json` | Exact model, source, build, dependency, ABI, and artifact provenance |
@@ -91,7 +96,7 @@ The release assembler places the installer, archive, and checksums together unde
 Run the sibling installer there, or name an archive explicitly:
 
 ```bash
-./install.sh --package ./Antimatter-10.0.0-linux-x86_64.tar.gz
+./install.sh --package ./Antimatter-11.0.0-linux-x86_64.tar.gz
 ```
 
 The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
@@ -104,7 +109,7 @@ XDG_DATA_HOME="$antimatter_qa_root/data" \
 XDG_CONFIG_HOME="$antimatter_qa_root/config" \
 XDG_STATE_HOME="$antimatter_qa_root/state" \
 XDG_BIN_HOME="$antimatter_qa_root/bin" \
-./install.sh --skip-model --package ./Antimatter-10.0.0-linux-x86_64.tar.gz
+./install.sh --skip-model --package ./Antimatter-11.0.0-linux-x86_64.tar.gz
 ```
 
 The installer validates the archive layout before extracting, rejects all archive links and special
@@ -119,7 +124,7 @@ All paths honor the XDG variables in effect while the installer runs:
 
 | Purpose | Default path |
 | --- | --- |
-| Versioned application | `~/.local/share/antimatter/releases/10.0.0` |
+| Versioned application | `~/.local/share/antimatter/releases/11.0.0` |
 | Active-version link | `~/.local/share/antimatter/current` |
 | Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
 | Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
@@ -276,7 +281,7 @@ payloads into it, runs a fresh `npm ci`, and publishes the result atomically to 
 `node_modules` remain untouched.
 
 The application archive has one top-level directory named
-`Antimatter-10.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
+`Antimatter-11.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
 named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
 the exact asset allowlist. The tracked inputs in this directory remain separate from generated
 binaries so the release contract is reviewable without committing an application or model
@@ -293,8 +298,24 @@ installer version, repository, model identity, filename, size, support-file hash
 application/version metadata. Assembly also runs `npm run android:verify`, the full desktop test
 suite, packaged PTY and MCP execution, Beholdd health/model discovery, local-path leakage,
 normalized archive ownership and modes, the glibc 2.34 ABI ceiling, install/repair/idempotence,
-configuration preservation, and receipt-scoped uninstall. Android release assembly in this gate
-is deliberately unsigned; signing and publication remain a separate protected step.
+configuration preservation, and receipt-scoped uninstall. Android release assembly retains its
+exact unsigned APK and commit/hash receipt in `releases/dist/.android-input/`. This directory is
+never in the published asset list. The manifest remains `pending-signature`, and both publishers
+refuse it until the production-signed APK has been verified and imported as described below.
+
+Linux release assembly also requires a working Docker daemon. It rebuilds only the locked
+`node-pty` package in the official `node:22.22.1-bullseye` image pinned by digest in
+`scripts/lib/native-release.mjs` (glibc 2.31/GCC 10.2.1). Fresh isolated `npm ci` verifies the npm
+source archives against the lockfile; Electron headers are downloaded for the installed Electron
+version and verified against the official SHA-256 inventory. The compiler container has networking
+disabled, reads dependency inputs only, and writes to disposable scratch storage.
+
+Both an actual PTY inside that older container and an actual Electron PTY must pass. The release
+manifest records package integrity pins, source/header hashes, image/compiler identity, binary
+hash and ELF requirements. Release packaging disables both automatic native rebuild paths and
+checks that the packaged module is byte-identical to this verified output. The final packaged PTY
+smoke and whole-package glibc 2.34 ceiling still apply. Ordinary developer installation/rebuild
+behavior is unchanged; dirty-tree release rehearsals are no longer supported.
 
 After reviewing the generated manifest and checksums, tag and push the assembled commit, then run
 `npm run release:publish` when publishing to GitHub as well. The publisher refuses dirt, mismatched
@@ -316,6 +337,7 @@ npm run release:version   # next rolling release; calls scripts/bump-version.sh
 git tag "$(tr -d '\n' < VERSION)"
 git tag "v$(node -p 'require("./package.json").version')"
 npm run release:linux
+# Complete the protected Android signature/import handoff below.
 npm run release:lich
 ```
 
@@ -356,3 +378,38 @@ Samba sets the modes of files written from another machine. buildd accepts only 
 scripts and the AppImage as executable, and wants the snapshot writable by no one else while it
 verifies and copies, so the modes are set on exec-lich first. `--dry-run` checks everything and
 prints the import without copying. Installed copies pick up the build at their next check.
+
+## Complete the Android production handoff
+
+After `release:linux` finishes, preserve `releases/dist/.android-input/` with the release. It
+contains `app-release-unsigned.apk`, a receipt binding its SHA-256 to the assembled commit and
+Android package identity, and the mobile README from that revision. The isolated release wrapper
+copies this hidden directory back before removing its worktree. Do not substitute an APK from a
+later development build.
+
+Follow [the protected signing procedure](ANDROID_SIGNING.md) to align a copy of that exact APK,
+transfer it to a private staging directory on exec-lich, and sign it there. The private key and
+password stay on exec-lich. Download only the signed APK, then run from the clean release checkout:
+
+```bash
+node scripts/import-android-release.mjs --apk /absolute/path/app-release-signed.apk
+```
+
+The importer uses the repository-pinned Android SDK Build Tools (via `ANDROID_HOME`,
+`ANDROID_SDK_ROOT`, or `android/local.properties`) and Python 3's standard ZIP library. It verifies
+the production certificate against `android-signing.json`, a valid APK v2/v3 signature, the exact
+application ID/versionName/versionCode, and the non-debuggable flag. It compares every unsigned
+ZIP payload entry with the signed APK, excluding only signature records; alignment/signing must
+not change code, resources or the manifest. Duplicate or unsafe ZIP entries fail verification.
+
+The importer atomically replaces the assembled release with the signed APK, `ANDROID_README.md`,
+`android-release.json`, an updated manifest/allowlist and complete `SHA256SUMS`. The provenance
+records the source commit, unsigned and signed hashes, production signer fingerprint, public v1
+label, compatibility version and upgrade counter. Staging refuses an absent or pending mobile
+artifact. The final build-server handoff contains 21 files; the hidden unsigned input is excluded.
+Run the printed buildd command with `verify` first, then with `import` to publish.
+
+Existing debug-signed phone installations cannot upgrade in place to the new production signer.
+Preserve their data and pairing until a deliberate migration is arranged. Production releases
+must keep the same protected key and increase versionCode; changing the public v1 label does not
+reset that upgrade counter.

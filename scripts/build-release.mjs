@@ -16,6 +16,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { releaseChannel, rollingPackageVersion } from './lib/release-version.mjs';
 import { createBackendInventory } from './lib/backend-inventory.mjs';
+import { prepareAndroidReleaseInput } from './lib/android-release.mjs';
+import { packageLinuxRelease } from './lib/native-release.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASES = path.join(ROOT, 'releases');
@@ -206,18 +208,14 @@ if (!supportedNode) {
 if (!channel) {
   throw new Error(`Unsupported release version: ${version}`);
 }
-if (
-  process.env.ANTIMATTER_ISOLATED_RELEASE !== '1' &&
-  process.env.ANTIMATTER_DIRTY_RELEASE_REHEARSAL !== '1'
-) {
+if (process.env.ANTIMATTER_ISOLATED_RELEASE !== '1') {
   throw new Error('Run npm run release:linux so assembly uses a clean, lockfile-installed worktree');
 }
 
 const dirty = capture('git', ['status', '--porcelain', '--untracked-files=all']);
-if (dirty && process.env.ANTIMATTER_ALLOW_DIRTY_RELEASE !== '1') {
+if (dirty) {
   throw new Error(
-    'Release builds require a clean worktree. Commit the release inputs first, or set ' +
-      'ANTIMATTER_ALLOW_DIRTY_RELEASE=1 only for a disposable rehearsal.\n' + dirty
+    'Release builds require a clean worktree. Commit the release inputs first.\n' + dirty
   );
 }
 
@@ -244,7 +242,8 @@ console.log('\n=== Verifying Android package');
 run('npm', ['run', 'android:verify']);
 
 console.log('\n=== Building Linux package');
-run('npm', ['run', 'package:linux']);
+const nativeRelease = packageLinuxRelease(ROOT, run);
+const androidRelease = prepareAndroidReleaseInput(ROOT, DIST, commit);
 
 const appImage = path.join(DIST, appImageName);
 const unpacked = path.join(DIST, 'linux-unpacked');
@@ -478,10 +477,12 @@ const manifest = {
     node: process.versions.node,
     npm: capture('npm', ['--version']),
     dependencyInstall: 'npm ci --include=dev',
+    nativeModules: [nativeRelease],
   },
   model: JSON.parse(fs.readFileSync(path.join(RELEASES, 'model-manifest.json'), 'utf8')),
   dependencies: dependencyManifests,
   backendInventory: { name: 'backend-inventory.json', sha256: sha256(backendInventoryPath) },
+  android: androidRelease,
   artifacts: primaryArtifacts,
   publishedAssets: expectedPublishedAssets,
   packageLockSha256: sha256(path.join(ROOT, 'package-lock.json')),

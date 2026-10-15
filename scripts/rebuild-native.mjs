@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { rebuildNativeForRelease } from './lib/native-release.mjs';
 
 /**
  * Rebuilds the one native module against Electron's ABI.
@@ -23,6 +25,11 @@ try {
   version = require('electron/package.json').version;
 } catch {
   console.warn('[rebuild:native] Electron is not installed yet; skipping.');
+  process.exit(0);
+}
+
+if (process.argv.includes('--release')) {
+  await rebuildNativeForRelease(fileURLToPath(new URL('..', import.meta.url)));
   process.exit(0);
 }
 

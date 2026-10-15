@@ -1,3 +1,4 @@
+import { isDetachableToolWindow } from '../../../src/api/detachedWindows';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { toolWindows } from './registry';
 import { beginDrag } from './drag';
@@ -307,6 +308,7 @@ export function FloatingLayer({ layout }: { layout: ToolWindowLayout }) {
               onFloat={() => layout.float(id)}
               onDock={() => layout.dock(id)}
               onClose={() => layout.close(id)}
+              onDetach={isDetachableToolWindow(id) ? () => layout.detach(id) : undefined}
               onDragStart={move}
               placement={layout.homeOf(id)}
               onPlace={(anchor) => layout.place(id, anchor)}

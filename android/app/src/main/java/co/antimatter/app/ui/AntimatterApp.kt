@@ -104,10 +104,14 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
         scope.launch { drawerState.close() }
     }
 
-    LaunchedEffect(state.notice) {
-        state.notice?.let { message ->
+    LaunchedEffect(state.notice, state.connectionNoticeHostId) {
+        val connectionHostId = state.connectionNoticeHostId
+        val message = state.notice
+        if (message == null) {
+            snackbar.currentSnackbarData?.dismiss()
+        } else {
             snackbar.showSnackbar(message)
-            viewModel.dismissNotice()
+            viewModel.dismissNotice(message, connectionHostId)
         }
     }
 

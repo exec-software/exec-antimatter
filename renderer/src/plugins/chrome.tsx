@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
-import { PanelRight, PictureInPicture2, X } from 'lucide-react';
+import { PanelRight, PictureInPicture2, ExternalLink, X } from 'lucide-react';
 import type { ToolWindowAnchor, ToolWindowDef } from './types';
 
 /**
@@ -14,6 +15,7 @@ interface Props {
   onFloat(): void;
   onDock(): void;
   onClose(): void;
+  onDetach?(): Promise<void>;
   /** Set on a floating window so its title bar moves it. */
   onDragStart?(event: ReactPointerEvent): void;
   /** Where this window is now, and where it can be sent. Omitted leaves the picker out. */
@@ -35,9 +37,11 @@ const PLACEMENTS: { anchor: ToolWindowAnchor; label: string }[] = [
 ];
 
 export function ToolWindowFrame({
-  definition, floating, onFloat, onDock, onClose, onDragStart, placement, onPlace, children,
+  definition, floating, onFloat, onDock, onClose, onDragStart, placement, onPlace, onDetach, children,
 }: Props) {
   const Icon = definition.icon;
+  const [detaching, setDetaching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface-2">
@@ -76,11 +80,17 @@ export function ToolWindowFrame({
         >
           {floating ? <PanelRight size={12} /> : <PictureInPicture2 size={12} />}
         </button>
+        {onDetach && <button type="button" title="Detach into a separate window" className={action} disabled={detaching}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => { setDetaching(true); setError(null); void onDetach().catch((reason: unknown) => setError(String(reason))).finally(() => setDetaching(false)); }}>
+          <ExternalLink size={12} />
+        </button>}
         <button type="button" onClick={onClose} title="Hide" className={action}>
           <X size={12} />
         </button>
       </header>
 
+      {error && <div role="alert" className="px-2 py-1 text-xs text-danger">{error}</div>}
       <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
     </section>
   );

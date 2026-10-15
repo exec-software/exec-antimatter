@@ -14,6 +14,7 @@ const root = path.resolve(path.dirname(filename), '..');
 const reloadBetweenTurns = process.argv.includes('--reload-between-turns');
 const restartBetweenTurns = process.argv.includes('--restart-between-turns');
 const providerSse = process.argv.includes('--provider-sse');
+const remoteTurns = process.argv.includes('--remote-turns');
 const liveArgs = process.argv.filter((arg) => arg.startsWith('--live-base-url='));
 assert.ok(!process.argv.includes('--live-base-url'), 'live-base-url requires =http://127.0.0.1:PORT/v1');
 const liveBaseUrl = liveArgs[0]?.slice('--live-base-url='.length) ?? null;
@@ -21,6 +22,7 @@ const prepareLive = process.argv.includes('--prepare-live');
 const liveStopReuse = process.argv.includes('--live-stop-reuse');
 const liveProfile = liveStopReuse ? 'antimatter-ui-stop-reuse-c2048' : 'antimatter-ui-history-c2048';
 assert.ok(!liveStopReuse || liveBaseUrl, 'live-stop-reuse requires live-base-url');
+assert.ok(!remoteTurns || (!liveBaseUrl && !providerSse && !restartBetweenTurns && !reloadBetweenTurns), 'remote-turns uses the isolated in-process fixture');
 assert.ok(liveArgs.length <= 1, 'choose one live endpoint');
 if (liveArgs.length) {
   assert.match(liveBaseUrl, /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/, 'live endpoint must be an explicit 127.0.0.1 HTTP port and /v1 path');
@@ -43,6 +45,7 @@ if (!process.versions.electron) {
   console.log(`HAG conversation UI smoke output: ${output}`);
   const replyFixture = liveStopReuse ? 'test/fixtures/hag-stop-reuse.json' : 'test/fixtures/hag-generated-history.json';
   const inputs = new Set(['scripts/smoke-hag-conversation.mjs', replyFixture,
+    ...(remoteTurns ? ['test/fixtures/remote-turns-ui.mjs'] : []),
     ...(liveBaseUrl ? ['package.json', 'package-lock.json'] : [])]);
   for (const [entry, outfile, platform] of [
     ['src/preload/index.ts', 'preload.cjs', 'node'],
@@ -91,6 +94,7 @@ if (!process.versions.electron) {
     const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', launcher, '--fixture', output,
       ...(reloadBetweenTurns ? ['--reload-between-turns'] : []),
       ...(providerSse ? ['--provider-sse'] : []),
+      ...(remoteTurns ? ['--remote-turns'] : []),
       ...(liveBaseUrl ? [`--live-base-url=${liveBaseUrl}`] : []),
       ...(liveStopReuse ? ['--live-stop-reuse'] : []),
       ...(interruptFirst ? [`--interrupt-first=${interruptFirst}`] : []),
@@ -175,6 +179,20 @@ if (!process.versions.electron) {
   const person = { name: 'Fixture', pronouns: '', about: '', updatedAt: 1 };
   const requests = [], pending = [], errors = [], channels = [], checkpoints = [], loads = [], rendererCheckpoints = [];
   const consoleErrors = [], providerErrors = [], cancellations = [];
+  const remoteControls = [];
+  let hydrationDelay = null;
+  const delayHydration = (kind, value) => {
+    if (!hydrationDelay) return value;
+    hydrationDelay.reads[kind] += 1;
+    return kind === 'ownership' ? hydrationDelay.ready.then(() => value) : value;
+  };
+  const holdHydration = () => {
+    let release;
+    const ready = new Promise((resolve) => { release = resolve; });
+    const reads = { ownership: 0, conversations: 0 };
+    hydrationDelay = { ready, reads };
+    return { reads, release: () => { hydrationDelay = null; release(); } };
+  };
   let reload = null, restart = null, stopReuse = null;
   let window;
   const providerHost = providerSse
@@ -193,8 +211,10 @@ if (!process.versions.electron) {
   ipcMain.on('appearance:initial', (event) => { authorize(event); event.returnValue = appearance; });
   const responses = {
     'appearance:get': appearance,
+    'detached:list': [],
     'setup:get': { assistant: { name: 'Antimatter', personality: '' }, completedAt: 1, showOnStartup: false },
     'providers:list': [provider], 'providers:readiness': { state: 'ready' },
+    'chat:remote-turns-get': { revision: 0, turns: [] },
     'model:get': { providerId: provider.id, modelId: model }, 'user:get': person,
     'mcp:workspaceState': { path: null, confirmed: true }, 'mcp:setWorkspace': null,
     'bot-chat:state': { enabled: false, generation: 0, channels: [], targets: [] },
@@ -206,13 +226,14 @@ if (!process.versions.electron) {
     'agents:activity': { active: [], counts: { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 }, busy: false },
     'snitch:config': { root: null }, 'snitch:projects': [], 'snitch:pipeline': [],
   };
-  for (const [channel, value] of Object.entries(responses)) handle(channel, () => structuredClone(value));
+  for (const [channel, value] of Object.entries(responses)) handle(channel, () =>
+    channel === 'chat:remote-turns-get' ? delayHydration('ownership', structuredClone(value)) : structuredClone(value));
   handle('model:set', (providerId, modelId) => ({ providerId, modelId }));
   handle('chat-coordination:state', (threadId) => ({ threadId, workspace: null, peers: [], messages: [] }));
   handle('conversations:load', () => {
     // Reset at the read boundary: a beforeunload save could repopulate an earlier-cleared cache.
     store.useStorePath(store.location());
-    const loaded = store.load(); loads.push(structuredClone(loaded)); return loaded;
+    const loaded = store.load(); loads.push(structuredClone(loaded)); return delayHydration('conversations', loaded);
   });
   handle('conversations:save', (next) => {
     // A conflict can preserve the host's good copy even when a renderer sends broken history.
@@ -231,8 +252,12 @@ if (!process.versions.electron) {
     return new Promise((resolve) => pending.push(resolve));
   });
   handle('chat:cancel', (runId) => {
+    if (remoteTurns) { remoteControls.push({ kind: 'cancel', runId }); return true; }
     assert.ok(providerHost, 'cancellation requires the provider fixture');
     const accepted = providerHost.cancel(runId); cancellations.push({ runId, accepted }); return accepted;
+  });
+  if (remoteTurns) handle('chat:steer', (runId, text, now) => {
+    remoteControls.push({ kind: 'steer', runId, text, now }); return true;
   });
 
   app.whenReady().then(async () => {
@@ -504,6 +529,12 @@ if (!process.versions.electron) {
         stopReuse,
         channels: [...new Set(channels)].sort(),
         captureProvenance: captured.provenance };
+      if (remoteTurns) {
+        const { exerciseRemoteTurns } = await import('../test/fixtures/remote-turns-ui.mjs');
+        report.remoteTurns = await exerciseRemoteTurns({ store, window, run, waitFor, fillComposer,
+          threadId: requests.at(-1).threadId, provider, model, remoteControls,
+          snapshot: responses['chat:remote-turns-get'], requests, rendererCheckpoints, holdHydration });
+      }
       await fs.writeFile(path.join(output, phase ? `report-${phase}.json` : 'report.json'), JSON.stringify(report, null, 2) + '\n');
       console.log(phase ? `HAG conversation UI smoke phase ${phase} passed.`
         : liveStopReuse ? 'HAG live Stop/reuse client passed: actual Stop after visible content, aborted transport, and fresh conversation reuse.'

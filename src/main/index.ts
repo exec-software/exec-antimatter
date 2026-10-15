@@ -1,3 +1,4 @@
+import { DetachedWindowManager } from './detachedWindows';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
 import { adoptSoundFile, NotificationSettingsStore, readSoundDataUrl } from './notifications';
@@ -138,6 +139,9 @@ import type { PublicDeviceRecord } from './remote/pairingStore';
 import type { RemoteDispatchContext, RemoteDispatchResult } from './remote/router';
 import { createRemoteSafeStorageProtector, secureRemoteStorageAvailable } from './remote/safeStorageProtector';
 import { describeRemoteTool } from './remote/toolDescription';
+import { RemoteDesktopTurns } from './remote/desktopTurns';
+import { inspectRemoteTurnControl } from './remote/turnControl';
+import { runRemoteTurn as executeRemoteTurn, type RemoteTurnSink, type RemoteTurnDependencies } from './remote/runTurn';
 import {
   expectedRemoteThreadRevision,
   inspectRemoteTurnStart,
@@ -306,6 +310,11 @@ transcriptCache.useRoot(join(homedir(), '.antimatter', 'transcripts'));
 transcriptCache.migratePermissions();
 
 const appEvents = new AppEventBus();
+const detachedWindows = new DetachedWindowManager({
+  mainWindow: () => mainWindow, showMain: () => showMainWindow(), events: appEvents,
+  background: () => appearanceBackground(appearanceStore.get()),
+  devServerUrl: process.env.VITE_DEV_SERVER_URL,
+});
 
 const send = (channel: string, payload: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -1421,6 +1430,8 @@ ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) 
  */
 const runningTurns = new Map<string, AbortController>();
 const activeThreads = new ActiveTurns();
+const remoteDesktopTurns = new RemoteDesktopTurns((snapshot) => send('chat:remote-turns-changed', snapshot));
+ipcMain.handle('chat:remote-turns-get', () => remoteDesktopTurns.snapshot());
 const remoteLiveTranscript = new RemoteLiveTranscript();
 const runtimeProfileBusy = (): boolean | string => {
   if (runningTurns.size || activeThreads.list().length || modelUse.inUse().length || providerManager.anyBusy() ||
@@ -1597,6 +1608,8 @@ ipcMain.handle('chat:access', (_event, runId: string, mode: AccessMode) =>
 
 function cancelTurn(runId: string): boolean {
   const controller = runningTurns.get(runId);
+  const remote = remoteTurnSinks.get(runId);
+  if (controller && remote) remote.cancellationRequested = true;
   controller?.abort();
   return !!controller;
 }
@@ -3246,20 +3259,6 @@ conversations.subscribe((change) => {
   }
 });
 
-interface RemoteTurnSink {
-  deviceId: string;
-  projectId: string;
-  threadId: string;
-  requestId: string;
-  responseMessageId: string;
-  revision: number;
-  waiting: boolean;
-  cancellationRequested: boolean;
-  pendingDelta: string;
-  flushTimer: ReturnType<typeof setTimeout> | null;
-  persistenceError: Error | null;
-}
-
 const remoteTurnSinks = new Map<string, RemoteTurnSink>();
 
 const jsonValue = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value)) as JsonValue;
@@ -3661,12 +3660,8 @@ function validateRemoteCommand(device: PublicDeviceRecord, command: RemoteComman
   }
 
   if (command.kind === 'turn.cancel' || command.kind === 'turn.steer' || command.kind === 'approval.resolve') {
-    const active = activeThreads.recordForRun(command.payload.requestId);
-    if (!active || active.projectId !== command.projectId) {
-      throw new RemoteProtocolError('TURN_NOT_FOUND', 'That turn is no longer running.', 404);
-    }
-    if (active.owner.kind === 'remote' && active.owner.deviceId !== device.id) {
-      throw new RemoteProtocolError('TURN_OWNERSHIP', 'This device does not own that turn.', 403);
+    if (!activeRemoteControl(device, command)) {
+      throw new RemoteProtocolError('TURN_NOT_FOUND', 'That turn is no longer running in this project.', 404);
     }
     if (command.kind === 'turn.steer' && !steering.has(command.payload.requestId)) {
       throw new RemoteProtocolError('TURN_NOT_STEERABLE', 'That turn cannot accept a steering note.', 409, true);
@@ -3707,114 +3702,30 @@ function emitThreadChanged(thread: conversations.ConversationThread, projectId: 
   );
 }
 
-async function runRemoteTurn(
+const remoteTurnDependencies: RemoteTurnDependencies = {
+  activeTurns: activeThreads,
+  desktopTurns: remoteDesktopTurns,
+  sinks: remoteTurnSinks,
+  stream: (request, reservation) => streamChat(request, {
+    owner: reservation.active.owner,
+    projectId: reservation.active.projectId,
+    workspace: reservation.project.root,
+    workspaceConfirmed: true,
+    reservedTurn: reservation.active,
+  }),
+  flush: flushRemoteDelta,
+  emit: emitRemoteTurn,
+  threadChanged: emitThreadChanged,
+};
+
+function runRemoteTurn(
   device: PublicDeviceRecord,
   command: Extract<RemoteCommand, { kind: 'turn.start' }>,
   reservation: RemoteTurnStartReservation,
   effect: conversations.RemoteConversationEffect,
   initialized: { resolve(): void; reject(error: unknown): void }
 ): Promise<void> {
-  let sink: RemoteTurnSink | null = null;
-  try {
-    const at = Date.now();
-    const thread = conversations.beginTurn(reservation.thread.id, {
-      user: {
-        id: command.payload.userMessageId,
-        content: command.payload.content,
-        createdAt: at,
-      },
-      assistant: {
-        id: command.payload.responseMessageId,
-        createdAt: at,
-        modelId: command.payload.model.modelId,
-        sourceName: reservation.source.name,
-      },
-      providerId: command.payload.model.providerId,
-      modelId: command.payload.model.modelId,
-    }, reservation.thread.revision, effect);
-    const messages: Message[] = thread.messages
-      .filter((message) => message.id !== command.payload.responseMessageId)
-      .map((message) => ({
-        id: message.id,
-        role: message.role,
-        content: message.content,
-      }));
-    sink = {
-      deviceId: device.id,
-      projectId: command.projectId,
-      threadId: thread.id,
-      requestId: command.payload.requestId,
-      responseMessageId: command.payload.responseMessageId,
-      revision: thread.revision,
-      waiting: false,
-      cancellationRequested: false,
-      pendingDelta: '',
-      flushTimer: null,
-      persistenceError: null,
-    };
-    remoteTurnSinks.set(sink.requestId, sink);
-    initialized.resolve();
-    emitThreadChanged(thread, command.projectId);
-
-    await streamChat({
-      messages,
-      model: command.payload.model.modelId,
-      providerId: command.payload.model.providerId,
-      requestId: command.payload.requestId,
-      responseMessageId: command.payload.responseMessageId,
-      threadId: command.payload.threadId,
-      accessMode: command.payload.accessMode,
-    }, {
-      owner: { kind: 'remote', deviceId: device.id },
-      projectId: command.projectId,
-      workspace: reservation.project.root,
-      workspaceConfirmed: true,
-      reservedTurn: reservation.active,
-    });
-    flushRemoteDelta(sink);
-    if (sink.persistenceError) throw sink.persistenceError;
-    const finished = conversations.finishAssistantMessage(
-      sink.threadId,
-      sink.responseMessageId,
-      Date.now(),
-      sink.revision
-    );
-    sink.revision = finished.revision;
-    emitRemoteTurn(sink, 'turn.finished', {
-      requestId: sink.requestId,
-      responseMessageId: sink.responseMessageId,
-      finishReason: sink.cancellationRequested ? 'cancelled' : 'finished',
-    });
-    emitThreadChanged(finished, sink.projectId);
-  } catch (error) {
-    console.error('[remote] turn failed:', error);
-    if (!sink) {
-      initialized.reject(error);
-      throw error;
-    }
-    flushRemoteDelta(sink);
-    try {
-      const failed = conversations.failAssistantMessage(sink.threadId, sink.responseMessageId, {
-        finishedAt: Date.now(),
-        userMessage: 'The host could not finish this turn. You can retry after reconnecting.',
-      }, sink.revision);
-      sink.revision = failed.revision;
-      emitThreadChanged(failed, sink.projectId);
-    } catch (persistError) {
-      console.error('[remote] could not record turn failure:', persistError);
-    }
-    emitRemoteTurn(sink, 'turn.failed', {
-      requestId: sink.requestId,
-      responseMessageId: sink.responseMessageId,
-      code: 'internal',
-      userMessage: 'The host could not finish this turn. You can retry after reconnecting.',
-      retryable: true,
-    });
-  } finally {
-    if (sink?.flushTimer) clearTimeout(sink.flushTimer);
-    if (sink) remoteTurnSinks.delete(sink.requestId);
-    activeThreads.finish(reservation.thread.id, command.payload.requestId);
-  }
+  return executeRemoteTurn(device, command, reservation, effect, initialized, remoteTurnDependencies);
 }
 
 const REMOTE_CONVERSATION_EFFECTS = new Set<RemoteCommand['kind']>([
@@ -3842,12 +3753,13 @@ function activeRemoteControl(
   device: PublicDeviceRecord,
   command: Extract<RemoteCommand, { kind: 'turn.cancel' | 'turn.steer' | 'approval.resolve' }>
 ): ActiveTurnRecord | null {
-  const active = activeThreads.recordForRun(command.payload.requestId);
-  if (!active || active.projectId !== command.projectId) return null;
-  if (active.owner.kind === 'remote' && active.owner.deviceId !== device.id) {
-    throw new RemoteProtocolError('TURN_OWNERSHIP', 'This device does not own that turn.', 403);
-  }
-  return active;
+  return inspectRemoteTurnControl(device, command, {
+    activeTurn: (requestId) => activeThreads.recordForRun(requestId),
+    projectForThread: (threadId) => {
+      const thread = conversations.chatMetadata().find((candidate) => candidate.id === threadId);
+      return thread ? remoteProjectForThread(thread)?.id ?? null : null;
+    },
+  });
 }
 
 async function dispatchRemoteCommand(
@@ -3993,8 +3905,9 @@ async function dispatchRemoteCommand(
       cancelTurn(command.payload.requestId);
       return 'applied';
     }
-    case 'turn.steer':
-      if (!activeRemoteControl(device, command) || !steering.has(command.payload.requestId)) {
+    case 'turn.steer': {
+      const active = activeRemoteControl(device, command);
+      if (!active || !steering.has(command.payload.requestId)) {
         return 'already_finished';
       }
       if (!steerTurn(command.payload.requestId, command.payload.note, command.payload.now)) {
@@ -4003,11 +3916,13 @@ async function dispatchRemoteCommand(
       requireRemoteHost().emitDevice(device.id, remoteEvent('steer.acknowledged', {
         requestId: command.payload.requestId,
         commandId: command.commandId,
-      }, { projectId: command.projectId }));
+      }, { projectId: command.projectId, threadId: active.threadId }));
       return 'applied';
-    case 'approval.resolve':
+    }
+    case 'approval.resolve': {
+      const active = activeRemoteControl(device, command);
       if (
-        !activeRemoteControl(device, command) ||
+        !active ||
         pendingApprovals.get(command.payload.approvalId)?.runId !== command.payload.requestId
       ) return 'already_finished';
       if (!resolveToolApproval(command.payload.approvalId, command.payload.approved)) {
@@ -4017,8 +3932,9 @@ async function dispatchRemoteCommand(
         requestId: command.payload.requestId,
         approvalId: command.payload.approvalId,
         resolution: command.payload.approved ? 'approved' : 'declined',
-      }, { projectId: command.projectId }));
+      }, { projectId: command.projectId, threadId: active.threadId }));
       return 'applied';
+    }
   }
 }
 
@@ -4595,12 +4511,13 @@ const requireMainFrame = (event: Electron.IpcMainInvokeEvent): void => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('This action is only available in the Antimatter window.');
 };
 const appearanceAuthority = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => {
-  const surface: 'main' | 'about' | 'avatar' | 'recovery' | null = event.sender === mainWindow?.webContents
+  const surface: 'main' | 'about' | 'avatar' | 'recovery' | 'detached' | null = event.sender === mainWindow?.webContents
     ? (isAppearancePage(event.senderFrame?.url ?? '', 'recovery.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL) ? 'recovery' : 'main')
     : event.sender === aboutWindow?.webContents ? 'about'
-      : desktopAvatar?.ownsWebContents(event.sender) ? 'avatar' : null;
+      : desktopAvatar?.ownsWebContents(event.sender) ? 'avatar'
+        : detachedWindows.ownsWebContents(event.sender) ? 'detached' : null;
   const mainFrame = !event.sender.isDestroyed() && event.senderFrame !== null && event.senderFrame === event.sender.mainFrame;
-  const entry = surface === 'main' ? 'index.html' : surface === 'about' ? 'about.html' : surface === 'recovery' ? 'recovery.html' : 'avatar.html';
+  const entry = surface === 'main' ? 'index.html' : surface === 'about' ? 'about.html' : surface === 'recovery' ? 'recovery.html' : surface === 'detached' ? 'detached.html' : 'avatar.html';
   const trustedPage = mainFrame && isAppearancePage(event.senderFrame!.url, entry, join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL);
   return { surface, mainFrame, trustedPage };
 };
@@ -4641,6 +4558,7 @@ const applyAppearance = (settings: AppearanceSettings): void => {
     }
   }
   desktopAvatar?.sendAppearance(settings);
+  detachedWindows.appearanceChanged(settings, appearanceBackground(settings));
   scheduleThemeBoundary(settings);
 };
 ipcMain.on('appearance:initial', (event) => {
@@ -5138,6 +5056,7 @@ if (primaryInstance) {
         approvals: pendingApprovals.size }),
     });
     desktopAvatar.initialize();
+    detachedWindows.initialize();
     createTray();
     await createWindow();
     // Adopt whatever MCP servers are installed on first run, then bring the enabled ones up.
@@ -5155,6 +5074,7 @@ app.on('before-quit', () => {
   quitting = true;
   stopVoice();
   desktopAvatar?.dispose();
+  detachedWindows.dispose();
 });
 
 // If a renderer is destroyed unexpectedly, the tray still owns the desktop application and can

@@ -21,6 +21,7 @@ import java.security.cert.CertificateException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -40,7 +41,9 @@ class HttpsRemoteWorkspaceGatewayTest {
     private val store = MemoryCredentials()
     private var pairingStatus = 201
     private var pairingBody: String? = null
-    private var blockedPath: String? = null
+    @Volatile private var blockedPath: String? = null
+    @Volatile private var blockedAuthorization: String? = null
+    @Volatile private var bootstrapStatus: Int = 200
     private val requestStarted = CountDownLatch(1)
     private val releaseResponse = CountDownLatch(1)
     private val secret = "a".repeat(43)
@@ -63,13 +66,19 @@ class HttpsRemoteWorkspaceGatewayTest {
                     exchange.requestHeaders.getFirst("Authorization"),
                     body,
                 ))
-                if (exchange.requestURI.path == blockedPath) {
+                if (exchange.requestURI.path == blockedPath &&
+                    (blockedAuthorization == null || exchange.requestHeaders.getFirst("Authorization") == blockedAuthorization)) {
                     requestStarted.countDown()
                     check(releaseResponse.await(5, TimeUnit.SECONDS)) { "Test did not release its response." }
                 }
                 val (status, response) = when (exchange.requestURI.path) {
                     "/v1/pair" -> pairingStatus to (pairingBody ?: pairedResponse())
-                    "/v1/bootstrap" -> 200 to bootstrapResponse()
+                    "/v1/bootstrap" -> bootstrapStatus to bootstrapResponse()
+                    "/v1/events" -> 200 to """{"kind":"events","events":[{"workspaceId":"$workspaceId",
+                        "cursor":{"epoch":"_epoch","sequence":1},
+                        "event":{"kind":"catalog.changed","revision":"1"}}]}"""
+                    "/v1/commands" -> 202 to JSONObject().put("commandId", JSONObject(body).getString("commandId"))
+                        .put("disposition", "accepted").toString()
                     else -> 404 to "{}"
                 }
                 val bytes = response.toByteArray()
@@ -276,6 +285,136 @@ class HttpsRemoteWorkspaceGatewayTest {
             assertEquals(token, store.load(hostId).getOrThrow()?.credential?.bearerToken)
         } finally {
             releaseResponse.countDown()
+        }
+    }
+
+    @Test
+    fun `late restore cannot overwrite a newer connection or its credential`() = runBlocking {
+        val gateway = gateway()
+        val paired = gateway.pair(offer(), pairRequest()).getOrThrow()
+        val old = WorkspaceCredential.create("old".repeat(24), deviceId, workspaceId, paired.credential.certificatePin).getOrThrow()
+        blockedPath = "/v1/bootstrap"
+        blockedAuthorization = "Bearer ${old.bearerToken}"
+        val restore = async(Dispatchers.Default) { gateway.connect(offer().endpoint, old) }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        try {
+            gateway.connect(offer().endpoint, paired.credential).getOrThrow()
+            releaseResponse.countDown()
+            assertTrue(runCatching { withTimeout(1_500) { restore.await() } }.exceptionOrNull() is CancellationException)
+            assertTrue(restore.isCancelled)
+            assertEquals(token, store.load(hostId).getOrThrow()?.credential?.bearerToken)
+            gateway.snapshot(hostId).getOrThrow()
+            assertEquals("Bearer $token", requests.last().authorization)
+        } finally {
+            releaseResponse.countDown()
+            restore.cancel()
+        }
+    }
+
+    @Test
+    fun `forget during process restart bootstrap cannot resurrect saved connection`() = runBlocking {
+        gateway().pair(offer(), pairRequest()).getOrThrow()
+        val saved = store.load(hostId).getOrThrow()!!
+        val restarted = gateway()
+        blockedPath = "/v1/bootstrap"
+        val restore = async(Dispatchers.Default) { restarted.connect(saved.endpoint, saved.credential) }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        try {
+            restarted.disconnect(hostId).getOrThrow()
+            releaseResponse.countDown()
+            assertTrue(runCatching { withTimeout(1_500) { restore.await() } }.exceptionOrNull() is CancellationException)
+            assertTrue(restore.isCancelled)
+            assertTrue(store.list().getOrThrow().isEmpty())
+            assertEquals(RemoteFailureCode.AUTHENTICATION,
+                (restarted.snapshot(hostId).exceptionOrNull() as RemoteWorkspaceException).code)
+        } finally {
+            releaseResponse.countDown()
+            restore.cancel()
+        }
+    }
+
+    @Test
+    fun `old event poll cannot deliver frames into a replacement session`() = runBlocking {
+        val gateway = gateway()
+        val paired = gateway.pair(offer(), pairRequest()).getOrThrow()
+        blockedPath = "/v1/events"
+        val poll = async(Dispatchers.Default) { gateway.events(hostId, EventCursor("_epoch", 0)).first() }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        try {
+            gateway.connect(offer().endpoint, paired.credential).getOrThrow()
+            releaseResponse.countDown()
+            assertTrue(runCatching { withTimeout(1_500) { poll.await() } }.exceptionOrNull() is CancellationException)
+            assertTrue(poll.isCancelled)
+            assertEquals(1, requests.count { it.path == "/v1/events" })
+            assertTrue(gateway.events(hostId, EventCursor("_epoch", 0)).first() is WorkspaceStreamFrame.Event)
+        } finally {
+            releaseResponse.countDown()
+            poll.cancel()
+        }
+    }
+
+    @Test
+    fun `old snapshot failure cannot report replacement session offline`() = runBlocking {
+        val gateway = gateway()
+        val paired = gateway.pair(offer(), pairRequest()).getOrThrow()
+        blockedPath = "/v1/bootstrap"
+        val snapshot = async(Dispatchers.Default) { gateway.snapshot(hostId) }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        try {
+            blockedPath = null
+            gateway.connect(offer().endpoint, paired.credential).getOrThrow()
+            bootstrapStatus = 503
+            releaseResponse.countDown()
+            assertTrue(runCatching { withTimeout(1_500) { snapshot.await() } }.exceptionOrNull() is CancellationException)
+            assertTrue(snapshot.isCancelled)
+            bootstrapStatus = 200
+            gateway.snapshot(hostId).getOrThrow()
+            Unit
+        } finally {
+            releaseResponse.countDown()
+            snapshot.cancel()
+        }
+    }
+
+    @Test
+    fun `cancel command uses independent connection while event poll is waiting`() = runBlocking {
+        val gateway = gateway()
+        gateway.pair(offer(), pairRequest()).getOrThrow()
+        blockedPath = "/v1/events"
+        val poll = async(Dispatchers.Default) { gateway.events(hostId, EventCursor("_epoch", 0)).first() }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        try {
+            val command = WorkspaceCommand.CancelTurn(hostId, "project", "cancel-command", "thread", "run")
+            assertEquals(command.commandId, withTimeout(1_500) { gateway.send(command).getOrThrow() }.commandId)
+            assertFalse(poll.isCompleted)
+            assertEquals(1, requests.count { it.path == "/v1/commands" })
+        } finally {
+            poll.cancel()
+            releaseResponse.countDown()
+            poll.join()
+        }
+    }
+
+    @Test
+    fun `late failed bootstrap is canceled after a newer connection succeeds`() = runBlocking {
+        val gateway = gateway()
+        val paired = gateway.pair(offer(), pairRequest()).getOrThrow()
+        val old = WorkspaceCredential.create("old".repeat(24), deviceId, workspaceId, paired.credential.certificatePin).getOrThrow()
+        blockedPath = "/v1/bootstrap"
+        blockedAuthorization = "Bearer ${old.bearerToken}"
+        val restore = async(Dispatchers.Default) { gateway.connect(offer().endpoint, old) }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        try {
+            gateway.connect(offer().endpoint, paired.credential).getOrThrow()
+            bootstrapStatus = 503
+            releaseResponse.countDown()
+            assertTrue(runCatching { withTimeout(1_500) { restore.await() } }.exceptionOrNull() is CancellationException)
+            assertTrue(restore.isCancelled)
+            bootstrapStatus = 200
+            assertEquals(hostId, gateway.snapshot(hostId).getOrThrow().host.id)
+        } finally {
+            releaseResponse.countDown()
+            restore.cancel()
         }
     }
 

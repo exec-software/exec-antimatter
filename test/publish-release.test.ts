@@ -18,7 +18,7 @@ function fixture(t: { after(fn: () => void): void }, version = '1.0.0', releaseV
   const project = join(root, 'project');
   const dist = join(project, 'releases', 'dist');
   mkdirSync(join(project, 'scripts', 'lib'), { recursive: true });
-  for (const relative of ['publish-release.mjs', 'lib/release-version.mjs']) {
+  for (const relative of ['publish-release.mjs', 'lib/release-version.mjs', 'lib/android-release.mjs']) {
     copyFileSync(join(process.cwd(), 'scripts', relative), join(project, 'scripts', relative));
   }
   write(join(project, 'package.json'), JSON.stringify({ version, releaseVersion, repository: { url: 'https://github.com/example/fixture.git' } }));
@@ -87,6 +87,14 @@ test('public v2 publishes under its compatibility tag while displaying its rolli
   assert.deepEqual(create.slice(0, 3), ['release', 'create', 'v2.0.0']);
   assert.equal(create[create.indexOf('--title') + 1], 'Antimatter v2');
   assert.ok(create.includes(join(release.dist, 'Antimatter-2.0.0-linux-x86_64.tar.gz')));
+});
+
+test('combined releases cannot publish without a verified Android production signature', (t) => {
+  const release = fixture(t, '11.0.0', 'v11');
+  const result = release.run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Android production signature is pending/);
+  assert.deepEqual(release.calls(), []);
 });
 
 test('rolling publication requires a public tag at the built commit before contacting GitHub', (t) => {

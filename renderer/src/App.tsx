@@ -1,3 +1,4 @@
+import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
 import { ChatHeader } from './components/layout/ChatHeader';
@@ -31,6 +32,7 @@ import {
 } from './projectLearning';
 import { loadDebugOverlay, saveDebugOverlay, useInferenceMetrics } from './lib/inferenceMetrics';
 import type { AssistantSettings } from '../../src/api/setup';
+import type { RemoteDesktopTurnsSnapshot } from '../../src/api/remoteDesktopTurns';
 import { DeveloperPage } from './components/developer/DeveloperPage';
 import { ImportChatsPage } from './components/imports/ImportChatsPage';
 import type { ChatImportSource } from '../../src/api/chatImports';
@@ -70,6 +72,7 @@ import {
   type LiveTurns,
 } from './lib/liveTurns';
 import { currentTurns, subscribeTurns, updateTurns } from './lib/liveTurnsStore';
+import { reconcileRemoteTurns, remoteTurnForRun, subscribeRemoteTurns } from './lib/remoteDesktopTurns';
 import { select as selectTerminal, start as startTerminal } from './plugins/terminal/session';
 import { pinThread, restorable, unpinThread } from './lib/pins';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
@@ -336,6 +339,8 @@ export default function App() {
   const hydratedRef = useRef(hydrated);
   const conversationCheckpointRef = useRef<BoundedCheckpoint | null>(null);
   const lastConversationSaveRef = useRef<Promise<StoredConversations> | null>(null);
+  const latestHostConversationsRef = useRef<StoredConversations | null>(null);
+  const remoteTurnsRevisionRef = useRef(-1);
   conversationSnapshotRef.current = { revision: conversationRevision, threads, activeThreadId, pinned, drafts };
   hydratedRef.current = hydrated;
   turnsRef.current = turns;
@@ -353,6 +358,24 @@ export default function App() {
   const changeTurns = useCallback((change: (turns: LiveTurns) => LiveTurns) => {
     turnsRef.current = updateTurns(change);
   }, []);
+
+  // A phone owns its turn in main, including when this renderer was opened after it started.
+  // Subscribe before the initial read so a slow read cannot undo a newer lifecycle event.
+  const applyRemoteTurns = useCallback((snapshot: RemoteDesktopTurnsSnapshot) => {
+    if (snapshot.revision < remoteTurnsRevisionRef.current) return;
+    remoteTurnsRevisionRef.current = snapshot.revision;
+    const before = turnsRef.current;
+    changeTurns((current) => reconcileRemoteTurns(current, snapshot, providers, Date.now()));
+    for (const turn of Object.values(before)) {
+      if (!turn.remote || !turn.runId || Object.values(turnsRef.current).some((current) => current.runId === turn.runId)) continue;
+      reasoningStream.take(turn.remote.responseMessageId);
+      stoppedRunsRef.current.delete(turn.runId);
+    }
+  }, [changeTurns, providers, reasoningStream]);
+  useEffect(() => subscribeRemoteTurns({
+    snapshot: () => window.electronAPI.chat.remoteTurns(),
+    subscribe: (listener) => window.electronAPI.onRemoteTurnsChanged(listener),
+  }, applyRemoteTurns, (error) => console.error('Could not read phone-started turns:', error)), [applyRemoteTurns]);
 
   if (!conversationCheckpointRef.current) {
     conversationCheckpointRef.current = createBoundedCheckpoint(
@@ -534,6 +557,9 @@ export default function App() {
   useEffect(
     () =>
       window.electronAPI.onConversationsChanged(({ change, stored }) => {
+        if ((stored.revision ?? 0) >= (latestHostConversationsRef.current?.revision ?? 0)) {
+          latestHostConversationsRef.current = stored;
+        }
         setConversationRevision((current) => Math.max(current, stored.revision ?? change.revision));
         if (change.kind === 'import') {
           // Imports are additive. Do not replace a streaming turn, draft, pins, or selection.
@@ -580,7 +606,8 @@ export default function App() {
           // The host's copy of a turn being streamed here is only ever as new as the last
           // checkpoint, so it may not replace it. Merging costs nothing on the common path,
           // where nothing is streaming and the host copy is taken whole.
-          const merged = mergeHostThread(current[index], authoritative, runOf(turnsRef.current, authoritative.id));
+          const live = turnFor(turnsRef.current, authoritative.id);
+          const merged = mergeHostThread(current[index], authoritative, live.remote ? null : live.runId);
           return current.map((thread, candidate) => (candidate === index ? merged : thread));
         });
         setPinned(stored.pinned ?? []);
@@ -685,6 +712,7 @@ export default function App() {
 
   /** Tool calls report progress by call id; each update lands on the message that asked for it. */
   const mergeToolActivity = useCallback((activity: ToolActivity) => {
+    if (remoteTurnForRun(turnsRef.current, activity.requestId)) return;
     setThreads((prev) =>
       prev.map((thread) => {
         if (!thread.messages.some((message) => message.id === activity.requestId)) return thread;
@@ -750,17 +778,29 @@ export default function App() {
    */
   useEffect(() => {
     let cancelled = false;
-    window.electronAPI.conversations
-      .load()
-      .then((stored) => {
+    // Ownership and history are separate IPC reads. Do not mark a live phone tool interrupted
+    // just because history arrived first, or let a delayed load erase a newer host event.
+    Promise.all([
+      window.electronAPI.conversations.load(),
+      window.electronAPI.chat.remoteTurns().catch((error) => {
+        console.error('Could not restore phone turn ownership:', error);
+        return null;
+      }),
+    ])
+      .then(([loaded, remote]) => {
         if (cancelled) return;
+        if (remote) applyRemoteTurns(remote);
+        const newest = latestHostConversationsRef.current;
+        const stored = newest && (newest.revision ?? 0) >= (loaded.revision ?? 0) ? newest : loaded;
         const storedDrafts = stored.drafts ?? {};
-        setConversationRevision(stored.revision ?? 0);
+        setConversationRevision((current) => Math.max(current, stored.revision ?? 0));
         const restored = (stored.threads ?? []).map((thread) => ({
           ...thread,
           messages: thread.messages.map((message) => {
             const meta = message.meta;
             if (!meta) return message;
+            const live = turnFor(turnsRef.current, thread.id);
+            if (remoteTurnsRevisionRef.current < 0 || live.remote && live.runId) return message;
             return {
               ...message,
               meta: { ...meta, tools: settleRestoredToolActivities(meta.tools ?? []),
@@ -907,6 +947,9 @@ export default function App() {
         }))
       );
 
+      // Main persists remote text and publishes authoritative snapshots. Appending its raw
+      // delta here too would duplicate text when request and response identities happen to match.
+      if (remoteTurnForRun(turnsRef.current, data.id)) return;
       // Route by the response id, not by whichever conversation happens to be open. A turn keeps
       // running in the background when the user reads another chat, and its prose must stay with
       // the same message as its independently delivered tool anchors.
@@ -940,7 +983,11 @@ export default function App() {
   // Thinking, which is not the answer and so does not enter the thread. Liveness is already
   // covered: every frame of it is an SSE frame, and those drive onChatAlive above.
   useEffect(
-    () => window.electronAPI.onReasoning((data) => reasoningStream.append(data.id, data.content)),
+    () => window.electronAPI.onReasoning((data) => {
+      const turn = remoteTurnForRun(turnsRef.current, data.id);
+      if (turn && !turn.runId) return;
+      reasoningStream.append(turn?.remote?.responseMessageId ?? data.id, data.content);
+    }),
     [reasoningStream]
   );
 
@@ -1154,7 +1201,7 @@ export default function App() {
   const voiceAdapter = useMemo(() => createVoiceAdapter(activeThreadId, window.electronAPI.voice), [voiceKey]);
   const mergeGuidance = useCallback((threadId: string, runId: string, guidance: VoiceGuidance[]) => {
     setThreads((current) => current.map((thread) => thread.id !== threadId ? thread : { ...thread,
-      messages: thread.messages.map((message) => message.id !== runId ? message : { ...message,
+      messages: thread.messages.map((message) => message.id !== (remoteTurnForRun(turnsRef.current, runId)?.remote?.responseMessageId ?? runId) ? message : { ...message,
         meta: { createdAt: message.meta?.createdAt ?? thread.createdAt, ...message.meta,
           voiceGuidance: guidance.reduce(mergeVoiceGuidance, message.meta?.voiceGuidance ?? []) } }),
     }));
@@ -1225,7 +1272,7 @@ export default function App() {
       // Opening voice never reads old chat aloud. For an in-flight turn, only future text is eligible.
       narration.current = { sessionId, states: new Map((activeThread?.messages ?? []).filter((message) => message.role === 'assistant').map((message) => [message.id, {
         messageId: message.id, source: message.content, consumedOffset: message.content.length,
-        commentaryCount: 0, spoken: [], flushCount: 0, finalEmitted: message.id !== runOf(turnsRef.current, activeThreadId), suppressed: false,
+        commentaryCount: 0, spoken: [], flushCount: 0, finalEmitted: message.id !== (activeTurn.remote?.responseMessageId ?? activeTurn.runId), suppressed: false,
       }])) };
     }
     if (!voiceConfiguration?.settings.speechEnabled) return;
@@ -1233,7 +1280,7 @@ export default function App() {
       if (message.role !== 'assistant') continue;
       const result = nextVoiceNarration(narration.current.states.get(message.id), {
         messageId: message.id, role: message.role, content: message.content,
-        streaming: message.id === runOf(turnsRef.current, activeThreadId), failed: message.meta?.failed, tools: message.meta?.tools,
+        streaming: !!activeTurn.runId && message.id === (activeTurn.remote?.responseMessageId ?? activeTurn.runId), failed: message.meta?.failed, tools: message.meta?.tools,
       });
       narration.current.states.set(message.id, result.state);
       for (const utterance of result.utterances) voice.speak(utterance.text, utterance.id);
@@ -1629,6 +1676,7 @@ export default function App() {
 
   return (
     <ShellProvider value={shell}>
+      <DetachedShellBridge />
       <ConversationUiProvider value={conversationUi}>
       <PreviewPanelProvider value={previewPanel}>
       <div
@@ -1889,7 +1937,7 @@ export default function App() {
                 </>
               )}
               {page === 'chat' && debugOverlay && <InferenceDebugOverlay
-                events={inferenceHistory[activeTurn.runId ?? [...(activeThread?.messages ?? [])].reverse().find((message) => message.role === 'assistant')?.id ?? ''] ?? []}
+                events={inferenceHistory[activeTurn.runId ?? activeTurn.remote?.runId ?? [...(activeThread?.messages ?? [])].reverse().find((message) => message.role === 'assistant')?.id ?? ''] ?? []}
                 active={activeThreadIsStreaming}
                 sourceName={activeTurn.source?.name}
                 onClose={toggleDebugOverlay}

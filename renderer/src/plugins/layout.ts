@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isDetachableToolWindow } from '../../../src/api/detachedWindows';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { findToolWindow, toolWindowsAt } from './registry';
 import {
   BAND_ARRANGEMENTS, BAND_SIDES, isBandSide,
@@ -127,7 +128,7 @@ function load(): LayoutState {
       size: { ...DEFAULT_LAYOUT.size, ...(parsed.size ?? {}) },
       splits,
       floating: Array.isArray(parsed.floating) ? parsed.floating : [],
-      detached: Array.isArray(parsed.detached) ? parsed.detached : [],
+      detached: Array.isArray(parsed.detached) ? [...new Set(parsed.detached.filter(isDetachableToolWindow))] : [],
       detachedGeometry: parsed.detachedGeometry ?? {},
       geometry: parsed.geometry ?? {},
       placement,
@@ -176,7 +177,7 @@ export interface ToolWindowLayout {
   close(id: string): void;
   float(id: string): void;
   /** Detach a window into its own OS window. */
-  detach(id: string): void;
+  detach(id: string): Promise<void>;
   /** Dock a window from a detached OS window back into the main window. */
   dockDetached(id: string): void;
   dock(id: string): void;
@@ -205,6 +206,14 @@ export function revealToolWindow(layout: Pick<ToolWindowLayout, 'isOpen' | 'togg
 
 export function useToolWindowLayout(): ToolWindowLayout {
   const [layout, setLayout] = useState<LayoutState>(load);
+  const latest = useRef(layout);
+  latest.current = layout;
+  const pendingDetach = useRef(new Map<string, { cancelled: boolean; promise: Promise<void> }>());
+  const closeDetached = useCallback((id: string) => {
+    const pending = pendingDetach.current.get(id);
+    if (pending) pending.cancelled = true;
+    if (pending || latest.current.detached.includes(id)) void window.electronAPI.detached.close(id).catch(console.error);
+  }, []);
 
   /** A declared anchor is the default; a placement the user chose wins. */
   const homeIn = (state: LayoutState, id: string): ToolWindowAnchor =>
@@ -243,18 +252,12 @@ export function useToolWindowLayout(): ToolWindowLayout {
   };
 
   const close = useCallback((id: string) => {
-    setLayout((prev) => {
-      const withoutFloating = prev.floating.filter((entry) => entry !== id);
-      const withoutDetached = prev.detached.filter((entry) => entry !== id);
-      // If the window was detached, tell main to close its OS window.
-      if (prev.detached.includes(id)) {
-        window.electronAPI.detached.close(id);
-      }
-      return { ...unanchor(prev, id), floating: withoutFloating, detached: withoutDetached };
-    });
-  }, []);
+    closeDetached(id);
+    setLayout((prev) => ({ ...unanchor(prev, id), floating: prev.floating.filter((entry) => entry !== id), detached: prev.detached.filter((entry) => entry !== id) }));
+  }, [closeDetached]);
 
   const focus = useCallback((id: string) => {
+    if (latest.current.detached.includes(id)) void window.electronAPI.detached.focus(id).catch(console.error);
     setLayout((prev) =>
       prev.floating.includes(id) && prev.floating[prev.floating.length - 1] !== id
         ? { ...prev, floating: [...prev.floating.filter((entry) => entry !== id), id] }
@@ -263,6 +266,7 @@ export function useToolWindowLayout(): ToolWindowLayout {
   }, []);
 
   const toggle = useCallback((id: string) => {
+    if (latest.current.detached.includes(id)) { close(id); return; }
     const definition = findToolWindow(id);
     if (!definition) return;
 
@@ -288,90 +292,55 @@ export function useToolWindowLayout(): ToolWindowLayout {
         },
       };
     });
-  }, []);
+  }, [close]);
 
   const float = useCallback((id: string) => {
     const definition = findToolWindow(id);
     if (!definition) return;
-
+    closeDetached(id);
     setLayout((prev) => {
       const without = unanchor(prev, id);
       return {
-        ...without,
+        ...without, detached: without.detached.filter((entry) => entry !== id),
         floating: without.floating.includes(id) ? without.floating : [...without.floating, id],
-        geometry: without.geometry[id]
-          ? without.geometry
-          : { ...without.geometry, [id]: defaultRect(definition, without.floating.length) },
+        geometry: without.geometry[id] ? without.geometry : { ...without.geometry, [id]: defaultRect(definition, without.floating.length) },
       };
     });
-  }, []);
+  }, [closeDetached]);
 
+  const dockState = (prev: LayoutState, id: string): LayoutState => {
+    const without = unanchor(prev, id);
+    const home = homeIn(prev, id);
+    return { ...without, floating: without.floating.filter((entry) => entry !== id), detached: without.detached.filter((entry) => entry !== id),
+      active: { ...without.active, [home]: [...without.active[home], id] },
+      splits: { ...without.splits, [home]: [...without.splits[home], 1] } };
+  };
   const dock = useCallback((id: string) => {
     if (!findToolWindow(id)) return;
+    closeDetached(id);
+    setLayout((prev) => dockState(prev, id));
+  }, [closeDetached]);
 
-    setLayout((prev) => {
-      const home = homeIn(prev, id);
-      return {
-        ...prev,
-        floating: prev.floating.filter((entry) => entry !== id),
-        active: { ...prev.active, [home]: [...prev.active[home].filter((e) => e !== id), id] },
-        splits: { ...prev.splits, [home]: [...prev.splits[home], 1] },
-      };
-    });
-  }, []);
-
-  /**
-   * Detach a window into its own OS window.
-   *
-   * The renderer side removes the window from its dock/floating layer and records it as
-   * detached. It then asks the main process to create a real BrowserWindow via IPC.
-   */
-  const detach = useCallback((id: string) => {
+  /** Keep the original panel visible until its OS window has actually loaded. */
+  const detach = useCallback((id: string): Promise<void> => {
     const definition = findToolWindow(id);
-    if (!definition) return;
-
-    setLayout((prev) => {
-      const without = unanchor(prev, id);
-      // Preserve bounds from a floating rect, or use a sensible default.
-      const existingBounds = without.detachedGeometry[id] ?? without.geometry[id];
-      const bounds = existingBounds ?? defaultRect(definition, without.detached.length);
-      return {
-        ...without,
-        // A detached window is no longer a floating pane. `unanchor` only clears the dock
-        // anchors, so the floating layer has to be cleared here or the window renders twice:
-        // once as a pane in this window and once as its own OS window.
-        floating: without.floating.filter((entry) => entry !== id),
-        detached: [...without.detached.filter((e) => e !== id), id],
-        detachedGeometry: { ...without.detachedGeometry, [id]: bounds },
-      };
-    });
-
-    // Ask main to create the detached OS window.
-    const def = findToolWindow(id);
-    const rect = layout.detachedGeometry[id] ?? layout.geometry[id] ?? defaultRect(def ?? ({} as ToolWindowDef), 0);
-    window.electronAPI.detached.create(id, rect);
-  }, [layout.detachedGeometry, layout.geometry]);
-
-  /**
-   * Dock a window back from a detached OS window.
-   *
-   * Tells main to close the detached BrowserWindow and moves the window to its dock anchor.
-   */
+    if (!definition || !isDetachableToolWindow(id)) return Promise.reject(new Error('This panel cannot be detached.'));
+    const existing = pendingDetach.current.get(id);
+    if (existing) return existing.promise;
+    const state = latest.current;
+    const bounds = state.detachedGeometry[id] ?? { ...defaultRect(definition, state.detached.length), x: window.screenX + 60, y: window.screenY + 60 };
+    const pending = { cancelled: false, promise: Promise.resolve() };
+    pending.promise = window.electronAPI.detached.create(id, bounds).then((created) => {
+      if (pending.cancelled) { void window.electronAPI.detached.close(id).catch(console.error); return; }
+      setLayout((prev) => ({ ...unanchor(prev, id), floating: prev.floating.filter((entry) => entry !== id),
+        detached: [...prev.detached.filter((entry) => entry !== id), id],
+        detachedGeometry: { ...prev.detachedGeometry, [id]: created.bounds } }));
+    }).finally(() => { if (pendingDetach.current.get(id) === pending) pendingDetach.current.delete(id); });
+    pendingDetach.current.set(id, pending);
+    return pending.promise;
+  }, []);
   const dockDetached = useCallback((id: string) => {
-    if (!findToolWindow(id)) return;
-
-    // Tell main to close the OS window.
-    window.electronAPI.detached.close(id);
-
-    setLayout((prev) => {
-      const home = homeIn(prev, id);
-      return {
-        ...prev,
-        detached: prev.detached.filter((entry) => entry !== id),
-        active: { ...prev.active, [home]: [...prev.active[home].filter((e) => e !== id), id] },
-        splits: { ...prev.splits, [home]: [...prev.splits[home], 1] },
-      };
-    });
+    void window.electronAPI.detached.dock(id).catch(console.error);
   }, []);
 
   /**
@@ -382,17 +351,19 @@ export function useToolWindowLayout(): ToolWindowLayout {
   const place = useCallback((id: string, anchor: ToolWindowAnchor) => {
     if (!findToolWindow(id)) return;
 
+    closeDetached(id);
     setLayout((prev) => {
       const without = unanchor(prev, id);
       return {
         ...without,
+        detached: without.detached.filter((entry) => entry !== id),
         placement: { ...without.placement, [id]: anchor },
         floating: without.floating.filter((entry) => entry !== id),
         active: { ...without.active, [anchor]: [...without.active[anchor].filter((e) => e !== id), id] },
         splits: { ...without.splits, [anchor]: [...without.splits[anchor], 1] },
       };
     });
-  }, []);
+  }, [closeDetached]);
 
   const arrangementAt = useCallback((side: BandSide) => layout.arrangement[side], [layout.arrangement]);
 
@@ -441,7 +412,7 @@ export function useToolWindowLayout(): ToolWindowLayout {
   const dockedAt = useCallback(
     (anchor: ToolWindowAnchor) =>
       layout.active[anchor]
-        .filter((id) => !layout.floating.includes(id))
+        .filter((id) => !layout.floating.includes(id) && !layout.detached.includes(id))
         .map((id) => findToolWindow(id))
         .filter((definition): definition is ToolWindowDef => !!definition),
     [layout]
@@ -464,34 +435,25 @@ export function useToolWindowLayout(): ToolWindowLayout {
     [layout.geometry]
   );
 
-  /**
-   * Update detached window bounds from the main process.
-   * Called by IPC when a detached OS window is resized or moved.
-   */
-  const updateDetachedGeometry = useCallback((id: string, bounds: FloatRect) => {
-    setLayout((prev) => ({
-      ...prev,
-      detachedGeometry: { ...prev.detachedGeometry, [id]: bounds },
-    }));
-  }, []);
-
-  // Listen for bounds changes from main process for detached windows.
   useEffect(() => {
-    return window.electronAPI.onDetachedBounds((event) => {
-      updateDetachedGeometry(event.toolWindowId, event.bounds as FloatRect);
+    const api = window.electronAPI.detached;
+    const stopBounds = api.onBounds(({ toolWindowId, bounds }) => {
+      setLayout((prev) => ({ ...prev, detachedGeometry: { ...prev.detachedGeometry, [toolWindowId]: bounds } }));
     });
-  }, [updateDetachedGeometry]);
-
-  // On mount, restore any detached windows from the persisted layout.
-  useEffect(() => {
-    for (const id of layout.detached) {
-      const bounds = layout.detachedGeometry[id];
-      if (bounds) {
-        window.electronAPI.detached.create(id, bounds);
-      }
+    const stopChanges = api.onChanged(({ toolWindowId, bounds, kind }) => {
+      if (kind === 'opened') return; // create() commits only after successful load.
+      const pending = pendingDetach.current.get(toolWindowId);
+      if (pending) pending.cancelled = true;
+      setLayout((prev) => {
+        const next = { ...prev, detached: prev.detached.filter((id) => id !== toolWindowId), detachedGeometry: { ...prev.detachedGeometry, [toolWindowId]: bounds } };
+        return kind === 'docked' ? dockState(next, toolWindowId) : next;
+      });
+    });
+    for (const id of latest.current.detached) {
+      void detach(id).catch((error: unknown) => { console.error('Could not restore detached panel:', error); setLayout((prev) => dockState(prev, id)); });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on mount
-  }, []);
+    return () => { stopBounds(); stopChanges(); };
+  }, [detach]);
 
   return useMemo(
     () => ({ layout, homeOf, place, arrangementAt, setArrangement, setBandHeight, dockedAt, sharesAt, setSplit,

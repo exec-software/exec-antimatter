@@ -8,6 +8,7 @@ export type {
 } from '../../../src/api/deviceMemory';
 import type { DeviceMemoryReading } from '../../../src/api/deviceMemory';
 import type { SystemFontFamily } from '../../../src/api/fonts';
+import type { RemoteDesktopTurnsSnapshot } from '../../../src/api/remoteDesktopTurns';
 export type { BundledFont, FontChoice, FontRole, FontSettings, SystemFontFamily } from '../../../src/api/fonts';
 
 export interface Attachment {
@@ -1231,6 +1232,7 @@ export interface RecoveryState {
 declare global {
   interface Window {
     electronAPI: {
+      detached: import('../../../src/api/detachedWindows').DetachedWindowsAPI;
       appearance: import('../../../src/api/appearance').AppearanceAPI;
       notifications: import('../../../src/api/notifications').NotificationsAPI;
       providers: {
@@ -1283,6 +1285,7 @@ declare global {
       chat: {
         complete(request: any): Promise<string>;
         startStream(request: any): Promise<void>;
+        remoteTurns(): Promise<RemoteDesktopTurnsSnapshot>;
         cancel(runId: string): Promise<boolean>;
         steer(runId: string, text: string, now?: boolean): Promise<boolean>;
         unsteer(runId: string): Promise<boolean>;
@@ -1573,6 +1576,7 @@ declare global {
       onChatWaiting(callback: (event: { id: string; waiting: boolean; at: number }) => void): () => void;
       onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;
       onChatCarbon(callback: (event: { threadId: string; id: string; path: string }) => void): () => void;
+      onRemoteTurnsChanged(callback: (snapshot: RemoteDesktopTurnsSnapshot) => void): () => void;
       onToolActivity(callback: (activity: ToolActivity) => void): () => void;
       onPreview(callback: (item: PreviewItem) => void): () => void;
       onPreviewPage(callback: (state: PreviewPageState) => void): () => void;
