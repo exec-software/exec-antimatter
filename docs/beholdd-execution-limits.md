@@ -83,3 +83,59 @@ was 715,280,384 bytes and peak Tctl was 67.875°C, with zero recorded memory
 events or swap. All three check services/cgroups retired. No model, GPU workload
 or Electron application ran. Logs and receipts are retained under
 `work/hag-editor-execution-limits-20261015` in the HAG development task.
+
+## Production entry-point smoke
+
+Run the model-free smoke inside a bounded development service, with a fresh
+absolute evidence directory:
+
+```sh
+npm run test:hag-production -- --output /absolute/fresh/evidence-directory
+```
+
+The smoke bundles the actual `src/main/index.ts`, `src/preload/index.ts` and
+`renderer/src/main.tsx`. Source creation, refresh and workload edits go through
+the real preload IPC; it does not click the source settings buttons. No-tools
+turns also use preload IPC. A separate case types an oversized message into the
+actual App composer and clicks Send with its normal production tool definitions.
+It requires a visible `context_length_exceeded` error and zero completion POSTs.
+
+Discovery starts without a fabricated cap and observes C2048 from a loopback
+synthetic peer. A curated 65536-token context and saved 32768-token workload must
+remain intact while the effective context is 2048 and the default reply is 512.
+Further synthetic observations exercise C16384 and explicit null; null restores
+the finite saved context. Synthetic success verifies the editor's request path,
+not real HAG capacity, output quality or tool execution.
+
+Test-only boundaries supply a private home and app data, suppress bundled
+Beholdd startup and the automatic updater, and deny child processes and terminal
+startup. Main-process TCP permits only the fixture's exact loopback peer; TLS
+and additional listeners are denied. The renderer loads local assets with
+network requests blocked. The provider, grounding, profile resolution, budget
+calculation, serialization and admission implementation remain production code.
+
+Evidence includes source hashes, request/context observations, synthetic HTTP
+bodies, a final report and an Electron exit receipt. Accepted requests must match
+the transmitted body. Refused request files are explicitly diagnostic, generated
+with the production message serializer after admission throws; they were never
+sent. The conversation snapshot is diagnostic and does not qualify durable
+saving or restart behavior. A successful report must be joined with a clean
+process exit and external service/cgroup retirement. The Electron deadline is
+90 seconds; the caller must also bound build work, resources and descendants.
+
+Exact prompt inspection uses the pinned checkpoint's tokenizer metadata without
+loading weights or starting inference. The current Qwen3-0.6B template rejects
+tools before tokenization, so its actual composer tool request must be reported
+as a template rejection. Historical tool counts from the older renderer do not
+establish current support. This smoke does not change the client pin or scope of
+the completed native Stop/reuse qualification.
+
+On October 15 this new smoke completed independent static review, but its first
+startup gate was held: no ten-second window at or below 80°C occurred within
+60 seconds. A separate sensor read during the wait was 94.875°C. Neither its
+build nor Electron started, so the new smoke has **not passed runtime validation**
+and no new production prompt counts are available. The existing 210-test result
+above belongs to the preceding execution-limit integration. Inspector binary,
+140 compiled-source hashes and checkpoint provenance passed a separate bounded
+preflight. The smoke and metadata-only measurement remain pending under
+`work/hag-production-client-20261015`; use a new attempt name and retain the hold.
