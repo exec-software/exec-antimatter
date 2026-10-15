@@ -81,6 +81,11 @@ fun Transcript(
 ) {
     val messages = conversation?.messages.orEmpty()
     val listState = rememberLazyListState()
+
+    // Persistent auto-scroll flag: starts pinned, unpins when user scrolls up,
+    // re-pins when they scroll back to the bottom.
+    var autoScroll by remember { mutableStateOf(true) }
+
     val nearBottom by remember(listState) {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -88,13 +93,23 @@ fun Transcript(
             layout.totalItemsCount == 0 || lastVisible >= layout.totalItemsCount - 2
         }
     }
+
+    // Update the persistent flag whenever the reactive nearBottom changes.
+    LaunchedEffect(nearBottom) {
+        if (nearBottom && !autoScroll) {
+            autoScroll = true
+        } else if (!nearBottom && autoScroll) {
+            autoScroll = false
+        }
+    }
+
     val lastMessage = messages.lastOrNull()
     val updateKey = lastMessage?.let { message ->
         listOf(message.id, message.content.hashCode(), message.tools.hashCode(), message.failed).hashCode()
     }
 
-    LaunchedEffect(conversation?.id, messages.size, updateKey, isStreaming) {
-        if (nearBottom && messages.isNotEmpty()) {
+    LaunchedEffect(conversation?.id, messages.size, updateKey, isStreaming, autoScroll) {
+        if (autoScroll && messages.isNotEmpty()) {
             val target = messages.lastIndex + if (isStreaming) 1 else 0
             listState.animateScrollToItem(target)
         }

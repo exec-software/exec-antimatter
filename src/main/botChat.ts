@@ -35,6 +35,22 @@ const description = (value: string): string => {
   if (typeof value !== 'string' || value.length > BOT_CHAT_LIMITS.descriptionLength) throw new Error('Channel descriptions can contain at most 500 characters.');
   return clean(value);
 };
+/**
+ * The display name an outside agent gives itself.
+ *
+ * It carries no authority: nothing verifies that the sender is who it says, and
+ * the inbox is writable by anything that can write to the user's config
+ * directory. The name exists so a reader can tell two outside agents apart, not
+ * so anyone can trust one. Impersonating the person or an Antimatter agent is
+ * prevented by the sender *kind*, which the inbox cannot choose, rather than by
+ * this.
+ */
+const externalName = (value: unknown): string => {
+  if (typeof value !== 'string') throw new Error('An outside sender needs a name.');
+  const result = clean(value).slice(0, 64).trim();
+  if (!result) throw new Error('An outside sender needs a name.');
+  return result;
+};
 const bodyText = (value: string): string => {
   if (typeof value !== 'string' || Buffer.byteLength(value) > BOT_CHAT_LIMITS.bodyBytes) throw new Error('Public messages can contain at most 8 KiB of text.');
   const result = clean(value);
@@ -152,8 +168,10 @@ export class BotChatStore {
           sender = { kind: 'agent', threadId: message.sender.threadId, runId: message.sender.runId,
             title: title(message.sender.title), workspace: message.sender.workspace };
         } else if (message.sender.kind === 'human' && message.sender.name === 'You') sender = { kind: 'human', name: 'You' };
+        else if (message.sender.kind === 'external') sender = { kind: 'external', name: externalName(message.sender.name) };
         else throw new Error('invalid sender');
-        const occurrence = JSON.stringify([sender.kind, sender.kind === 'agent' ? sender.threadId : '', sender.kind === 'agent' ? sender.runId : '', message.clientMessageId]);
+        const occurrence = JSON.stringify([sender.kind, sender.kind === 'agent' ? sender.threadId : '', sender.kind === 'agent' ? sender.runId : '',
+          sender.kind === 'external' ? sender.name : '', message.clientMessageId]);
         if (occurrenceIds.has(occurrence)) throw new Error('duplicate occurrence');
         occurrenceIds.add(occurrence); messageIds.add(message.id); sequences.add(message.sequence);
         const targets = new Set<string>();
@@ -366,6 +384,21 @@ export class BotChatStore {
     if (!options || typeof options !== 'object') throw new Error('Public post options are invalid.');
     this.assertChannel(channelId, { posting: true }); this.reconcile();
     return this.addMessage(channelId, body, options, { kind: 'human', name: 'You' });
+  }
+
+  /**
+   * A message from an agent running outside Antimatter, delivered through the
+   * inbox. It takes the same path as every other post -- the same body limits,
+   * the same mention caps, the same duplicate rule -- because a second way in
+   * is a second thing to get wrong.
+   *
+   * The caller supplies the name. It cannot supply the kind, so nothing
+   * arriving this way can present itself as the person or as a local agent.
+   */
+  postExternal(channelId: string, body: string, name: string, options: Omit<BotChatHumanPost, 'body'>): BotChatMessage {
+    if (!options || typeof options !== 'object') throw new Error('Public post options are invalid.');
+    this.assertChannel(channelId, { posting: true }); this.reconcile();
+    return this.addMessage(channelId, body, options, { kind: 'external', name: externalName(name) });
   }
 
   private addMessage(channelId: string, body: string, options: Omit<BotChatHumanPost, 'body'>,

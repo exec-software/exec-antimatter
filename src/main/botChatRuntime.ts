@@ -69,9 +69,13 @@ const number = (value: unknown): number => {
 };
 const publicMessage = (message: BotChatMessage) => ({ ...message,
   mentionThreadIds: [...message.mentionThreadIds],
-  sender: message.sender.kind === 'human' ? { kind: 'human', name: message.sender.name } : {
-    kind: 'agent', threadId: message.sender.threadId, runId: message.sender.runId, title: message.sender.title,
-    project: message.sender.workspace ? basename(message.sender.workspace) : null } });
+  // Three kinds, matched explicitly. A two-way test here would have folded an
+  // outside sender into the agent branch and read a threadId that does not
+  // exist, which is the quiet kind of wrong.
+  sender: message.sender.kind === 'human' ? { kind: 'human', name: message.sender.name }
+    : message.sender.kind === 'external' ? { kind: 'external', name: message.sender.name }
+    : { kind: 'agent', threadId: message.sender.threadId, runId: message.sender.runId, title: message.sender.title,
+        project: message.sender.workspace ? basename(message.sender.workspace) : null } });
 const envelope = (value: unknown): string => `${UNTRUSTED}\n${JSON.stringify(value)}`;
 const page = <T extends { id: string }>(entries: T[], args: Record<string, unknown>) => {
   const sorted = [...entries].sort((a, b) => a.id.localeCompare(b.id));
