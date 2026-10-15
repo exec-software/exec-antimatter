@@ -17,6 +17,7 @@
     "dev": "vite",
     "test": "node scripts/test.mjs",
     "test:hag-ui": "node scripts/smoke-hag-conversation.mjs",
+    "test:hag-production": "node scripts/smoke-hag-production.mjs",
     "typecheck": "tsc -b --pretty false",
     "android:verify": "node scripts/verify-android.mjs",
     "bundle": "npm run typecheck && vite build",
