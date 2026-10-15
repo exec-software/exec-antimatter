@@ -109,7 +109,9 @@ not real HAG capacity, output quality or tool execution.
 
 Test-only boundaries supply a private home and app data, suppress bundled
 Beholdd startup and the automatic updater, and deny child processes and terminal
-startup. Main-process TCP permits only the fixture's exact loopback peer; TLS
+startup. The real BrowserWindow renders hidden/offscreen; native tray/menu
+construction is replaced because no desktop host exists in this fixture.
+Main-process TCP permits only the fixture's exact loopback peer; TLS
 and additional listeners are denied. The renderer loads local assets with
 network requests blocked. The provider, grounding, profile resolution, budget
 calculation, serialization and admission implementation remain production code.
@@ -133,9 +135,53 @@ the completed native Stop/reuse qualification.
 On October 15 this new smoke completed independent static review, but its first
 startup gate was held: no ten-second window at or below 80°C occurred within
 60 seconds. A separate sensor read during the wait was 94.875°C. Neither its
-build nor Electron started, so the new smoke has **not passed runtime validation**
-and no new production prompt counts are available. The existing 210-test result
+build nor Electron started, so at that point runtime validation and production
+prompt counts were still pending. The existing 210-test result
 above belongs to the preceding execution-limit integration. Inspector binary,
 140 compiled-source hashes and checkpoint provenance passed a separate bounded
-preflight. The smoke and metadata-only measurement remain pending under
-`work/hag-production-client-20261015`; use a new attempt name and retain the hold.
+preflight. That hold and the later attempts are retained under
+`work/hag-production-client-20261015`.
+
+### Completed production smoke and exact inspection — October 15
+
+`smoke-10` passed all five cases and exited normally. Discovery retained a
+curated context of 65536 despite server metadata of 131072, while C2048 reduced
+the effective context to 2048 with a 512-token reply reservation. The saved
+32768-token workload stayed unchanged. Three synthetic requests were transmitted;
+both the oversized no-tools request and actual composer submission were refused
+before HTTP. The composer carried 15 production tool definitions with bundled
+MCP disabled. This does not cover a full configured coding tool catalog.
+
+`measure-01` verified the captured requests against Beholdd's exact checkpoint
+template/tokenizer without inference. Accepted request files match their actual
+HTTP bodies; refused files are production-serialized diagnostics only.
+
+| Captured phase | Exact prompt tokens | Reply budget | Required positions (`P + M - 1`) |
+| --- | ---: | ---: | ---: |
+| Fresh no-tools C2048 | 86 | 512 | 597 |
+| Oversized no-tools, refused | 7,583 | 512 | 8,094 |
+| Synthetic C16384 control | 86 | 4,096 | 4,181 |
+| Null cap, saved C32768 | 86 | 8,192 | 8,277 |
+
+The 15-tool composer diagnostic was rejected before tokenization with
+`tools are unsupported for this checkpoint chat template`. No token count was
+invented for it. Synthetic C16384/null-cap success establishes client behavior,
+not larger HAG capacity. Next address exact checkpoint-template tool support,
+then measure the supported coding request before planning capacity increases.
+
+The harness repairs cover Chromium's Unix socket path length, ESM startup
+ordering, headless desktop/window boundaries, non-cloneable subscription return
+values, and checking private curation flags on disk. Earlier attempts, including
+the headless native crashes, remain intact. No production application code was
+changed for these repairs. Independent smoke and measurement reviews passed.
+All ten bounded services/cgroups and recorded Electron/inspector PIDs retired;
+short temporary directories were removed. Successful smoke/measurement peak
+memory was 750,297,088 bytes and Tctl 81.75°C; across all executed attempts they
+were 1,093,853,184 bytes and 84.375°C. Memory events and swap stayed zero.
+No model inference or GPU inference workload ran. Native backend qualification,
+desktop tray/menu behavior and durable error persistence remain outside scope.
+
+Evidence is joined by `validation.json` in the work root. The smoke report SHA is
+`6f75fa2bda36c22a5307ed5d333993ff2cb59c1922e5b0b2cda6afaae86a80fc`;
+the measurement SHA is
+`c1e0a336120fd1b939e16cc05e14972368873a01c37cea4cd0df8df8c87ba63a`.

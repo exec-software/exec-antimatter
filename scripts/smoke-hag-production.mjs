@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import net from 'node:net';
 import tls from 'node:tls';
+import { tmpdir } from 'node:os';
 
 const filename = fileURLToPath(import.meta.url);
 const repository = path.resolve(path.dirname(filename), '..');
@@ -33,7 +34,8 @@ if (!process.versions.electron) {
     [path.join(repository, 'src/main/updates/service.ts')]: shim('updates'),
   };
   const plugin = { name: 'hag-production-runtime-boundaries', setup(builder) {
-    builder.onResolve({ filter: /^(node:)?(os|child_process)$|^node-pty$|^\./ }, args => {
+    builder.onResolve({ filter: /^(node:)?(os|child_process)$|^node-pty$|^electron$|^\./ }, args => {
+      if (args.path === 'electron') return args.importer === shim('electron') ? { path: 'electron', external: true } : { path: shim('electron') };
       if (args.path === 'os' || args.path === 'node:os') return args.importer === shim('os') ? undefined : { path: shim('os') };
       if (args.path === 'child_process' || args.path === 'node:child_process') return args.importer === shim('child-process') ? undefined : { path: shim('child-process') };
       if (args.path === 'node-pty') return { path: shim('pty') };
@@ -50,7 +52,7 @@ if (!process.versions.electron) {
   ]) {
     const result = await build({ absWorkingDir: repository, entryPoints: [entry], outfile: path.join(output, destination),
       bundle: true, platform, format: platform === 'node' ? 'cjs' : 'esm', metafile: true,
-      external: platform === 'node' ? ['electron', 'bufferutil', 'utf-8-validate'] : [],
+      external: platform === 'node' ? [...(destination.startsWith('main/') ? [] : ['electron']), 'bufferutil', 'utf-8-validate'] : [],
       plugins: destination.startsWith('main/') ? [plugin] : [], logLevel: 'warning',
       loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
       define: { 'process.env.NODE_ENV': '"production"' } });
@@ -71,19 +73,23 @@ if (!process.versions.electron) {
   await writeJson('source-hashes.json', Object.fromEntries(await Promise.all([...sources].sort().map(async input =>
     [input, sha256(await fs.readFile(path.resolve(repository, input)))]))));
   await fs.writeFile(path.join(output, 'renderer/index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; font-src \'self\'; img-src data:; connect-src \'none\'"><link rel="stylesheet" href="app.css"></head><body><div id="root"></div><script type="module" src="app.js"></script></body></html>');
-  for (const name of ['home', 'user-data', 'config', 'cache', 'state', 'data', 'runtime', 'tmp', 'workspace']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
+  for (const name of ['home', 'user-data', 'config', 'cache', 'state', 'data', 'runtime', 'workspace']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
   await fs.writeFile(path.join(output, 'package.json'), '{"name":"antimatter-hag-production-smoke","version":"11.0.0"}\n');
   await writeJson('user-data/setup.json', { version: 1, assistant: { name: 'Antimatter', personality: '' }, completedAt: 1 });
   await writeJson('user-data/mcp-servers.json', { version: 1, adoptedBuiltin: true, enabledMedia: true, confirmedWorkspace: null,
     servers: [{ id: 'antimatter', name: 'Antimatter tools', command: 'disabled', args: [], enabled: false, builtin: true, createdAt: 1,
       env: { ANTIMATTER_WORKSPACE: path.join(output, 'workspace'), CODING_WORKSPACE_PATH: path.join(output, 'workspace') } }] });
   await fs.copyFile(filename, path.join(output, 'launcher.mjs'));
+  // Chromium places its single-instance Unix socket beneath TMPDIR. Deep evidence paths
+  // exceed the kernel's socket-path limit, so only ephemeral files use this short owned path.
+  const temporaryDirectory = await fs.mkdtemp(path.join(tmpdir(), 'am-hag-'));
+  await writeJson('temporary-directory.json', { path: temporaryDirectory });
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '', ANTIMATTER_HAG_SMOKE_HOME: path.join(output, 'home'),
     ANTIMATTER_WORKFLOW_PATH: path.join(output, 'workspace/missing-WORKFLOW.md'), ANTIMATTER_LLAMA_VULKAN_MODEL: '',
     BEHOLDD_HOME: path.join(output, 'home/.beholdd'), HF_HOME: path.join(output, 'home/huggingface'),
     HF_HUB_CACHE: path.join(output, 'home/huggingface/hub'), HUGGINGFACE_HUB_CACHE: path.join(output, 'home/huggingface/hub'),
     HF_TOKEN_PATH: path.join(output, 'home/huggingface/missing-token'), XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
-    XDG_STATE_HOME: path.join(output, 'state'), XDG_DATA_HOME: path.join(output, 'data'), XDG_RUNTIME_DIR: path.join(output, 'runtime'), TMPDIR: path.join(output, 'tmp') };
+    XDG_STATE_HOME: path.join(output, 'state'), XDG_DATA_HOME: path.join(output, 'data'), XDG_RUNTIME_DIR: path.join(output, 'runtime'), TMPDIR: temporaryDirectory };
   delete env.VITE_DEV_SERVER_URL; delete env.ANTIMATTER_DEV_PARENT_PID; delete env.NODE_OPTIONS;
   delete env.HF_TOKEN; delete env.HUGGING_FACE_HUB_TOKEN; delete env.APPIMAGE; delete env.APPDIR;
   const startedAt = Date.now();
@@ -97,7 +103,16 @@ if (!process.versions.electron) {
     assert.equal(timedOut, false); assert.equal(signal, null); assert.equal(code, 0);
     assert.equal(JSON.parse(await fs.readFile(path.join(output, 'report.json'), 'utf8')).passed, true);
     console.log(`Production HAG discovery/admission smoke passed: ${output}`);
-  } finally { clearTimeout(timer); clearTimeout(force); }
+  } finally {
+    clearTimeout(timer); clearTimeout(force);
+    await fs.rm(temporaryDirectory, { recursive: true, force: true });
+    const absent = await fs.stat(temporaryDirectory).then(() => false, error => {
+      if (error.code === 'ENOENT') return true;
+      throw error;
+    });
+    assert.equal(absent, true);
+    await writeJson('temporary-cleanup.json', { path: temporaryDirectory, absent });
+  }
 } else {
   const { app, BrowserWindow, session } = await import('electron');
   app.setPath('userData', path.join(output, 'user-data'));
@@ -105,7 +120,7 @@ if (!process.versions.electron) {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-gpu');
   const state = globalThis.__hagProductionSmoke = { phase: 'startup', providerBodies: [],
-    boundaries: { deniedChildren: [], deniedNetwork: [], bundledStartupSuppressed: 0, updaterStartupSuppressed: 0 },
+    boundaries: { deniedChildren: [], deniedNetwork: [], bundledStartupSuppressed: 0, updaterStartupSuppressed: 0, trayStartupSuppressed: 0, menuConstructionSuppressed: 0, offscreenWindows: 0 },
     requests: [], console: [], errors: [], cases: [], startedAt: Date.now() };
   const model = 'hag-production-qwen3';
   const sourceId = 'hag-production-source';
@@ -123,7 +138,7 @@ if (!process.versions.electron) {
       state.requests.push(record);
       let bytes = 0; const chunks = [];
       for await (const chunk of request) { bytes += chunk.length; assert.ok(bytes <= 262_144, 'synthetic request size ceiling'); chunks.push(chunk); }
-      if (request.method === 'GET' && request.url === '/smoke/v1/models') return send(response, 200, JSON.stringify({ object: 'list', data: [{ id: model, object: 'model', context_length: 65536, execution_limits: { max_evaluated_tokens: cap } }] }));
+      if (request.method === 'GET' && request.url === '/smoke/v1/models') return send(response, 200, JSON.stringify({ object: 'list', data: [{ id: model, object: 'model', context_length: 131072, execution_limits: { max_evaluated_tokens: cap } }] }));
       if (request.method === 'GET' && request.url === '/smoke/health') return send(response, 200, '{"status":"ok"}');
       if (request.method === 'POST' && request.url === '/smoke/v1/chat/completions') {
         record.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -194,9 +209,12 @@ if (!process.versions.electron) {
     const result = { phase, outcome, contexts, postDelta: posts() - before, requestId: request.requestId };
     state.cases.push(result); return result;
   };
+  // Let this ESM entry finish evaluating so Electron can emit ready and run the
+  // production main's own ready handler before waiting for its renderer.
+  app.whenReady().then(async () => {
   try {
     await waitFor('production main App renderer', async () => Boolean(window && !window.webContents.isLoading() && await run('Boolean(window.electronAPI && document.querySelector("textarea[aria-label=Message]"))')));
-    await run('window.__hagContexts = []; window.electronAPI.onChatContext(report => window.__hagContexts.push(report));');
+    await run('window.__hagContexts = []; window.electronAPI.onChatContext(report => window.__hagContexts.push(report)); void 0;');
     assert.deepEqual(await invoke('electronAPI.providers.list()'), [], 'private startup must have no configured sources');
     await invoke(`electronAPI.providers.add(${JSON.stringify({ id: sourceId, name: 'Synthetic HAG', kind: 'beholdd', protocol: 'openai-chat', baseUrl, apiKey: '', models: [{ id: model, name: model, contextWindow: 65536 }], supportsStreaming: true })})`);
     assert.equal((await source()).models[0].maxEvaluatedTokens, undefined, 'source starts without a fabricated cap');
@@ -205,7 +223,12 @@ if (!process.versions.electron) {
     const saved = await invoke(`electronAPI.modelWorkloads.resolve(${JSON.stringify(sourceId)}, ${JSON.stringify(model)})`);
     const first = await refresh(2048);
     assert.equal(first.models[0].maxEvaluatedTokens, 2048); assert.equal(first.models[0].contextWindow, 65536);
-    assert.equal(first.models[0].contextWindowCurated, true);
+    // Curation flags are deliberately private; verify persistence on disk, while the
+    // public catalog above must retain the curated value despite different server metadata.
+    const catalog = JSON.parse(await fs.readFile(path.join(output, 'user-data/sources.json'), 'utf8'));
+    const persisted = catalog.sources.find(item => item.id === sourceId);
+    assert.equal(persisted.models[0].contextWindowCurated, true);
+    state.discovery = { advertisedContext: 131072, publicSource: first, persistedSource: persisted };
     const baseline = await turn('cap2048-small', 'Reply exactly ready.');
     assert.equal(baseline.contexts[0].contextTokens, 2048); assert.equal(baseline.contexts[0].maxOutputTokens, 512);
     if (baseline.outcome.ok) assert.equal(baseline.postDelta, 1); else { assert.match(baseline.outcome.error, /context_length_exceeded/); assert.equal(baseline.postDelta, 0); }
@@ -244,6 +267,9 @@ if (!process.versions.electron) {
     assert.deepEqual(serverFailures, []); assert.deepEqual(state.errors, []);
     assert.deepEqual(state.boundaries.deniedChildren, []); assert.deepEqual(state.boundaries.deniedNetwork, []);
     assert.equal(state.boundaries.bundledStartupSuppressed, 1); assert.equal(state.boundaries.updaterStartupSuppressed, 1);
+    assert.equal(state.boundaries.trayStartupSuppressed, 1);
+    assert.equal(state.boundaries.menuConstructionSuppressed, 1);
+    assert.equal(state.boundaries.offscreenWindows, 1);
     for (const record of state.providerBodies) await writeJson(`request-${record.phase}.json`, record.wire ?? record.refusedWireForInspection);
     window.destroy(); // retire readiness polling before closing its sole allowed peer
     for (const socket of peers) socket.destroy(); await new Promise(resolve => server.close(resolve));
@@ -254,7 +280,7 @@ if (!process.versions.electron) {
       scope: { productionMain: 'src/main/index.ts', productionPreload: 'src/preload/index.ts', renderer: 'renderer/src/main.tsx and actual App; source setup/refresh through real preload IPC',
         composerClicked: true, sourceButtonsClicked: false, modelExecution: false, backendQualified: false, toolExecution: false,
         noToolsCases: 'real preload chat.startStream with useTools:false; distinct from final actual composer refusal with tools',
-        boundaryShims: ['private os.homedir', 'deny child_process/node-pty', 'bundled Beholdd startup/status', 'automatic updater startup'],
+        boundaryShims: ['private os.homedir', 'deny child_process/node-pty', 'bundled Beholdd startup/status', 'automatic updater startup', 'headless native system tray/menu', 'real BrowserWindow with hidden offscreen rendering'],
         noPublishedCapMeans: 'finite saved/model profile; no fixed server cap was advertised',
         refusedWire: 'diagnostic only; serialized by actual production wireMessages after actual body admission throws' } });
     console.log('Real production source discovery, effective budgeting and pre-HTTP refusal passed.');
@@ -264,4 +290,5 @@ if (!process.versions.electron) {
     console.error(error);
     for (const socket of peers) socket.destroy(); server.close(); app.exit(1);
   }
+  });
 }
