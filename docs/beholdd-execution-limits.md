@@ -1,5 +1,15 @@
 # Beholdd execution limits
 
+Beholdd's October 15 Qwen3 tool implementation now accepts the production smoke's
+15-tool subset at the template layer. A metadata-only measurement of its system
+and tools with a short replacement user message is **4826 prompt tokens** and
+**5337 evaluated positions** with the captured explicit 512-token reply allowance.
+The derivative was not transmitted, and bundled MCP was disabled. This does not
+make the request fit the still-qualified C2048 backend: the client's capacity
+refusal remains necessary. The full configured tool catalog and native tool
+execution remain unqualified. See the
+[exact current measurements](https://github.com/exec-software/exec-beholdd/blob/main/docs/hag-editor-context.md#exact-qwen3-tools-and-current-coding-prompt--2026-10-15).
+
 Antimatter reads `execution_limits.max_evaluated_tokens` from each `/v1/models`
 entry and retains it as the source-scoped `Model.maxEvaluatedTokens`. This is the
 running backend's capacity, separate from the checkpoint's context window and
