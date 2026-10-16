@@ -15,6 +15,7 @@ interface Props {
   /** False when the directory was inherited rather than chosen; writes are refused until it is. */
   confirmed: boolean;
   onConfirm: () => void;
+  onChooseDirectory?: () => Promise<string | null>;
 }
 
 const MODES: { id: AccessMode; label: string; description: string; icon: LucideIcon }[] = [
@@ -30,7 +31,7 @@ const MODES: { id: AccessMode; label: string; description: string; icon: LucideI
 
 const folderName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
-export function AccessMenu({ settings, onChange, workspace, confirmed, onConfirm }: Props) {
+export function AccessMenu({ settings, onChange, workspace, confirmed, onConfirm, onChooseDirectory }: Props) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const mode = MODES.find((candidate) => candidate.id === settings.mode) ?? MODES[1];
@@ -52,7 +53,7 @@ export function AccessMenu({ settings, onChange, workspace, confirmed, onConfirm
   }, [open]);
 
   const chooseDirectory = async () => {
-    const directory = await window.electronAPI.workspace.chooseDirectory();
+    const directory = await (onChooseDirectory ? onChooseDirectory() : window.electronAPI.workspace.chooseDirectory());
     if (directory) onChange({ ...settings, directory });
   };
 

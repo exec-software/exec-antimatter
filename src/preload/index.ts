@@ -186,6 +186,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   chat: {
     complete: (request: ChatRequest): Promise<string> => ipcRenderer.invoke('chat:complete', request),
     startStream: (request: ChatRequest): Promise<void> => ipcRenderer.invoke('chat:stream', request),
+    startAvatarStream: (request: ChatRequest): Promise<void> => ipcRenderer.invoke('chat:stream-avatar', request),
     remoteTurns: (): Promise<RemoteDesktopTurnsSnapshot> => ipcRenderer.invoke('chat:remote-turns-get'),
     /** Stops a turn in flight. Returns false when it had already finished. */
     cancel: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:cancel', runId),
@@ -221,8 +222,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('mcp:call', id, toolName, args),
     workspace: () => ipcRenderer.invoke('mcp:workspace'),
     /** The directory in use, and whether anyone chose it. Writes are refused until they have. */
-    workspaceState: () => ipcRenderer.invoke('mcp:workspaceState'),
-    confirmWorkspace: () => ipcRenderer.invoke('mcp:confirmWorkspace'),
+    workspaceState: (threadId?: string) => ipcRenderer.invoke('mcp:workspaceState', threadId),
+    confirmWorkspace: (threadId?: string, expectedPath?: string) => ipcRenderer.invoke('mcp:confirmWorkspace', threadId, expectedPath),
     setWorkspace: (directory: string | null, confirmed = true) =>
       ipcRenderer.invoke('mcp:setWorkspace', directory, confirmed),
     storeInfo: () => ipcRenderer.invoke('mcp:storeInfo'),
@@ -557,7 +558,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Workspace
   workspace: {
-    chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke('workspace:choose-directory'),
+    chooseDirectory: (threadId?: string): Promise<string | null> => ipcRenderer.invoke('workspace:choose-directory', threadId),
     chooseFile: (options?: { title?: string }): Promise<string | null> =>
       ipcRenderer.invoke('workspace:choose-file', options),
   },

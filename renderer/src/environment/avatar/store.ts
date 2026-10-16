@@ -179,7 +179,7 @@ export const actions = {
     });
 
     try {
-      await window.electronAPI.chat.startStream({
+      await window.electronAPI.chat.startAvatarStream({
         messages: [
           { id: 'core-system', role: 'system', content: `${SYSTEM_PROMPT}\n\n${situation()}` },
           ...history,

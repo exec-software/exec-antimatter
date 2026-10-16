@@ -1,4 +1,4 @@
-import type { InferenceMetrics, StreamCallback, WireProtocol } from '../types';
+import type { InferenceMetrics, InferenceRequestDiagnostics, StreamCallback, WireProtocol } from '../types';
 
 const record = (value: unknown): Record<string, any> => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, any> : {};
@@ -12,9 +12,11 @@ export class InferenceMeter {
   private readonly values: Partial<InferenceMetrics> = {};
 
   constructor(private readonly id: string, private readonly callback?: StreamCallback,
-    private readonly now: () => number = () => performance.now(), wallNow: () => number = () => Date.now()) {
+    private readonly now: () => number = () => performance.now(), wallNow: () => number = () => Date.now(),
+    private readonly options: { llamaPromptProgress?: boolean; request?: InferenceRequestDiagnostics } = {}) {
     this.startedAt = wallNow();
     this.started = this.now();
+    if (options.request) this.values.request = options.request;
     this.emit('started');
   }
 
@@ -28,6 +30,25 @@ export class InferenceMeter {
     this.values.firstTokenMs = Math.max(0, this.now() - this.started);
     this.values.firstTokenKind = kind;
     this.emit('streaming');
+  }
+
+  private promptProgress(value: unknown): void {
+    const progress = record(value);
+    const { total, cache: cached, processed, time_ms: elapsedMs } = progress;
+    // b11223 server-task.cpp result_prompt_progress: processed INCLUDES cache. Reject partial,
+    // impossible or backwards frames instead of converting a keepalive into invented progress.
+    if (![total, cached, processed].every((entry) => Number.isSafeInteger(entry) && entry >= 0) ||
+        total <= 0 || cached > processed || processed > total || number(elapsedMs) === undefined) return;
+    const previous = this.values.promptProgress;
+    if (previous && (total !== previous.total || cached !== previous.cached ||
+        processed < previous.processed || elapsedMs < previous.elapsedMs)) return;
+    if (previous && processed === previous.processed && elapsedMs === previous.elapsedMs) return;
+    this.values.promptProgress = { total, cached, processed, elapsedMs };
+    this.values.promptTokens = total;
+    this.values.cachedPromptTokens = cached;
+    this.values.prefillTokens = processed - cached;
+    this.values.promptMs = elapsedMs;
+    this.emit('prefill');
   }
 
   /** Metadata-only, role, keepalive and empty deltas do not count as output. */
@@ -53,8 +74,9 @@ export class InferenceMeter {
     const timings = record(root.timings ?? outer.timings);
     this.set('prefillTokens', timings.prompt_n);
     this.set('cachedPromptTokens', timings.cache_n);
-    if (this.values.promptTokens === undefined && number(timings.prompt_n) !== undefined) {
-      this.set('promptTokens', timings.prompt_n + (number(timings.cache_n) ?? 0));
+    if (this.values.promptTokens === undefined && number(timings.prompt_n) !== undefined && this.values.cachedPromptTokens !== undefined) {
+      // A missing cache count is unknown, not zero. prompt_n alone is only newly evaluated work.
+      this.set('promptTokens', timings.prompt_n + this.values.cachedPromptTokens);
     }
     this.set('completionTokens', timings.predicted_n);
     this.set('promptMs', timings.prompt_ms);
@@ -68,6 +90,9 @@ export class InferenceMeter {
     if (number(outer.eval_duration) !== undefined) this.set('decodeMs', outer.eval_duration / 1e6);
 
     if (!streamed) return; // A complete buffered answer gives no evidence about its first token.
+    if (this.options.llamaPromptProgress && protocol === 'openai-chat' && this.values.firstTokenMs === undefined) {
+      this.promptProgress(outer.prompt_progress);
+    }
     if (protocol === 'openai-chat') {
       const delta = record(outer.choices?.[0]?.delta);
       if (text(delta.reasoning_content ?? delta.reasoning)) this.token('reasoning');

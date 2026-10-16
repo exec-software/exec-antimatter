@@ -1,5 +1,6 @@
 import { thinkingParameters, thinkingSupport } from '../thinking';
 import { InferenceMeter } from './metrics';
+import { RequestDiagnostics } from './requestDiagnostics';
 import { BaseProvider } from './base';
 import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
@@ -147,6 +148,7 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 export class OpenAICompatibleProvider extends BaseProvider {
+  private readonly requestDiagnostics = new RequestDiagnostics();
   /** Called as a request opens; the function it returns is called once it is over. */
   constructor(
     config: ProviderConfig,
@@ -281,6 +283,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
       // has changed between builds. Gated by kind for the same reason tool_choice is: beholdd
       // rejects the entire request on an unknown field.
       ...(['llama-cpp', 'ollama'].includes(this.config.kind ?? '') ? { cache_prompt: true } : {}),
+      // Verified in pinned llama.cpp b11223: real cache/prefill counters arrive before output.
+      // Keep this extension away from other compatible providers, which may reject extra keys.
+      ...(stream && this.config.kind === 'llama-cpp' ? { return_progress: true } : {}),
     };
   }
 
@@ -476,7 +481,10 @@ export class OpenAICompatibleProvider extends BaseProvider {
     signal?: AbortSignal,
     connection?: PreparedProviderConnection | void
   ): Promise<StreamResult> {
-    const meter = new InferenceMeter(chatRequest.requestId ?? chatRequest.model, callback);
+    const meter = new InferenceMeter(chatRequest.requestId ?? chatRequest.model, callback, undefined, undefined, {
+      llamaPromptProgress: this.config.kind === 'llama-cpp',
+      request: this.requestDiagnostics.capture(body, chatRequest.threadId),
+    });
     const response = await this.post(body, signal, connection, onAlive);
 
     const streamed = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') ?? false;

@@ -23,6 +23,7 @@ import co.antimatter.app.domain.WorkspaceCapability
 import co.antimatter.app.domain.newConversation
 import co.antimatter.app.domain.FollowUpSuggestion
 import co.antimatter.app.domain.followUpSuggestion
+import co.antimatter.app.domain.latestInference
 import co.antimatter.app.remote.ApprovalDecision
 import co.antimatter.app.remote.CursorDisposition
 import co.antimatter.app.remote.CommandReceipt
@@ -1293,9 +1294,11 @@ class AntimatterViewModel(
                     (start.acceptedVersion == null || start.acceptedVersion!! > startsAcceptedAt)
             }
             val mergedTurns = protectedTurns + snapshotTurns.mapValues { (key, turn) ->
-                if (localTurns[key]?.requestId == turn.requestId && localTurns[key]?.cancellationRequested == true) {
-                    turn.copy(cancellationRequested = true)
-                } else turn
+                val previous = localTurns[key]?.takeIf { it.requestId == turn.requestId }
+                turn.copy(
+                    cancellationRequested = turn.cancellationRequested || previous?.cancellationRequested == true,
+                    inference = latestInference(previous?.inference, turn.inference),
+                )
             }
             state.copy(
                 workspaces = state.workspaces.filterNot { it.id == snapshot.host.id } + snapshot.host,
@@ -1520,7 +1523,11 @@ class AntimatterViewModel(
                 event.resolution.name,
             )
             is WorkspaceEvent.SteerAcknowledged -> state.copy(notice = "Steering note delivered.", connectionNoticeHostId = null)
-            is WorkspaceEvent.ContextUpdated -> state
+            is WorkspaceEvent.ContextUpdated -> if (threadKey == null) state else state.copy(
+                activeTurns = state.activeTurns[threadKey]?.takeIf { it.requestId == event.requestId }?.let { turn ->
+                    state.activeTurns + (threadKey to turn.copy(inference = latestInference(turn.inference, event.inference)))
+                } ?: state.activeTurns,
+            )
             is WorkspaceEvent.PreviewReady -> updatePreview(state, envelope, event)
             is WorkspaceEvent.ThreadChanged -> {
                 val summary = event.summary

@@ -53,6 +53,20 @@ test('geometry remains reachable after monitor removal and malformed geometry is
   assert.equal(isDetachableToolWindow('unknown.panel'), false);
 });
 
+test('shared native picker authority includes only live owned detached main frames', async (t) => {
+  const f = fixture(t);
+  await f.call(f.main, 'create', 'snitch.items');
+  const child = f.windows[0];
+  assert.equal(f.manager.ownsFrame(child.event() as any), true);
+  assert.equal(f.manager.ownsFrame(f.main.event() as any), false, 'main-window authorization remains separate');
+  assert.equal(f.manager.ownsFrame({ ...child.event(), senderFrame: { url: child.webContents.mainFrame.url } } as any), false);
+  child.webContents.mainFrame.url = 'https://outside.invalid/detached.html';
+  assert.equal(f.manager.ownsFrame(child.event() as any), false);
+  child.webContents.mainFrame.url = 'file:///fixture/detached.html';
+  child.destroy();
+  assert.equal(f.manager.ownsFrame(child.event() as any), false);
+});
+
 test('create is idempotent, renderer ready pulls identity after load, and only panel events relay', async (t) => {
   const f = fixture(t);
   f.manager.initialize();

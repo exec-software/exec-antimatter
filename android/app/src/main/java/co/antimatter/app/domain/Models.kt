@@ -233,6 +233,7 @@ data class ActiveTurn(
     val startedAtMillis: Long? = null,
     val waiting: Boolean = false,
     val cancellationRequested: Boolean = false,
+    val inference: TurnInference? = null,
 )
 
 data class AntimatterUiState(

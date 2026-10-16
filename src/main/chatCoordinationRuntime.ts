@@ -19,6 +19,8 @@ export interface ChatCoordinationRuntimeContext {
   runId: string;
   workspace: string;
   currentMode(): AccessMode;
+  /** Host-controlled access gate. Keep the catalog stable without granting a remote turn access. */
+  canUse?: () => boolean;
   signal?: AbortSignal;
 }
 
@@ -89,9 +91,13 @@ export function withChatCoordination(runtime: ToolRuntime, context: ChatCoordina
     occurrence: string;
     error?: string;
   }
-  const active = (signal?: AbortSignal): void => {
+  const available = (signal?: AbortSignal): void => {
     if (context.signal?.aborted || signal?.aborted) throw new Error('This chat turn was cancelled.');
     store.assertSource(sourceThreadId, workspace, runId);
+  };
+  const active = (signal?: AbortSignal): void => {
+    if (context.canUse?.() === false) throw new Error('Chat coordination is unavailable for a phone-controlled turn. Continue the task without these tools; retrying cannot grant access.');
+    available(signal);
   };
   const preparedOf = (value: unknown): Prepared | null => {
     if (!value || typeof value !== 'object' || (value as Prepared).marker !== marker) return null;
@@ -100,7 +106,7 @@ export function withChatCoordination(runtime: ToolRuntime, context: ChatCoordina
   const ownRuntime: ToolRuntime = {
     enabledTools: () => {
       const base = runtime.enabledTools();
-      try { active(); } catch { return base; }
+      try { available(); } catch { return base; }
       return [...base, ...definitions.map((tool) => ({ serverId: SERVER_ID, serverName: SERVER_NAME, tool }))];
     },
     prepareTool: async (serverId, toolName, input, options) => {

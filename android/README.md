@@ -43,6 +43,7 @@ The Android companion provides the mobile application shell and its remote-host 
 - remote host/project/model/conversation bootstrap plus host-issued create, select, model-change,
   rename, pin, and confirmed delete operations, with revision checks and authoritative updates;
 - live remote turns with text, liveness, tools, approvals, stop, and steering/follow-up;
+- reported prefill progress, cached tokens, and newly processed tokens, retained across reconnects;
 - serialized snapshot recovery after event gaps, retryable network failures, and foreground
   return; cancelling a connection closes its socket and reconnecting never resends a chat command;
 - disconnected onboarding in both debug and release builds. Preview data is an explicit test/UI

@@ -103,6 +103,16 @@ control a desktop-owned turn in the permitted project; a phone-owned turn remain
 its originating device. Project membership comes from the current conversation, including for
 desktop submissions that do not carry a remote project ID.
 
+Each conversation keeps a host-owned, canonical workspace binding. Selecting a different chat
+does not change that binding or its confirmation. Existing chats recover the exact workspace from
+their saved context when possible; recovery alone never grants access. Missing or replaced
+folders require selecting the folder again on desktop. The private binding and filesystem path
+are excluded from phone snapshots.
+
+For the same conversation, model, settings, and access mode, both clients build the same standing
+instructions and tool catalog. Collaboration tools still enforce desktop-only execution and inbox
+access; presenting their schemas to the model does not grant phone permission to use them.
+
 The desktop subscribes to a revisioned snapshot of phone-owned turns before reading the initial
 snapshot. This restores running indicators, Stop, and steering even if the desktop renderer loads
 mid-turn. Controls use the request/run ID; transcript and reasoning use the visible response ID.
@@ -140,6 +150,7 @@ include:
 - tool activity changes and approval requests;
 - steering acknowledgement;
 - context and usage reports;
+- reported prefill progress and cache reuse, when supported by the inference server;
 - preview availability;
 - turn finished or turn failed.
 
@@ -162,6 +173,18 @@ new session's state or cursor.
 Host snapshots include text and tool activity already emitted at their cursor, even before a
 desktop renderer checkpoint. Mobile-owned text batches are flushed before projection; failed
 persistence returns a retryable error instead of a snapshot that silently skips text.
+
+Optional `context.updated.inference` and `activeTurns[].inference` carry the current request round,
+phase, elapsed time, and reported token counters. Prompt progress includes the cached prefix in
+the processed count; newly evaluated tokens are processed minus cached. Missing counters stay
+unknown, and progress frames do not count as first-token output. Reconnect restores this state
+without replaying inference. Older clients may ignore these additive fields.
+
+Desktop debug details and Carbon records also include app-session keyed request fingerprints and
+counts, allowing comparison of system instructions, tool catalogs, settings, and the common message
+prefix without copying prompt bodies into diagnostics. These fingerprints stay on the host and
+cannot be compared across app restarts. A cold model or changed prompt can still require extensive
+prefill; a progress display is not evidence that thermals have improved.
 
 An approval request includes a redacted caution reason and a complete, canonical action
 description suitable for a human decision. It does not rely on the transcript's potentially

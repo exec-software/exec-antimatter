@@ -5,15 +5,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChatHeader } from '../renderer/src/components/layout/ChatHeader';
 import { IDLE_STATS } from '../renderer/src/lib/liveTurns';
 import type { StreamStats } from '../renderer/src/types';
+import type { InferenceMetrics } from '../src/api/types';
 
 const NOW = 1_800_000;
-const render = (patch: Partial<StreamStats> = {}) => {
+const render = (patch: Partial<StreamStats> = {}, inference?: InferenceMetrics) => {
   const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { matchMedia: () => ({ matches: true }) } });
   try {
     return renderToStaticMarkup(createElement(ChatHeader, {
       stats: { ...IDLE_STATS, phase: 'thinking', startedAt: NOW - 15 * 60_000, lastAliveAt: NOW - 1_000, ...patch },
       sessionStartedAt: NOW - 20 * 60_000, error: '', context: null, thread: null, source: null, viewMode: 'transcript', onChangeViewMode() {},
+      inference,
     }));
   } finally {
     if (windowDescriptor) Object.defineProperty(globalThis, 'window', windowDescriptor);
@@ -30,6 +32,28 @@ test('a recent heartbeat after a long wait describes connectivity without claimi
   assert.match(html, /No answer text has arrived yet/);
   assert.doesNotMatch(html, /Source working|>alive</);
   assert.doesNotMatch(html, /quiet /);
+});
+
+test('reported prefill progress appears while waiting and never takes priority over agent waiting or model loading', (t) => {
+  t.mock.method(Date, 'now', () => NOW);
+  const inference: InferenceMetrics = {
+    phase: 'prefill', requestStartedAt: NOW - 1000, requestDurationMs: 1000,
+    promptProgress: { total: 10000, processed: 8000, cached: 6000, elapsedMs: 900 },
+    cachedPromptTokens: 6000, promptTokens: 10000,
+  };
+  const html = render({}, inference);
+  assert.match(html, /role="status"[^>]*>Processing prompt</);
+  assert.match(html, /8,000 \/ 10,000 prompt tokens ready/);
+  assert.match(html, /6,000 reused · 2,000 newly processed/);
+  assert.match(html, /role="progressbar"[^>]*aria-valuemax="10000"[^>]*aria-valuenow="8000"/);
+  const waiting = render({ waitingSince: NOW - 1_000 }, inference);
+  assert.match(waiting, />Waiting on agents</);
+  assert.doesNotMatch(waiting, /role="progressbar"/);
+  const loading = render({ aliveNote: { label: 'Loading model' } }, inference);
+  assert.match(loading, />Loading model</);
+  assert.doesNotMatch(loading, /role="progressbar"/);
+  const done = render({ phase: 'done', finishedAt: NOW }, inference);
+  assert.doesNotMatch(done, /Processing prompt|role="progressbar"/);
 });
 
 test('the header distinguishes connecting, quiet, explicit loading, agent waiting, and visible output', (t) => {

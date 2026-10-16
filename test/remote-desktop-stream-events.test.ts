@@ -94,6 +94,20 @@ test('reasoning and unsupported events never query audience, conversations or pr
   assert.equal(f.snapshot().messages[0].content, '');
 });
 
+test('desktop-originated prefill metrics reach the phone without request fingerprints or prompt data', (t) => {
+  const f = fixture(t);
+  f.state.consumers = true;
+  f.send('chat:metrics', { round: 1, metrics: { phase: 'prefill', requestStartedAt: 1,
+    requestDurationMs: 50, promptProgress: { total: 1000, cached: 400, processed: 600, elapsedMs: 40 },
+    request: { payloadFingerprint: 'PRIVATE' }, content: 'PRIVATE' } });
+  assert.equal(f.seen.length, 1);
+  assert.deepEqual(f.seen[0], { kind: 'context.updated', body: { requestId: 'run', inference: {
+    round: 1, phase: 'prefill', requestStartedAt: 1, requestDurationMs: 50,
+    promptProgress: { total: 1000, cached: 400, processed: 600, elapsedMs: 40 },
+  } }, scope: { projectId: f.registered.id, threadId: 'chat' } });
+  assert.doesNotMatch(JSON.stringify(f.seen), /PRIVATE|payloadFingerprint/);
+});
+
 test('live routing observes moved/deleted threads and unavailable or replaced project directories', (t) => {
   const f = fixture(t);
   f.state.consumers = true;

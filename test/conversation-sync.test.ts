@@ -52,6 +52,24 @@ test('an unchanged revision leaves the array identical, so the checkpoint cannot
   assert.equal(adoptThreadRevisions(live, [], [thread(9, [])]), live);
 });
 
+test('host workspace binding is adopted without losing streamed text or a newer explicit folder change', () => {
+  const sent = [{ ...thread(1, []), directory: null }];
+  const host = [{ ...thread(2, []), directory: null, workspaceBinding: { path: '/alpha', confirmed: false } }];
+  const live = [{ ...thread(1, [message('live', 'assistant', 'Still writing')]), directory: null }];
+  const next = adoptThreadRevisions(live, sent, host);
+  assert.deepEqual(next[0].workspaceBinding, { path: '/alpha', confirmed: false });
+  assert.equal(next[0].messages[0].content, 'Still writing');
+  const moved = [{ ...live[0], directory: '/beta', workspaceBinding: null }];
+  assert.equal(adoptThreadRevisions(moved, sent, host)[0].workspaceBinding, null);
+});
+
+test('a delayed checkpoint cannot undo newer workspace confirmation or roll back its revision', () => {
+  const sent = [{ ...thread(1, []), directory: null }];
+  const stale = [{ ...thread(2, []), directory: null, workspaceBinding: { path: '/alpha', confirmed: false } }];
+  const current = [{ ...thread(3, []), directory: null, workspaceBinding: { path: '/alpha', confirmed: true } }];
+  assert.equal(adoptThreadRevisions(current, sent, stale), current);
+});
+
 test('a conflict keeps the turn this window is streaming and takes the rest from the store', () => {
   const local = thread(4, [
     message('a', 'user', 'Build it.'),

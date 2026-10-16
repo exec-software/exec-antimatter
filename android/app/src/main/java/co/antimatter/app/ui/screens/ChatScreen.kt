@@ -202,6 +202,7 @@ fun ChatScreen(
         Transcript(
             conversation = conversation,
             isStreaming = state.isStreaming,
+            activeTurn = state.activeTurn,
             onResolveApproval = onResolveApproval,
             onOpenPreview = onOpenPreview,
             modifier = Modifier.weight(1f),

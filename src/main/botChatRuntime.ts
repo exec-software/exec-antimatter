@@ -149,6 +149,8 @@ export interface BotChatRuntimeContext {
   runId: string;
   workspace: string;
   currentMode(): AccessMode;
+  /** Host-controlled access gate, independent of the stable model-facing catalog. */
+  canUse?: () => boolean;
   signal?: AbortSignal;
 }
 
@@ -161,16 +163,20 @@ export function withBotChat(runtime: ToolRuntime, context: BotChatRuntimeContext
     marker: typeof marker; toolName: string; args: Record<string, unknown>; signature: string;
     generation: number; channelRevision?: number; occurrence: string; error?: string;
   }
-  const active = (signal?: AbortSignal): void => {
+  const available = (signal?: AbortSignal): void => {
     if (context.signal?.aborted || signal?.aborted) throw new Error('This chat turn was cancelled.');
     store.assertSource(sourceThreadId, runId, workspace);
+  };
+  const active = (signal?: AbortSignal): void => {
+    if (context.canUse?.() === false) throw new Error('Public Bot chat is unavailable for a phone-controlled turn. Continue the task without these tools; retrying cannot grant access.');
+    available(signal);
   };
   const sent = new Map<string, { signature: string; result: ToolCallResult }>();
   let postedBytes = 0;
   const ownRuntime: ToolRuntime = {
     enabledTools: () => {
       const base = runtime.enabledTools();
-      try { active(); } catch { return base; }
+      try { available(); } catch { return base; }
       return [...base, ...definitions.map((tool) => ({ serverId: SERVER_ID, serverName: SERVER_NAME, tool }))];
     },
     prepareTool: async (serverId, toolName, input, options) => {

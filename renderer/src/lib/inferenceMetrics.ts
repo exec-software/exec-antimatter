@@ -12,6 +12,7 @@ export interface InferenceMetricsEvent {
 export type InferenceHistory = Record<string, InferenceMetricsEvent[]>;
 const MAX_RUNS = 48;
 const MAX_ROUNDS = 100;
+const PHASE_ORDER = { started: 0, prefill: 1, streaming: 2, complete: 3 } as const;
 
 /** Keep diagnostics bounded and scoped to a response, even when several chats are running. */
 export function recordInferenceMetrics(history: InferenceHistory, event: InferenceMetricsEvent): InferenceHistory {
@@ -20,7 +21,7 @@ export function recordInferenceMetrics(history: InferenceHistory, event: Inferen
   if (previous && (previous.metrics.requestStartedAt > event.metrics.requestStartedAt ||
       (previous.metrics.requestStartedAt === event.metrics.requestStartedAt &&
         (previous.metrics.requestDurationMs > event.metrics.requestDurationMs ||
-          (previous.metrics.phase === 'complete' && event.metrics.phase !== 'complete'))))) return history;
+          PHASE_ORDER[previous.metrics.phase] > PHASE_ORDER[event.metrics.phase])))) return history;
   const nextRounds = [...rounds.filter((entry) => entry.round !== event.round), event]
     .sort((left, right) => left.round - right.round).slice(-MAX_ROUNDS);
   const next = { ...history };

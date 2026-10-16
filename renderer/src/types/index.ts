@@ -1101,6 +1101,8 @@ export interface Thread {
   pinnedAt?: number;
   /** The working directory for tools in this conversation. */
   directory?: string | null;
+  /** Host-owned effective workspace; renderer saves cannot grant or replace this binding. */
+  workspaceBinding?: import('../../../src/api/conversationWorkspace').ConversationWorkspaceBinding | null;
   /** The permission mode for this conversation. */
   accessMode?: AccessMode;
 }
@@ -1285,6 +1287,7 @@ declare global {
       chat: {
         complete(request: any): Promise<string>;
         startStream(request: any): Promise<void>;
+        startAvatarStream(request: import('../../../src/api/types').ChatRequest): Promise<void>;
         remoteTurns(): Promise<RemoteDesktopTurnsSnapshot>;
         cancel(runId: string): Promise<boolean>;
         steer(runId: string, text: string, now?: boolean): Promise<boolean>;
@@ -1305,8 +1308,8 @@ declare global {
         setToolEnabled(id: string, toolName: string, enabled: boolean): Promise<McpServerStatus | null>;
         call(id: string, toolName: string, args: Record<string, unknown>): Promise<McpToolCallResult>;
         workspace(): Promise<string>;
-        workspaceState(): Promise<{ path: string; confirmed: boolean }>;
-        confirmWorkspace(): Promise<{ path: string; confirmed: boolean }>;
+        workspaceState(threadId?: string): Promise<{ path: string; confirmed: boolean; available?: boolean; reason?: string }>;
+        confirmWorkspace(threadId?: string, expectedPath?: string): Promise<{ path: string; confirmed: boolean; available?: boolean; reason?: string }>;
         setWorkspace(directory: string | null, confirmed?: boolean): Promise<string>;
         storeInfo(): Promise<{ path: string }>;
       };
@@ -1544,7 +1547,7 @@ declare global {
       };
       inferenceServers: import('../../../src/api/inferenceServers').InferenceServersAPI;
       workspace: {
-        chooseDirectory(): Promise<string | null>;
+        chooseDirectory(threadId?: string): Promise<string | null>;
         chooseFile(options?: { title?: string }): Promise<string | null>;
       };
       recovery: {

@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 import type { ImportedChatOrigin } from '../api/chatImports';
+import type { ConversationWorkspaceBinding } from '../api/conversationWorkspace';
+import { inspectConversationWorkspace, normalizeWorkspaceBinding, resolveConversationWorkspace } from './conversationWorkspace';
 
 /**
  * The compatibility shape spoken by the current renderer. New host-side callers should use
@@ -120,6 +122,8 @@ export interface ConversationThread {
   pinnedAt?: number;
   /** Host-private project path. A remote projection never includes it. */
   directory?: string | null;
+  /** Host-owned effective folder; null deliberately resets it after an explicit selection change. */
+  workspaceBinding?: ConversationWorkspaceBinding | null;
   accessMode?: ConversationAccessMode;
   /** Host-owned import identity; never a credential, active execution, or source workspace. */
   importedFrom?: ImportedChatOrigin;
@@ -233,6 +237,7 @@ export type ConversationChangeKind =
   | 'rename'
   | 'pin'
   | 'model'
+  | 'workspace'
   | 'append-user'
   | 'begin-turn'
   | 'begin-assistant'
@@ -507,6 +512,11 @@ function normalizeThread(value: unknown, revision = 1): ConversationThread | nul
     const pinnedAt = optionalFinite(item.pinnedAt);
     if (pinnedAt !== undefined) thread.pinnedAt = pinnedAt;
     if (item.directory === null || typeof item.directory === 'string') thread.directory = item.directory;
+    if (item.workspaceBinding === null) thread.workspaceBinding = null;
+    else {
+      const binding = normalizeWorkspaceBinding(item.workspaceBinding);
+      if (binding) thread.workspaceBinding = binding;
+    }
     const accessMode = normalizeAccess(item.accessMode);
     if (accessMode) thread.accessMode = accessMode;
     const importedFrom = normalizeImportedOrigin(item.importedFrom);
@@ -730,6 +740,7 @@ function legacyThread(thread: ConversationThread): StoredThread {
     ...(thread.modelId ? { modelId: thread.modelId } : {}),
     ...(thread.pinnedAt !== undefined ? { pinnedAt: thread.pinnedAt } : {}),
     ...(thread.directory !== undefined ? { directory: thread.directory } : {}),
+    ...(thread.workspaceBinding !== undefined ? { workspaceBinding: clone(thread.workspaceBinding) } : {}),
     ...(thread.accessMode ? { accessMode: thread.accessMode } : {}),
     ...(thread.importedFrom ? { importedFrom: clone(thread.importedFrom) } : {}),
   };
@@ -812,8 +823,57 @@ export function snapshot(): ConversationsSnapshot {
 }
 
 /** Public-channel identity needs no access to a chat's transcript, tools, or drafts. */
-export function chatMetadata(): Pick<ConversationThread, 'id' | 'title' | 'directory'>[] {
-  return readV2().threads.map(({ id, title, directory }) => ({ id, title, directory }));
+export function chatMetadata(): Pick<ConversationThread, 'id' | 'title' | 'directory' | 'workspaceBinding'>[] {
+  return readV2().threads.map(({ id, title, directory, workspaceBinding }) =>
+    ({ id, title, directory, ...(workspaceBinding !== undefined ? { workspaceBinding: clone(workspaceBinding) } : {}) }));
+}
+
+/** Freeze a host-resolved workspace once. Renderer saves cannot replace or grant this binding. */
+export function bindWorkspace(threadId: string, binding: ConversationWorkspaceBinding, expectedRevision?: number): ConversationThread {
+  const state = readV2();
+  const index = state.threads.findIndex((thread) => thread.id === threadId);
+  if (index < 0) throw new ConversationNotFoundError(threadId);
+  const thread = state.threads[index];
+  if (expectedRevision !== undefined && expectedRevision !== thread.revision) {
+    throw new RevisionConflictError('thread', expectedRevision, thread.revision);
+  }
+  if (thread.workspaceBinding) return clone(thread);
+  const normalized = normalizeWorkspaceBinding(binding);
+  if (!normalized) throw new Error('The conversation workspace binding is invalid.');
+  return commitThread('workspace', state, index, thread, { ...thread, workspaceBinding: normalized });
+}
+
+/** A trusted, explicit user action confirms this chat's folder, never the mutable global default. */
+export function confirmWorkspace(threadId: string, expectedRevision?: number): ConversationThread {
+  const state = readV2();
+  const index = state.threads.findIndex((thread) => thread.id === threadId);
+  if (index < 0) throw new ConversationNotFoundError(threadId);
+  const thread = state.threads[index];
+  if (expectedRevision !== undefined && expectedRevision !== thread.revision) {
+    throw new RevisionConflictError('thread', expectedRevision, thread.revision);
+  }
+  if (!thread.workspaceBinding) throw new Error('Resolve this conversation’s workspace before confirming it.');
+  const workspace = inspectConversationWorkspace(thread.workspaceBinding);
+  if (!workspace.available) throw new Error(workspace.reason);
+  return commitThread('workspace', state, index, thread, {
+    ...thread, workspaceBinding: { path: workspace.path, confirmed: true },
+  });
+}
+
+/** Called only after a trusted native picker selection; choosing the same spelling can rebind a moved symlink. */
+export function setWorkspaceDirectory(threadId: string, directory: string, expectedRevision?: number): ConversationThread {
+  const state = readV2();
+  const index = state.threads.findIndex((thread) => thread.id === threadId);
+  if (index < 0) throw new ConversationNotFoundError(threadId);
+  const thread = state.threads[index];
+  if (expectedRevision !== undefined && expectedRevision !== thread.revision) {
+    throw new RevisionConflictError('thread', expectedRevision, thread.revision);
+  }
+  const workspace = resolveConversationWorkspace({ directory, workspaceBinding: null }, {
+    defaultWorkspace: directory, defaultConfirmed: false,
+  });
+  if (!workspace.available) throw new Error(workspace.reason);
+  return commitThread('workspace', state, index, thread, { ...thread, directory, workspaceBinding: workspace.binding });
 }
 
 export function hasRemoteEffect(effect: Pick<RemoteConversationEffect, 'id' | 'payloadHash'>): boolean {
@@ -852,7 +912,11 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
   const conflicts: Array<{ threadId: string; expected: number; current: number }> = [];
   let revised = incomingThreads.map((thread) => {
     const previous = byId.get(thread.id);
-    if (!previous) return { ...thread, revision: 1 };
+    if (!previous) {
+      // New renderer-created threads also receive their effective folder only from the host.
+      delete thread.workspaceBinding;
+      return { ...thread, revision: 1 };
+    }
     // The compatibility renderer replaces whole threads. Once another authority has advanced a
     // thread, an older renderer snapshot must not put its earlier messages back over the top.
     // Preserve the host copy and publish a conflict so an adapter can request/reconcile a fresh
@@ -864,6 +928,11 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
     // Import identity is host-owned and survives older renderers that do not know this field.
     // A compatibility checkpoint must neither erase nor rewrite the deduplication identity.
     if (previous.importedFrom) thread = { ...thread, importedFrom: clone(previous.importedFrom) };
+    // Folder selection is an existing explicit UI action, but the resolved folder/confirmation
+    // is host-owned. Clearing a selection must not resurrect its older transcript workspace.
+    if ((thread.directory || null) !== (previous.directory || null)) thread.workspaceBinding = null;
+    else if (previous.workspaceBinding !== undefined) thread.workspaceBinding = clone(previous.workspaceBinding);
+    else delete thread.workspaceBinding;
     return {
       ...thread,
       revision: same(comparableThread(previous), comparableThread(thread)) ? previous.revision : previous.revision + 1,
