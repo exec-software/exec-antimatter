@@ -8,9 +8,12 @@ import { AtomIndicator } from '../status/AtomIndicator';
 import { CarbonBadge } from '../chat/CarbonBadge';
 import { ViewModeSwitch } from './ViewModeSwitch';
 import { ThinkingControl } from './ThinkingControl';
+import type { InferenceMetrics } from '../../../../src/api/types';
+import { InferencePromptStatus } from '../status/InferencePromptStatus';
 
 interface Props {
   stats: StreamStats;
+  inference?: InferenceMetrics;
   sessionStartedAt: number;
   error: string;
   /** The window as it stood for the last turn; null before anything has been sent. */
@@ -77,7 +80,7 @@ const toldBefore = (memory: ContextReport['memory']): string => {
   return parts.length ? `Given before it started: ${parts.join(', ')}. ` : '';
 };
 
-export function ChatHeader({ stats, sessionStartedAt, error, context, thread, source, modelId, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
+export function ChatHeader({ stats, inference, sessionStartedAt, error, context, thread, source, modelId, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
 
@@ -107,7 +110,9 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
     ? 'Waiting on agents'
     : loading
       ? loading.label
-      : stats.phase === 'thinking'
+      : active && inference?.phase === 'prefill'
+        ? 'Processing prompt'
+        : stats.phase === 'thinking'
         ? recentlyAlive
           ? 'Waiting for reply'
           : stats.lastAliveAt
@@ -235,6 +240,8 @@ export function ChatHeader({ stats, sessionStartedAt, error, context, thread, so
           )}
         </div>
       </div>
+
+      {active && !waiting && !loading && <InferencePromptStatus metrics={inference} active={active} />}
 
       {slowBundledTurn && (
         <p className="mt-2 text-[11px] text-ink-3">

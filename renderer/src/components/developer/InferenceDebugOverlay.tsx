@@ -4,6 +4,7 @@ import type { InferenceMetricsEvent } from '../../lib/inferenceMetrics';
 import type { DeviceMemoryReading } from '../../types';
 import { gttShare, throttling } from '../../../../src/api/deviceMemory';
 import { bytes, bytesPair, percent } from '../../plugins/vitals/format';
+import { InferencePromptStatus } from '../status/InferencePromptStatus';
 
 interface Props {
   events: InferenceMetricsEvent[];
@@ -137,7 +138,7 @@ export function InferenceDebugOverlay({ events, active, sourceName, onClose }: P
     ['Input tokens', count(metrics?.promptTokens)],
     ['Prefill tokens', count(metrics?.prefillTokens)],
     ['Output tokens', count(metrics?.completionTokens)],
-    ['Cached input', count(metrics?.cachedPromptTokens)],
+    ['Reused prompt tokens', count(metrics?.cachedPromptTokens)],
     ['Reasoning tokens', count(metrics?.reasoningTokens)],
   ];
   return <aside aria-label="Inference debug overlay" className="absolute bottom-4 right-4 z-40 max-h-[70%] w-[340px] max-w-[calc(100%-2rem)] overflow-y-auto rounded-xl border border-line bg-surface-2 p-3 shadow-2xl">
@@ -161,8 +162,9 @@ export function InferenceDebugOverlay({ events, active, sourceName, onClose }: P
             {events.map((entry) => <option key={entry.round} value={entry.round}>{entry.round}</option>)}
           </select>
         </label>
-        <span>{metrics?.phase === 'complete' ? 'Complete' : active ? metrics?.phase === 'started' ? 'Waiting' : 'Streaming' : 'Interrupted'}</span>
+        <span>{metrics?.phase === 'complete' ? 'Complete' : active ? metrics?.phase === 'started' ? 'Waiting' : metrics?.phase === 'prefill' ? 'Processing prompt' : 'Streaming' : 'Interrupted'}</span>
       </div>
+      <InferencePromptStatus metrics={metrics} active={active && event === events[events.length - 1]} />
       <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 border-y border-line py-3 text-[11px] tabular-nums">
         {rows.map(([label, value]) => <div key={label}><dt className="text-ink-3">{label}</dt><dd className="mt-0.5 font-mono text-ink">{value}</dd></div>)}
       </dl>

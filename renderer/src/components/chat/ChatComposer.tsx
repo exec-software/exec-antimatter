@@ -41,6 +41,7 @@ interface Props {
   /** False while that directory was inherited rather than chosen; writes are refused. */
   workspaceConfirmed: boolean;
   onConfirmWorkspace: () => void;
+  onChooseWorkspace?: () => Promise<string | null>;
   /**
    * Called instead of onSubmit while a turn is running. Typing during a turn is steering, not a
    * new message — the composer stays open so the thought does not have to wait for the model.
@@ -102,6 +103,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     workspace,
     workspaceConfirmed,
     onConfirmWorkspace,
+    onChooseWorkspace,
     onSteer,
     threadId,
     draft,
@@ -339,6 +341,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 workspace={workspace}
                 confirmed={workspaceConfirmed}
                 onConfirm={onConfirmWorkspace}
+                onChooseDirectory={onChooseWorkspace}
               />
 
             <div className="ml-auto flex min-w-0 items-center gap-1">

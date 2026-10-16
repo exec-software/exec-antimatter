@@ -34,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import co.antimatter.app.domain.ChatMessage
+import co.antimatter.app.domain.ActiveTurn
+import co.antimatter.app.domain.inferenceStatus
 import co.antimatter.app.domain.Conversation
 import co.antimatter.app.domain.MessageRole
 import co.antimatter.app.domain.PreviewKind
@@ -78,6 +81,7 @@ fun Transcript(
     onResolveApproval: (ToolActivity, Boolean) -> Unit,
     onOpenPreview: (PreviewRef) -> Unit,
     modifier: Modifier = Modifier,
+    activeTurn: ActiveTurn? = null,
 ) {
     val messages = conversation?.messages.orEmpty()
     val listState = rememberLazyListState()
@@ -142,13 +146,25 @@ fun Transcript(
         }
         if (isStreaming) {
             item(key = "streaming") {
+                val status = inferenceStatus(activeTurn)
                 Row(
                     modifier = Modifier.fillMaxWidth().widthIn(max = 768.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AtomMark(Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("Thinking", color = ClayAccent, style = MaterialTheme.typography.bodyMedium)
+                    Column(Modifier.weight(1f)) {
+                        Text(status.label, color = ClayAccent, style = MaterialTheme.typography.bodyMedium)
+                        status.detail?.let { detail ->
+                            Text(detail, color = ClayTextMuted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        status.progress?.let { progress ->
+                            LinearProgressIndicator(
+                                progress = { progress }, color = ClayAccent, trackColor = ClaySurfaceAlt,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

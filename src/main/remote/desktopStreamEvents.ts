@@ -1,5 +1,6 @@
 import { chatMetadata, remoteTool, type ConversationThread, type ConversationToolActivity } from '../conversations';
 import type { RemoteLiveTranscript } from './liveTranscript';
+import { projectInferenceProgress } from './inferenceProgress';
 
 interface ActiveDesktopTurn {
   threadId: string;
@@ -16,13 +17,15 @@ export interface DesktopStreamEventDependencies {
   emit(kind: string, body: unknown, scope: { projectId: string; threadId: string }): void;
 }
 
-const CHANNELS = new Set(['chat:stream-data', 'chat:alive', 'chat:waiting', 'chat:context', 'tools:activity', 'tools:approval-request']);
+const CHANNELS = new Set(['chat:stream-data', 'chat:alive', 'chat:waiting', 'chat:context', 'chat:metrics', 'tools:activity', 'tools:approval-request']);
 
 /** Desktop deltas precede durable checkpoints, even when no remote listener is enabled. */
 export function relayDesktopStreamEvent(
   channel: string, data: Record<string, unknown>, runId: string, deps: DesktopStreamEventDependencies,
 ): void {
   if (!CHANNELS.has(channel)) return;
+  const inference = channel === 'chat:metrics' ? projectInferenceProgress(data) : null;
+  if (channel === 'chat:metrics' && !inference) return;
   if (channel === 'chat:stream-data' && typeof data.content === 'string') deps.live.append(runId, data.content);
   const activity = channel === 'tools:activity' || channel === 'tools:approval-request'
     ? deps.toolActivity(data, runId) : null;
@@ -45,6 +48,8 @@ export function relayDesktopStreamEvent(
     emit('turn.liveness', { requestId: runId, waiting: false });
   } else if (channel === 'chat:waiting' && typeof data.waiting === 'boolean') {
     emit('turn.liveness', { requestId: runId, waiting: data.waiting });
+  } else if (inference) {
+    emit('context.updated', { requestId: runId, inference });
   } else if (channel === 'chat:context') {
     emit('context.updated', {
       requestId: runId,

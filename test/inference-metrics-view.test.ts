@@ -2,8 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recordInferenceMetrics, type InferenceMetricsEvent, type InferenceHistory } from '../renderer/src/lib/inferenceMetrics';
 
-const event = (id: string, round = 0, requestDurationMs = 1, phase: 'started' | 'streaming' | 'complete' = 'streaming'): InferenceMetricsEvent => ({
+const event = (id: string, round = 0, requestDurationMs = 1, phase: InferenceMetricsEvent['metrics']['phase'] = 'streaming'): InferenceMetricsEvent => ({
   id, round, providerId: 'source', model: 'model', metrics: { phase, requestStartedAt: 100, requestDurationMs },
+});
+
+test('late prefill telemetry cannot change a decoding request back to processing its prompt', () => {
+  const state = recordInferenceMetrics({}, event('a', 0, 10, 'streaming'));
+  assert.equal(recordInferenceMetrics(state, event('a', 0, 11, 'prefill')), state);
+  const nextRound = recordInferenceMetrics(state, event('a', 1, 1, 'prefill'));
+  assert.equal(nextRound.a[1].metrics.phase, 'prefill');
 });
 
 test('diagnostics isolate simultaneous chats, retain rounds, and reject late partial events', () => {

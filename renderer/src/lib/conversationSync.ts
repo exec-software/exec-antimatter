@@ -20,8 +20,8 @@ import type { Message, Thread } from '../types';
  * length of the turn — the transcript whose prose has pieces missing and whose tool cards, still
  * anchored to offsets in text that no longer exists, pile up at the end of it.
  *
- * Only the number moves. Text that streamed in while the save was in flight stays exactly where
- * it is and goes out with the next checkpoint, on the base the store has just confirmed.
+ * The host's frozen workspace also comes back, provided the user has not picked another folder
+ * while this save was in flight. Streamed text stays exactly where it is.
  */
 export function adoptThreadRevisions(
   current: Thread[],
@@ -34,10 +34,15 @@ export function adoptThreadRevisions(
   let changed = false;
   const next = current.map((thread) => {
     if (!sentIds.has(thread.id)) return thread;
-    const revision = storedById.get(thread.id)?.revision;
-    if (typeof revision !== 'number' || revision === thread.revision) return thread;
+    const host = storedById.get(thread.id);
+    const revision = host?.revision;
+    if (typeof revision !== 'number' || !host) return thread;
+    if (revision < (thread.revision ?? 0)) return thread;
+    const sameDirectory = (thread.directory || null) === (host.directory || null);
+    const binding = sameDirectory ? host.workspaceBinding : thread.workspaceBinding;
+    if (revision === thread.revision && JSON.stringify(binding) === JSON.stringify(thread.workspaceBinding)) return thread;
     changed = true;
-    return { ...thread, revision };
+    return { ...thread, revision, workspaceBinding: binding };
   });
   return changed ? next : current;
 }

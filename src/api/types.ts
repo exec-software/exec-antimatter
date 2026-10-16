@@ -61,14 +61,45 @@ export interface ChatRequest {
   maxToolCalls?: number;
 }
 
+export interface InferenceRequestDiagnostics {
+  /** Keyed within this app process; comparable across origins, never across app restarts. */
+  fingerprintScope: 'app-session';
+  payloadFingerprint: string;
+  systemFingerprint: string;
+  toolsFingerprint: string;
+  settingsFingerprint: string;
+  messageCount: number;
+  /** UTF-16 content lengths, not token estimates. Tool-call arguments are included separately. */
+  messageCharacters: number;
+  toolResultCount: number;
+  toolResultCharacters: number;
+  toolCallCount: number;
+  toolCallArgumentCharacters: number;
+  toolDefinitionCount: number;
+  comparison?: {
+    previousPayloadFingerprint: string;
+    sameSystem: boolean;
+    sameTools: boolean;
+    sameSettings: boolean;
+    /** Equal wire messages from the beginning, including the system message. */
+    commonPrefixMessages: number;
+    /** Only the first 4,096 message fingerprints are retained per conversation. */
+    prefixComparisonTruncated: boolean;
+  };
+}
+
 export interface InferenceMetrics {
-  phase: 'started' | 'streaming' | 'complete';
+  phase: 'started' | 'prefill' | 'streaming' | 'complete';
   requestStartedAt: number;
   /** Measured HTTP request lifetime, including connection, queue, and model loading delays. */
   requestDurationMs: number;
   /** First observed output fragment, including reasoning/tool output. Not server-side TTFT. */
   firstTokenMs?: number;
   firstTokenKind?: 'text' | 'reasoning' | 'tool';
+  /** Content-free diagnostics of the actual outbound payload, never inference progress. */
+  request?: InferenceRequestDiagnostics;
+  /** llama.cpp return_progress telemetry. Processed includes the reused cached prefix. */
+  promptProgress?: { total: number; cached: number; processed: number; elapsedMs: number };
   /** All remaining fields are server-reported; missing means unavailable, never estimated. */
   promptTokens?: number;
   /** Tokens actually evaluated during prefill, excluding cached prompt tokens. */

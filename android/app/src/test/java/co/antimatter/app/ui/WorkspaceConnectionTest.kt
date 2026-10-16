@@ -1028,6 +1028,47 @@ class WorkspaceConnectionTest {
         1, run.workspaceId, run.projectId, run.threadId, EventCursor("epoch", sequence), "turn.event", event,
     ))
 
+    @Test fun `inference is scoped to its active request and survives ordinary context updates`() = runTest(dispatcher) {
+        val initial = TurnInference(0, InferencePhase.PREFILL, 100.0, 10.0, PromptProgress(1000, 600, 700, 9.0), 1000, 600, 100)
+        val run = ActiveTurn("host", "thread", "run", "response", projectId = "project", inference = initial)
+        val gateway = FakeGateway().apply { snapshotTurns = listOf(run) }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        assertEquals(initial, viewModel.state.value.activeTurn!!.inference)
+        suspend fun update(sequence: Long, requestId: String, inference: TurnInference?) {
+            gateway.frames.send(turnEvent(run, sequence, WorkspaceEvent.ContextUpdated(requestId, null, null, 300, 4096, inference)))
+            runCurrent()
+        }
+        val next = initial.copy(requestDurationMs = 20.0, promptProgress = PromptProgress(1000, 600, 800, 19.0))
+        update(1, run.requestId, next)
+        update(2, run.requestId, null)
+        update(3, "other-run", initial)
+        assertEquals(next, viewModel.state.value.activeTurn!!.inference)
+        val second = TurnInference(1, InferencePhase.STARTED, 200.0, 0.0)
+        update(4, run.requestId, second)
+        update(5, run.requestId, next)
+        assertEquals(second, viewModel.state.value.activeTurn!!.inference)
+        assertNull(viewModel.state.value.activeTurn!!.inference!!.cachedPromptTokens)
+        gateway.frames.send(turnEvent(run, 6, WorkspaceEvent.TurnFinished(run.requestId, run.responseMessageId, null)))
+        runCurrent()
+        assertNull(viewModel.state.value.activeTurn)
+    }
+
+    @Test fun `reconnect snapshot cannot replace newer same-run prefill with older counts`() = runTest(dispatcher) {
+        val initial = TurnInference(0, InferencePhase.PREFILL, 100.0, 10.0, PromptProgress(1000, 600, 700, 9.0))
+        val run = ActiveTurn("host", "thread", "run", "response", projectId = "project", inference = initial)
+        val gateway = FakeGateway().apply { snapshotTurns = listOf(run) }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        val next = initial.copy(requestDurationMs = 20.0, promptProgress = PromptProgress(1000, 600, 900, 19.0))
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.ContextUpdated(run.requestId, null, null, null, null, next)))
+        runCurrent()
+        gateway.snapshotCursor = EventCursor("epoch", 1)
+        viewModel.reconnectWorkspace("host")
+        runCurrent()
+        assertEquals(next, viewModel.state.value.activeTurn!!.inference)
+    }
+
     private fun delta(sequence: Long, content: String, threadId: String = "thread") = WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
         1, "host", "project", threadId, EventCursor("epoch", sequence), "text.delta",
         WorkspaceEvent.TextDelta("run", "response", content),

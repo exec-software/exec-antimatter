@@ -7,6 +7,9 @@ import co.antimatter.app.domain.ConnectionPhase
 import co.antimatter.app.domain.Conversation
 import co.antimatter.app.domain.ConversationSummary
 import co.antimatter.app.domain.InferenceModel
+import co.antimatter.app.domain.InferencePhase
+import co.antimatter.app.domain.PromptProgress
+import co.antimatter.app.domain.TurnInference
 import co.antimatter.app.domain.MessageRole
 import co.antimatter.app.domain.ModelKey
 import co.antimatter.app.domain.PreviewKind
@@ -339,6 +342,7 @@ internal object RemoteJsonCodec {
             payload.optionalLong("outputTokens"),
             payload.optionalLong("contextTokens"),
             payload.optionalLong("contextLimit"),
+            payload.optJSONObject("inference")?.let(::parseInference),
         )
         "preview.ready" -> WorkspaceEvent.PreviewReady(
             requestId = payload.requireId("requestId"),
@@ -467,7 +471,33 @@ internal object RemoteJsonCodec {
         startedAtMillis = root.optionalLong("startedAt"),
         waiting = root.optBoolean("waiting", false),
         cancellationRequested = root.optBoolean("cancellationRequested", false),
+        inference = root.optJSONObject("inference")?.let(::parseInference),
     )
+
+    private fun parseInference(root: JSONObject): TurnInference? {
+        val phase = InferencePhase.entries.firstOrNull { it.name.equals(root.optString("phase"), ignoreCase = true) } ?: return null
+        val round = root.nonnegativeCount("round")?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: return null
+        val started = root.nonnegativeNumber("requestStartedAt") ?: return null
+        val duration = root.nonnegativeNumber("requestDurationMs") ?: return null
+        val progress = root.optJSONObject("promptProgress")?.let { value ->
+            val total = value.nonnegativeCount("total") ?: return@let null
+            val cached = value.nonnegativeCount("cached") ?: return@let null
+            val processed = value.nonnegativeCount("processed") ?: return@let null
+            val elapsed = value.nonnegativeNumber("elapsedMs") ?: return@let null
+            if (cached > processed || processed > total) null else PromptProgress(total, cached, processed, elapsed)
+        }
+        return TurnInference(
+            round, phase, started, duration, progress,
+            root.nonnegativeCount("promptTokens"), root.nonnegativeCount("cachedPromptTokens"),
+            root.nonnegativeCount("prefillTokens"), root.nonnegativeNumber("firstTokenMs"),
+        )
+    }
+
+    private fun JSONObject.nonnegativeNumber(name: String): Double? = (opt(name) as? Number)?.toDouble()
+        ?.takeIf { it.isFinite() && it >= 0 }
+
+    private fun JSONObject.nonnegativeCount(name: String): Long? = nonnegativeNumber(name)
+        ?.takeIf { it <= 9_007_199_254_740_991.0 && it % 1.0 == 0.0 }?.toLong()
 
     private fun parseTool(root: JSONObject, hostId: String): ToolActivity = ToolActivity(
         callId = root.requireId("callId"),

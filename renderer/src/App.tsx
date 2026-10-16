@@ -275,9 +275,13 @@ export default function App() {
   const [conversationRevision, setConversationRevision] = useState(0);
   /** Who Antimatter is talking to, so the app can use a name it has been told. */
   const [person, setPerson] = useState<Person | null>(null);
-  /** Where the tool servers are pointed, which is not always a directory anyone chose here. */
-  const [workspace, setWorkspace] = useState<string | null>(null);
-  const [workspaceConfirmed, setWorkspaceConfirmed] = useState(true);
+  /** The host resolves each conversation independently of the mutable machine default. */
+  const [workspaceState, setWorkspaceState] = useState<{
+    threadId: string; path: string; confirmed: boolean; available?: boolean; reason?: string;
+  } | null>(null);
+  const workspaceRequestRef = useRef(0);
+  const workspaceThreadRef = useRef(activeThreadId);
+  workspaceThreadRef.current = activeThreadId;
   /** The panel beside the transcript: outputs, subagents and sources. A per-machine preference. */
   const [panelOpen, setPanelOpen] = useState(loadPanelOpen);
   const [coordinationOpen, setCoordinationOpen] = useState(false);
@@ -429,6 +433,10 @@ export default function App() {
   }, []);
 
   const activeThread = threads.find((thread) => thread.id === activeThreadId) ?? null;
+  const currentWorkspaceState = workspaceState?.threadId === activeThreadId ? workspaceState : null;
+  const workspace = activeThread?.workspaceBinding?.path ?? activeThread?.directory ?? currentWorkspaceState?.path ?? null;
+  const workspaceConfirmed = activeThread?.workspaceBinding?.confirmed ??
+    (activeThread?.directory ? true : currentWorkspaceState?.confirmed ?? false);
   const conversationModel = useMemo(
     () => resolveConversationModel(providers, activeProviderId, activeModelId, activeThread),
     [providers, activeProviderId, activeModelId, activeThread?.providerId, activeThread?.modelId]
@@ -452,6 +460,7 @@ export default function App() {
   /** The open conversation's turn — idle, running, or settled with its last result still on it. */
   const activeTurn = turnFor(turns, activeThreadId);
   const activeThreadIsStreaming = activeTurn.runId !== null;
+  const activeInferenceEvents = inferenceHistory[activeTurn.runId ?? activeTurn.remote?.runId ?? [...(activeThread?.messages ?? [])].reverse().find((message) => message.role === 'assistant')?.id ?? ''] ?? [];
   const workingThreads = useMemo(() => new Set(runningThreads(turns)), [turns]);
 
   /**
@@ -478,7 +487,8 @@ export default function App() {
       setThreads((prev) =>
         prev.map((thread) => {
           if (thread.id !== activeThread.id) return thread;
-          return { ...thread, accessMode: newAccess.mode, directory: newAccess.directory };
+          return { ...thread, accessMode: newAccess.mode, directory: newAccess.directory,
+            ...((thread.directory || null) !== (newAccess.directory || null) ? { workspaceBinding: null } : {}) };
         })
       );
     }
@@ -504,7 +514,7 @@ export default function App() {
    */
   const shell = useMemo<ShellContextValue>(
     () => ({
-      workspace: access.directory ?? workspace,
+      workspace,
       // Null while the conversation is empty: a panel offering to file "New Conversation" with
       // nothing in it is a trap, not a feature.
       conversation: activeThread?.messages.length
@@ -756,17 +766,21 @@ export default function App() {
     [changeTurns]
   );
 
-  // Read the real working directory rather than assuming it matches what was picked here, and
-  // whether anyone actually chose it — writes are refused until someone has.
+  // A delayed response for the previously selected chat cannot retarget the current composer.
   const refreshWorkspace = useCallback(() => {
-    window.electronAPI.mcp
-      .workspaceState()
-      .then(({ path, confirmed }) => {
-        setWorkspace(path);
-        setWorkspaceConfirmed(confirmed);
+    if (!hydrated) return;
+    const sequence = ++workspaceRequestRef.current;
+    const threadId = activeThreadId;
+    // Empty/new chats and changed folder selections must exist durably before resolution.
+    const ready = activeThread?.workspaceBinding ? Promise.resolve() : checkpointForCoordination(threadId);
+    ready.then(() => window.electronAPI.mcp.workspaceState(threadId))
+      .then((state) => {
+        if (sequence !== workspaceRequestRef.current || workspaceThreadRef.current !== threadId) return;
+        setWorkspaceState({ ...state, threadId });
       })
       .catch(console.error);
-  }, []);
+  }, [hydrated, activeThreadId, activeThread?.directory, activeThread?.workspaceBinding?.path,
+    activeThread?.workspaceBinding?.confirmed, checkpointForCoordination]);
 
   /**
    * Read last session's conversations once, on the way in.
@@ -914,22 +928,8 @@ export default function App() {
   // A preview belongs to the conversation that made it; switching away puts it away.
   useEffect(() => setPreviewSelection(null), [activeThreadId]);
 
-  // File tools read the workspace path when their server spawns, so push changes through.
-  useEffect(() => {
-    if (!access.directory) return;
-    let cancelled = false;
-    window.electronAPI.mcp
-      .setWorkspace(access.directory)
-      .then((applied) => {
-        if (cancelled) return;
-        setWorkspace(applied);
-        setWorkspaceConfirmed(true);
-      })
-      .catch(console.error);
-    return () => {
-      cancelled = true;
-    };
-  }, [access.directory]);
+  // Selecting a chat is read-only. Its host-owned binding controls tool startup; selecting it
+  // must not reconnect the global MCP servers or retarget other chats, including phone turns.
 
   useEffect(() => {
     return window.electronAPI.onStreamData((data) => {
@@ -1348,7 +1348,7 @@ export default function App() {
   // A review or skill action drafts its own message; it never overwrites an existing draft or sends.
   const composeNewDraft = (text: string, readOnly = false) => {
     const next = { ...createNewThread(activeProjectId, activeProviderId, activeModelId),
-      directory: activeThread?.directory || workspace, accessMode: readOnly ? 'read' as const : access.mode };
+      directory: workspaceConfirmed ? workspace : null, accessMode: readOnly ? 'read' as const : access.mode };
     setThreads((previous) => [next, ...previous]);
     setDrafts((previous) => ({ ...previous, [next.id]: { text, attachments: [] } }));
     setActiveThreadId(next.id);
@@ -1632,7 +1632,7 @@ export default function App() {
     conversationId: activeThreadId,
     selected: openPreview,
     previews: previewItems,
-    workspace: activeThread?.directory || workspace,
+    workspace,
     onSelect: (preview: ConversationPreview) => setPreviewSelection({ threadId: activeThreadId, preview }),
     onClear: () => setPreviewSelection(null),
     suspended: !!restartPreparing || !!pendingDelete || showSetup,
@@ -1643,7 +1643,7 @@ export default function App() {
       openSubagent: showSubagent,
       openPreview: showPreview,
       waitingOnAgents,
-      activeWorkspace: activeThread?.directory || workspace,
+      activeWorkspace: workspace,
       reasoning: reasoningStream.read,
       importedHistory: !!activeThread?.importedFrom,
     }),
@@ -1760,13 +1760,13 @@ export default function App() {
                   <TasksPanel scheduledOnly />
                 </div>
               ) : page === 'skills' || page === 'plugins' ? (
-                <ExtensionsPage key={page} workspace={activeThread?.directory || workspace} initialTab={page}
+                <ExtensionsPage key={page} workspace={workspace} initialTab={page}
                   onClose={() => setPage('chat')} onUseSkill={(name) => composeNewDraft(`$${name} `)} />
               ) : page === 'pull-requests' ? (
-                <PullRequestsPage workspace={activeThread?.directory || workspace}
+                <PullRequestsPage workspace={workspace}
                   onOpenTerminal={() => {
                     revealTerminal();
-                    void startTerminal(activeThread?.directory || workspace).catch((error) => console.error('Could not open terminal:', error));
+                    void startTerminal(workspace).catch((error) => console.error('Could not open terminal:', error));
                   }}
                   onClose={() => setPage('chat')} onReview={(prompt) => composeNewDraft(prompt, true)} />
               ) : page === 'environment' ? (
@@ -1803,6 +1803,7 @@ export default function App() {
                     } : undefined}
                     debug={{ open: debugOverlay, onToggle: toggleDebugOverlay }}
                     stats={activeTurn.stats}
+                    inference={activeInferenceEvents[activeInferenceEvents.length - 1]?.metrics}
                     sessionStartedAt={sessionStartedAt}
                     error={activeTurn.error}
                     context={activeTurn.context}
@@ -1925,11 +1926,32 @@ export default function App() {
                     }}
                     access={access}
                     onChangeAccess={updateAccess}
-                    accessError={activeThreadIsStreaming ? accessErrors[activeThreadId ?? ''] : undefined}
+                    accessError={currentWorkspaceState?.available === false ? currentWorkspaceState.reason :
+                      activeThreadIsStreaming ? accessErrors[activeThreadId ?? ''] : undefined}
                     workspace={workspace}
                     workspaceConfirmed={workspaceConfirmed}
+                    onChooseWorkspace={async () => {
+                      const threadId = activeThreadId;
+                      try {
+                        await checkpointForCoordination(threadId);
+                        const selected = await window.electronAPI.workspace.chooseDirectory(threadId);
+                        return workspaceThreadRef.current === threadId ? selected : null;
+                      } catch (error) {
+                        changeTurns((current) => noteError(current, threadId, error instanceof Error ? error.message : String(error)));
+                        return null;
+                      }
+                    }}
                     onConfirmWorkspace={() => {
-                      window.electronAPI.mcp.confirmWorkspace().then(refreshWorkspace).catch(console.error);
+                      if (!workspace) return;
+                      const threadId = activeThreadId;
+                      const expectedPath = workspace;
+                      void checkpointForCoordination(threadId)
+                        .then(() => window.electronAPI.mcp.confirmWorkspace(threadId, expectedPath))
+                        .then(refreshWorkspace)
+                        .catch((error) => {
+                          console.error('Could not confirm conversation workspace:', error);
+                          changeTurns((current) => noteError(current, threadId, error instanceof Error ? error.message : String(error)));
+                        });
                     }}
                     onSteer={handleSteer}
                   />
@@ -1937,7 +1959,7 @@ export default function App() {
                 </>
               )}
               {page === 'chat' && debugOverlay && <InferenceDebugOverlay
-                events={inferenceHistory[activeTurn.runId ?? activeTurn.remote?.runId ?? [...(activeThread?.messages ?? [])].reverse().find((message) => message.role === 'assistant')?.id ?? ''] ?? []}
+                events={activeInferenceEvents}
                 active={activeThreadIsStreaming}
                 sourceName={activeTurn.source?.name}
                 onClose={toggleDebugOverlay}

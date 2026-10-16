@@ -473,6 +473,7 @@ sealed interface WorkspaceEvent {
         val outputTokens: Long?,
         val contextTokens: Long?,
         val contextLimit: Long?,
+        val inference: co.antimatter.app.domain.TurnInference? = null,
     ) : WorkspaceEvent
 
     data class PreviewReady(

@@ -53,6 +53,10 @@ export class DetachedWindowManager {
   ownsWebContents(contents: WebContents): boolean {
     return [...this.windows.values()].some(({ window }) => !window.isDestroyed() && window.webContents === contents);
   }
+  /** For narrowly shared native UI actions; ownership alone does not authorize a subframe or navigated page. */
+  ownsFrame(event: IpcMainInvokeEvent): boolean {
+    try { this.owner(event); return true; } catch { return false; }
+  }
   private main(event: IpcMainInvokeEvent): boolean {
     const owner = this.options.mainWindow();
     return !!owner && !owner.isDestroyed() && event.sender === owner.webContents && event.senderFrame === event.sender.mainFrame
