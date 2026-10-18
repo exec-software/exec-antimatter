@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-/** Real production main/preload/App IPC, with isolated state and a bounded synthetic HTTP peer. */
+/** Real production main/preload/App IPC, with isolated state and a bounded synthetic HTTP peer.
+ * Add --full-catalog for 39-tool composer admission/refusal; neither mode runs inference or tools.
+ */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -19,6 +21,12 @@ const outputIndex = process.argv.indexOf('--output');
 assert.ok(outputIndex >= 0 && process.argv[outputIndex + 1], 'Pass --output /absolute/fresh/directory');
 const output = process.argv[outputIndex + 1];
 assert.ok(path.isAbsolute(output), 'Output must be absolute');
+const fullCatalogMode = process.argv.includes('--full-catalog');
+const fullCatalogChats = [
+  { id: 'hag-catalog-accepted', title: 'HAG full catalog accepted' },
+  { id: 'hag-catalog-refused', title: 'HAG full catalog refused' },
+];
+const fullCatalogPrompt = 'Reply exactly ready.';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const writeJson = (name, value) => fs.writeFile(path.join(output, name), JSON.stringify(value, null, 2) + '\n');
 const processSeconds = 90;
@@ -34,6 +42,8 @@ if (!process.versions.electron) {
     [path.join(repository, 'src/main/updates/service.ts')]: shim('updates'),
   };
   const plugin = { name: 'hag-production-runtime-boundaries', setup(builder) {
+    if (fullCatalogMode) builder.onResolve({ filter: /^@modelcontextprotocol\/sdk\/client\/stdio\.js$/ }, args =>
+      args.importer === shim('mcp-transport') ? undefined : { path: shim('mcp-transport') });
     builder.onResolve({ filter: /^(node:)?(os|child_process)$|^node-pty$|^electron$|^\./ }, args => {
       if (args.path === 'electron') return args.importer === shim('electron') ? { path: 'electron', external: true } : { path: shim('electron') };
       if (args.path === 'os' || args.path === 'node:os') return args.importer === shim('os') ? undefined : { path: shim('os') };
@@ -45,6 +55,7 @@ if (!process.versions.electron) {
     });
   } };
   const sources = new Set(['scripts/smoke-hag-production.mjs', 'package.json', 'package-lock.json']);
+  if (fullCatalogMode) sources.add('mcp/server.ts'); // provenance for the catalog-only peer's definition projection
   for (const [entry, destination, platform] of [
     ['test/fixtures/hag-production-main.ts', 'main/index.cjs', 'node'],
     ['src/preload/index.ts', 'preload/index.js', 'node'],
@@ -77,8 +88,21 @@ if (!process.versions.electron) {
   await fs.writeFile(path.join(output, 'package.json'), '{"name":"antimatter-hag-production-smoke","version":"11.0.0"}\n');
   await writeJson('user-data/setup.json', { version: 1, assistant: { name: 'Antimatter', personality: '' }, completedAt: 1 });
   await writeJson('user-data/mcp-servers.json', { version: 1, adoptedBuiltin: true, enabledMedia: true, confirmedWorkspace: null,
-    servers: [{ id: 'antimatter', name: 'Antimatter tools', command: 'disabled', args: [], enabled: false, builtin: true, createdAt: 1,
+    servers: [{ id: 'antimatter', name: 'Antimatter tools', command: 'disabled', args: [], enabled: fullCatalogMode, builtin: true, createdAt: 1,
       env: { ANTIMATTER_WORKSPACE: path.join(output, 'workspace'), CODING_WORKSPACE_PATH: path.join(output, 'workspace') } }] });
+  if (fullCatalogMode) {
+    // The real renderer restores two empty drafts with explicit isolated workspaces. That
+    // makes connected-chat schemas available through the normal active-thread checks.
+    // Unlike the source/model settings, production conversations use homedir/.antimatter.
+    // Keep that normal path contract inside the fixture's private homedir.
+    await fs.mkdir(path.join(output, 'home/.antimatter'), { mode: 0o700 });
+    await writeJson('home/.antimatter/conversations.json', { version: 1,
+      threads: fullCatalogChats.map(chat => ({ ...chat, projectId: 'inbox', createdAt: 1, messages: [],
+        directory: path.join(output, 'workspace'), accessMode: 'ask',
+        providerId: 'hag-production-source', modelId: 'hag-production-qwen3' })),
+      activeThreadId: fullCatalogChats[0].id, pinned: [],
+      drafts: Object.fromEntries(fullCatalogChats.map(chat => [chat.id, { text: fullCatalogPrompt, attachments: [] }])) });
+  }
   await fs.copyFile(filename, path.join(output, 'launcher.mjs'));
   // Chromium places its single-instance Unix socket beneath TMPDIR. Deep evidence paths
   // exceed the kernel's socket-path limit, so only ephemeral files use this short owned path.
@@ -93,7 +117,8 @@ if (!process.versions.electron) {
   delete env.VITE_DEV_SERVER_URL; delete env.ANTIMATTER_DEV_PARENT_PID; delete env.NODE_OPTIONS;
   delete env.HF_TOKEN; delete env.HUGGING_FACE_HUB_TOKEN; delete env.APPIMAGE; delete env.APPDIR;
   const startedAt = Date.now();
-  const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', path.join(output, 'launcher.mjs'), '--output', output],
+  const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', path.join(output, 'launcher.mjs'), '--output', output,
+    ...(fullCatalogMode ? ['--full-catalog'] : [])],
     { stdio: 'inherit', cwd: path.join(output, 'workspace'), env });
   let timedOut = false, force;
   const timer = setTimeout(() => { timedOut = true; child.kill(); force = setTimeout(() => child.kill('SIGKILL'), 2_000); }, processSeconds * 1000);
@@ -119,7 +144,7 @@ if (!process.versions.electron) {
   app.setPath('home', path.join(output, 'home'));
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch('disable-gpu');
-  const state = globalThis.__hagProductionSmoke = { phase: 'startup', providerBodies: [],
+  const state = globalThis.__hagProductionSmoke = { phase: 'startup', providerBodies: [], output, fullCatalogMode, mcpTransports: [],
     boundaries: { deniedChildren: [], deniedNetwork: [], bundledStartupSuppressed: 0, updaterStartupSuppressed: 0, trayStartupSuppressed: 0, menuConstructionSuppressed: 0, offscreenWindows: 0 },
     requests: [], console: [], errors: [], cases: [], startedAt: Date.now() };
   const model = 'hag-production-qwen3';
@@ -141,10 +166,19 @@ if (!process.versions.electron) {
       if (request.method === 'GET' && request.url === '/smoke/v1/models') return send(response, 200, JSON.stringify({ object: 'list', data: [{ id: model, object: 'model', context_length: 131072, execution_limits: { max_evaluated_tokens: cap } }] }));
       if (request.method === 'GET' && request.url === '/smoke/health') return send(response, 200, '{"status":"ok"}');
       if (request.method === 'POST' && request.url === '/smoke/v1/chat/completions') {
-        record.body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const raw = Buffer.concat(chunks);
+        record.body = JSON.parse(raw.toString('utf8'));
         assert.equal(record.body.model, model); assert.equal(record.body.stream, true);
-        assert.ok(!record.body.tools?.length, 'this smoke only permits no-tools completion');
-        assert.ok(state.requests.filter(entry => entry.method === 'POST').length <= 4, 'synthetic completion ceiling');
+        if (fullCatalogMode) {
+          assert.equal(state.phase, 'cap16384-full-catalog');
+          assert.equal(record.body.tools?.length, 39, 'complete interactive catalog must reach HTTP');
+          assert.equal(record.body.max_tokens, 4096);
+          const file = path.join(output, `request-${state.phase}.wire.json`);
+          await fs.writeFile(file, raw, { flag: 'wx' });
+          record.rawBody = { path: file, sha256: sha256(raw), bytes: raw.length,
+            phase: state.phase, toolCount: record.body.tools.length };
+        } else assert.ok(!record.body.tools?.length, 'default smoke only permits no-tools completion');
+        assert.ok(state.requests.filter(entry => entry.method === 'POST').length <= (fullCatalogMode ? 1 : 4), 'synthetic completion ceiling');
         const chunk = (delta, finish_reason = null) => 'data: ' + JSON.stringify({ id: 'synthetic-hag', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason }] }) + '\n\n';
         return send(response, 200, chunk({ role: 'assistant', content: 'ready.' }) + chunk({}, 'stop') + 'data: [DONE]\n\n', 'text/event-stream');
       }
@@ -209,6 +243,113 @@ if (!process.versions.electron) {
     const result = { phase, outcome, contexts, postDelta: posts() - before, requestId: request.requestId };
     state.cases.push(result); return result;
   };
+  const fullCatalog = async saved => {
+    const selected = await invoke(`electronAPI.model.set(${JSON.stringify(sourceId)}, ${JSON.stringify(model)})`);
+    assert.equal(selected.providerId, sourceId);
+    assert.equal(selected.modelId, model);
+    state.conversationStore = await invoke('electronAPI.conversations.info()');
+    assert.equal(state.conversationStore.path, path.join(output, 'home/.antimatter/conversations.json'),
+      'seed and production persistence paths must agree');
+    const initial = await invoke('electronAPI.conversations.load()');
+    for (const chat of fullCatalogChats) {
+      const thread = initial.threads.find(item => item.id === chat.id);
+      assert.ok(thread, 'production conversation store must restore each isolated draft');
+      assert.equal(thread.directory, path.join(output, 'workspace'));
+      assert.equal(thread.messages.length, 0);
+    }
+    await waitFor('production MCP catalog connection', async () => {
+      const statuses = await invoke('electronAPI.mcp.list()');
+      return statuses.length === 1 && statuses[0].id === 'antimatter' && statuses[0].connected;
+    });
+    await run('window.__hagToolActivities = []; window.electronAPI.onToolActivity(item => window.__hagToolActivities.push(item)); void 0;');
+    const checkCatalog = definitions => {
+      assert.equal(definitions.length, 39);
+      const names = definitions.map(tool => tool.function.name);
+      assert.equal(new Set(names).size, 39);
+      const groups = { antimatter: 21, antimatter_preview: 6, antimatter_agents: 4,
+        antimatter_memory: 4, 'antimatter_pull-requests': 1, antimatter_conversations: 3 };
+      assert.deepEqual(Object.fromEntries(Object.entries(groups).map(([group]) =>
+        [group, names.filter(name => name.startsWith(group + '__')).length])), groups);
+      assert.ok(names.every(name => Object.keys(groups).some(group => name.startsWith(group + '__'))),
+        'no optional Bot, skill or third-party tools');
+      const listed = state.mcpTransports.find(transport => transport.tools.length === 21)?.tools;
+      assert.ok(listed, 'real SDK tools/list must precede catalog assembly');
+      for (const tool of listed) {
+        const wire = definitions.find(entry => entry.function.name === 'antimatter__' + tool.name).function;
+        assert.deepEqual(wire.parameters, tool.inputSchema, 'bundled schemas must survive production composition');
+      }
+      const byName = name => definitions.find(entry => entry.function.name === name).function.parameters;
+      assert.equal(byName('antimatter_conversations__list_connected_chats').properties.limit.maximum, 64);
+      assert.equal(byName('antimatter_conversations__read_chat').properties.limit.maximum, 32);
+      assert.equal(byName('antimatter_conversations__read_chat').properties.max_chars.maximum, 32768);
+    };
+    let acceptedTools;
+    for (const [index, capacity] of [16384, 8192].entries()) {
+      const chat = fullCatalogChats[index];
+      const refreshed = await refresh(capacity);
+      assert.equal(refreshed.models[0].maxEvaluatedTokens, capacity);
+      assert.equal(refreshed.models[0].contextWindow, 65536);
+      state.phase = `cap${capacity}-full-catalog`;
+      await waitFor('isolated conversation row', () => run(`Boolean(document.querySelector('[data-thread-row="${chat.id}"]'))`));
+      await run(`document.querySelector('[data-thread-row="${chat.id}"]').click()`);
+      await waitFor('selected fresh composer draft', () => run(`document.querySelector('textarea[aria-label="Message"]')?.value === ${JSON.stringify(fullCatalogPrompt)}`));
+      const before = posts();
+      await waitFor('enabled full-catalog composer', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\') && !document.querySelector(\'[aria-label="Send message"]\').disabled)'));
+      await run('document.querySelector(\'[aria-label="Send message"]\').click()');
+      await waitFor('production full-catalog provider observation', () => state.providerBodies.some(record => record.phase === state.phase));
+      await waitFor('full-catalog composer completion or refusal', () => run(index === 0
+        ? 'Boolean(document.querySelector(\'[aria-label="Send message"]\'))'
+        : 'document.body.textContent.includes("context_length_exceeded") && Boolean(document.querySelector(\'[aria-label="Send message"]\'))'));
+      if (index === 0) await waitFor('completed synthetic reply in production conversation history', async () => {
+        const stored = await invoke('electronAPI.conversations.load()');
+        const thread = stored.threads.find(item => item.id === chat.id);
+        return thread?.messages.some(message => message.role === 'assistant' && message.content === 'ready.' && !message.meta?.failed);
+      });
+      const observations = state.providerBodies.filter(record => record.phase === state.phase);
+      assert.equal(observations.length, 1, 'one provider attempt per fresh composer submission');
+      const observation = observations[0];
+      assert.equal(observation.request.threadId, chat.id);
+      assert.equal(observation.request.useTools, true);
+      const wire = observation.wire ?? observation.refusedWireForInspection;
+      checkCatalog(wire.tools);
+      assert.equal(wire.max_tokens, capacity / 4, 'production default reply reservation follows observed capacity');
+      assert.equal(wire.messages.filter(message => message.role === 'user').length, 1);
+      assert.equal(wire.messages.at(-1).content, fullCatalogPrompt, 'current user input is preserved');
+      const contexts = await run(`window.__hagContexts.filter(item => item.runId === ${JSON.stringify(observation.request.requestId)})`);
+      assert.ok(contexts.length > 0);
+      assert.equal(contexts[0].contextTokens, capacity);
+      assert.equal(contexts[0].maxOutputTokens, capacity / 4);
+      if (index === 0) {
+        assert.equal(observation.accepted, true);
+        assert.equal(posts() - before, 1);
+        const transmitted = state.requests.filter(record => record.phase === state.phase && record.method === 'POST');
+        assert.equal(transmitted.length, 1);
+        assert.deepEqual(transmitted[0].body, wire, 'observed provider body equals received HTTP body');
+        assert.deepEqual(JSON.parse(await fs.readFile(transmitted[0].rawBody.path, 'utf8')), wire);
+        acceptedTools = structuredClone(wire.tools);
+        state.fullCatalog = { acceptedRequest: transmitted[0].rawBody };
+      } else {
+        assert.equal(observation.accepted, false);
+        assert.match(observation.error, /context_length_exceeded/);
+        assert.equal(posts() - before, 0);
+        assert.deepEqual(wire.tools, acceptedTools, 'refusal must preserve the full catalog and its constraints');
+        state.fullCatalog.refusedRequest = { path: path.join(output, `request-${state.phase}.json`),
+          phase: state.phase, toolCount: wire.tools.length, transmitted: false };
+      }
+      state.cases.push({ phase: state.phase, composerClicked: true, threadId: chat.id,
+        postDelta: posts() - before, accepted: observation.accepted, error: observation.error,
+        toolCount: wire.tools.length, maxTokens: wire.max_tokens, contexts });
+    }
+    const savedAfter = await invoke(`electronAPI.modelWorkloads.resolve(${JSON.stringify(sourceId)}, ${JSON.stringify(model)})`);
+    assert.deepEqual(savedAfter, saved, 'observed capacities must not rewrite saved workload preferences');
+    assert.deepEqual(await run('window.__hagToolActivities'), [], 'no tool actions may execute');
+    await invoke('electronAPI.mcp.disconnect("antimatter")');
+    assert.ok(state.mcpTransports.length >= 3 && state.mcpTransports.length <= 8);
+    assert.ok(state.mcpTransports.every(transport => transport.opened && transport.closed && transport.tools.length === 21),
+      'all global and per-turn catalog transports must retire');
+    state.fullCatalog.discovery = { acceptedCapacity: 16384, refusedCapacity: 8192, savedContext: saved.contextTokens };
+    return savedAfter;
+  };
   // Let this ESM entry finish evaluating so Electron can emit ready and run the
   // production main's own ready handler before waiting for its renderer.
   app.whenReady().then(async () => {
@@ -221,6 +362,10 @@ if (!process.versions.electron) {
     await invoke(`electronAPI.providers.updateModel(${JSON.stringify(sourceId)}, ${JSON.stringify(model)}, { name: ${JSON.stringify(model)}, contextWindow: 65536 })`);
     await invoke(`electronAPI.modelWorkloads.setDefaultSettings(${JSON.stringify(sourceId)}, ${JSON.stringify(model)}, { contextTokens: 32768, compaction: 'drop' })`);
     const saved = await invoke(`electronAPI.modelWorkloads.resolve(${JSON.stringify(sourceId)}, ${JSON.stringify(model)})`);
+    let savedAfter;
+    if (fullCatalogMode) {
+      savedAfter = await fullCatalog(saved);
+    } else {
     const first = await refresh(2048);
     assert.equal(first.models[0].maxEvaluatedTokens, 2048); assert.equal(first.models[0].contextWindow, 65536);
     // Curation flags are deliberately private; verify persistence on disk, while the
@@ -242,7 +387,7 @@ if (!process.versions.electron) {
     const noPublishedCap = await turn('null-cap-saved-context', 'Reply exactly ready.');
     assert.equal(noPublishedCap.outcome.ok, true); assert.equal(noPublishedCap.postDelta, 1);
     assert.equal(noPublishedCap.contexts[0].contextTokens, saved.contextTokens, 'null restores finite saved context, not unlimited capacity');
-    const savedAfter = await invoke(`electronAPI.modelWorkloads.resolve(${JSON.stringify(sourceId)}, ${JSON.stringify(model)})`);
+    savedAfter = await invoke(`electronAPI.modelWorkloads.resolve(${JSON.stringify(sourceId)}, ${JSON.stringify(model)})`);
     assert.deepEqual(savedAfter, saved, 'temporary caps must not rewrite saved workload settings');
     await refresh(2048);
     await invoke(`electronAPI.model.set(${JSON.stringify(sourceId)}, ${JSON.stringify(model)})`);
@@ -263,6 +408,7 @@ if (!process.versions.electron) {
     state.cases.push({ phase: state.phase, composerClicked: true, postDelta: posts() - composerPosts,
       toolCount: composerBody.request.tools.length, requestId: composerBody.request.requestId,
       error: composerBody.error, contexts: await run(`window.__hagContexts.filter(item => item.runId === ${JSON.stringify(composerBody.request.requestId)})`) });
+    }
     state.persistedConversations = await invoke('electronAPI.conversations.load()');
     assert.deepEqual(serverFailures, []); assert.deepEqual(state.errors, []);
     assert.deepEqual(state.boundaries.deniedChildren, []); assert.deepEqual(state.boundaries.deniedNetwork, []);
@@ -279,9 +425,11 @@ if (!process.versions.electron) {
       syntheticPeerClosed: !server.listening,
       scope: { productionMain: 'src/main/index.ts', productionPreload: 'src/preload/index.ts', renderer: 'renderer/src/main.tsx and actual App; source setup/refresh through real preload IPC',
         composerClicked: true, sourceButtonsClicked: false, modelExecution: false, backendQualified: false, toolExecution: false,
-        noToolsCases: 'real preload chat.startStream with useTools:false; distinct from final actual composer refusal with tools',
+        noToolsCases: fullCatalogMode ? null : 'real preload chat.startStream with useTools:false; distinct from final actual composer refusal with tools',
+        catalogMode: fullCatalogMode ? 'two real composer submissions with production 39-tool assembly; C16384 synthetic success and C8192 pre-HTTP refusal' : null,
+        mcpBoundary: fullCatalogMode ? 'real SDK client/listTools and production runtime composition; in-memory SDK peer lists production ALL_TOOLS; no MCP subprocess or tools/call' : 'bundled MCP disabled',
         boundaryShims: ['private os.homedir', 'deny child_process/node-pty', 'bundled Beholdd startup/status', 'automatic updater startup', 'headless native system tray/menu', 'real BrowserWindow with hidden offscreen rendering'],
-        noPublishedCapMeans: 'finite saved/model profile; no fixed server cap was advertised',
+        noPublishedCapMeans: fullCatalogMode ? null : 'finite saved/model profile; no fixed server cap was advertised',
         refusedWire: 'diagnostic only; serialized by actual production wireMessages after actual body admission throws' } });
     console.log('Real production source discovery, effective budgeting and pre-HTTP refusal passed.');
     app.quit();
