@@ -519,6 +519,14 @@ cancelled conversation. The external supervisor must independently prove backend
 cancellation, reset and warm reuse; the client report still has
 `backendQualified:false`. Existing history and replay modes are unchanged.
 
+The production catalog regression is available with
+`npm run test:hag-production -- --full-catalog --output /absolute/fresh/directory`.
+It uses the actual composer, preload and tool assembly with 39 current tools,
+accepts a synthetic C16384 request and refuses C8192 before HTTP. The fixture
+captures exact transmitted bytes, keeps saved settings unchanged and executes no
+tools or models. Run it inside external resource/descendant limits; Electron has
+a 90-second deadline. See [full-catalog evidence](docs/beholdd-execution-limits.md#full-production-catalog-and-exact-wire-inspection--october-18).
+
 ## Version
 
 Current release: **v11** (compatibility package 11.0.0).

@@ -1,14 +1,15 @@
 # Beholdd execution limits
 
-Beholdd's October 15 Qwen3 tool implementation now accepts the production smoke's
-15-tool subset at the template layer. A metadata-only measurement of its system
-and tools with a short replacement user message is **4826 prompt tokens** and
-**5337 evaluated positions** with the captured explicit 512-token reply allowance.
-The derivative was not transmitted, and bundled MCP was disabled. This does not
-make the request fit the still-qualified C2048 backend: the client's capacity
-refusal remains necessary. The full configured tool catalog and native tool
-execution remain unqualified. See the
-[exact current measurements](https://github.com/exec-software/exec-beholdd/blob/main/docs/hag-editor-context.md#exact-qwen3-tools-and-current-coding-prompt--2026-10-15).
+The October 18 production composer smoke accepts the current **39-tool interactive
+catalog** at C16384. Exact inspection of its actual HTTP body gives **8,079 prompt
+tokens** and **12,174 evaluated positions** with the default 4,096-token reply
+budget. The same catalog at C8192 is refused before HTTP. This qualifies client
+assembly/admission and checkpoint-template tokenization using a synthetic peer;
+native full-catalog prefill and tool execution remain unqualified. Separate
+[bounded 16k GPU probes](https://github.com/exec-software/exec-beholdd/blob/main/docs/hag-16k-probes.md)
+cover late-position attention and full model allocation with early logits, not
+this complete request. Historical 15-tool and derived catalog results retain
+their original scope below.
 
 Antimatter reads `execution_limits.max_evaluated_tokens` from each `/v1/models`
 entry and retains it as the source-scoped `Model.maxEvaluatedTokens`. This is the
@@ -195,3 +196,54 @@ Evidence is joined by `validation.json` in the work root. The smoke report SHA i
 `6f75fa2bda36c22a5307ed5d333993ff2cb59c1922e5b0b2cda6afaae86a80fc`;
 the measurement SHA is
 `c1e0a336120fd1b939e16cc05e14972368873a01c37cea4cd0df8df8c87ba63a`.
+
+### Full production catalog and exact wire inspection — October 18
+
+The additive `--full-catalog` mode passed with the actual production main,
+preload, renderer, restored conversations and composer. Its MCP boundary uses the
+real SDK client/protocol and production `ALL_TOOLS` definitions through an
+in-memory peer; no subprocess or tool handler executes. The composed request has
+21 bundled tools, 15 app tools and three connected-chat tools. Optional Bot,
+skills, third-party extensions, personal context and long history are excluded.
+
+Two fresh private conversations submit `Reply exactly ready.` through sidebar
+and composer clicks. C16384 sends exactly one POST and persists the synthetic
+`ready.` reply. C8192 refuses before any POST. Both preserve all 39 schemas,
+including connected-chat `maximum` bounds, and retain the saved C32768 workload
+settings. `maxItems` appears in the separate optional Bot catalog, not this
+39-tool case. Every MCP session retires, and no tool activity occurs.
+
+The accepted **32,389-byte** HTTP body is retained without reserialization as
+`request-cap16384-full-catalog.wire.json`; its SHA-256 is
+`0762094fb7f43a1d306224a51a865e61ec77b51831fae82c6ccc7b3d3bfa4353`.
+Beholdd's current inspector measured those exact bytes using the pinned
+Qwen3-0.6B Q8_0 checkpoint metadata, without loading weights or inference.
+The refused file is explicitly a production-serialized diagnostic, never a
+transmitted request.
+
+| Case | Exact prompt tokens | Default reply budget | Required positions | HTTP POSTs |
+| --- | ---: | ---: | ---: | ---: |
+| C16384 accepted | 8,079 | 4,096 | 12,174 | 1 |
+| C8192 refused | 8,079 | 2,048 | 10,126 | 0 |
+
+The original five-case smoke also passed after this additive change. The first
+full-catalog attempt exposed a fixture path error: production conversations use
+the private `home/.antimatter` store rather than Electron userData. That failed
+attempt is preserved; the successful fixture asserts the real IPC store path.
+No production application behavior changed.
+
+All six bounded services/cgroups and recorded Electron PIDs retired, and short
+temporary directories were removed. Successful full-catalog smoke peak cgroup
+memory was **588,693,504 bytes**, with **48.125°C** peak Tctl; exact inspection
+peaked at **80,855,040 bytes** and **48.25°C**. Across the preserved failed attempt
+and successful runs, memory peaked at **979,763,200 bytes** and Tctl at **61.75°C**.
+Memory events and task swap remained zero. No model, tool or GPU inference ran
+in this editor suite.
+
+Evidence is under `work/hag-production-catalog-20261018` in the HAG task,
+joined by `validation.json`. Smoke report SHA-256:
+`9660a936fd6051d95726aacbab1e4f4b0e221a99c9310305e294412e4d11a018`;
+measurement SHA-256:
+`b9d41ac03529f8831c79d2812dd6aaf7b621bc0f77eb4a4af15d42d1c5009d1e`.
+Next bound the CPU-reference and native-prefill cost of this captured request
+before attempting a real full-catalog completion.
