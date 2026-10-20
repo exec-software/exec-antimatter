@@ -41,6 +41,9 @@ const expectedPublishedAssets = [
   beholddArchiveName,
   'BEHOLDD_THIRD_PARTY_LICENSES.manifest.json',
   'BEHOLDD_THIRD_PARTY_LICENSES.txt',
+  'BEHOLDD_HAG_THIRD_PARTY_LICENSES.manifest.json',
+  'BEHOLDD_HAG_THIRD_PARTY_LICENSES.txt',
+  'hag-model.json',
   'LICENSE-APACHE-2.0.txt',
   'LLAMA_CPP_LICENSE.txt',
   'README.md',
@@ -232,7 +235,7 @@ console.log('=== Verifying tracked release contract');
 run(process.execPath, ['scripts/verify-release-inputs.mjs']);
 
 console.log('=== Verifying vendored dependencies');
-run(process.execPath, ['scripts/sync-deps.mjs', '--verify', 'beholdd', 'displacer']);
+run(process.execPath, ['scripts/sync-deps.mjs', '--verify', 'beholdd', 'beholdd-hag', 'displacer']);
 run(process.execPath, ['scripts/sync-llama-vulkan.mjs', '--verify']);
 
 console.log('\n=== Running tests');
@@ -249,6 +252,7 @@ const appImage = path.join(DIST, appImageName);
 const unpacked = path.join(DIST, 'linux-unpacked');
 const appExecutable = path.join(unpacked, 'antimatter');
 const embeddedBeholdd = path.join(unpacked, 'resources', 'vendor', 'beholdd', 'bin', 'beholdd');
+const embeddedBeholddHag = path.join(unpacked, 'resources', 'vendor', 'beholdd-hag', 'bin', 'beholdd');
 const embeddedLlamaVulkanRoot = path.join(unpacked, 'resources', 'vendor', 'llama-vulkan');
 const embeddedLlamaVulkan = path.join(
   embeddedLlamaVulkanRoot,
@@ -263,11 +267,13 @@ const embeddedLlamaVulkanLicense = path.join(
 requireFile(appImage, 'AppImage');
 requireFile(appExecutable, 'unpacked Antimatter executable');
 requireFile(embeddedBeholdd, 'embedded Beholdd executable');
+requireFile(embeddedBeholddHag, 'embedded experimental HAG executable');
 requireFile(embeddedLlamaVulkan, 'embedded llama.cpp Vulkan server');
 requireFile(embeddedLlamaVulkanLicense, 'embedded llama.cpp license');
 if (
   !(fs.statSync(appExecutable).mode & 0o111) ||
   !(fs.statSync(embeddedBeholdd).mode & 0o111) ||
+  !(fs.statSync(embeddedBeholddHag).mode & 0o111) ||
   !(fs.statSync(embeddedLlamaVulkan).mode & 0o111)
 ) {
   throw new Error('Packaged Antimatter, Beholdd, and llama.cpp executables must retain executable mode');
@@ -306,6 +312,13 @@ if (
   throw new Error(
     `packaged Beholdd did not execute its command parser as expected: ${beholddSmoke.stderr || beholddSmoke.error}`
   );
+}
+const hagSmoke = spawnSync(embeddedBeholddHag, [], {
+  cwd: ROOT, encoding: 'utf8', timeout: 30_000,
+  env: { PATH: '/usr/bin:/bin', HOME: os.tmpdir(), LANG: 'C', LC_ALL: 'C' },
+});
+if (hagSmoke.error || hagSmoke.status !== 1 || !hagSmoke.stderr?.includes('missing command') || !hagSmoke.stderr.includes('serve')) {
+  throw new Error(`packaged experimental HAG command parser failed: ${hagSmoke.stderr || hagSmoke.error}`);
 }
 const llamaSmoke = spawnSync(embeddedLlamaVulkan, ['--version'], {
   cwd: path.dirname(embeddedLlamaVulkan),
@@ -424,7 +437,7 @@ for (const [source, name, mode] of [
 ]) {
   copyFile(path.join(LINUX_INPUTS, source), path.join(DIST, name), mode);
 }
-for (const name of ['README.md', 'RELEASE_NOTES.md', 'THIRD_PARTY_NOTICES.md', 'model-manifest.json']) {
+for (const name of ['README.md', 'RELEASE_NOTES.md', 'THIRD_PARTY_NOTICES.md', 'model-manifest.json', 'hag-model.json']) {
   copyFile(path.join(RELEASES, name), path.join(DIST, name));
 }
 copyFile(
@@ -448,12 +461,19 @@ copyFile(
   0o644
 );
 
+for (const [source, destination] of [
+  ['THIRD_PARTY_LICENSES.txt', 'BEHOLDD_HAG_THIRD_PARTY_LICENSES.txt'],
+  ['manifest.json', 'BEHOLDD_HAG_THIRD_PARTY_LICENSES.manifest.json'],
+]) {
+  copyFile(path.join(RELEASES, 'licenses', 'beholdd-hag', source), path.join(DIST, destination), 0o644);
+}
+
 const primaryArtifacts = [appImageName, appArchiveName, beholddArchiveName].map((name) => {
   const file = path.join(DIST, name);
   return { name, bytes: fs.statSync(file).size, sha256: sha256(file) };
 });
 const dependencyManifests = Object.fromEntries(
-  ['beholdd', 'displacer', 'llama-vulkan'].map((name) => [
+  ['beholdd', 'beholdd-hag', 'displacer', 'llama-vulkan'].map((name) => [
     name,
     JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor', name, 'manifest.json'), 'utf8')),
   ])
@@ -480,6 +500,7 @@ const manifest = {
     nativeModules: [nativeRelease],
   },
   model: JSON.parse(fs.readFileSync(path.join(RELEASES, 'model-manifest.json'), 'utf8')),
+  experimentalHagModel: JSON.parse(fs.readFileSync(path.join(RELEASES, 'hag-model.json'), 'utf8')),
   dependencies: dependencyManifests,
   backendInventory: { name: 'backend-inventory.json', sha256: sha256(backendInventoryPath) },
   android: androidRelease,

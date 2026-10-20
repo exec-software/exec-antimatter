@@ -1,8 +1,8 @@
 # Antimatter Linux releases
 
-Current release: **v11** (compatibility package 11.0.0).
+Current release: **v12** (compatibility package 12.0.0).
 
-This is the assembly contract for desktop v11 and Android v1. Publication is confirmed by the
+This is the assembly contract for desktop v12 and Android v1. Publication is confirmed by the
 build server's `antimatter/latest.json` and each build's manifest and checksums; this source guide
 is not a publication receipt. Use the instructions accompanying the published build you download.
 
@@ -22,8 +22,8 @@ retains the last ten builds; installed copies use the same feed for verified aut
 
 Allow about 30.25 GiB for the default model download, plus the app and temporary files. Use
 `./install.sh --skip-model` if you will configure your own model or API provider instead.
-For GPU inference, select **llama.cpp compatibility (Vulkan)** in the Model Library. Native
-Beholdd is the CPU source; the bundled Vulkan runtime still needs a working system GPU driver.
+For GPU inference, select **llama.cpp compatibility (Vulkan)** in the Model Library. The default
+Beholdd source uses the CPU; the bundled Vulkan runtime still needs a working system GPU driver.
 
 ## Optional private GitHub distribution
 
@@ -36,11 +36,11 @@ inputs locally rather than piping a network response into a shell:
 ```bash
 gh auth login
 antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
-gh release download v11.0.0 \
+gh release download v12.0.0 \
   --repo exec-software/exec-antimatter \
   --pattern install.sh \
   --pattern uninstall.sh \
-  --pattern Antimatter-11.0.0-linux-x86_64.tar.gz \
+  --pattern Antimatter-12.0.0-linux-x86_64.tar.gz \
   --pattern SHA256SUMS \
   --pattern beholdd.streaming.yaml \
   --pattern co.antimatter.app.svg \
@@ -49,7 +49,7 @@ chmod 755 "$antimatter_release_dir/install.sh"
 "$antimatter_release_dir/install.sh"
 ```
 
-If `Antimatter-11.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
+If `Antimatter-12.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
 local assets are used. Otherwise the installer downloads them from the same GitHub release. The
 tarball is the preferred Linux payload: it contains the unpacked application and does not require
 AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
@@ -59,15 +59,17 @@ session; the installer does not attempt an anonymous GitHub download.
 
 | Asset | Purpose |
 | --- | --- |
-| `Antimatter-11.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
-| `Antimatter-11.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
-| `beholdd-11.0.0-linux-x86_64.tar.gz` | Standalone copy of the exact bundled inference server |
-| `Antimatter-Android-v1-11.0.0.apk` | Production-signed Android v1, compatibility package 11.0.0 |
+| `Antimatter-12.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-12.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-12.0.0-linux-x86_64.tar.gz` | Standalone copy of the unchanged bundled CPU inference server |
+| `Antimatter-Android-v1-12.0.0.apk` | Production-signed Android v1, compatibility package 12.0.0 |
 | `ANDROID_README.md`, `android-release.json` | Mobile installation guidance and source/APK/signer provenance |
 | `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
 | `beholdd.streaming.yaml`, `co.antimatter.app.svg` | Hash-pinned installer support files |
 | `model-manifest.json`, `release-manifest.json` | Exact model, source, build, dependency, ABI, and artifact provenance |
-| `backend-inventory.json` | Verified packaged CPU/Vulkan runtime identities, library hashes, host requirements, and build-host device enumeration |
+| `backend-inventory.json` | Verified packaged CPU/Vulkan/HAG runtime identities, library hashes, host requirements, and build-host Vulkan device enumeration |
+| `hag-model.json` | Pinned optional Qwen3 0.6B HAG model download identity |
+| `BEHOLDD_HAG_THIRD_PARTY_LICENSES.txt`, `BEHOLDD_HAG_THIRD_PARTY_LICENSES.manifest.json` | Exact feature-enabled Beholdd/HAG license graph and attribution |
 | `SHA256SUMS` | Digest inventory covering every other published asset |
 | `LICENSE-APACHE-2.0.txt` | Full Apache License 2.0 text used by Beholdd and the default model |
 | `LLAMA_CPP_LICENSE.txt` | MIT license for the pinned llama.cpp Vulkan compatibility runtime |
@@ -96,7 +98,7 @@ The release assembler places the installer, archive, and checksums together unde
 Run the sibling installer there, or name an archive explicitly:
 
 ```bash
-./install.sh --package ./Antimatter-11.0.0-linux-x86_64.tar.gz
+./install.sh --package ./Antimatter-12.0.0-linux-x86_64.tar.gz
 ```
 
 The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
@@ -109,7 +111,7 @@ XDG_DATA_HOME="$antimatter_qa_root/data" \
 XDG_CONFIG_HOME="$antimatter_qa_root/config" \
 XDG_STATE_HOME="$antimatter_qa_root/state" \
 XDG_BIN_HOME="$antimatter_qa_root/bin" \
-./install.sh --skip-model --package ./Antimatter-11.0.0-linux-x86_64.tar.gz
+./install.sh --skip-model --package ./Antimatter-12.0.0-linux-x86_64.tar.gz
 ```
 
 The installer validates the archive layout before extracting, rejects all archive links and special
@@ -124,7 +126,7 @@ All paths honor the XDG variables in effect while the installer runs:
 
 | Purpose | Default path |
 | --- | --- |
-| Versioned application | `~/.local/share/antimatter/releases/11.0.0` |
+| Versioned application | `~/.local/share/antimatter/releases/12.0.0` |
 | Active-version link | `~/.local/share/antimatter/current` |
 | Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
 | Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
@@ -167,8 +169,7 @@ v2 GPU execution is completed. Native Beholdd v2 remains the bundled CPU path an
 when the compatibility source is unavailable.
 
 The compatibility service is lazy: it does not start or load the roughly 30 GiB checkpoint merely
-because Antimatter starts. The model stays unloaded until **llama.cpp compatibility (Vulkan)** is
-selected for inference, and is released again when that compatibility service stops. This avoids
+because Antimatter starts. The model stays unloaded until the first chat prompt is sent to **llama.cpp compatibility (Vulkan)**, and is released again when that compatibility service stops. This avoids
 loading the same checkpoint in both the native and compatibility services during ordinary use.
 
 Antimatter bundles the application-side Vulkan compatibility runtime, not a graphics driver. The
@@ -188,6 +189,31 @@ On Ubuntu 22.04 and Debian 12 the loader and OpenSSL ABI are normally provided b
 `libssl3`; the correct vendor or Mesa ICD package depends on the GPU. GPU drivers, kernel modules,
 firmware, and ICD configuration are deliberately not bundled. A machine without a usable Vulkan
 device continues on native Beholdd v2's CPU path.
+
+## Experimental HAG opt-in
+
+After updating, the welcome notice offers HAG as an optional backend. It uses a separate
+Beholdd executable at `resources/vendor/beholdd-hag/bin/beholdd`; the standard CPU and Vulkan
+engines remain available. Enable it in **Settings → Experimental → HAG runtime**, or use **Turn off HAG** there to revert. Disabling it preserves the
+model download and your existing sources, so you can switch back to your usual engine.
+
+The opt-in downloads only the exact Qwen3 0.6B Q8_0 checkpoint described by `hag-model.json`
+(639,447,744 bytes, about 610 MiB), verifies its size and SHA-256, and runs it separately from
+OpenMythos and the installer's default model. The download is not part of the app archive;
+enabling HAG only registers the source and downloads or verifies its checkpoint. Choosing a
+model does not start or load it. The first prompt sent to that model starts its contained
+service and triggers the model load. Services may start with the computer only when they
+can stay unloaded; HAG and the direct llama.cpp services start lazily to preserve that rule.
+
+This first experimental package supports Linux x86_64, AMD PCI `0x1002:0x1586` / GFX1151,
+an accessible amdgpu render node and a systemd user session. It does not broaden HAG support
+to other GPUs or checkpoints. The composer preview is text-only: up to 64 output tokens,
+a conservative 1,024-position total budget, and no tools, project instructions or memory context.
+Existing user/assistant history is preserved when it fits; tool-bearing or over-budget history
+is refused without deleting it. The runtime allocates a 16,384-position context internally,
+but that does not increase the preview limit or qualify the full 8,079-token editor tool prompt.
+Package verification checks provenance, dependencies and launchability without opening a HAG
+compute device; it is not a GPU inference qualification for every receiving computer.
 
 ## Updates
 
@@ -265,23 +291,33 @@ project's GitHub Releases page and compare release metadata before running them.
 
 ## Maintainer assembly contract
 
-First build the internal projects from clean sibling checkouts with
-`node scripts/sync-deps.mjs --release beholdd displacer`; their exact commits and artifact hashes
-land in the tracked vendor manifests. Import the pinned upstream Vulkan payload with
+Keep the existing CPU fallback payload pinned to its reviewed `vendor/beholdd/manifest.json`.
+Build the separate HAG payload from the exact clean Beholdd commit selected by
+`scripts/deps.json` with `node scripts/sync-deps.mjs --release beholdd-hag`; its command enables
+`hag-native` and records that feature alongside the source commit. `ANTIMATTER_BEHOLDD_HAG_SOURCE`
+can select a clean checkout at that pin. The build must meet the same glibc 2.34 ceiling as the
+rest of the package. Use a compatible build host/sysroot rather than weakening the verifier.
+The HAG model descriptor is copied from tracked `releases/hag-model.json` and hash-bound in the
+vendor manifest. To rebuild other internal projects deliberately, use
+`node scripts/sync-deps.mjs --release beholdd displacer`; do not resync the CPU fallback merely
+to package HAG. Import the pinned upstream Vulkan payload with
 `npm run deps:llama-vulkan -- --archive /path/to/llama-b11223-bin-ubuntu-vulkan-x64.tar.gz` (or omit
 `--archive` to download it), then run `npm run deps:llama-vulkan:verify`. The importer requires the
 exact 31,348,616-byte archive with SHA-256
 `d4505b5752a967e070fb418ec1d365d4448d692eccea1d7d4d0a6e75b7300025`, validates every tar member,
 rejects traversal and special files, and materializes safe in-tree archive symlinks as regular
 files. Run `npm run licenses:beholdd` whenever Beholdd's commit or
-locked runtime graph changes, and review the generated attribution corpus. `npm run release:linux`
+locked runtime graph changes, and review the generated attribution corpus. Generate the separate
+HAG graph with `node scripts/generate-beholdd-licenses.mjs --component beholdd-hag`; it includes
+the exact `hag-native` feature graph and the statically linked MIT-licensed `exec-hag` package.
+Both graphs are required by `release:verify`. `npm run release:linux`
 then creates a detached worktree at the clean Antimatter `HEAD`, copies only those verified vendor
 payloads into it, runs a fresh `npm ci`, and publishes the result atomically to the ignored
 `releases/dist` directory after every check passes. The live development checkout and its
 `node_modules` remain untouched.
 
 The application archive has one top-level directory named
-`Antimatter-11.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
+`Antimatter-12.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
 named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
 the exact asset allowlist. The tracked inputs in this directory remain separate from generated
 binaries so the release contract is reviewable without committing an application or model
@@ -307,8 +343,12 @@ Linux release assembly also requires a working Docker daemon. It rebuilds only t
 `node-pty` package in the official `node:22.22.1-bullseye` image pinned by digest in
 `scripts/lib/native-release.mjs` (glibc 2.31/GCC 10.2.1). Fresh isolated `npm ci` verifies the npm
 source archives against the lockfile; Electron headers are downloaded for the installed Electron
-version and verified against the official SHA-256 inventory. The compiler container has networking
-disabled, reads dependency inputs only, and writes to disposable scratch storage.
+version and verified against the official SHA-256 inventory. Every compiler/smoke container has networking disabled and its own 3-GiB memory limit,
+zero swap allowance, one-CPU quota and 256-task cap. Compilation uses one job, and each
+container command has a 600-second deadline with a ten-second kill grace. These limits
+are recorded and checked in the native build receipt because Docker-created containers do
+not inherit a wrapping user service's cgroup. Inputs remain read-only; outputs use disposable
+scratch storage.
 
 Both an actual PTY inside that older container and an actual Electron PTY must pass. The release
 manifest records package integrity pins, source/header hashes, image/compiler identity, binary
@@ -406,7 +446,7 @@ The importer atomically replaces the assembled release with the signed APK, `AND
 `android-release.json`, an updated manifest/allowlist and complete `SHA256SUMS`. The provenance
 records the source commit, unsigned and signed hashes, production signer fingerprint, public v1
 label, compatibility version and upgrade counter. Staging refuses an absent or pending mobile
-artifact. The final build-server handoff contains 21 files; the hidden unsigned input is excluded.
+artifact. The final build-server handoff contains 24 files; the hidden unsigned input is excluded.
 Run the printed buildd command with `verify` first, then with `import` to publish.
 
 Existing debug-signed phone installations cannot upgrade in place to the new production signer.

@@ -1,4 +1,38 @@
-# Antimatter v11
+# Antimatter v12
+
+Desktop **v12** adds an optional experimental HAG backend. The compatibility build is
+**12.0.0**; Android remains **v1**, with upgrade counter **10009**.
+
+- **Try HAG after updating:** the welcome notice offers **Download & enable HAG** or **Keep current setup**. Enabling it
+  provisions the pinned Qwen3 0.6B Q8_0 model (639,447,744 bytes, about 610 MiB) and a
+  separate native Beholdd source. Enabling HAG or choosing its model keeps it unloaded;
+  the first chat prompt starts its service and loads the model. You can select **Turn off HAG** in **Settings → Experimental → HAG runtime** and continue
+  using your existing model sources.
+- **Your working engines stay available:** the existing Beholdd CPU and llama.cpp Vulkan
+  backends are still bundled. HAG does not replace OpenMythos or change its runtime profile.
+- **Model selection stays cold:** choosing a model or restoring a saved selection no longer
+  starts local model services. Models load on the first chat prompt; catalog and readiness
+  checks remain observational.
+- **Experimental hardware and model scope:** this release supports Linux x86_64 with AMD
+  `0x1002:0x1586` / GFX1151, an accessible amdgpu render node and a systemd user session.
+  The supported model is the pinned Qwen3 0.6B checkpoint. Other GPUs, models and quantizations
+  are not enabled by this opt-in. The initial composer preview is text-only, with up to 64
+  output tokens and a conservative 1,024-position total budget. It omits tools, project
+  instructions and memory context; existing history must fit and cannot contain tool turns.
+  Over-budget or tool-bearing histories are refused without deleting conversation content.
+  The complete 8,079-token editor tool prompt and broad production workloads remain unqualified.
+- **Separate, verifiable payload:** HAG ships in its own executable, with its source revision,
+  Cargo feature set, model identity and complete license corpus recorded in the release.
+  Disabling it keeps the downloaded model for a later retry.
+
+The backend remains experimental. Its internal 16,384-position allocation does not enlarge
+this release's bounded composer preview or qualify every position for numerical correctness
+or performance.
+Existing Android pairing and the protected production signing identity are preserved.
+
+---
+
+# Antimatter v11 — previous release
 
 Desktop **v11** brings the recent workspace, Ny, model, voice, and coordination work into a
 Linux x86_64 release. The Android companion graduates to **v1**, with repaired connection and

@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
+  type ReactNode,
 } from 'react';
 import { ArrowUp, Mic, Plus, Sparkles, Square, X } from 'lucide-react';
 import { canAcceptSuggestion, type FollowUpSuggestion } from '../../lib/followUpSuggestion';
@@ -24,6 +25,12 @@ interface Props {
   disabledReason?: string;
   /** Nonblocking lifecycle information, such as an engine waiting for its first request. */
   sourceHint?: string;
+  /** A source-specific mode explanation that stays visible beside the draft. */
+  sourceNotice?: ReactNode;
+  /** Hide tool permissions and refuse attachments for a bounded text-only source. */
+  textOnly?: boolean;
+  /** Lets a floating composer reserve room for a longer source notice. */
+  onHeightChange?(height: number): void;
   /** A turn is in flight; the send control becomes a stop control. */
   streaming?: boolean;
   onStop?: () => void;
@@ -90,6 +97,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     disabled = false,
     disabledReason,
     sourceHint,
+    sourceNotice,
+    textOnly = false,
+    onHeightChange,
     streaming = false,
     onStop,
     placeholder = 'Send a message...',
@@ -122,6 +132,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   const [skippedNote, setSkippedNote] = useState('');
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingFileReads = useRef(0);
   const draftSettledWaiters = useRef(new Set<() => void>());
@@ -162,7 +173,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         setMessage(text);
         textareaRef.current?.focus();
       },
-      openFiles: () => fileInputRef.current?.click(),
+      openFiles: () => { if (!textOnly) fileInputRef.current?.click(); },
       currentDraft: () => ({ ...latest.current }),
       flushDraft: async () => {
         if (pendingFileReads.current) {
@@ -173,7 +184,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         return current;
       },
     }),
-    [threadId]
+    [threadId, textOnly]
   );
 
   useEffect(() => {
@@ -183,9 +194,21 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     textarea.style.height = `${Math.min(textarea.scrollHeight, MAX_TEXTAREA_HEIGHT)}px`;
   }, [message]);
 
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form || !onHeightChange) return;
+    const measure = () => onHeightChange(Math.ceil(form.getBoundingClientRect().height));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(form);
+    return () => observer.disconnect();
+  }, [onHeightChange]);
+
   // While a turn is running the composer stays usable, and what you type becomes a steer.
   const steering = streaming && !!onSteer;
-  const canSend = steering ? message.trim().length > 0 : !disabled && (message.trim().length > 0 || attachments.length > 0);
+  const attachmentProblem = textOnly && attachments.length > 0
+    ? 'Remove the attached files to use this text-only preview, or choose another model.' : null;
+  const canSend = steering ? message.trim().length > 0 : !disabled && !attachmentProblem && (message.trim().length > 0 || attachments.length > 0);
 
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
@@ -234,6 +257,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
     if (!files.length) return;
+    if (textOnly) { setSkippedNote('Files are unavailable for this text-only preview.'); return; }
     pendingFileReads.current += 1;
 
     const added: Attachment[] = [];
@@ -274,8 +298,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
       : 'border-t border-line bg-surface-2 px-4 pb-3 pt-3';
 
   return (
-    <form className={shell} onSubmit={submit}>
+    <form ref={formRef} className={shell} onSubmit={submit}>
       <div className={variant === 'bar' ? 'mx-auto w-full max-w-3xl' : 'w-full'}>
+        {sourceNotice}
         {accessError && <p role="alert" className="mb-2 text-xs text-danger">{accessError}</p>}
         <div className="rounded-xl border border-line bg-surface-3 transition focus-within:border-primary/60">
           {offerSuggestion && suggestion && (
@@ -328,21 +353,21 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={disabled}
+              disabled={disabled || textOnly}
               aria-label="Add files"
-              title="Add files"
+              title={textOnly ? 'Files are unavailable for this text-only preview' : 'Add files'}
               className={iconButtonClass}
             >
               <Plus size={17} />
             </button>
-            <AccessMenu
+            {!textOnly && <AccessMenu
                 settings={access}
                 onChange={onChangeAccess}
                 workspace={workspace}
                 confirmed={workspaceConfirmed}
                 onConfirm={onConfirmWorkspace}
                 onChooseDirectory={onChooseWorkspace}
-              />
+              />}
 
             <div className="ml-auto flex min-w-0 items-center gap-1">
               <ModelPicker
@@ -385,7 +410,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
           </div>
         </div>
 
-        {skippedNote ? (
+        {attachmentProblem ? (
+          <p role="alert" className="mt-2 px-1 text-[11px] text-danger">{attachmentProblem}</p>
+        ) : skippedNote ? (
           <p className="mt-2 px-1 text-[11px] text-danger">{skippedNote}</p>
         ) : disabledReason ? (
           <p className="mt-2 px-1 text-[11px] text-danger">{disabledReason}</p>

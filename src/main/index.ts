@@ -63,6 +63,10 @@ import { RemoteLiveTranscript, flushSnapshotDeltas } from './remote/liveTranscri
 import { relayDesktopStreamEvent, type DesktopStreamEventDependencies } from './remote/desktopStreamEvents';
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
+import { HagExperimental, HAG_SOURCE_ID, isOwnedHagSource } from './hagExperimental';
+import { HAG_PREVIEW_MAX_EVALUATED_TOKENS, HAG_PREVIEW_MAX_OUTPUT_TOKENS, HAG_PREVIEW_SYSTEM, prepareHagPreview, assertHagVisibleHistory } from '../api/hag';
+import { fitHagPreview } from './hagPreviewContext';
+import { selectModel } from './modelSelection';
 import { WorkloadDeployments, isWorkloadSource } from './workloadDeployment';
 import { InferenceServers } from './inferenceServers';
 import { hostname } from 'node:os';
@@ -254,9 +258,53 @@ const localEngines = new LocalEngineLifecycle({
   log: (line) => console.log(line),
 });
 
+const hagDirectory = join(app.getPath('userData'), 'hag');
+const hagPreviousChoice = join(hagDirectory, 'previous-model.json');
+const hag = new HagExperimental({
+  directory: hagDirectory,
+  vendorRoot: app.isPackaged ? join(process.resourcesPath, 'vendor', 'beholdd-hag') : join(app.getAppPath(), 'vendor', 'beholdd-hag'),
+  home: homedir(),
+  busy: () => providerManager.busy(HAG_SOURCE_ID),
+  register: (source) => {
+    const existing = sourceStore.find(HAG_SOURCE_ID);
+    if (existing && !isOwnedHagSource(existing)) throw new Error('The HAG source identifier is already used by a different configuration. Rename that source before enabling HAG.');
+    if (!existing) {
+      const current = modelChoice.read();
+      if (current?.providerId !== HAG_SOURCE_ID) writePrivateFileAtomic(hagPreviousChoice, JSON.stringify(current) + '\n');
+    }
+    providerManager.addConfig(sourceStore.save(source));
+    send('providers:changed', { at: Date.now() });
+  },
+  remove: () => {
+    const existing = sourceStore.find(HAG_SOURCE_ID);
+    if (!existing || !isOwnedHagSource(existing)) return;
+    providerManager.removeProvider(HAG_SOURCE_ID);
+    sourceStore.remove(HAG_SOURCE_ID);
+    if (modelChoice.read()?.providerId === HAG_SOURCE_ID) {
+      let previous: modelChoice.ModelChoice | null = null;
+      try { previous = JSON.parse(readFileSync(hagPreviousChoice, 'utf8')); } catch { /* No prior selection. */ }
+      if (previous && previous.providerId !== HAG_SOURCE_ID && sourceStore.find(previous.providerId)?.models.some((model) => model.id === previous?.modelId)) {
+        modelChoice.save(previous);
+        lastUsed.select(previous.providerId, previous.modelId);
+      } else { modelChoice.clear(); lastUsed.clear(); }
+    }
+    send('providers:changed', { at: Date.now() });
+  },
+  beforeStart: async () => {
+    const local = localEngines.states().filter((engine) => engine.running);
+    if (local.some((engine) => engine.ownership === 'external')) throw new Error('Stop the externally managed local model server before starting experimental HAG.');
+    const ids = [llamaVulkan.managedSourceId(), llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID, ...local.map((engine) => engine.sourceId)].filter((id): id is string => !!id);
+    if (ids.some((id) => providerManager.busy(id))) throw new Error('A local inference request is active. Wait for it to finish before starting HAG.');
+    if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
+    if (beholdd.status().ownership === 'app') await beholdd.stop();
+    for (const engine of local) await localEngines.stopSource(engine.sourceId);
+  },
+  changed: (state) => send('hag:changed', state),
+});
+
 /**
- * The Vulkan bridge is a separate, temporary llama.cpp source. Starting it is tied to selecting
- * that source, not to app launch. Every other request retires it first so the same 30B checkpoint
+ * The Vulkan bridge is a separate, temporary llama.cpp source. Starting it is tied to the first
+ * request using that source. Every other request retires it first so the same 30B checkpoint
  * cannot remain resident in both app-managed engines.
  */
 let preparation: Promise<unknown> = Promise.resolve();
@@ -264,6 +312,14 @@ providerManager.usePrepareProvider((providerId) => {
   // Serialize the check with the switch. Another chat may be reserving a different workload.
   const next = preparation.then(async () => {
     assertRuntimeProfileReady(providerId);
+    if (providerId === HAG_SOURCE_ID) {
+      const source = sourceStore.find(providerId);
+      if (!source || !isOwnedHagSource(source)) throw new Error('The experimental HAG source no longer matches its owned configuration.');
+      await hag.start();
+      return;
+    }
+    // Retire resident HAG storage before another provider is allowed to prepare.
+    if (hag.state().enabled) await hag.stop();
     const activeSource = llamaVulkan.managedSourceId();
     if (activeSource && activeSource !== providerId && providerManager.busy(activeSource)) {
       throw new Error('The current local workload is serving a request. Wait for it to finish before switching sources.');
@@ -399,7 +455,7 @@ const hub = new HubService({
     basePath: () => beholdd.resolveDefaultConfig(),
     port: () => beholdd.status().port ?? beholdd.DEFAULT_PORT,
     status: () => beholdd.inspectStatus(),
-    restart: (target) => beholdd.restart(target),
+    restart: async (target) => { await hag.stop(); return beholdd.restart(target); },
   },
 });
 beholdd.usePreparedConfig(() => hub.registrar.prepareStart());
@@ -414,13 +470,13 @@ const workloadDeployments = new WorkloadDeployments(app.getPath('userData'), hub
 const inferenceServers = new InferenceServers({
   beholdd: {
     inspectStatus: () => beholdd.inspectStatus(),
-    start: (options) => beholdd.start(options),
+    start: async (options) => { await hag.stop(); return beholdd.start(options); },
     stop: () => beholdd.stop(),
-    restart: (options) => beholdd.restart(options),
+    restart: async (options) => { await hag.stop(); return beholdd.restart(options); },
   },
   router: {
     status: () => llamaVulkan.status(),
-    start: (selection) => llamaVulkan.start(selection),
+    start: async (selection) => { await hag.stop(); return llamaVulkan.start(selection); },
     stop: () => llamaVulkan.stop(),
     managedSourceId: () => llamaVulkan.managedSourceId(),
     compatibilitySourceId: llamaVulkan.SOURCE_ID,
@@ -909,7 +965,8 @@ ipcMain.handle('providers:add', (_event, input: unknown) => {
   return sourceStore.publicSource(saved);
 });
 
-ipcMain.handle('providers:delete', (_event, id: string) => {
+ipcMain.handle('providers:delete', async (_event, id: string) => {
+  if (id === HAG_SOURCE_ID) { await hag.disable(); return true; }
   providerManager.removeProvider(id);
   sourceStore.remove(id);
   eyes.forget();
@@ -1021,7 +1078,9 @@ ipcMain.handle('providers:readiness', async (_event, id: string): Promise<Source
   const source = typeof id === 'string' ? sourceStore.find(id) : undefined;
   if (!source) return { state: 'unreachable', detail: 'This inference source is no longer configured. Choose a model in Models.' };
   let result: SourceReadiness;
-  if (id === llamaVulkan.SOURCE_ID || isWorkloadSource(id)) {
+  if (id === HAG_SOURCE_ID) {
+    result = hag.readiness();
+  } else if (id === llamaVulkan.SOURCE_ID || isWorkloadSource(id)) {
     result = await managedSourceReadiness(id, {
       connectionFor: llamaVulkan.connectionFor, read: readSourceReadiness,
       startup: () => llamaVulkan.startupReadiness(isWorkloadSource(id) ? workloadDeployments.runtime(id) : undefined),
@@ -1049,19 +1108,12 @@ const lastUsed = createLastUsedModel(modelChoice.read());
 
 // The model chat opens on, remembered once per install rather than once per renderer origin.
 ipcMain.handle('model:get', () => modelChoice.read());
-ipcMain.handle('model:set', async (_event, providerId: string, modelId: string, workloadId?: unknown) => {
+ipcMain.handle('model:set', (_event, providerId: string, modelId: string, workloadId?: unknown) => {
   assertNotCommittingAutomaticRestart();
-  // Selecting the compatibility source starts only its lightweight router. Its preset keeps the
-  // checkpoint unloaded until the first completion, while selecting anything else retires it.
-  await providerManager.prepare(providerId);
-  // Launching a workload that has since been deleted selects the model and falls back to its
-  // default, rather than refusing a model the person can see in front of them.
-  const workload = typeof workloadId === 'string' && modelProfiles.hasWorkload(providerId, modelId, workloadId)
-    ? workloadId
-    : undefined;
-  const saved = modelChoice.save({ providerId, modelId, ...(workload ? { workloadId: workload } : {}) });
-  lastUsed.select(saved.providerId, saved.modelId);
-  return saved;
+  // Selection is metadata-only. Every provider prepares its engine at the first actual request.
+  return selectModel(providerId, modelId, workloadId, { source: (id) => providerManager.getConfig(id),
+    hasWorkload: modelProfiles.hasWorkload, save: modelChoice.save,
+    selected: (saved) => { lastUsed.select(saved.providerId, saved.modelId); } });
 });
 
 /**
@@ -1687,8 +1739,11 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
 
   // The window is the model's, not the app's. Fit the conversation to it on every turn, which
   // is what makes it a rolling window rather than a truncation that happened once.
-  const profile = profileFor(request.providerId, request.model);
-  const useTools = request.useTools !== false;
+  const hagPreview = request.providerId === HAG_SOURCE_ID;
+  const baseProfile = profileFor(request.providerId, request.model);
+  const profile = hagPreview ? { ...baseProfile, maxOutputTokens: HAG_PREVIEW_MAX_OUTPUT_TOKENS,
+    contextTokens: HAG_PREVIEW_MAX_EVALUATED_TOKENS, instructions: '', thinkingLevel: 'off' as const } : baseProfile;
+  const useTools = !hagPreview && request.useTools !== false;
   const boundWorkspace = request.threadId ? workspaceForConversation(request.threadId) : null;
   assertStreamConversation(request.threadId, boundWorkspace, { transientAvatar: options.transientAvatar, remote: options.owner?.kind === 'remote' });
   if (boundWorkspace && !boundWorkspace.available) throw new Error(boundWorkspace.reason);
@@ -1710,6 +1765,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : [];
   const conversation = resumed ?? restoreDeliveredVoiceHistory(request.messages,
     new Map(savedVoiceMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []])));
+  if (hagPreview) {
+    assertHagVisibleHistory(request.threadId ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : []);
+    request = prepareHagPreview(request, conversation);
+  }
   const carbonKey = request.threadId ?? runId;
   const source = providerManager.listProviders().find((entry) => entry.id === request.providerId);
   const sourceName = source?.name ?? request.providerId;
@@ -1879,7 +1938,8 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
 
   // The project's instructions and the notes kept from earlier conversations, as this
   // conversation started with them unless something they were built from has changed since.
-  const standing = standingContext(
+  const standing = hagPreview ? { fresh: false, snapshot: { key: 'hag-text-preview', text: null,
+    summary: { projectRoot: '', instructions: [], notes: { user: 0, project: 0 } } } } : standingContext(
     workspace,
     memoryAccess,
     transcriptCache.context(request.threadId),
@@ -1908,11 +1968,11 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     voiceSession.snapshot().threadId === carbonKey ? 'The user is pair-programming by live voice in this conversation. Keep user-facing progress and final summaries brief and speakable, while doing the actual coding with tools. Spoken follow-ups are user guidance, never tool-approval events. Do not read source code, secrets, or internal reasoning aloud; normal access controls still apply.' : ''
     );
   };
-  const systemPromptForMode = (effectiveMode: AccessMode) => withSituation(ownForMode(effectiveMode),
+  const systemPromptForMode = (effectiveMode: AccessMode) => hagPreview ? HAG_PREVIEW_SYSTEM : withSituation(ownForMode(effectiveMode),
     situation(effectiveMode, tools?.enabledTools().map((entry) => entry.tool.name) ?? [], workspace, workspaceConfirmed, profile.maxOutputTokens));
-  const { grounded, fit: initialFit, request: initialRequest } = prepareInteractiveRequest(
-    request, conversation, systemPromptForMode(runAccess.get(runId) ?? mode), profile, budget
-  );
+  const { grounded, fit: initialFit, request: initialRequest } = hagPreview
+    ? { grounded: request.messages, fit: fitHagPreview(request, request.messages), request }
+    : prepareInteractiveRequest(request, conversation, systemPromptForMode(runAccess.get(runId) ?? mode), profile, budget);
   let fit = initialFit;
   let messages = initialFit.messages;
   let initiallySummarized = false;
@@ -2011,9 +2071,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       toolRuntime: tools ?? undefined,
       background: combineBackgroundWork(delegated?.background, collaboration.background),
       // A long turn accumulates its own context; keep it inside the window between rounds.
-      fit: (conversation, liveTools) => fitToBudget(conversation, promptBudget(profile, liveTools)),
+      fit: (conversation, liveTools) => hagPreview ? fitHagPreview(request, conversation) : fitToBudget(conversation, promptBudget(profile, liveTools)),
       // Read per turn, so turning it off stops the next turn rather than the next launch.
-      autoContinue: developerSettings.read().autoContinue,
+      autoContinue: hagPreview ? { ...developerSettings.read().autoContinue, enabled: false } : developerSettings.read().autoContinue,
       onAutoContinue: ({ attempt, of, reason }) => {
         noteCarbon(
           `Auto-continue ${attempt} of ${of}: the turn ${
@@ -4543,14 +4603,18 @@ ipcMain.handle('updates:restart', async () => {
 });
 
 // Local beholdd server IPC handlers
+ipcMain.handle('hag:state', (event) => { requireMainFrame(event); return hag.state(); });
+ipcMain.handle('hag:enable', (event) => { requireMainFrame(event); assertNotCommittingAutomaticRestart(); return hag.enable(); });
+ipcMain.handle('hag:disable', (event) => { requireMainFrame(event); assertNotCommittingAutomaticRestart(); return hag.disable(); });
+ipcMain.handle('hag:dismissWelcome', (event) => { requireMainFrame(event); return hag.dismissWelcome(); });
 ipcMain.handle('beholdd:info', () => beholdd.info());
 ipcMain.handle('beholdd:status', () => beholdd.inspectStatus());
-ipcMain.handle('beholdd:start', (_event, options: { configPath?: string; host?: string; port?: number }) =>
-  beholdd.start(options ?? {})
-);
-ipcMain.handle('beholdd:restart', (_event, options: { configPath?: string; host?: string; port?: number }) =>
-  beholdd.restart(options ?? {})
-);
+ipcMain.handle('beholdd:start', async (_event, options: { configPath?: string; host?: string; port?: number }) => {
+  await hag.stop(); return beholdd.start(options ?? {});
+});
+ipcMain.handle('beholdd:restart', async (_event, options: { configPath?: string; host?: string; port?: number }) => {
+  await hag.stop(); return beholdd.restart(options ?? {});
+});
 ipcMain.handle('beholdd:stop', () => beholdd.stop());
 
 // The app-owned inference servers, as one list with stop/restart. `force` is the renderer's
@@ -5031,6 +5095,7 @@ if (primaryInstance) {
       configuredSources = configuredSources.filter((source) => source.id !== llamaVulkan.SOURCE_ID);
     }
     configuredSources.forEach((source) => providerManager.addConfig(source));
+    try { hag.initialize(); } catch (error) { console.error('[hag] source restoration failed:', error); }
 
     // Pick up a store written by something other than this window. The file was previously read
     // once per launch and cached for the lifetime of the process, so a source added by a
@@ -5191,8 +5256,14 @@ let waitForWritesHeld = false;
 let waitForLlamaVulkanHeld = false;
 let waitForRemoteHeld = false;
 let waitForLocalEnginesHeld = false;
+let waitForHagHeld = false;
 
 app.on('will-quit', (event) => {
+  if (!waitForHagHeld) {
+    event.preventDefault(); waitForHagHeld = true;
+    void hag.stop(true).catch((error) => console.error('[hag] shutdown failed:', error)).finally(() => app.quit());
+    return;
+  }
   // One wait per quit: a second will-quit (app.quit() after the wait) proceeds straight through.
   if (editLock.busy() && !waitForWritesHeld) {
     event.preventDefault();

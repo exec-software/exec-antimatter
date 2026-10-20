@@ -5,6 +5,7 @@ import { BaseProvider } from './base';
 import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import { conversationTokens, toolDefinitionTokens } from '../tokenEstimate';
+import { HAG_SOURCE_ID, assertHagPreview } from '../hag';
 import {
   boundedResponseJson,
   boundedResponseText,
@@ -232,6 +233,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 
   private body(request: ChatRequest, stream: boolean): Record<string, unknown> {
+    if (this.config.id === HAG_SOURCE_ID) assertHagPreview(request);
     const capacity = this.config.models.find((model) => model.id === request.model)?.maxEvaluatedTokens;
     if (capacity !== undefined && capacity !== null) {
       // Discovery validates this, but stored source JSON may predate or bypass discovery.

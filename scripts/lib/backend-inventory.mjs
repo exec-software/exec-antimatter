@@ -62,10 +62,10 @@ function checkedRun(runCommand, command, args, cwd, label) {
   return `${result.stdout ?? ''}${result.stderr ?? ''}`;
 }
 
-function verifyBeholdd(root, expectedRoot, runCommand) {
+function verifyBeholdd(root, expectedRoot, runCommand, name = 'beholdd') {
   const files = payloadFiles(root);
   const recorded = manifest(root, expectedRoot);
-  if (recorded.schemaVersion !== 1 || recorded.name !== 'beholdd' || !Array.isArray(recorded.artifacts)) {
+  if (recorded.schemaVersion !== 1 || recorded.name !== name || !Array.isArray(recorded.artifacts)) {
     fail('Beholdd manifest identity is invalid');
   }
   if (recorded.dirty !== false || !/^[0-9a-f]{40}$/.test(recorded.commit ?? '')) fail('Beholdd source is not a clean exact commit');
@@ -109,7 +109,17 @@ function deviceProbe(binary, runCommand, enabled) {
 export function createBackendInventory({ repositoryRoot, packagedVendorRoot, probeDevices = true, runCommand = spawnSync }) {
   const beholddRoot = path.join(packagedVendorRoot, 'beholdd');
   const llamaRoot = path.join(packagedVendorRoot, 'llama-vulkan');
+  const hagRoot = path.join(packagedVendorRoot, 'beholdd-hag');
   const native = verifyBeholdd(beholddRoot, path.join(repositoryRoot, 'vendor', 'beholdd'), runCommand);
+  const hag = verifyBeholdd(hagRoot, path.join(repositoryRoot, 'vendor', 'beholdd-hag'), runCommand, 'beholdd-hag');
+  if (JSON.stringify(hag.recorded.cargoFeatures) !== JSON.stringify(['hag-native'])) {
+    fail('experimental HAG executable must record its hag-native Cargo feature');
+  }
+  const hagModel = JSON.parse(fs.readFileSync(path.join(hagRoot, 'model.json'), 'utf8'));
+  if (hagModel.schemaVersion !== 1 || hagModel.architecture !== 'qwen3' || hagModel.quantization !== 'Q8_0' ||
+      hagModel.bytes !== 639447744 || hagModel.sha256 !== 'e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c') {
+    fail('experimental HAG model is not the qualified Qwen3-0.6B Q8_0 checkpoint');
+  }
   const llama = manifest(llamaRoot, path.join(repositoryRoot, 'vendor', 'llama-vulkan'));
   const runtime = path.join(llamaRoot, 'runtime');
   const gpuLibrary = path.join(runtime, 'libggml-vulkan.so');
@@ -145,13 +155,26 @@ export function createBackendInventory({ repositoryRoot, packagedVendorRoot, pro
         systemSharedLibraries: llama.systemSharedLibraries,
         license: { identifier: llama.license.identifier, path: 'vendor/llama-vulkan/runtime/LICENSE', sha256: llama.license.sha256 },
       },
+      {
+        id: 'bundled-beholdd-hag', name: 'Beholdd HAG (experimental)', implementation: 'beholdd',
+        execution: ['hag-native-gpu'], gpuAcceleration: true, nativeBeholdd: true,
+        experimental: true, enabledByDefault: false, cargoFeatures: hag.recorded.cargoFeatures,
+        source: { repository: hag.recorded.source, version: hag.recorded.version, commit: hag.recorded.commit },
+        manifest: { path: 'vendor/beholdd-hag/manifest.json', sha256: hag.manifestSha256 },
+        artifacts: hag.recorded.artifacts, systemSharedLibraries: hag.systemSharedLibraries,
+        model: { path: 'vendor/beholdd-hag/model.json', id: hagModel.id, bytes: hagModel.bytes, sha256: hagModel.sha256 },
+        supportedHost: { os: 'linux', architecture: 'x86_64', pciVendor: '0x1002', pciDevice: '0x1586', gpuArchitecture: 'gfx1151' },
+        qualification: 'Pinned Qwen3-0.6B Q8_0 text-only preview: up to 64 output tokens and a conservative 1,024-position total budget; the complete 8,079-token tool prompt is not qualified.',
+        buildHostDeviceProbe: { status: 'not-run', inferenceTested: false, reason: 'Packaging never opens the HAG compute device.' },
+      },
     ],
     hostPrerequisites: {
       vulkan: ['libvulkan.so.1 loader', 'Working GPU-vendor or Mesa Vulkan ICD/driver'],
       openssl: ['libssl.so.3', 'libcrypto.so.3'],
       gpuDriversBundled: false,
       cudaRuntimeBundled: false,
-      notes: 'Vulkan is the packaged GPU backend, not CUDA/ROCm. Native Beholdd remains CPU-only. GPU drivers, kernel modules, firmware and ICD configuration are provided by the host.',
+      hag: ['AMD 0x1002:0x1586 GFX1151 on Linux x86_64', 'Accessible amdgpu render node and systemd user session'],
+      notes: 'Vulkan compatibility and a separate opt-in native HAG backend are packaged alongside the unchanged Beholdd CPU fallback. GPU drivers, kernel modules, firmware and ICD configuration are provided by the host.',
     },
     buildHostDeviceProbe: {
       scope: 'Build-host enumeration only; not a full-model or cross-vendor inference test.',

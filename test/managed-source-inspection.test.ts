@@ -24,7 +24,7 @@ test('inactive managed inspections are actionable and perform no requests or per
       save: () => { throw new Error('must not save'); },
     });
     assert.equal(result.probe.ok, false);
-    assert.match(result.probe.error!, /Select this workload first/);
+    assert.match(result.probe.error!, /Send it a message/);
     assert.equal(result.saved, null);
   }
 });
@@ -81,7 +81,7 @@ test('a switched process generation invalidates the observation before saving', 
   });
   assert.equal(result.probe.ok, false);
   assert.equal(result.saved, null);
-  assert.match(result.probe.error!, /Select this workload first/);
+  assert.match(result.probe.error!, /Send it a message/);
 });
 
 test('the persistence boundary checks ownership again after the asynchronous probe returns', async () => {
@@ -91,7 +91,7 @@ test('the persistence boundary checks ownership again after the asynchronous pro
     connectionFor: () => ++reads <= 2 ? connection : null,
     probe: async () => observed,
     save: () => { throw new Error('retired observations must not reach storage'); },
-  }), /Select this workload first/);
+  }), /Send it a message/);
 });
 
 test('managed readiness is unknown while inactive and uses the owned credential only while active', async () => {

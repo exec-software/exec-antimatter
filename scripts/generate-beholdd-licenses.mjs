@@ -20,10 +20,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LICENSES_ROOT = path.join(ROOT, 'releases', 'licenses');
-const DEFAULT_OUTPUT = path.join(LICENSES_ROOT, 'beholdd');
 const COMMON_APACHE = path.join(LICENSES_ROOT, 'Apache-2.0.txt');
 const DEPS_CONFIG = path.join(ROOT, 'scripts', 'deps.json');
-const VENDOR_MANIFEST = path.join(ROOT, 'vendor', 'beholdd', 'manifest.json');
 const TARGET = 'x86_64-unknown-linux-gnu';
 const ROOT_PACKAGE = 'beholdd-cli';
 const BUNDLE_NAME = 'THIRD_PARTY_LICENSES.txt';
@@ -45,6 +43,7 @@ const parseArguments = () => {
   const args = process.argv.slice(2);
   let check = false;
   let source = null;
+  let component = 'beholdd';
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === '--check') check = true;
@@ -53,16 +52,19 @@ const parseArguments = () => {
       if (!value || value.startsWith('--')) throw new Error(`${argument} requires a path`);
       source = path.resolve(value);
       index += 1;
+    } else if (argument === '--component') {
+      component = args[++index];
+      if (!['beholdd', 'beholdd-hag'].includes(component)) throw new Error('--component must be beholdd or beholdd-hag');
     } else {
       throw new Error(`unknown option: ${argument}`);
     }
   }
-  return { check, source, output: DEFAULT_OUTPUT };
+  return { check, source, component, output: path.join(LICENSES_ROOT, component) };
 };
 
-const configuredBeholdd = () => {
-  const dependency = readJson(DEPS_CONFIG).dependencies?.find((candidate) => candidate.name === 'beholdd');
-  if (!dependency) throw new Error('scripts/deps.json has no beholdd dependency');
+const configuredBeholdd = (component) => {
+  const dependency = readJson(DEPS_CONFIG).dependencies?.find((candidate) => candidate.name === component);
+  if (!dependency) throw new Error(`scripts/deps.json has no ${component} dependency`);
   const configured = dependency.sourceEnv
     ? process.env[dependency.sourceEnv] || dependency.source
     : dependency.source;
@@ -70,6 +72,8 @@ const configuredBeholdd = () => {
     source: path.resolve(ROOT, configured),
     repository: dependency.repository?.replace(/\/+$/, '').replace(/\.git$/, ''),
     explicitSource: Boolean(dependency.sourceEnv && process.env[dependency.sourceEnv]),
+    features: dependency.build?.cargoFeatures ?? [],
+    sourceCommit: dependency.sourceCommit,
   };
 };
 
@@ -221,7 +225,7 @@ const makeBundle = ({ commit, repository, cargoLockSha256, graphSha256, records,
   return Buffer.concat(chunks);
 };
 
-const expectedArtifacts = (source, repository) => {
+const expectedArtifacts = (source, repository, features = []) => {
   if (!fs.statSync(source, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error(`Beholdd source tree is missing: ${source}`);
   }
@@ -255,6 +259,7 @@ const expectedArtifacts = (source, repository) => {
         '--manifest-path',
         path.join(source, 'crates', ROOT_PACKAGE, 'Cargo.toml'),
         '--no-default-features',
+        ...(features.length ? ['--features', features.join(',')] : []),
       ],
       source
     )
@@ -289,6 +294,7 @@ const expectedArtifacts = (source, repository) => {
     component: 'beholdd-cli',
     target: TARGET,
     dependencyEdges: ['normal', 'build'],
+    ...(features.length ? { cargoFeatures: features } : {}),
     source: { repository, commit, cargoLockSha256 },
     graphSha256,
     packageCount: packages.length,
@@ -301,7 +307,7 @@ const expectedArtifacts = (source, repository) => {
   ]);
 };
 
-const validateSealedBundle = (output) => {
+const validateSealedBundle = (output, component, features) => {
   const manifestPath = path.join(output, MANIFEST_NAME);
   const bundlePath = path.join(output, BUNDLE_NAME);
   const manifest = readJson(manifestPath);
@@ -331,7 +337,18 @@ const validateSealedBundle = (output) => {
       if (!files.has(file)) throw new Error(`Beholdd license inventory omits ${key}/${file}`);
     }
   }
-  const vendor = readJson(VENDOR_MANIFEST);
+  const vendor = readJson(path.join(ROOT, 'vendor', component, 'manifest.json'));
+  if (JSON.stringify(manifest.cargoFeatures ?? []) !== JSON.stringify(features) ||
+      JSON.stringify(vendor.cargoFeatures ?? []) !== JSON.stringify(features)) {
+    throw new Error('Beholdd license inventory Cargo features differ from its packaged build');
+  }
+  if (component === 'beholdd-hag') {
+    const hag = manifest.packages.find((pkg) => pkg.name === 'exec-hag');
+    if (hag?.spdx !== 'MIT' || !hag.features?.includes('native-compute') ||
+        !hag.licenseFiles?.some((file) => file.file === 'LICENSE' && !file.shared)) {
+      throw new Error('HAG license inventory must include the linked MIT exec-hag native-compute package');
+    }
+  }
   if (vendor.commit !== manifest.source?.commit) {
     throw new Error(`Beholdd license inventory is for ${manifest.source?.commit}, vendor is ${vendor.commit}`);
   }
@@ -379,16 +396,16 @@ const installOutput = (output, artifacts) => {
 
 const main = () => {
   const options = parseArguments();
-  const configured = configuredBeholdd();
+  const configured = configuredBeholdd(options.component);
   const source = options.source ?? configured.source;
   if (options.check) {
-    const manifest = validateSealedBundle(options.output);
+    const manifest = validateSealedBundle(options.output, options.component, configured.features);
     const explicitSource = options.source !== null || configured.explicitSource;
     if (fs.statSync(source, { throwIfNoEntry: false })?.isDirectory()) {
       const sourceCommit = run('git', ['rev-parse', 'HEAD'], source);
       if (!/^[0-9a-f]{40,64}$/i.test(sourceCommit)) throw new Error('Beholdd source has an invalid Git commit');
       if (sourceCommit === manifest.source.commit) {
-        assertExactOutput(options.output, expectedArtifacts(source, configured.repository));
+        assertExactOutput(options.output, expectedArtifacts(source, configured.repository, configured.features));
         console.log(`verified Beholdd license graph (${manifest.packageCount} packages) against ${source}`);
         return;
       }
@@ -405,7 +422,10 @@ const main = () => {
     return;
   }
 
-  const artifacts = expectedArtifacts(source, configured.repository);
+  if (configured.sourceCommit && run('git', ['rev-parse', 'HEAD'], source) !== configured.sourceCommit) {
+    throw new Error('Beholdd license source differs from its configured source pin');
+  }
+  const artifacts = expectedArtifacts(source, configured.repository, configured.features);
   installOutput(options.output, artifacts);
   console.log(`generated ${options.output}`);
 };

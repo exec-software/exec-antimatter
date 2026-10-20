@@ -8,9 +8,14 @@ The desktop app is built with Electron, Vite, and React. The native Jetpack Comp
 [Android v1 companion](android/README.md) connects to authenticated remote workspaces while
 inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux v11
+## Linux v12
 
-Desktop v11 and Android v1 share compatibility build 11.0.0. The managed share's latest pointer
+This release adds a reversible experimental HAG opt-in under **Settings → Experimental →
+HAG runtime**. It uses a separate Qwen3 0.6B backend for bounded text-only previews on supported
+AMD GFX1151 systems. Existing CPU and Vulkan sources remain available. See the
+[release guide](releases/README.md#experimental-hag-opt-in) for model, hardware and request limits.
+
+Desktop v12 and Android v1 share compatibility build 12.0.0. The managed share's latest pointer
 identifies the published build; its artifact folder includes the signed Android APK alongside
 the Linux installers. See the [release notes](releases/RELEASE_NOTES.md) for changes and scope.
 
@@ -40,7 +45,7 @@ local-package testing, integrity boundaries, and removal behavior.
 
 The Linux package also offers that checkpoint through **llama.cpp compatibility (Vulkan)**, a
 temporary GPU bridge while native Beholdd v2 acceleration is completed. It starts and loads the
-model only when selected; native Beholdd v2 remains the CPU fallback. The host must provide
+model only after the first chat prompt; native Beholdd v2 remains the CPU fallback. The host must provide
 `libvulkan.so.1`, a usable vendor or Mesa Vulkan ICD/driver, and OpenSSL 3 (`libssl.so.3` and
 `libcrypto.so.3`). Router fit adapts Vulkan offload to available memory, with CPU spill when the
 32.48 GB Q8 checkpoint does not fit; throughput therefore depends heavily on the device and memory
@@ -389,7 +394,7 @@ restart, or stop it. **That native Beholdd v2 build executes on the CPU only** �
 `share/serving.md` says so, and there is no production GPU path in it. Packaged Linux installs also
 expose the default model through a deliberately separate source labeled
 **llama.cpp compatibility (Vulkan)**. That bridge is lazy: it neither starts nor loads the
-checkpoint until selected, and native Beholdd v2 remains the CPU fallback.
+checkpoint until the first chat prompt, and native Beholdd v2 remains the CPU fallback.
 The [native Beholdd transition](docs/native-beholdd-transition.md) tracks the Linux-first
 replacement gates. New native servers explicitly report runtime capabilities and safely unload
 idle models; older native builds remain readable without claiming an unsupported unload action.
@@ -529,7 +534,7 @@ a 90-second deadline. See [full-catalog evidence](docs/beholdd-execution-limits.
 
 ## Version
 
-Current release: **v11** (compatibility package 11.0.0).
+Current release: **v12** (compatibility package 12.0.0).
 
 Antimatter follows Execute's rolling release scheme: **v2 → v3 → v4**, with no public minor or
 patch releases. `VERSION` is authoritative. Every change committed to the default branch earns

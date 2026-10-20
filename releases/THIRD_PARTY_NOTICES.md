@@ -34,6 +34,7 @@ application payload.
 | Component | License | Project |
 | --- | --- | --- |
 | Beholdd | Apache-2.0 | <https://github.com/exec-software/exec-beholdd> |
+| HAG (statically linked into optional Beholdd HAG executable) | MIT | <https://github.com/exec-software/exec-hag> |
 | Displacer | MIT | Execute Software Displacer design library |
 
 The Beholdd binary and Displacer design tokens are built from the exact revisions recorded in their
@@ -43,6 +44,14 @@ application payloads, and included at the root of the FUSE-free and standalone B
 `BEHOLDD_THIRD_PARTY_LICENSES.txt` carries the complete license and attribution corpus for the exact
 71-package Rust runtime graph; its machine-readable manifest pins the source commit, Cargo lockfile,
 resolved graph, package licenses, input-file hashes, and bundle hash.
+
+The separate experimental HAG executable is recorded in `vendor/beholdd-hag/manifest.json`.
+Its feature-enabled graph is distributed as `BEHOLDD_HAG_THIRD_PARTY_LICENSES.txt` and
+`BEHOLDD_HAG_THIRD_PARTY_LICENSES.manifest.json`, also embedded under
+`resources/licenses/beholdd-hag/`. It includes the full MIT license for the statically linked
+`exec-hag` code; that license is additionally preserved at
+`resources/vendor/beholdd-hag/share/HAG_LICENSE.txt`. The standard Beholdd CPU license corpus
+remains tied to its own unchanged binary.
 
 The temporary Linux GPU compatibility service uses the official llama.cpp Ubuntu Vulkan x86_64
 asset from tag `b11223`, commit `4da6337767f973e2b4d0797e5b323d77d8565e4a`. Its source archive
@@ -67,6 +76,11 @@ Model source, license, use restrictions, and attribution are available from the
 [upstream model card](https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct) and the
 [quantized repository](https://huggingface.co/lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF).
 The model can produce inaccurate or unsafe output; its output should be reviewed before use.
+
+The HAG opt-in separately provisions Qwen/Qwen3-0.6B through the
+`unsloth/Qwen3-0.6B-GGUF` Q8_0 conversion at revision
+`50968a4468ef4233ed78cd7c3de230dd1d61a56b`. Its Apache-2.0 license and exact file identity
+are recorded in `hag-model.json`; the model is downloaded only when the user enables HAG.
 
 ## Complete license inventory
 

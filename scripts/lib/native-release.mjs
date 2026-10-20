@@ -7,6 +7,24 @@ import path from 'node:path';
 
 // Official node:22.22.1-bullseye multi-platform index, selected explicitly as linux/amd64.
 export const NATIVE_RELEASE_IMAGE = 'docker.io/library/node@sha256:d211dd3177ea688668005f5c83bac33534aa87f1b173d53d19082fbc5482ee15';
+// Docker's daemon creates these cgroups outside the caller's user service. Each invocation
+// therefore owns its resource envelope, including the short smoke and toolchain probes.
+export const NATIVE_RELEASE_CONTAINER_LIMITS = Object.freeze({
+  memoryBytes: 3 * 1024 ** 3, swapBytes: 0, cpus: 1, processes: 256, buildJobs: 1, runtimeSeconds: 600,
+});
+
+export function nativeReleaseContainerArgs(root, scratch, uid = process.getuid(), gid = process.getgid()) {
+  return [
+    'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--read-only',
+    '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', `${uid}:${gid}`,
+    '--memory', '3g', '--memory-swap', '3g', '--cpus', '1', '--pids-limit', '256',
+    '--tmpfs', '/tmp:rw,nosuid,size=256m', '--env', 'HOME=/tmp', '--env', 'MAKEFLAGS=-j1',
+    '--mount', `type=bind,src=${path.join(root, 'node_modules')},dst=/dependencies/node_modules,readonly`,
+    '--mount', `type=bind,src=${scratch},dst=/work`, '--workdir', '/work/node-pty', NATIVE_RELEASE_IMAGE,
+    'timeout', '--signal=TERM', '--kill-after=10s', `${NATIVE_RELEASE_CONTAINER_LIMITS.runtimeSeconds}s`,
+  ];
+}
+
 const RECEIPT = 'antimatter-native-release.json';
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const fileSha = (file) => sha(fs.readFileSync(file));
@@ -117,15 +135,9 @@ export async function rebuildNativeForRelease(root) {
 
     // Only this explicit pull uses Docker networking. Compile and baseline smoke have none.
     run('docker', ['pull', '--platform', 'linux/amd64', NATIVE_RELEASE_IMAGE]);
-    const container = [
-      'run', '--rm', '--platform', 'linux/amd64', '--network', 'none', '--read-only',
-      '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', `${process.getuid()}:${process.getgid()}`,
-      '--memory', '1g', '--cpus', '2', '--tmpfs', '/tmp:rw,nosuid,size=256m', '--env', 'HOME=/tmp',
-      '--mount', `type=bind,src=${path.join(root, 'node_modules')},dst=/dependencies/node_modules,readonly`,
-      '--mount', `type=bind,src=${scratch},dst=/work`, '--workdir', '/work/node-pty', NATIVE_RELEASE_IMAGE,
-    ];
+    const container = nativeReleaseContainerArgs(root, scratch);
     const gypPath = `/dependencies/node_modules/${path.relative(path.join(root, 'node_modules'), inputs.gyp).split(path.sep).join('/')}`;
-    run('docker', [...container, 'node', gypPath, 'rebuild', `--target=${inputs.electron}`, '--nodedir=/work/headers']);
+    run('docker', [...container, 'node', gypPath, 'rebuild', '--jobs=1', `--target=${inputs.electron}`, '--nodedir=/work/headers']);
     const binary = path.join(source, 'build/Release/pty.node');
     const abi = nativeAbiRequirements(binary);
     run('docker', [...container, 'node', '-e', PTY_SMOKE, '/work/node-pty']);
@@ -134,6 +146,7 @@ export async function rebuildNativeForRelease(root) {
     const receipt = {
       schemaVersion: 1, name: 'node-pty', electron: inputs.electron,
       image: NATIVE_RELEASE_IMAGE, platform: 'linux/amd64', toolchain,
+      containerLimits: NATIVE_RELEASE_CONTAINER_LIMITS,
       packages: inputs.entries, sourceTreeSha256,
       electronHeaders: { url: `${headerBase}/${headerName}`, sha256: headerSha256 },
       binarySha256: fileSha(binary), abi,
@@ -158,6 +171,9 @@ export function verifyNativeRelease(root, packagedBinary) {
   const receipt = readJson(path.join(inputs.ptyRoot, RECEIPT));
   if (receipt.schemaVersion !== 1 || receipt.image !== NATIVE_RELEASE_IMAGE || receipt.platform !== 'linux/amd64' || receipt.electron !== inputs.electron || JSON.stringify(receipt.packages) !== JSON.stringify(inputs.entries)) {
     throw new Error('Compatible native release receipt does not match the locked package/toolchain inputs');
+  }
+  if (JSON.stringify(receipt.containerLimits) !== JSON.stringify(NATIVE_RELEASE_CONTAINER_LIMITS)) {
+    throw new Error('Compatible native release receipt lacks the required bounded container policy');
   }
   for (const file of [path.join(inputs.ptyRoot, 'build/Release/pty.node'), ...(packagedBinary ? [packagedBinary] : [])]) {
     if (fileSha(file) !== receipt.binarySha256) throw new Error('Compatible node-pty binary changed after verification or during packaging');

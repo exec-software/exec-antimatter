@@ -7,6 +7,9 @@ import { ConversationOverlay } from './components/chat/ConversationOverlay';
 import { ConversationUiProvider } from './components/chat/conversationUi';
 import { PreviewPanelProvider } from './plugins/preview/context';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
+import { HagPreviewNotice } from './components/chat/HagPreviewNotice';
+import { HAG_SOURCE_ID } from '../../src/api/hag';
+import { hagPreviewHistoryProblem, hagPreviewSubmissionProblem } from './lib/hagPreview';
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -19,6 +22,8 @@ import { sourceReadinessBlock } from './lib/sourceReadiness';
 import { SettingsPage } from './components/settings/SettingsPage';
 import type { SettingsTarget } from './components/settings/navigation';
 import { SetupWizard } from './components/setup/SetupWizard';
+import { HagWelcomeDialog } from './components/setup/HagWelcomeDialog';
+import { useHagExperimental } from './lib/useHagExperimental';
 import { InferenceDebugOverlay } from './components/developer/InferenceDebugOverlay';
 import { ToastHost } from './components/ToastHost';
 import { onToastAction } from './toasts';
@@ -204,6 +209,8 @@ const createNewThread = (projectId: string, providerId?: string, modelId?: strin
 export default function App() {
   const [assistant, setAssistant] = useState<AssistantSettings>({ name: 'Antimatter', personality: '' });
   const [showSetup, setShowSetup] = useState(false);
+  const [setupResolved, setSetupResolved] = useState(!window.electronAPI.setup);
+  const hagExperimental = useHagExperimental();
   const [debugOverlay, setDebugOverlay] = useState(loadDebugOverlay);
   const inferenceHistory = useInferenceMetrics();
   const toggleDebugOverlay = () => setDebugOverlay((shown) => {
@@ -222,6 +229,7 @@ export default function App() {
       if (!live) return;
       if (!changed) setAssistant(state.assistant);
       if (!changed) setShowSetup(state.showOnStartup);
+      setSetupResolved(true);
     }).catch((error) => console.error('Could not read setup:', error));
     return () => { live = false; unsubscribe?.(); };
   }, []);
@@ -326,6 +334,7 @@ export default function App() {
   const reasoningStream = useReasoningStream();
 
   const composerRef = useRef<ChatComposerHandle>(null);
+  const [hagComposerHeight, setHagComposerHeight] = useState(112);
   const restartPreparingRef = useRef<{ requestId: string; version: string } | null>(null);
   const turnsRef = useRef(turns);
   const pageRef = useRef(page);
@@ -444,6 +453,7 @@ export default function App() {
   const resolvedProvider = conversationModel.provider;
   const selectedModel = conversationModel.model;
   const modelUnavailableReason = conversationModel.unavailableReason;
+  const hagHistoryBlockedReason = hagPreviewHistoryProblem(resolvedProvider?.id, activeThread?.messages ?? []);
   // A striped host reports "Loading model" for as long as it is pulling weights across the
   // network. A turn sent into that window aborts the host and the load restarts from nothing,
   // so the overlay below holds the whole window shut rather than merely warning.
@@ -1059,6 +1069,11 @@ export default function App() {
       ...(attachments.length ? { attachments } : {}),
       meta: { createdAt: sentAt, ...(inputSource ? { inputSource } : {}) },
     };
+    const previewProblem = hagPreviewSubmissionProblem(selectedProvider.id, selectedModel.id, activeThread?.messages ?? [], userMessage);
+    if (previewProblem) {
+      changeTurns((current) => noteError(current, activeThreadId, previewProblem));
+      return false;
+    }
 
     const assistantMessageId = crypto.randomUUID();
     const assistantPlaceholder: Message = {
@@ -1099,7 +1114,7 @@ export default function App() {
       // No maxTokens: the main process resolves it from the model's own profile, so a big
       // model is not capped to a small one's ceiling.
       accessMode: access.mode,
-      useTools: true,
+      useTools: selectedProvider.id !== HAG_SOURCE_ID,
     };
 
     // Reserved before the await below, and the ref leads the state, so a second submit into this
@@ -1628,6 +1643,9 @@ export default function App() {
     revealPreview();
   }, [activeThreadId, revealPreview]);
   const previewItems = useMemo(() => conversationPreviews(activeThread?.messages ?? []), [activeThread?.messages]);
+  const showHagWelcome = setupResolved && hydrated && !!hagExperimental.state?.showWelcome
+    && !showSetup && !pendingDelete && !restartPreparing && !sourceLoading
+    && !voiceConfiguration?.state.active && !Object.values(turns).some((turn) => turn.runId !== null);
   const previewPanel = useMemo(() => ({
     conversationId: activeThreadId,
     selected: openPreview,
@@ -1635,8 +1653,8 @@ export default function App() {
     workspace,
     onSelect: (preview: ConversationPreview) => setPreviewSelection({ threadId: activeThreadId, preview }),
     onClear: () => setPreviewSelection(null),
-    suspended: !!restartPreparing || !!pendingDelete || showSetup,
-  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete, showSetup]);
+    suspended: !!restartPreparing || !!pendingDelete || showSetup || showHagWelcome,
+  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete, showSetup, showHagWelcome]);
   const conversationUi = useMemo(
     () => ({
       assistantName: assistant.name,
@@ -1822,7 +1840,8 @@ export default function App() {
                   <div ref={conversationAreaRef}
                     // A floating prompt sits over this, so the transcript needs room to scroll
                     // clear of it; in the band it has its own row and needs none.
-                    className={`relative flex-1 overflow-hidden ${promptDock ? '' : 'pb-28'}`}>
+                    className={`relative flex-1 overflow-hidden ${promptDock ? '' : 'pb-28'}`}
+                    style={!promptDock && resolvedProvider?.id === HAG_SOURCE_ID ? { paddingBottom: hagComposerHeight + 16 } : undefined}>
                       {emptyState ? (
                         <EmptyState
                           seed={activeThread?.createdAt ?? 0}
@@ -1905,18 +1924,22 @@ export default function App() {
                       !!restartPreparing ||
                       activeThreadIsStreaming ||
                       !!modelUnavailableReason ||
+                      !!hagHistoryBlockedReason ||
                       sourceLoading ||
                       sourceUnreachable
                     }
                     disabledReason={
                       !restartPreparing && !activeThreadIsStreaming
-                        ? (modelUnavailableReason ?? sourceBlockedReason)
+                        ? (modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason)
                         : undefined
                     }
                     sourceHint={!activeThreadIsStreaming && !modelUnavailableReason && readiness.state === 'startable' ? readiness.detail : undefined}
+                    sourceNotice={<HagPreviewNotice sourceId={resolvedProvider?.id} onManage={() => openSettings({ section: 'experimental' })} />}
+                    textOnly={resolvedProvider?.id === HAG_SOURCE_ID}
+                    onHeightChange={resolvedProvider?.id === HAG_SOURCE_ID ? setHagComposerHeight : undefined}
                     streaming={activeThreadIsStreaming}
                     onStop={handleStopTurn}
-                    placeholder={`Write a message for ${assistant.name}`}
+                    placeholder={resolvedProvider?.id === HAG_SOURCE_ID ? 'Ask Qwen3-0.6B a short question' : `Write a message for ${assistant.name}`}
                     providers={providers}
                     providerId={resolvedProvider?.id ?? ''}
                     modelId={selectedModel?.id ?? ''}
@@ -2007,6 +2030,7 @@ export default function App() {
           />
         )}
         {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); setPage('hub'); }} onOpenRemoteSettings={() => { setShowSetup(false); openSettings({ section: 'devices' }); }} />}
+        {showHagWelcome && <HagWelcomeDialog controller={hagExperimental} onEnabled={refreshProviders} />}
         {restartPreparing && (
           <div
             className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"

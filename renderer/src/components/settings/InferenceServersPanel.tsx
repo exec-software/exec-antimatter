@@ -99,15 +99,14 @@ export function InferenceServersPanel({ active = true }: { active?: boolean }) {
   };
 
   /**
-   * Switching goes through the ordinary model selection, which already stops the engine that is
-   * no longer needed and refuses to abandon a source that is mid-request. Nothing here reaches
-   * for a process directly.
+   * Selection only remembers a choice. The first request performs the engine transition and
+   * refuses to abandon a source that is mid-request. Nothing here reaches for a process directly.
    */
   const switchTo = async (providerId: string, modelId: string) => {
     setSwitching(providerId); setError(''); setNote('');
     try {
       setCurrent(await window.electronAPI.model.set(providerId, modelId));
-      setNote('Backend switched. It loads its model on the next request.');
+      setNote('Backend selected. Its model loads when you send a message.');
       load();
     } catch (cause) { setError(message(cause)); }
     finally { setSwitching(''); }

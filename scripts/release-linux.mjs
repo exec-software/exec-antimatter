@@ -47,7 +47,7 @@ if (dirty) {
 
 const commit = capture('git', ['rev-parse', 'HEAD']);
 console.log(`=== Preparing isolated release worktree for ${commit}`);
-run(process.execPath, ['scripts/sync-deps.mjs', '--verify', 'beholdd', 'displacer']);
+run(process.execPath, ['scripts/sync-deps.mjs', '--verify', 'beholdd', 'beholdd-hag', 'displacer']);
 run(process.execPath, ['scripts/sync-llama-vulkan.mjs', '--verify']);
 
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'antimatter-release-worktree-'));
@@ -61,7 +61,7 @@ try {
 
   // Only configured, manifested payloads are copied. The inner verifier rejects any extra or
   // changed file before packaging.
-  for (const name of ['beholdd', 'displacer', 'llama-vulkan']) {
+  for (const name of ['beholdd', 'beholdd-hag', 'displacer', 'llama-vulkan']) {
     const destination = path.join(checkout, 'vendor', name);
     fs.rmSync(destination, { recursive: true, force: true });
     fs.cpSync(path.join(ROOT, 'vendor', name), destination, { recursive: true });
