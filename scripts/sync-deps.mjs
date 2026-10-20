@@ -167,13 +167,31 @@ const validateDependency = (dependency) => {
   if (dependency.build.rustPathRemapping !== undefined && typeof dependency.build.rustPathRemapping !== 'boolean') {
     throw new Error(`${dependency.name}.build.rustPathRemapping must be a boolean`);
   }
+  if (dependency.sourceCommit !== undefined && !/^[0-9a-f]{40}$/.test(dependency.sourceCommit)) {
+    throw new Error(`${dependency.name}.sourceCommit must be an exact commit`);
+  }
+  if (dependency.build.cargoFeatures !== undefined) {
+    const features = dependency.build.cargoFeatures;
+    if (!Array.isArray(features) || !features.length || new Set(features).size !== features.length ||
+        !features.every((value) => typeof value === 'string' && /^[a-z0-9_-]+$/.test(value))) {
+      throw new Error(`${dependency.name}.build.cargoFeatures must be unique feature names`);
+    }
+    const index = dependency.build.args.indexOf('--features');
+    if (dependency.build.command !== 'cargo' || index < 0 ||
+        dependency.build.args[index + 1] !== features.join(',')) {
+      throw new Error(`${dependency.name}: configured Cargo features differ from its build command`);
+    }
+  }
   if (!Array.isArray(dependency.artifacts) || dependency.artifacts.length === 0) {
     throw new Error(`${dependency.name}.artifacts must be a non-empty array`);
   }
 
   const destinations = [];
   for (const [index, artifact] of dependency.artifacts.entries()) {
-    inside(dependency.source, artifact.from, `${dependency.name}.artifacts[${index}].from`);
+    if (artifact.fromProject !== undefined && typeof artifact.fromProject !== 'boolean') {
+      throw new Error(`${dependency.name}.artifacts[${index}].fromProject must be a boolean`);
+    }
+    inside(artifact.fromProject ? ROOT : dependency.source, artifact.from, `${dependency.name}.artifacts[${index}].from`);
     inside(path.join(VENDOR_DIR, dependency.name), artifact.to, `${dependency.name}.artifacts[${index}].to`);
     if (artifact.executable !== undefined && typeof artifact.executable !== 'boolean') {
       throw new Error(`${dependency.name}.artifacts[${index}].executable must be a boolean`);
@@ -341,6 +359,13 @@ const assertManifest = (
   if (!/^[0-9a-f]{40,64}$/i.test(manifest.commit ?? '')) {
     throw new Error(`${dependency.name}: manifest does not record an exact Git commit`);
   }
+  if (dependency.sourceCommit && manifest.commit !== dependency.sourceCommit) {
+    throw new Error(`${dependency.name}: manifest differs from the pinned source commit`);
+  }
+  if (dependency.build.cargoFeatures &&
+      JSON.stringify(manifest.cargoFeatures) !== JSON.stringify(dependency.build.cargoFeatures)) {
+    throw new Error(`${dependency.name}: manifest Cargo features differ from the configured build`);
+  }
   if (typeof manifest.committedAt !== 'string' || !manifest.committedAt) {
     throw new Error(`${dependency.name}: manifest has no commit timestamp`);
   }
@@ -378,6 +403,13 @@ const assertManifest = (
     if (expected?.executable && measured.type === 'file' && (fs.statSync(artifactPath).mode & 0o111) === 0) {
       throw new Error(`${dependency.name}: executable artifact is not executable: ${artifact.path}`);
     }
+    if (expected?.fromProject) {
+      const source = inside(ROOT, expected.from, `${dependency.name} project artifact`);
+      const original = artifactMeasurement(source);
+      if (original.type !== artifact.type || original.bytes !== artifact.bytes || original.sha256 !== artifact.sha256) {
+        throw new Error(`${dependency.name}: project artifact differs from its reviewed input: ${artifact.path}`);
+      }
+    }
     if (enforceReleasePolicies && expected?.releaseForbiddenStrings) {
       assertNoForbiddenStrings(
         artifactPath,
@@ -411,7 +443,7 @@ const stageDependency = (dependency, facts, { skipBuild, release, buildPlan }) =
   const copied = [];
   try {
     for (const artifact of dependency.artifacts) {
-      const from = inside(dependency.source, artifact.from, `${dependency.name} artifact source`);
+      const from = inside(artifact.fromProject ? ROOT : dependency.source, artifact.from, `${dependency.name} artifact source`);
       if (!fs.existsSync(from)) throw new Error(`${dependency.name}: artifact missing after build: ${artifact.from}`);
       const to = inside(stage, artifact.to, `${dependency.name} artifact destination`);
       fs.mkdirSync(path.dirname(to), { recursive: true });
@@ -434,6 +466,7 @@ const stageDependency = (dependency, facts, { skipBuild, release, buildPlan }) =
       builtAt: new Date().toISOString(),
       builtBy: skipBuild ? 'existing build (--skip-build)' : `${dependency.build.command} ${dependency.build.args.join(' ')}`,
       releasePolicies: buildPlan.releasePolicies,
+      ...(dependency.build.cargoFeatures ? { cargoFeatures: dependency.build.cargoFeatures } : {}),
       artifacts: copied,
     };
     const serialized = `${JSON.stringify(manifest, null, 2)}\n`;
@@ -528,6 +561,9 @@ const main = () => {
     for (const dependency of selected) {
       const facts = gitFacts(dependency.source, dependency.repository, true);
       if (facts.dirty) throw new Error(`${dependency.name}: release sync refuses a dirty dependency tree`);
+      if (dependency.sourceCommit && facts.commit !== dependency.sourceCommit) {
+        throw new Error(`${dependency.name}: source differs from the pinned source commit`);
+      }
     }
   }
 

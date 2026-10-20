@@ -20,6 +20,7 @@ import { VoicePreferencesPanel } from './VoicePreferencesPanel';
 import { ScreenCaptureSection } from './ScreenCaptureSection';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { BotChatSettings } from './BotChatSettings';
+import { HagExperimentalPanel } from './HagExperimentalPanel';
 import { matchingSource, SETTINGS_SECTIONS, type SettingsSection, type SettingsTarget } from './navigation';
 
 interface Props {
@@ -151,7 +152,10 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 </details>
               </>}</div>
               <div hidden={section !== 'voice'}>{shown('voice') && <VoicePreferencesPanel active={section === 'voice' && !showWhatsNew} onSaved={onVoiceConfigurationChanged} />}</div>
-              <div hidden={section !== 'experimental'}>{shown('experimental') && <BotChatSettings onOpen={onOpenBotChat} />}</div>
+              <div hidden={section !== 'experimental'}>{shown('experimental') && <div className="space-y-4">
+                <HagExperimentalPanel active={section === 'experimental' && !showWhatsNew} onChanged={onSourcesChanged} />
+                <BotChatSettings onOpen={onOpenBotChat} />
+              </div>}</div>
               {/* A hidden QR must not remain a live pairing offer. This category intentionally unmounts. */}
               {section === 'devices' && !showWhatsNew && <><p className="mb-4 text-xs leading-5 text-ink-2">Chats and tools run on this computer. A pairing code closes when you leave this section.</p><RemoteConnectionsPanel /></>}
               <div hidden={section !== 'application'}>{shown('application') && <>

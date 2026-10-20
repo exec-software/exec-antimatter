@@ -11,27 +11,27 @@ const repository = process.cwd();
 const pinnedCommit = JSON.parse(fs.readFileSync(path.join(repository, 'vendor/beholdd/manifest.json'), 'utf8')).commit as string;
 const differentCommit = 'f'.repeat(40) === pinnedCommit ? 'e'.repeat(40) : 'f'.repeat(40);
 
-function fixture(run: (value: { root: string; source: string; invoke: (args?: string[], environment?: Record<string, string>) => ReturnType<typeof spawnSync> }) => void): void {
+function fixture(run: (value: { root: string; source: string; invoke: (args?: string[], environment?: Record<string, string>) => ReturnType<typeof spawnSync> }) => void, component: 'beholdd' | 'beholdd-hag' = 'beholdd'): void {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'antimatter-license-check-'));
   const root = path.join(temporary, 'antimatter');
   const source = path.join(temporary, 'beholdd');
   const executables = path.join(temporary, 'bin');
   try {
-    for (const directory of ['scripts', 'vendor/beholdd', 'releases/licenses']) fs.mkdirSync(path.join(root, directory), { recursive: true });
+    for (const directory of ['scripts', `vendor/${component}`, 'releases/licenses']) fs.mkdirSync(path.join(root, directory), { recursive: true });
     fs.mkdirSync(source);
     fs.mkdirSync(executables);
     fs.copyFileSync(path.join(repository, 'scripts/generate-beholdd-licenses.mjs'), path.join(root, 'scripts/generate-beholdd-licenses.mjs'));
-    fs.copyFileSync(path.join(repository, 'vendor/beholdd/manifest.json'), path.join(root, 'vendor/beholdd/manifest.json'));
+    fs.copyFileSync(path.join(repository, 'vendor', component, 'manifest.json'), path.join(root, 'vendor', component, 'manifest.json'));
     fs.copyFileSync(path.join(repository, 'releases/licenses/Apache-2.0.txt'), path.join(root, 'releases/licenses/Apache-2.0.txt'));
-    fs.cpSync(path.join(repository, 'releases/licenses/beholdd'), path.join(root, 'releases/licenses/beholdd'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'scripts/deps.json'), JSON.stringify({ dependencies: [{ name: 'beholdd', source: '../beholdd', sourceEnv: 'ANTIMATTER_BEHOLDD_SOURCE', repository: 'https://github.com/exec-software/exec-beholdd' }] }));
+    fs.cpSync(path.join(repository, 'releases/licenses', component), path.join(root, 'releases/licenses', component), { recursive: true });
+    fs.writeFileSync(path.join(root, 'scripts/deps.json'), JSON.stringify({ dependencies: [{ name: component, source: '../beholdd', sourceEnv: 'ANTIMATTER_BEHOLDD_SOURCE', repository: 'https://github.com/exec-software/exec-beholdd', build: { cargoFeatures: component === 'beholdd-hag' ? ['hag-native'] : [] } }] }));
     fs.writeFileSync(path.join(source, 'Cargo.lock'), '# synthetic lock\n');
     fs.writeFileSync(path.join(executables, 'git'), '#!/bin/sh\ncase "$1" in\nrev-parse) printf "%s\\n" "$TEST_LICENSE_HEAD" ;;\nremote) printf "%s\\n" "https://github.com/exec-software/exec-beholdd.git" ;;\nstatus) printf "%s" "$TEST_LICENSE_DIRTY" ;;\n*) exit 88 ;;\nesac\n', { mode: 0o755 });
     fs.writeFileSync(path.join(executables, 'cargo'), '#!/bin/sh\nprintf "%s\\n" "synthetic cargo comparison reached" >&2\nexit 89\n', { mode: 0o755 });
     const invoke = (args: string[] = [], environment: Record<string, string> = {}) => {
       const env = { ...process.env };
       delete env.ANTIMATTER_BEHOLDD_SOURCE;
-      return spawnSync(process.execPath, [path.join(root, 'scripts/generate-beholdd-licenses.mjs'), '--check', ...args], {
+      return spawnSync(process.execPath, [path.join(root, 'scripts/generate-beholdd-licenses.mjs'), '--check', '--component', component, ...args], {
         cwd: root, encoding: 'utf8', env: { ...env, PATH: `${executables}${path.delimiter}${process.env.PATH ?? ''}`, TEST_LICENSE_HEAD: differentCommit, TEST_LICENSE_DIRTY: '', ...environment },
       });
     };
@@ -109,3 +109,30 @@ test('license/vendor pin mismatch cannot bypass verification through sibling dri
   assert.match(String(result.stderr), /license inventory is for/);
   assert.doesNotMatch(String(result.stdout), /skipped default/);
 }));
+
+test('experimental HAG licenses are separately pinned to the shipped feature-enabled executable', () => fixture(({ invoke }) => {
+  const result = invoke();
+  assert.equal(result.status, 0, String(result.stderr));
+  assert.match(String(result.stdout), /verified sealed Beholdd license bundle/);
+}, 'beholdd-hag'));
+
+test('HAG license graph cannot silently omit the compiled feature', () => fixture(({ root, invoke }) => {
+  const file = path.join(root, 'releases/licenses/beholdd-hag/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  manifest.cargoFeatures = [];
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  const result = invoke();
+  assert.equal(result.status, 1);
+  assert.match(String(result.stderr), /Cargo features differ/);
+}, 'beholdd-hag'));
+
+test('HAG license graph requires the linked MIT native-compute package', () => fixture(({ root, invoke }) => {
+  const file = path.join(root, 'releases/licenses/beholdd-hag/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  manifest.packages = manifest.packages.filter((pkg: { name: string }) => pkg.name !== 'exec-hag');
+  manifest.packageCount = manifest.packages.length;
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  const result = invoke();
+  assert.equal(result.status, 1);
+  assert.match(String(result.stderr), /linked MIT exec-hag/);
+}, 'beholdd-hag'));

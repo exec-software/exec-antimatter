@@ -44,6 +44,13 @@ try {
 } catch (error) { console.warn('[appearance] first-paint styling unavailable:', error); }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  hag: {
+    state: (): Promise<import('../api/hag').HagExperimentalState> => ipcRenderer.invoke('hag:state'),
+    enable: (): Promise<import('../api/hag').HagExperimentalState> => ipcRenderer.invoke('hag:enable'),
+    disable: (): Promise<import('../api/hag').HagExperimentalState> => ipcRenderer.invoke('hag:disable'),
+    dismissWelcome: (): Promise<import('../api/hag').HagExperimentalState> => ipcRenderer.invoke('hag:dismissWelcome'),
+    onChanged: (callback: (state: import('../api/hag').HagExperimentalState) => void) => subscribe('hag:changed', callback),
+  },
   appearance: {
     initial: initialAppearance,
     get: (): Promise<AppearanceSettings> => ipcRenderer.invoke('appearance:get'),

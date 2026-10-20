@@ -21,10 +21,11 @@ interface FixtureDependency {
   description: string;
   source: string;
   sourceEnv?: string;
+  sourceCommit?: string;
   repository: string;
   versionFrom: string;
-  build: { command: string; args: string[]; rustPathRemapping?: boolean };
-  artifacts: { from: string; to: string; executable?: boolean; releaseForbiddenStrings?: string[] }[];
+  build: { command: string; args: string[]; rustPathRemapping?: boolean; cargoFeatures?: string[] };
+  artifacts: { from: string; to: string; fromProject?: boolean; executable?: boolean; releaseForbiddenStrings?: string[] }[];
 }
 
 const projectScript = join(process.cwd(), 'scripts', 'sync-deps.mjs');
@@ -264,6 +265,51 @@ test('release builds remap Rust paths and verification rejects a rehashed path l
     assert.notEqual(rejected.status, 0);
     assert.match(rejected.stderr, /contains forbidden release string/);
     assert.match(rejected.stderr, /home/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('release sync binds configured feature identity, source commit and project-owned model descriptor', () => {
+  const root = scratchProject();
+  try {
+    const fixture = dependency(root, 'beholdd-hag');
+    fixture.sourceCommit = git(join(root, fixture.source), ['rev-parse', 'HEAD']);
+    fixture.build = { command: 'cargo', args: ['build', '--features', 'hag-native'], cargoFeatures: ['hag-native'] };
+    mkdirSync(join(root, 'releases'));
+    writeFileSync(join(root, 'releases/model.json'), '{"pinned":"model"}\n');
+    fixture.artifacts.push({ from: 'releases/model.json', fromProject: true, to: 'model.json' });
+    configure(root, [fixture]);
+    const synced = run(root, ['--release', '--skip-build', 'beholdd-hag']);
+    assert.equal(synced.status, 0, synced.stderr);
+    const manifestPath = join(root, 'vendor/beholdd-hag/manifest.json');
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    assert.deepEqual(manifest.cargoFeatures, ['hag-native']);
+    assert.equal(run(root, ['--verify', 'beholdd-hag']).status, 0);
+    manifest.cargoFeatures = [];
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    assert.match(run(root, ['--verify', 'beholdd-hag']).stderr, /manifest Cargo features differ/);
+    manifest.cargoFeatures = ['hag-native'];
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    writeFileSync(join(root, 'releases/model.json'), '{"pinned":"different"}\n');
+    assert.match(run(root, ['--verify', 'beholdd-hag']).stderr, /project artifact differs/);
+    fixture.sourceCommit = 'f'.repeat(40);
+    configure(root, [fixture]);
+    assert.match(run(root, ['--release', '--skip-build', 'beholdd-hag']).stderr, /source differs from the pinned source commit/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('release sync rejects feature declarations that do not match the configured command', () => {
+  const root = scratchProject();
+  try {
+    const fixture = dependency(root, 'beholdd-hag');
+    fixture.build = { command: 'cargo', args: ['build'], cargoFeatures: ['hag-native'] };
+    configure(root, [fixture]);
+    const result = run(root, ['--release', '--skip-build', 'beholdd-hag']);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Cargo features differ from its build command/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

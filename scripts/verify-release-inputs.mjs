@@ -193,6 +193,22 @@ execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'generate-beholdd-lic
   stdio: 'inherit',
 });
 
+execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'generate-beholdd-licenses.mjs'), '--component', 'beholdd-hag', '--check'], {
+  cwd: ROOT,
+  stdio: 'inherit',
+});
+const hagModel = JSON.parse(read(path.join(RELEASES, 'hag-model.json')));
+assertEqual(hagModel.schemaVersion, 1, 'HAG model schema');
+assertEqual(hagModel.architecture, 'qwen3', 'HAG model architecture');
+assertEqual(hagModel.quantization, 'Q8_0', 'HAG model quantization');
+assertEqual(hagModel.bytes, 639447744, 'qualified HAG model size');
+assertEqual(hagModel.sha256, 'e150ed544dfe6016930c026a93913a5e3184181ebfe6ab2223ae01dd0491784c', 'qualified HAG model SHA-256');
+assert(/^[0-9a-f]{40}$/.test(hagModel.source.revision), 'HAG model must use an exact upstream revision');
+assertEqual(hagModel.source.url,
+  `https://huggingface.co/${hagModel.source.repository}/resolve/${hagModel.source.revision}/${hagModel.filename}`,
+  'HAG model pinned download URL');
+assertEqual(hagModel.source.filename, hagModel.filename, 'HAG model filename');
+
 const releaseAnchor = `Current release: **${releaseVersion}** (compatibility package ${packageJson.version}).`;
 for (const name of ['README.md', 'releases/README.md', 'android/README.md']) {
   assert(read(path.join(ROOT, name)).split('\n').filter((line) => line === releaseAnchor).length === 1,

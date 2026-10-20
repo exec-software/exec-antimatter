@@ -200,7 +200,7 @@ test('llama.cpp Vulkan pins, manifest, license, and release wiring stay exact', 
 
   const releaseLinux = readFileSync(join(root, 'scripts', 'release-linux.mjs'), 'utf8');
   assert.match(releaseLinux, /sync-llama-vulkan\.mjs', '--verify/);
-  assert.match(releaseLinux, /\['beholdd', 'displacer', 'llama-vulkan'\]/);
+  assert.match(releaseLinux, /\['beholdd', 'beholdd-hag', 'displacer', 'llama-vulkan'\]/);
   const buildRelease = readFileSync(join(root, 'scripts', 'build-release.mjs'), 'utf8');
   assert.match(buildRelease, /embeddedLlamaVulkanRoot = path\.join\([^;]+?'llama-vulkan'\)/s);
   assert.match(buildRelease, /embeddedLlamaVulkanRoot,[\s\S]*?'runtime',[\s\S]*?'llama-server'/);
@@ -224,7 +224,7 @@ test('llama.cpp Vulkan pins, manifest, license, and release wiring stay exact', 
   assert.match(buildRelease, /copyFile\(backendInventoryPath, path\.join\(appRoot, 'backend-inventory\.json'\)\)/);
   assert.match(buildRelease, /backendInventory: \{ name: 'backend-inventory\.json', sha256: sha256\(backendInventoryPath\) \}/);
   assert.match(buildRelease, /LLAMA_CPP_LICENSE\.txt/);
-  assert.match(buildRelease, /\['beholdd', 'displacer', 'llama-vulkan'\]/);
+  assert.match(buildRelease, /\['beholdd', 'beholdd-hag', 'displacer', 'llama-vulkan'\]/);
 
   const installer = readFileSync(join(root, 'releases', 'linux-x86_64', 'install.sh'), 'utf8');
   for (const critical of [

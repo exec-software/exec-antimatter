@@ -10,7 +10,7 @@ interface ConnectionAccess {
 }
 
 const unavailable = (): ProbeResult => ({
-  ok: false, latencyMs: 0, models: [], error: 'Select this workload first, then test or refresh its connection.',
+  ok: false, latencyMs: 0, models: [], error: 'This workload server is inactive or changed. Send it a message, or start its server in Settings → Models & providers → Inference servers, before testing or refreshing its connection.',
 });
 
 const unchanged = (before: ManagedConnection, after: ManagedConnection | null): boolean =>
@@ -27,7 +27,7 @@ export async function inspectManagedSource(source: InferenceSource, persist: boo
   return refreshSource(source, persist, {
     current: deps.current,
     save: (next) => {
-      if (!unchanged(connection, deps.connectionFor(source.id))) throw new Error('Select this workload first, then refresh its connection.');
+      if (!unchanged(connection, deps.connectionFor(source.id))) throw new Error('This workload server changed during refresh. Send it a message, then refresh its connection again.');
       return deps.save(next);
     },
     probe: async () => {
@@ -37,7 +37,7 @@ export async function inspectManagedSource(source: InferenceSource, persist: boo
       if (!unchanged(connection, deps.connectionFor(source.id))) return unavailable();
       if (!observed.ok) return observed;
       const models = observed.models.filter((model) => model.id === connection.modelId);
-      if (!models.length) return { ...observed, ok: false, models: [], error: 'The configured workload model is unavailable. Select the workload again.' };
+      if (!models.length) return { ...observed, ok: false, models: [], error: 'The configured workload model is unavailable. Check its server in Settings → Models & providers → Inference servers before sending another message.' };
       return { ...observed, models };
     },
   });
