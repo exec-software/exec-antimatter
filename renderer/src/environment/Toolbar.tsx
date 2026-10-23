@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Bug,
+  MessageSquareCode,
   CircleStop,
   CornerDownRight,
   CornerUpLeft,
@@ -13,6 +14,8 @@ import {
 } from 'lucide-react';
 import { actions, active, isDirty, useEnvironment } from './store';
 import { languageName } from './highlight';
+import { cursor } from './editorBridge';
+import { openCodeReviewSelection } from '../plugins/codeReview/selection';
 
 /**
  * The run and debug toolbar.
@@ -111,6 +114,16 @@ export function Toolbar() {
       </button>
 
       <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
+
+      <button type="button" className={button} disabled={!file || dirty || file.binary}
+        title={dirty ? 'Save this file before reviewing its code' : 'Review selected lines, or the whole saved file'}
+        onClick={() => {
+          if (!file || dirty) return;
+          const selection = cursor();
+          openCodeReviewSelection({ workspace: state.root, path: file.path, ...(selection?.selection ? {
+            startLine: selection.from, endLine: Math.max(selection.from, selection.to - (selection.selection.endsWith('\n') ? 1 : 0)),
+          } : {}) });
+        }}><MessageSquareCode size={12} />Review code</button>
 
       {/* Stepping. Present but plainly dead until something is actually stopped. */}
       <button type="button" onClick={() => void actions.debugPause()} disabled={state.debug.phase !== 'running'} title="Pause execution" className={button}>

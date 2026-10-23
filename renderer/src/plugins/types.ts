@@ -71,6 +71,8 @@ export interface ShellContextValue {
   openPage(page: AppPage): void;
   /** Open the card-based Model Library, optionally returning the choice to this tool window. */
   openModelLibrary(request?: ModelSelectionRequest): void;
+  /** Append a review request to the current chat's draft; sending remains the user's action. */
+  draftReview?(prompt: string, workspace?: string): void;
 }
 
 export interface ToolWindowProps {

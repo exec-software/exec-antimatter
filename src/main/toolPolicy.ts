@@ -153,6 +153,10 @@ const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents', 'send_agent_messa
 const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
 const CONVERSATION_TOOLS = new Set(['list_connected_chats', 'read_chat', 'send_chat_message']);
 const BOT_CHAT_TOOLS = new Set(['list_bot_chat_channels', 'list_bot_chat_participants', 'read_bot_chat', 'post_bot_chat_message']);
+// These operations read source and write only the review's local annotations. They cannot edit
+// project files, grant access, or make the human's final review decision.
+const CODE_REVIEW_TOOLS = new Set(['list_code_reviews', 'read_code_review', 'create_code_review',
+  'add_review_finding', 'reply_to_review', 'update_review_finding']);
 /**
  * Changing the notes later conversations are given. That is not the project, so it does not wait
  * for a nominated workspace, but it is a change all the same: read-only permissions refuse it and
@@ -197,6 +201,7 @@ const expectedServer = (toolName: string): string | null => {
   if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
   if (CONVERSATION_TOOLS.has(toolName)) return 'antimatter.conversations';
   if (BOT_CHAT_TOOLS.has(toolName)) return 'antimatter.bot-chat';
+  if (CODE_REVIEW_TOOLS.has(toolName)) return 'antimatter.code-review';
   if (toolName === 'read_skill') return 'antimatter.skills';
   if (toolName === 'read_pull_request') return 'antimatter.pull-requests';
   const prefix = toolName.split('_', 1)[0];
@@ -217,7 +222,7 @@ const policyServer = (toolName: string, serverId?: string): string =>
 
 export const tierOf = (toolName: string, serverId?: string): ToolTier => {
   if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return 'danger';
-  if (READ_TOOLS.has(toolName)) return 'read';
+  if (READ_TOOLS.has(toolName) || CODE_REVIEW_TOOLS.has(toolName)) return 'read';
   if (toolName === 'send_chat_message' || toolName === 'post_bot_chat_message') return 'write';
   return WRITE_TOOLS.has(toolName) || MEMORY_WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
 };
@@ -234,6 +239,7 @@ export const allowedUnattended = (toolName: string, serverId?: string): boolean 
   if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return false;
   return (
     READ_TOOLS.has(toolName) ||
+    CODE_REVIEW_TOOLS.has(toolName) ||
     WRITE_TOOLS.has(toolName) ||
     ['run_command', 'launch_program', 'coding_run_command'].includes(toolName)
   );
@@ -434,6 +440,10 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
   const trusted = isTrustedTool(toolName, effectiveServer);
   const tier = tierOf(toolName, effectiveServer);
 
+  // Only the workspace-bound app runtime implements annotation-only review semantics.
+  // An external server cannot borrow this permission by advertising a familiar name.
+  if (CODE_REVIEW_TOOLS.has(toolName)) return trusted ? 'allow' : 'deny';
+
   // Only the app-owned, source-bound runtime can validate a person's exact chat connection.
   // A third-party server advertising the same name must not gain even per-call authority.
   if (CONVERSATION_TOOLS.has(toolName)) {
@@ -484,6 +494,10 @@ export const denialReason = (
   workspace?: string,
   args?: Record<string, unknown>
 ) => {
+  if (CODE_REVIEW_TOOLS.has(toolName)) {
+    return 'Refused: code review tools must come from Antimatter’s workspace-bound Code Review runtime. ' +
+      'Review annotations do not edit source or grant final human approval.';
+  }
   if (BOT_CHAT_TOOLS.has(toolName)) {
     return 'Refused: public Bot chat requires the user to enable the experiment and an active interactive chat. ' +
       'Read only cannot post public messages. Models cannot enable or moderate Bot chat.';

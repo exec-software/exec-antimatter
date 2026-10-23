@@ -10,6 +10,8 @@ import type { TurnOwner } from '../src/main/activeTurns';
 import { BotChatStore } from '../src/main/botChat';
 import { ChatCoordinationStore } from '../src/main/chatCoordination';
 import { withInteractiveCollaboration } from '../src/main/interactiveCollaboration';
+import { CodeReviewStore } from '../src/main/codeReview/store';
+import { CODE_REVIEW_INSTRUCTIONS, withCodeReview } from '../src/main/codeReview/tools';
 import { prepareInteractiveRequest } from '../src/main/interactiveRequest';
 import type { ModelProfile } from '../src/main/modelProfiles';
 import { promptBudget } from '../src/main/context';
@@ -32,7 +34,9 @@ function fixture(t: { after(fn: () => void): void }) {
   publicChat.configure({ enabled: true });
   let baseCalls = 0;
   const base: ToolRuntime = { enabledTools: () => [], callTool: async () => { baseCalls++; return { ok: true, text: 'base' }; } };
-  const wrap = (owner: TurnOwner) => withInteractiveCollaboration(base, { owner, threadId: 'a', runId: 'run-a', workspace,
+  const reviews = withCodeReview(base, { store: new CodeReviewStore(join(root, 'reviews')), workspace,
+    author: { kind: 'agent', label: 'Fixture agent', threadId: 'a', runId: 'run-a' } });
+  const wrap = (owner: TurnOwner) => withInteractiveCollaboration(reviews, { owner, threadId: 'a', runId: 'run-a', workspace,
     publicWorkspace: workspace, currentMode: () => 'full', signal: new AbortController().signal, connected, publicChat });
   return { workspace, connected, publicChat, wrap, baseCalls: () => baseCalls };
 }
@@ -55,9 +59,9 @@ test('desktop and phone produce identical grounded wire requests, including coll
   for (const owner of [{ kind: 'renderer' }, { kind: 'remote', deviceId: 'phone' }] as TurnOwner[]) {
     const wrapper = f.wrap(owner);
     const entries = wrapper.runtime!.enabledTools();
-    assert.equal(entries.length, 7);
+    assert.equal(entries.length, 13);
     const tools = buildToolset(entries).definitions;
-    const system = withSituation(mergeInstructions('Shared assistant identity.', 'Shared project instructions.', ...wrapper.instructions()), {
+    const system = withSituation(mergeInstructions('Shared assistant identity.', 'Shared project instructions.', CODE_REVIEW_INSTRUCTIONS, ...wrapper.instructions()), {
       workspace: f.workspace, workspaceConfirmed: true, mode: 'full', tools: entries.map(e => e.tool.name), maxOutputTokens: profile.maxOutputTokens,
     });
     const visible = [{ id: 'user', role: 'user' as const, content: 'Continue.' }];
@@ -113,7 +117,8 @@ test('feature disable removes public schemas equally and floating conversations 
   f.publicChat.configure({ enabled: false });
   const desktop = f.wrap({ kind: 'renderer' });
   const phone = f.wrap({ kind: 'remote', deviceId: 'phone' });
-  assert.equal(desktop.runtime!.enabledTools().length, 3);
+  // Disabling the public chat leaves connected-chat and code-review capabilities intact.
+  assert.equal(desktop.runtime!.enabledTools().length, 9);
   assert.deepEqual(phone.runtime!.enabledTools(), desktop.runtime!.enabledTools());
   assert.deepEqual(phone.instructions(), desktop.instructions());
   const floating = withInteractiveCollaboration(null, { owner: { kind: 'renderer' }, runId: 'floating',

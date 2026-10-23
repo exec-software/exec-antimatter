@@ -125,7 +125,7 @@ export interface RunnerDeps {
   /** Where a run gets its tools. Tests supply their own; the app uses the MCP servers. */
   createRuntime?(workspace: string, signal: AbortSignal): Promise<RunRuntime>;
   /** App-owned progressive skill reader, without broadening this agent's permissions. */
-  augmentRuntime?(runtime: ToolRuntime, workspace: string, context?: { interactive: boolean; threadId?: string }): ToolRuntime;
+  augmentRuntime?(runtime: ToolRuntime, workspace: string, context?: { interactive: boolean; threadId?: string; taskId?: string; agentName?: string }): ToolRuntime;
   additionalInstructions?(workspace: string): string;
 }
 
@@ -326,6 +326,8 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     const tooling = deps.augmentRuntime?.(runtime, workspace, {
       interactive: !!overrides.requestApproval,
       threadId: task.parent?.threadId ?? task.reply?.threadId,
+      taskId: task.id,
+      agentName: agent.name,
     }) ?? runtime;
     const offeredToolNames = tooling
       .enabledTools()

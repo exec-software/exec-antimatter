@@ -8,6 +8,7 @@ import './snitch/plugin';
 import './terminal/plugin';
 import './preview/plugin';
 import './vitals/plugin';
+import './codeReview/plugin';
 
 export { listPlugins, toolWindows, toolWindowsAt, findToolWindow, registerPlugin } from './registry';
 export { revealToolWindow, useToolWindowLayout, type ToolWindowLayout } from './layout';

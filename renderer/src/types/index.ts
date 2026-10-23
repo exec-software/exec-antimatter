@@ -1472,6 +1472,7 @@ declare global {
         list(workspace: string | null): Promise<import('../../../src/main/pullRequests').PullRequestListState>;
         read(workspace: string | null, number: number): Promise<import('../../../src/main/pullRequests').PullRequestDetail>;
       };
+      codeReview: import('../../../src/api/codeReview').CodeReviewAPI;
       voice: {
         get(): Promise<import('../../../src/api/voice').VoiceConfiguration>;
         configure(settings: import('../../../src/api/voice').VoiceSettings): Promise<import('../../../src/api/voice').VoiceConfiguration>;

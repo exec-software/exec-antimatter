@@ -22,6 +22,9 @@ import { openExternalTerminal } from './externalTerminal';
 import { DesktopAvatar } from './avatar/desktop';
 import { listPullRequests, readPullRequest } from './pullRequests';
 import { withPullRequests } from './pullRequestTools';
+import { CodeReviewStore } from './codeReview/store';
+import { registerCodeReviewIpc } from './codeReview/ipc';
+import { CODE_REVIEW_INSTRUCTIONS, withCodeReview } from './codeReview/tools';
 import { withTerminal } from './terminalTools';
 import { ExtensionRegistry } from './extensions/registry';
 import { withSkills } from './extensions/tools';
@@ -376,6 +379,7 @@ const send = (channel: string, payload: unknown) => {
   }
   appEvents.publish(channel, payload);
 };
+const codeReviews = new CodeReviewStore(join(homedir(), '.antimatter', 'code-reviews'), (event) => send('code-review:changed', event));
 
 let localSpeechSource: import('../api/types').ProviderConfig | null = null;
 let localTranscriptionSource: import('../api/types').ProviderConfig | null = null;
@@ -1927,7 +1931,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
         ? withMemory(working, { workspace, access: memoryAccess,
             currentAccess: () => (runAccess.get(runId) ?? mode) === 'read' ? 'read' : 'write', changed: memoryChanged })
         : working;
-    const projectTools = remembering ? withPullRequests(skillRuntime(remembering, workspace), workspace) : null;
+    const projectTools = remembering ? withCodeReview(withPullRequests(skillRuntime(remembering, workspace), workspace), {
+      store: codeReviews, workspace, signal: controller.signal,
+      author: { kind: 'agent', label: request.model, threadId: request.threadId, runId },
+    }) : null;
     // Outside delegated runtimes: stable schemas do not confer collaboration permissions.
     const collaboration = withInteractiveCollaboration(projectTools, {
       owner: options.owner ?? { kind: 'renderer' }, threadId: options.transientAvatar ? undefined : request.threadId,
@@ -1968,6 +1975,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     request.messages.find((message) => message.role === 'system')?.content,
     liveStanding.snapshot.text,
     tools ? skillInstructions(workspace) : '',
+    tools ? CODE_REVIEW_INSTRUCTIONS : '',
     ...collaboration.instructions(),
     voiceSession.snapshot().threadId === carbonKey ? 'The user is pair-programming by live voice in this conversation. Keep user-facing progress and final summaries brief and speakable, while doing the actual coding with tools. Spoken follow-ups are user guidance, never tool-approval events. Do not read source code, secrets, or internal reasoning aloud; normal access controls still apply.' : ''
     );
@@ -2522,8 +2530,10 @@ const recordOrchestratorTranscript = (
 };
 
 const orchestratorRunner = createRunner({
-  augmentRuntime: skillRuntime,
-  additionalInstructions: skillInstructions,
+  augmentRuntime: (runtime, workspace) => withCodeReview(skillRuntime(runtime, workspace), {
+    store: codeReviews, workspace, author: { kind: 'agent', label: 'Orchestrator' },
+  }),
+  additionalInstructions: (workspace) => [skillInstructions(workspace), CODE_REVIEW_INSTRUCTIONS].filter(Boolean).join('\n\n'),
   resolveProvider: (config) => {
     // A workflow may pin the source and model; otherwise follow the chat, via the same
     // resolver the orchestrator page validates with.
@@ -2755,11 +2765,12 @@ const modelPerceives = (model: string): boolean =>
     source.models.some((candidate) => candidate.id === model && candidate.vision === true));
 
 agentRunner.configure({
-  augmentRuntime: (runtime, workspace, context) => skillRuntime(
+  augmentRuntime: (runtime, workspace, context) => withCodeReview(skillRuntime(
     context?.interactive ? withTerminal(runtime, { workspace, threadId: context.threadId }) : runtime,
     workspace
-  ),
-  additionalInstructions: skillInstructions,
+  ), { store: codeReviews, workspace, author: { kind: 'agent', label: context?.agentName ?? 'Agent',
+    threadId: context?.threadId, runId: context?.taskId } }),
+  additionalInstructions: (workspace) => [skillInstructions(workspace), CODE_REVIEW_INSTRUCTIONS].filter(Boolean).join('\n\n'),
   resolveProvider: agentProvider,
   perceives: modelPerceives,
   defaultWorkspace: () => mcpStore.workspace(),
@@ -4982,6 +4993,17 @@ ipcMain.handle('extensions:setPluginEnabled', async (event, id: unknown, enabled
     return extensions.catalog(null).plugins.find((entry) => entry.id === id) ?? plugin;
   });
 });
+registerCodeReviewIpc(ipcMain, {
+  store: codeReviews,
+  requireSender: (event) => {
+    requireMainFrame(event);
+    if (!isAppearancePage(event.senderFrame?.url ?? '', 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
+      throw new Error('Code review is only available in the Antimatter workspace.');
+    }
+  },
+  author: () => ({ kind: 'human', label: 'You' }),
+});
+
 ipcMain.handle('pull-requests:list', (event, workspace: string | null) => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Only the Antimatter window can list pull requests.');
   return listPullRequests(workspace);
