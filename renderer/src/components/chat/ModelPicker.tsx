@@ -1,5 +1,5 @@
 import { Boxes, ChevronRight, Cpu } from 'lucide-react';
-import { isBundledCpuSource } from '../../lib/inferenceUx';
+import { isBundledNativeSource } from '../../lib/inferenceUx';
 import type { ProviderConfig } from '../../types';
 
 /**
@@ -20,7 +20,7 @@ interface Props {
 export function ModelPicker({ providers, providerId, modelId, disabled = false, onOpen }: Props) {
   const source = providers.find((candidate) => candidate.id === providerId);
   const model = source?.models.find((candidate) => candidate.id === modelId);
-  const bundledCpu = source ? isBundledCpuSource(source) : false;
+  const bundledNative = source ? isBundledNativeSource(source) : false;
   const label = model?.name ?? model?.id ?? 'Choose a model';
   const title = source && model ? `${source.name} · ${model.name || model.id} · Open Model Library` : 'Open Model Library';
 
@@ -34,9 +34,9 @@ export function ModelPicker({ providers, providerId, modelId, disabled = false, 
     >
       {model ? <Cpu size={14} className="shrink-0 text-ink-3" /> : <Boxes size={14} className="shrink-0 text-primary" />}
       <span className="truncate">{label}</span>
-      {bundledCpu && (
+      {bundledNative && (
         <span aria-hidden="true" className="shrink-0 text-[10px] font-medium text-primary">
-          CPU · slow
+          native
         </span>
       )}
       <ChevronRight size={13} className="shrink-0 text-ink-3" />

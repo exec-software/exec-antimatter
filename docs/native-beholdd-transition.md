@@ -55,6 +55,55 @@ unload client, then stops only that child. It does not contact an installed serv
 weights, or change a user's sources. Full-model memory release and GPU correctness require
 their own guarded checkpoints; this smoke does not claim them.
 
+## Experimental OpenMythos HAG integration
+
+The client now has a guarded launch path for an explicitly qualified
+`openmythos-27b-hag` entry on the managed native service. This source change does
+not replace the vendored binary, enable the profile, or qualify a release. The
+existing Vulkan choice and separate tiny HAG preview remain available.
+
+The native package manifest must bind the executable hash, the HAG model's
+settings, a completed qualification receipt, the full process forecast, source
+file extent, native device charge, and containment policy. Host-specific model
+and render-node paths are excluded from the settings hash; the runtime checks
+the actual checkpoint and device. Unrelated CPU catalog additions do not change
+that hash. CPU-only configurations retain their existing launch behavior;
+within the contained OpenMythos service, the client explicitly refuses other
+models and labels them unavailable there.
+
+Startup and model-list requests keep the registry cold. Each actual request for
+an unloaded OpenMythos model repeats memory and temperature admission before
+allowing preparation. A verified dedicated systemd cgroup attestation enables
+the runtime's existing checkpoint-cache accounting. The process monitor also
+bounds nonfile memory with conservative clean-file credit and the complete
+native device charge, while retaining the hard memory/swap limits.
+
+First prompts and manual engine transitions share one queue. They refuse busy
+or externally owned sibling engines, then await retirement before starting the
+replacement. A stopped direct-engine supervisor cannot restart an obsolete
+record. Native faults require explicit restart, and quitting waits for verified
+native service retirement.
+
+Before shipping this profile, complete whole-model numerical and lifecycle
+qualification, measure the real Antimatter prompt/tool context, and verify the
+installed builds on both hosts. The initial 2,048-position candidate is not a
+claim that normal editor requests fit. No successful qualification manifest is
+included in this source checkpoint.
+
+Validation on Kobold: TypeScript and 180 targeted tests passed. A model-free
+smoke exercised the actual launcher in a dedicated systemd unit, verified its
+private cgroup identity and limits, preserved literal arguments containing shell
+syntax, and confirmed complete process/unit retirement. These checks had no
+memory-limit events or swap use and did not execute GPU inference.
+
+The public `Hello.` fixture with the default built-in tools measures 3,433 prompt
+tokens with the pinned OpenMythos tokenizer/template. Reserving 512 output tokens
+requires at least 3,944 evaluated positions. This already exceeds the candidate
+2,048 limit, before additional app tools, standing instructions, or history.
+With tools explicitly off, the same public fixture measures 87 prompt tokens.
+A larger final editor profile needs measured memory admission and qualification;
+the small lifecycle fixtures do not establish normal editor readiness.
+
 ## Gates before removing the bundled GPU bridge
 
 1. Connect native acceleration through the owned execution/weight-memory boundaries.

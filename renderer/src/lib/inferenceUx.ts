@@ -7,15 +7,11 @@ interface SourceDescriptor {
   kind?: string;
 }
 
-/**
- * The server Antimatter ships on port 6768 is the CPU path. Calling that out in the picker is
- * important: large local models can take minutes to produce their first visible output, while a
- * separately configured GPU source may expose the very same model name.
- *
- * Older saved sources predate `kind`, so an absent kind is accepted for this one exact local
- * endpoint. An explicitly different kind is not relabelled just because it happens to use 6768.
+/** The managed native endpoint may serve CPU or qualified HAG models.
+ * Older sources may omit kind; an explicitly different kind or external identity is excluded.
+ * The endpoint alone never proves which device executes a particular model.
  */
-export function isBundledCpuSource(source: SourceDescriptor): boolean {
+export function isBundledNativeSource(source: SourceDescriptor): boolean {
   // First-run discovery gives a listener Antimatter did not spawn this stable id. Its hardware
   // and lifecycle are unknown, even though it happens to occupy the bundled server's port.
   if (source.id === 'local-beholdd-external') return false;
@@ -30,4 +26,4 @@ export function isBundledCpuSource(source: SourceDescriptor): boolean {
 }
 
 export const sourcePickerLabel = (source: SourceDescriptor & { name: string }): string =>
-  isBundledCpuSource(source) ? `${source.name} — bundled CPU (slow)` : source.name;
+  isBundledNativeSource(source) ? `${source.name} — native` : source.name;

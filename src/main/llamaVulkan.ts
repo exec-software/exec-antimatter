@@ -54,7 +54,7 @@ export function managedSourceConflict(
   busy: (providerId: string) => boolean
 ): string | null {
   if (targetProviderId === SOURCE_ID && busy(BUNDLED_BEHOLDD_SOURCE_ID)) {
-    return 'beholdd (bundled CPU) is serving a request; wait for it to finish before switching to Vulkan';
+    return 'Beholdd (native) is serving a request; wait for it to finish before switching to Vulkan';
   }
   if (targetProviderId !== SOURCE_ID && busy(SOURCE_ID)) {
     return `${SOURCE_NAME} is serving a request; wait for it to finish before switching sources`;

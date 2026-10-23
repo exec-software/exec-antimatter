@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Activity, Gauge, Layers, Link2, PanelRight, Timer, Waves } from 'lucide-react';
 import { formatElapsedMilliseconds, formatElapsedSeconds } from '../../lib/duration';
-import { isBundledCpuSource } from '../../lib/inferenceUx';
+import { isBundledNativeSource } from '../../lib/inferenceUx';
 import { estimateTokens } from '../../lib/telemetry';
 import type { ContextReport, ProviderConfig, StreamStats, ViewMode } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
@@ -125,7 +125,7 @@ export function ChatHeader({ stats, inference, sessionStartedAt, error, context,
     ? `${loading.model ?? 'The model'} is loading — ${formatElapsedSeconds(loadingSeconds)} so far. The request will be sent again as soon as it answers.`
     : undefined;
   const slowBundledTurn =
-    stats.phase === 'thinking' && turnSeconds >= 60 && !!source && isBundledCpuSource(source);
+    stats.phase === 'thinking' && turnSeconds >= 60 && !!source && isBundledNativeSource(source);
   const rateTitle = stats.firstTokenAt
     ? `≈${tokens} tokens · first token after ${formatElapsedSeconds((stats.firstTokenAt - stats.startedAt) / 1000)}`
     : 'Tokens per second for the latest reply';
@@ -245,7 +245,7 @@ export function ChatHeader({ stats, inference, sessionStartedAt, error, context,
 
       {slowBundledTurn && (
         <p className="mt-2 text-[11px] text-ink-3">
-          Bundled CPU inference can take minutes before showing output. Beholdd validates a complete tool call before
+          Beholdd may still be processing the prompt or reasoning. It validates a complete tool call before
           revealing it; {recentlyAlive ? 'the source is still sending heartbeats.' : 'watch the heartbeat indicator above.'}
         </p>
       )}

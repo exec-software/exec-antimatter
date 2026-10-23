@@ -66,7 +66,7 @@ const canonical = (path: string): string => {
 /**
  * The base configuration plus downloaded models.
  *
- * New entries copy the first base model's dials (budgets, weight mode, caches), because those were
+ * New entries copy the first CPU base model's dials (budgets, weight mode, caches), because those were
  * chosen for this machine by someone who measured it; the streaming profile is the fallback. The
  * copy is written elsewhere, so relative paths in the base are made absolute against its directory.
  */
@@ -87,7 +87,11 @@ export function buildOverlay(baseText: string | null, baseDir: string, entries: 
     if (typeof model.path === 'string' && typeof model.id === 'string') byPath.set(canonical(model.path), model.id);
   }
   const taken = new Set(models.map((model) => String(model.id)));
-  const { id: _id, path: _path, ...template } = models[0] ?? STREAMING_PROFILE;
+  // A pinned HAG entry is not a template for arbitrary downloaded checkpoints. Even a CPU
+  // entry can retain stale backend options, so strip these from the copied dials explicitly.
+  const cpuTemplate = models.find((model) => model.execution_backend === undefined || model.execution_backend === 'cpu');
+  const { id: _id, path: _path, execution_backend: _backend, hag: _hag, hag_qwen35: _qwen35,
+    ...template } = cpuTemplate ?? STREAMING_PROFILE;
 
   const ids = new Map<string, string>();
   const inBase = new Set<string>();
@@ -554,7 +558,7 @@ export class Registrar {
         ? { ...existing, models }
         : {
             id: 'bundled-beholdd',
-            name: 'beholdd (bundled CPU)',
+            name: 'Beholdd (native)',
             kind: 'beholdd',
             protocol: 'openai-chat',
             apiKey: '',

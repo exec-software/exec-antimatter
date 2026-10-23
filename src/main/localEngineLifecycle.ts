@@ -501,6 +501,10 @@ export class LocalEngineLifecycle {
     if (record.ownership !== 'app') return;
     this.note(record, `stopping (${reason})`);
     await this.command(['stop', record.unit]);
+    const retired = await this.unit(record.unit);
+    if (!retired || !['inactive', 'failed'].includes(retired.state) || retired.pid !== 0) {
+      throw new Error(`${record.unit} retirement could not be confirmed; another engine was not started.`);
+    }
     this.records.delete(record.sourceId);
   }
 
@@ -563,6 +567,9 @@ export class LocalEngineLifecycle {
       if (this.stopped || !this.visible || this.options.applying?.()) continue;
       try {
         await this.queue(async () => {
+          // An intentional stop may have completed during this supervisor's restart delay.
+          // Never resurrect the stale record after another backend has taken ownership.
+          if (this.records.get(record.sourceId) !== record || this.stopped || !this.visible || this.options.applying?.()) return;
           if (!await this.portFree(record.endpoint)) {
             throw new Error(`something else is listening on ${record.endpoint}`);
           }

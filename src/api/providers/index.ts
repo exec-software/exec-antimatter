@@ -4,7 +4,7 @@ import { BaseProvider } from './base';
 import { OpenAICompatibleProvider, type PreparedProviderConnection } from './openai';
 import { OpenAIResponsesProvider } from './openaiResponses';
 
-export type PrepareProvider = (providerId: string) => Promise<PreparedProviderConnection | void>;
+export type PrepareProvider = (providerId: string, modelId?: string, signal?: AbortSignal) => Promise<PreparedProviderConnection | void>;
 
 /**
  * The live registry of configured sources. Persistence belongs to the main process
@@ -28,7 +28,7 @@ export class ProviderManager {
 
   addConfig(config: ProviderConfig) {
     const track = () => this.begin(config.id);
-    const prepare = () => (this.prepareProvider ? this.prepareProvider(config.id) : Promise.resolve());
+    const prepare = (modelId?: string, signal?: AbortSignal) => (this.prepareProvider ? this.prepareProvider(config.id, modelId, signal) : Promise.resolve());
     const protocol = config.protocol ?? 'openai-chat';
     let provider: BaseProvider;
     switch (protocol) {

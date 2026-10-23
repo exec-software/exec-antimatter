@@ -133,7 +133,7 @@ test('a retired process generation cannot clear a replacement credential even if
 test('managed source switches refuse to kill a provider with a request in flight', () => {
   assert.match(
     managedSourceConflict(SOURCE_ID, (id) => id === BUNDLED_BEHOLDD_SOURCE_ID) ?? '',
-    /bundled CPU.*serving a request/
+    /native.*serving a request/
   );
   assert.match(
     managedSourceConflict('remote-source', (id) => id === SOURCE_ID) ?? '',
