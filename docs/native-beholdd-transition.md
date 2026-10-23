@@ -104,6 +104,31 @@ With tools explicitly off, the same public fixture measures 87 prompt tokens.
 A larger final editor profile needs measured memory admission and qualification;
 the small lifecycle fixtures do not establish normal editor readiness.
 
+The fuller public fixtures include the real terminal description, Preview,
+Memory, pull-request, and connected-chat tools. Their first prompt needs 6,210
+tokens, or 6,721 evaluated positions with the same output allowance. Adding a
+public example agent, skill, project brief, and enabled Bot chat needs 8,279
+prompt tokens, or 8,790 positions. Neither fixture includes private instructions,
+conversation history, or external MCP tools. This makes 16,384 positions the next
+candidate among the measured 2K/4K/8K/16K sizes; it is not a universal fit guarantee.
+
+Independent metadata forecasts include the complete 16,547,399,872-byte checkpoint,
+native allocation, host payload, recording/model metadata, and runtime headroom:
+
+| Candidate positions | Native device charge (bytes) | Full process forecast (bytes) |
+| --- | ---: | ---: |
+| 4,096 | 916,000,768 | 18,566,635,190 |
+| 8,192 | 1,469,698,048 | 19,120,365,238 |
+| 16,384 | 2,577,092,608 | 20,227,825,334 |
+
+The 16K candidate fits the 20 GiB process ceiling and is below the 19 GiB early
+limit. Its device charge exceeds the current 1 GiB budget; a 3 GiB candidate
+device budget would cover that forecast. These are planner requirements, not
+observed GPU memory use or successful serving admission. The runtime still
+rejects OpenMythos capacities above 2,048. Changing that cap and qualifying the
+larger profile remain separate work. The guarded metadata checks retired cleanly
+with no memory-limit events or swap use.
+
 ## Gates before removing the bundled GPU bridge
 
 1. Connect native acceleration through the owned execution/weight-memory boundaries.
