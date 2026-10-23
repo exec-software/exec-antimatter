@@ -1,193 +1,108 @@
 import { useEffect, useState } from 'react';
-import {
-  Bug,
-  MessageSquareCode,
-  CircleStop,
-  CornerDownRight,
-  CornerUpLeft,
-  Octagon,
-  Play,
-  Pause,
-  RedoDot,
-  Save,
-  SkipForward,
-} from 'lucide-react';
+import { Bug, CheckCheck, CircleStop, CornerDownRight, CornerUpLeft, FileJson2, Hammer, MessageSquareCode, Octagon, Pause, Play, RedoDot, Save, SkipForward } from 'lucide-react';
 import { actions, active, isDirty, useEnvironment } from './store';
 import { languageName } from './highlight';
 import { cursor } from './editorBridge';
 import { openCodeReviewSelection } from '../plugins/codeReview/selection';
+import { showCodePane } from './workspaceUi';
 
-/**
- * The run and debug toolbar.
- *
- * The command is a text field rather than a hidden configuration, because the guess behind it is
- * a guess: extension to interpreter, with a look at whether the project has a venv or a tsx. When
- * it guesses wrong the fix is visible and one edit away, instead of a settings page nobody finds.
- */
-
-const button =
-  'flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35';
-const primaryButton =
-  'flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:opacity-40';
+const button = 'inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1.5 text-[11px] text-ink-2 transition hover:border-primary/60 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35';
+const primary = 'inline-flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1.5 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:cursor-not-allowed disabled:opacity-40';
+const relative = (path: string, root: string) => path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
 
 export function Toolbar() {
   const state = useEnvironment();
   const file = active();
-  const [canDebug, setCanDebug] = useState(false);
-
-  useEffect(() => {
-    let current = true;
-    if (!file) {
-      setCanDebug(false);
-      return;
-    }
-    window.electronAPI.environment.debuggable(file.path).then(value => { if (current) setCanDebug(value); }).catch(() => { if (current) setCanDebug(false); });
-    return () => { current = false; };
-  }, [state.root, file?.path]);
-
-  const running = state.nyBuilding || (!!state.run && !state.run.exit);
+  const [fileDebuggable, setFileDebuggable] = useState(false);
+  const source = !!file && /\.(ny|matrix|mat)$/i.test(file.path);
+  const nil = !!file && /\.nil$/i.test(file.path);
+  const framework = !!state.project || source || nil;
+  const managedCommand = file && (source || nil) ? `ny run ${JSON.stringify(file.path)}` : '';
+  const managed = !!state.project || (!!managedCommand && state.command === managedCommand);
+  const running = !!state.task || state.nyBuilding || (!!state.run && !state.run.exit);
   const debugging = state.debug.phase !== 'stopped';
   const paused = state.debug.phase === 'paused';
-  const dirty = file ? isDirty(file) : false;
-  const nyFile = !!file && /\.(ny|nil)$/i.test(file.path);
-  const nilFile = !!file && /\.nil$/i.test(file.path);
-  const nyCommand = nyFile ? `ny run ${JSON.stringify(file.path)}` : '';
-  const nyRunner = nyFile && state.command === nyCommand;
+  const working = running || debugging;
+  const dirty = !!file && isDirty(file);
+  const canCompile = !!state.sdk?.compiler && (!state.project || !!state.sdk.builder) && !state.projectError;
+  const canRun = state.project ? canCompile && (state.target === 'native' || !!state.sdk?.interpreter)
+    : managed ? nil ? !!state.sdk?.interpreter : canCompile && !!state.sdk?.interpreter : !!state.command.trim();
+  const nativeDebug = !!state.project && state.target === 'native';
+  const canDebug = framework ? !!state.sdk?.debugger && !nativeDebug && !state.projectError && (!state.project || canCompile) : fileDebuggable;
 
-  const status = (() => {
-    if (paused) {
-      const top = state.debug.frames[0];
-      return top ? `paused — ${top.file}:${top.line} in ${top.name}` : 'paused';
-    }
-    if (debugging) return state.debug.phase === 'starting' ? 'attaching…' : 'debugging';
-    if (state.nyBuilding) return 'Compiling Ny…';
-    if (running) return `running · pid ${state.run?.pid ?? '—'}`;
-    if (state.run?.exit) {
-      const { code, signal } = state.run.exit;
-      return signal ? `stopped (signal ${signal})` : code === 0 ? 'exited 0' : `exited ${code}`;
-    }
-    return file ? languageName(file.path) : 'nothing open';
-  })();
+  useEffect(() => {
+    let current = true; setFileDebuggable(false);
+    if (!file || framework) return;
+    void window.electronAPI.environment.debuggable(file.path).then(value => { if (current) setFileDebuggable(value); }).catch(() => {});
+    return () => { current = false; };
+  }, [state.root, file?.path, framework]);
 
-  const statusTone = paused
-    ? 'text-primary'
-    : state.run?.exit && state.run.exit.code !== 0
-      ? 'text-danger'
-      : running || debugging
-        ? 'text-accent'
-        : 'text-ink-3';
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.repeat) return;
+      const modifier = event.ctrlKey || event.metaKey;
+      const idle = !working && !state.busy && !state.projectLoading;
+      if (event.key === 'F5') {
+        event.preventDefault();
+        if (event.shiftKey) { if (working) void (debugging ? actions.debugStop() : actions.stop()); }
+        else if (modifier) { if (idle && canRun) { showCodePane('output'); void actions.run(); } }
+        else if (paused) void actions.step('resume');
+        else if (idle && canDebug) { showCodePane('output'); void actions.debug(); }
+      } else if (!modifier && (event.key === 'F10' || event.key === 'F11')) {
+        event.preventDefault();
+        if (paused) void actions.step(event.key === 'F10' ? 'stepOver' : event.shiftKey ? 'stepOut' : 'stepInto');
+      } else if (modifier && event.shiftKey && event.key.toLowerCase() === 'b') {
+        event.preventDefault();
+        if (idle && canCompile && (state.project || source)) { showCodePane('output'); void actions.build(); }
+      }
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [working, debugging, paused, state.busy, state.projectLoading, state.project, source, canRun, canDebug, canCompile]);
 
-  return (
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-surface-2 px-2 py-1.5">
-      {running || debugging ? (
-        <button
-          type="button"
-          onClick={() => void (debugging ? actions.debugStop() : actions.stop())}
-          className={`${primaryButton.replace('text-on-primary', 'text-on-danger')} bg-danger hover:bg-danger`}
-          title="Stop"
-        >
-          <CircleStop size={12} />
-          Stop
-        </button>
-      ) : (
-        <button type="button" onClick={() => void actions.run()} className={primaryButton} title="Run (saves first)">
-          <Play size={12} />
-          Run
-        </button>
-      )}
+  const status = paused ? 'Paused at breakpoint' : debugging ? state.debug.phase === 'starting' ? 'Starting debugger…' : 'Debugging'
+    : state.task ? `${state.task === 'check' ? 'Checking' : state.task === 'build' ? 'Building' : 'Starting'}…`
+    : state.nyBuilding ? 'Compiling…' : running ? `Running · pid ${state.run?.pid ?? '—'}`
+    : state.run?.exit ? state.run.exit.signal ? 'Stopped' : `Exited ${state.run.exit.code}` : file ? languageName(file.path) : 'Ready';
+  const context = state.project ? relative(state.project.entry, state.root) : file?.path ?? '';
 
-      <button
-        type="button"
-        onClick={() => void actions.debug()}
-        disabled={!file || !canDebug || debugging || running || state.busy}
-        title={
-          !file
-            ? 'Open a file first'
-            : canDebug
-              ? 'Run under the debugger, stopping at breakpoints'
-              : 'Debugging supports Ny source, source-mapped NIL and JavaScript'
-        }
-        className={button}
-      >
-        <Bug size={12} />
-        Debug
-      </button>
-
-      <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
-
-      <button type="button" className={button} disabled={!file || dirty || file.binary}
-        title={dirty ? 'Save this file before reviewing its code' : 'Review selected lines, or the whole saved file'}
-        onClick={() => {
-          if (!file || dirty) return;
-          const selection = cursor();
-          openCodeReviewSelection({ workspace: state.root, path: file.path, ...(selection?.selection ? {
-            startLine: selection.from, endLine: Math.max(selection.from, selection.to - (selection.selection.endsWith('\n') ? 1 : 0)),
-          } : {}) });
-        }}><MessageSquareCode size={12} />Review code</button>
-
-      {/* Stepping. Present but plainly dead until something is actually stopped. */}
-      <button type="button" onClick={() => void actions.debugPause()} disabled={state.debug.phase !== 'running'} title="Pause execution" className={button}>
-        <Pause size={12} />
-      </button>
-      <button type="button" onClick={() => void actions.step('resume')} disabled={!paused} title="Continue" className={button}>
-        <RedoDot size={12} />
-      </button>
-      <button type="button" onClick={() => void actions.step('stepOver')} disabled={!paused} title="Step over" className={button}>
-        <SkipForward size={12} />
-      </button>
-      <button type="button" onClick={() => void actions.step('stepInto')} disabled={!paused} title="Step into" className={button}>
-        <CornerDownRight size={12} />
-      </button>
-      <button type="button" onClick={() => void actions.step('stepOut')} disabled={!paused} title="Step out" className={button}>
-        <CornerUpLeft size={12} />
-      </button>
-
-      <span className="mx-0.5 h-4 w-px shrink-0 bg-line" />
-
-      {nyRunner ? <div className="flex min-w-[140px] flex-1 items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-[11px] text-ink-2" title={nilFile ? 'Run this compiled artifact with the selected Ny SDK' : 'Compile fresh NIL with the selected Ny SDK, then run it'}>{nilFile ? 'Ny: run compiled NIL' : 'Ny: compile and run current file'}</span>
-        <button type="button" className={button} onClick={() => actions.setCommand('')} disabled={running || debugging}>Custom command</button>
-      </div> : <>
-      <input
-        value={state.command}
-        onChange={(event) => actions.setCommand(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' && !running) void actions.run();
-        }}
-        placeholder="command to run"
-        spellCheck={false}
-        title="What Run executes, in the environment directory"
-        className="min-w-[140px] flex-1 rounded-md border border-line bg-surface-3 px-2 py-1 font-mono text-[11px] text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none"
-      />
-      {nyFile && <button type="button" className={button} onClick={() => actions.setCommand(nyCommand)} disabled={running || debugging}>Use Ny runner</button>}
+  return <div className="shrink-0 border-b border-line bg-surface-2" aria-label="Build and run">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 py-2">
+      {working ? <button type="button" onClick={() => void (debugging ? actions.debugStop() : actions.stop())} className="inline-flex items-center gap-1.5 rounded-md bg-danger px-2.5 py-1.5 text-[11px] font-semibold text-on-danger"><CircleStop size={12} />Stop</button>
+        : <button type="button" onClick={() => { showCodePane('output'); void actions.run(); }} disabled={!canRun || state.busy || state.projectLoading} className={primary} title={state.project ? 'Run project — Ctrl+F5 (saves all files first)' : 'Run — Ctrl+F5 (saves files first)'}><Play size={12} />Run</button>}
+      <button type="button" onClick={() => { showCodePane('output'); void actions.debug(); }} disabled={!canDebug || working || state.busy || state.projectLoading} title={nativeDebug ? 'Source debugging uses the NIL VM. Select NIL VM to debug.' : canDebug ? 'Debug — F5 (saves files first)' : 'A compatible debugger is required for this language'} className={button}><Bug size={12} />Debug</button>
+      {(state.project || source) && <>
+        <button type="button" className={button} disabled={working || state.busy || !canCompile || state.projectLoading} onClick={() => { showCodePane('output'); void actions.check(); }} title="Save all files and run compiler and analyzer checks"><CheckCheck size={12} />Check</button>
+        <button type="button" className={button} disabled={working || state.busy || !canCompile || state.projectLoading} onClick={() => { showCodePane('output'); void actions.build(); }} title="Build — Ctrl+Shift+B (saves all files first)"><Hammer size={12} />Build</button>
       </>}
-
-      <button
-        type="button"
-        onClick={() => void actions.save()}
-        disabled={!file || !dirty}
-        title="Save (⌘S)"
-        className={button}
-      >
-        <Save size={12} />
-        {dirty ? 'Save' : 'Saved'}
-      </button>
-
-      {state.breakpoints.length > 0 && (
-        <button
-          type="button"
-          onClick={() => actions.clearBreakpoints()}
-          title="Clear every breakpoint"
-          className={button}
-        >
-          <Octagon size={11} className="text-danger" />
-          {state.breakpoints.length}
-        </button>
-      )}
-
-      <span className={`ml-auto shrink-0 truncate font-mono text-[10px] ${statusTone}`} title={status}>
-        {status}
-      </span>
+      {state.project && <label className="ml-1 inline-flex items-center gap-1.5 text-[10px] text-ink-3">Target<select aria-label="Build target" value={state.target} disabled={working || state.busy} onChange={event => actions.setTarget(event.target.value as 'vm' | 'native')} className="rounded-md border border-line bg-surface px-1.5 py-1.5 text-[11px] text-ink focus:border-primary focus:outline-none"><option value="vm">NIL VM</option><option value="native">Native</option></select></label>}
+      <span className="min-w-0 flex-1" />
+      <button type="button" className={button} disabled={!file || dirty || file.binary} title={dirty ? 'Save this file before reviewing its code' : 'Review selected lines, or the whole saved file'} onClick={() => {
+        if (!file || dirty) return;
+        const selection = cursor();
+        openCodeReviewSelection({ workspace: state.root, path: file.path, ...(selection?.selection ? { startLine: selection.from, endLine: Math.max(selection.from, selection.to - (selection.selection.endsWith('\n') ? 1 : 0)) } : {}) });
+      }}><MessageSquareCode size={12} />Review</button>
+      <button type="button" onClick={() => void actions.save()} disabled={!file || !dirty} title="Save current file" className={button}><Save size={12} />{dirty ? 'Save' : 'Saved'}</button>
     </div>
-  );
+    {(context || !managed) && <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-line-soft px-3 py-1.5">
+      {managed ? <>
+        <span className="shrink-0 text-[10px] text-ink-3">{state.project ? 'Entry' : nil ? 'NIL artifact' : 'Source'}</span><span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-2" title={context}>{context}</span>
+        {state.project ? <button type="button" className="inline-flex items-center gap-1 text-[10px] text-ink-3 hover:text-primary" onClick={() => void actions.openFile(relative(state.project!.projectFile, state.root))} title="Edit entrypoint, import paths and analyzer settings"><FileJson2 size={11} />Project settings</button>
+          : <button type="button" className="text-[10px] text-ink-3 hover:text-primary" onClick={() => actions.setCommand('')} disabled={working}>Custom command</button>}
+      </> : <>
+        <input aria-label="Run command" value={state.command} onChange={event => actions.setCommand(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !working && state.command.trim()) { showCodePane('output'); void actions.run(); } }} disabled={working} placeholder="command to run" spellCheck={false} title="Runs in the open folder" className="min-w-[140px] flex-1 rounded border border-line bg-surface px-2 py-1 font-mono text-[11px] text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none" />
+        {managedCommand && <button type="button" className="text-[10px] text-ink-3 hover:text-primary" onClick={() => actions.setCommand(managedCommand)} disabled={working}>Use NIL runner</button>}
+      </>}
+      <span className={`shrink-0 text-[10px] ${paused || working ? 'text-primary' : state.run?.exit?.code ? 'text-danger' : 'text-ink-3'}`} role="status">{status}</span>
+    </div>}
+    {nativeDebug && <p className="border-t border-line-soft px-3 py-1 text-[10px] text-ink-3">Native builds run directly on the host. Select NIL VM for source debugging.</p>}
+    {debugging && <div className="flex items-center gap-1.5 border-t border-line-soft px-3 py-1.5" aria-label="Debugger controls">
+      <button type="button" onClick={() => void actions.debugPause()} disabled={state.debug.phase !== 'running'} title="Pause execution" aria-label="Pause execution" className={button}><Pause size={12} /></button>
+      <button type="button" onClick={() => void actions.step('resume')} disabled={!paused} title="Continue" aria-label="Continue" className={button}><RedoDot size={12} /></button>
+      <button type="button" onClick={() => void actions.step('stepOver')} disabled={!paused} title="Step over" aria-label="Step over" className={button}><SkipForward size={12} /></button>
+      <button type="button" onClick={() => void actions.step('stepInto')} disabled={!paused} title="Step into" aria-label="Step into" className={button}><CornerDownRight size={12} /></button>
+      <button type="button" onClick={() => void actions.step('stepOut')} disabled={!paused} title="Step out" aria-label="Step out" className={button}><CornerUpLeft size={12} /></button>
+      {state.breakpoints.length > 0 && <button type="button" onClick={() => actions.clearBreakpoints()} title="Clear every breakpoint" className={`${button} ml-auto`}><Octagon size={11} className="text-danger" />{state.breakpoints.length} breakpoints</button>}
+    </div>}
+  </div>;
 }

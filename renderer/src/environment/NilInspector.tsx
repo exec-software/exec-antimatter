@@ -155,7 +155,7 @@ export function NilInspector({ path, refreshKey, onReveal }: Props) {
         </div><PageControls count={types.length} page={visiblePage} onChange={setPage} /></div>}
         {section === 'sources' && <div className="min-h-0 flex-1 space-y-4 overflow-auto p-3 text-xs">
           <div><h3 className="mb-2 text-ink-2">Instruction source maps</h3>
-            {!sourceFiles.length && <p className="text-[11px] text-ink-3">{query ? 'No mapped source files match this search.' : 'No source file mappings are included. A build with debug info can connect instructions to Ny source.'}</p>}
+            {!sourceFiles.length && <p className="text-[11px] text-ink-3">{query ? 'No mapped source files match this search.' : 'No source file mappings are included. A build with debug info can connect instructions to Ny or Matrix source.'}</p>}
             {sourceFiles.map((source) => <div key={source.workspacePath ?? source.path} className="mb-1 flex flex-wrap items-center gap-2">
               {source.workspacePath ? <button type="button" className="break-all font-mono text-[11px] text-primary hover:underline" onClick={() => onReveal(source.workspacePath!, source.line)}>{source.workspacePath}:{source.line}</button> : <span className="break-all font-mono text-[11px] text-ink-3" title="Source is not available inside this workspace">{source.path}</span>}
               <span className="text-[10px] text-ink-3">{source.instructionCount.toLocaleString()} mapped instructions{source.workspacePath ? '' : ' · source unavailable'}</span>

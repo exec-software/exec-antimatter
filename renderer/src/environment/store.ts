@@ -1,5 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { Breakpoint, DebugState, FileEntry, RunState } from '../types';
+import type { NilProjectDescription, NilProjectLanguage, NilProjectTarget } from '../../../src/api/nilProject';
+import type { NyBuildResult, NyDiagnostic, NyStatus } from '../../../src/api/ny';
 
 /**
  * The environment's state: what is open, what is unsaved, and what is running.
@@ -44,6 +46,15 @@ export interface EnvironmentState {
   command: string;
   run: RunState | null;
   nyBuilding: boolean;
+  project: NilProjectDescription | null;
+  projectLoading: boolean;
+  projectError: string | null;
+  target: NilProjectTarget;
+  sdk: NyStatus | null;
+  diagnostics: NyDiagnostic[];
+  buildOutput: string;
+  buildResult: NyBuildResult | null;
+  task: 'check' | 'build' | 'run' | 'debug' | null;
   debug: DebugState;
   /** Console output since the last run started, as raw terminal bytes. */
   outputEpoch: number;
@@ -63,6 +74,8 @@ const EMPTY: EnvironmentState = {
   command: '',
   run: null,
   nyBuilding: false,
+  project: null, projectLoading: false, projectError: null, target: 'vm', sdk: null,
+  diagnostics: [], buildOutput: '', buildResult: null, task: null,
   debug: NO_DEBUG,
   outputEpoch: 0,
   busy: false,
@@ -75,7 +88,10 @@ let workspaceVersion = 0;
 let openRequest = 0;
 let runRequest = 0;
 let nyBuildVersion = 0;
+let projectRequest = 0;
+const projectTargets = new Map<string, NilProjectTarget>();
 const commands = new Map<string, string>();
+const completedRuns = new Map<string, { code: number; signal?: number }>();
 const listeners = new Set<() => void>();
 
 const emit = () => listeners.forEach((listener) => listener());
@@ -98,6 +114,9 @@ const readable = (error: unknown): string =>
 
 export const active = (): OpenFile | null =>
   state.files.find((file) => file.path === state.activePath) ?? null;
+
+export const analysisDocuments = (): { path: string; text: string }[] => state.files
+  .filter(file => !file.binary && /\.(ny|matrix|mat)$/i.test(file.path)).map(({ path, text }) => ({ path, text }));
 
 export const isDirty = (file: OpenFile): boolean => file.text !== file.saved;
 
@@ -145,7 +164,9 @@ export const actions = {
       const { root, entries } = await api().open(directory);
       if (opening !== openRequest) return;
       if (root !== state.root) { workspaceVersion++; runRequest++; nyBuildVersion++; }
+      const changed = root !== state.root;
       set({
+        ...(changed ? { project: null, projectError: null, diagnostics: [], buildOutput: '', buildResult: null, task: null, debug: NO_DEBUG } : {}),
         root,
         ready: true,
         tree: { '': entries },
@@ -157,6 +178,7 @@ export const actions = {
         run: root === state.root ? state.run : null,
         nyBuilding: root === state.root ? state.nyBuilding : false,
       });
+      await actions.refreshProject();
     } catch (error) {
       if (opening === openRequest) set({ error: readable(error) });
     } finally {
@@ -188,6 +210,7 @@ export const actions = {
     if (already && !/\.nil$/i.test(path)) {
       set({ activePath: path });
       void actions.suggestCommand(path);
+      void actions.refreshProject();
       return;
     }
 
@@ -203,18 +226,21 @@ export const actions = {
       };
       set({ files: [...state.files.filter(entry => entry.path !== file.path), file], activePath: file.path, error: '' });
       void actions.suggestCommand(file.path);
+      void actions.refreshProject();
     } catch (error) {
       if (version === workspaceVersion) set({ error: readable(error) });
     }
   },
 
   edit(path: string, text: string): void {
-    set({ files: state.files.map((file) => (file.path === path ? { ...file, text } : file)) });
+    set({ files: state.files.map((file) => (file.path === path ? { ...file, text } : file)),
+      diagnostics: state.diagnostics.filter(item => item.path !== path) });
   },
 
   select(path: string): void {
     set({ activePath: path, reveal: null });
     void actions.suggestCommand(path);
+    void actions.refreshProject();
   },
 
   /** Opens a file at a line — how the call stack and the assistant point at code. */
@@ -233,7 +259,9 @@ export const actions = {
     set({
       files: remaining,
       activePath: state.activePath === path ? remaining[remaining.length - 1]?.path ?? null : state.activePath,
+      diagnostics: state.diagnostics.filter(item => item.path !== path),
     });
+    void actions.refreshProject();
   },
 
   async save(path?: string): Promise<boolean> {
@@ -252,6 +280,7 @@ export const actions = {
         ),
         error: '',
       });
+      if (/(^|\/)nil\.project\.json$/.test(file.path)) await actions.refreshProject();
       return true;
     } catch (error) {
       set({ error: readable(error) });
@@ -317,43 +346,72 @@ export const actions = {
     for (const file of state.files.filter(isDirty)) {
       if (version !== workspaceVersion || state.busy || !await actions.save(file.path)) return false;
     }
-    return version === workspaceVersion && !state.busy;
+    if (version !== workspaceVersion || state.busy) return false;
+    if (state.files.some(isDirty)) { set({ error: 'Source changed while saving. Save again before starting the task.' }); return false; }
+    return true;
   },
 
-  async run(): Promise<void> {
-    if (state.nyBuilding || state.busy) return;
-    const request = ++runRequest;
-    const version = workspaceVersion;
-    const root = state.root;
-    const command = state.command;
-    const file = active();
-    if (!await actions.saveAll()) return;
-    if (version !== workspaceVersion || request !== runRequest || root !== state.root) return;
-    if (!command.trim()) {
-      set({ error: 'There is no command to run. Type one in the toolbar.' });
-      return;
-    }
+  async refreshProject(): Promise<void> {
+    const request = ++projectRequest; const root = state.root;
+    if (!root) return;
+    set({ projectLoading: true });
+    const [project, sdk] = await Promise.allSettled([
+      window.electronAPI.nilProject.describe(state.activePath ?? undefined), window.electronAPI.ny.status(),
+    ]);
+    if (request !== projectRequest || root !== state.root) return;
+    const description = project.status === 'fulfilled' ? project.value : null;
+    set({ project: description, projectLoading: false,
+      projectError: project.status === 'rejected' ? readable(project.reason) : null,
+      sdk: sdk.status === 'fulfilled' ? sdk.value : null,
+      target: description ? projectTargets.get(description.projectFile) ?? 'vm' : 'vm',
+    });
+  },
 
-    const ny = !!file && /\.(ny|nil)$/i.test(file.path) && command === `ny run ${JSON.stringify(file.path)}`;
-    const compilesNy = ny && /\.ny$/i.test(file!.path);
-    const current = () => version === workspaceVersion && request === runRequest && root === state.root;
-    const buildToken = compilesNy ? actions.setNyBuilding(true) : undefined;
+  setTarget(target: NilProjectTarget): void {
+    if (state.task || state.nyBuilding || state.debug.phase !== 'stopped' || (state.run && !state.run.exit)) return;
+    if (state.project) projectTargets.set(state.project.projectFile, target);
+    set({ target });
+  },
+
+  async createProject(name: string, language: NilProjectLanguage): Promise<boolean> {
+    if (state.task || state.busy || state.nyBuilding || state.debug.phase !== 'stopped' || (state.run && !state.run.exit) || !await actions.saveAll()) return false;
     try {
+      const created = await window.electronAPI.nilProject.create(name, language);
+      if (!created) return false;
+      await actions.open(created.root);
+      if (state.root !== created.root) return false;
+      await actions.openFile(created.entry);
+      await actions.refreshProject();
+      return true;
+    } catch (error) { set({ error: readable(error) }); return false; }
+  },
+
+  async check(): Promise<void> { await buildTask('check'); },
+  async build(): Promise<void> { await buildTask('build'); },
+
+  async run(): Promise<void> {
+    if (state.task || state.nyBuilding || state.busy || state.projectLoading || state.debug.phase !== 'stopped') return;
+    const request = ++runRequest; const version = workspaceVersion; const root = state.root;
+    const file = active(); const command = state.command; const project = state.project;
+    const current = () => version === workspaceVersion && request === runRequest && root === state.root;
+    set({ task: 'run', nyBuilding: true });
+    try {
+      if (!await actions.saveAll() || !current()) return;
+      if (state.projectError) throw new Error(state.projectError);
+      if (!project && !command.trim()) throw new Error('There is no command to run. Type one in the toolbar.');
+      const ny = !!file && /\.(ny|matrix|mat|nil)$/i.test(file.path) && command === `ny run ${JSON.stringify(file.path)}`;
       set({ outputEpoch: state.outputEpoch + 1, error: '' });
-      const run = ny ? await window.electronAPI.ny.run(file!.path) : await api().run(command, file?.path ?? command);
-      if (current()) set({ run });
-    } catch (error) {
-      if (current()) set({ error: readable(error) });
-    } finally {
-      if (current() && compilesNy) actions.setNyBuilding(false, buildToken);
-    }
+      const run = project ? await window.electronAPI.nilProject.run(project.projectFile, state.target)
+        : ny ? await window.electronAPI.ny.run(file!.path) : await api().run(command, file?.path ?? command);
+      if (current()) set({ run: { ...run, exit: completedRuns.get(run.id) ?? run.exit } });
+    } catch (error) { if (current()) set({ error: readable(error) }); }
+    finally { if (current()) set({ task: null, nyBuilding: false }); }
   },
 
   async stop(): Promise<void> {
-    runRequest++;
-    nyBuildVersion++;
-    set({ nyBuilding: false });
-    try { await Promise.all([window.electronAPI.ny.cancel(), api().stop()]); }
+    runRequest++; nyBuildVersion++;
+    set({ nyBuilding: false, task: null });
+    try { await Promise.all([window.electronAPI.ny.cancel(), api().stop(), api().debugStop()]); }
     catch (error) { set({ error: readable(error) }); }
   },
 
@@ -388,45 +446,51 @@ export const actions = {
   },
 
   async debug(): Promise<void> {
-    if (state.busy || state.nyBuilding) return;
-    const version = workspaceVersion;
-    const file = active();
-    if (!file) {
-      set({ error: 'Open a file to debug.' });
-      return;
-    }
-    if (!await actions.saveAll()) return;
-    if (version !== workspaceVersion) return;
-
+    if (state.busy || state.task || state.nyBuilding || state.projectLoading || state.debug.phase !== 'stopped') return;
+    const version = workspaceVersion; const request = ++runRequest; const file = active(); const project = state.project;
+    const current = () => version === workspaceVersion && request === runRequest;
+    set({ task: 'debug' });
     try {
+      if (!project && !file) throw new Error('Open a source file or project to debug.');
+      if (project && state.target !== 'vm') throw new Error('Source debugging uses the NIL VM. Select the VM target to debug.');
+      if (!await actions.saveAll() || !current()) return;
+      if (state.projectError) throw new Error(state.projectError);
+      await api().stop();
+      if (!current()) return;
       set({ outputEpoch: state.outputEpoch + 1, error: '' });
-      const debugState = await api().debugStart(file.path, state.breakpoints);
-      if (version === workspaceVersion) set({ debug: debugState });
-    } catch (error) {
-      if (version === workspaceVersion) set({ error: readable(error) });
-    }
+      const debugState = project ? await window.electronAPI.nilProject.debug(project.projectFile, state.breakpoints)
+        : await api().debugStart(file!.path, state.breakpoints);
+      if (current()) set({ debug: debugState });
+    } catch (error) { if (current()) set({ error: readable(error) }); }
+    finally { if (current()) set({ task: null }); }
   },
 
   async step(which: 'resume' | 'stepOver' | 'stepInto' | 'stepOut'): Promise<void> {
+    const version = workspaceVersion; const request = runRequest;
     try {
-      set({ debug: await api()[which]() });
+      const debug = await api()[which]();
+      if (version === workspaceVersion && request === runRequest) set({ debug });
     } catch (error) {
-      set({ error: readable(error) });
+      if (version === workspaceVersion && request === runRequest) set({ error: readable(error) });
     }
   },
 
   async debugStop(): Promise<void> {
-    await api().debugStop();
+    runRequest++; set({ task: null });
+    try { await api().debugStop(); } catch (error) { set({ error: readable(error) }); }
   },
 
   async debugPause(): Promise<void> {
-    try { set({ debug: await api().pause() }); }
-    catch (error) { set({ error: readable(error) }); }
+    const version = workspaceVersion; const request = runRequest;
+    try { const debug = await api().pause(); if (version === workspaceVersion && request === runRequest) set({ debug }); }
+    catch (error) { if (version === workspaceVersion && request === runRequest) set({ error: readable(error) }); }
   },
 
   async selectDebugFrame(frameId: string): Promise<void> {
+    const version = workspaceVersion; const request = runRequest;
     try {
       const debug = await api().selectFrame(frameId);
+      if (version !== workspaceVersion || request !== runRequest) return;
       set({ debug });
       const frame = debug.frames.find((entry) => entry.id === frameId);
       if (frame?.file && !frame.file.startsWith('/') && !frame.file.startsWith('node:')) {
@@ -440,14 +504,52 @@ export const actions = {
   },
 };
 
+async function buildTask(mode: 'check' | 'build'): Promise<void> {
+  if (state.task || state.nyBuilding || state.busy || state.projectLoading || state.debug.phase !== 'stopped' || (state.run && !state.run.exit)) return;
+  const version = workspaceVersion; const token = ++nyBuildVersion;
+  const project = state.project; const file = active(); const target = state.target;
+  const current = () => version === workspaceVersion && token === nyBuildVersion;
+  set({ task: mode, nyBuilding: true, error: '' });
+  try {
+    if (!await actions.saveAll() || !current()) return;
+    if (state.projectError) throw new Error(state.projectError);
+    if (!project && (!file || !/\.(ny|matrix|mat)$/i.test(file.path))) throw new Error('Open a Ny or Matrix source file, or a NIL Framework project.');
+    const checkedBuffers = new Map(state.files.map(file => [file.path, file.saved]));
+    const result = project
+      ? mode === 'check' ? await window.electronAPI.nilProject.check(project.projectFile) : await window.electronAPI.nilProject.build(project.projectFile, target)
+      : await window.electronAPI.ny[mode](file!.path);
+    if (!current()) return;
+    const fresh = (path?: string) => !path || !state.files.some(file => file.path === path && file.text !== checkedBuffers.get(path));
+    set({ buildResult: result, buildOutput: result.output, diagnostics: result.diagnostics.filter(item => fresh(item.path)) });
+    for (const open of state.files.filter(file => /\.(ny|matrix|mat)$/i.test(file.path) && file.text === checkedBuffers.get(file.path))) {
+      window.dispatchEvent(new CustomEvent('antimatter:ny-diagnostics', { detail: { path: open.path, text: open.text,
+        diagnostics: result.diagnostics.filter(item => !item.path || item.path === open.path), origin: 'build' } }));
+    }
+    if (result.success && mode === 'build') await actions.reload();
+  } catch (error) { if (current()) set({ error: readable(error), buildOutput: readable(error), buildResult: null }); }
+  finally { if (current()) set({ task: null, nyBuilding: false }); }
+}
+
 /** Subscribes once to the streams the main process pushes. */
 function wire(): void {
   if (wired) return;
   wired = true;
+  window.addEventListener('antimatter:ny-diagnostics', event => {
+    const detail = (event as CustomEvent<{ path: string; text: string; diagnostics: NyDiagnostic[]; origin?: string }>).detail;
+    if (!detail || detail.origin === 'build' || state.task || !Array.isArray(detail.diagnostics)) return;
+    const file = state.files.find(file => file.path === detail.path);
+    if (!file || file.text !== detail.text) return;
+    set({ diagnostics: [...state.diagnostics.filter(item => item.path !== detail.path),
+      ...detail.diagnostics.filter(item => !item.path || item.path === detail.path).map(item => ({ ...item, path: item.path ?? detail.path }))] });
+  });
 
   window.electronAPI.onEnvironmentExit((exit) => {
     if (exit.source === 'run') {
-      set({ run: state.run ? { ...state.run, exit: { code: exit.code, signal: exit.signal } } : null });
+      if (exit.id) {
+        completedRuns.set(exit.id, { code: exit.code, signal: exit.signal });
+        if (completedRuns.size > 16) completedRuns.delete(completedRuns.keys().next().value!);
+      }
+      if (state.run && (!exit.id || exit.id === state.run.id)) set({ run: { ...state.run, exit: { code: exit.code, signal: exit.signal } } });
     }
   });
 

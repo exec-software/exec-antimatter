@@ -2,7 +2,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 
-export type NyTool = 'compiler' | 'interpreter' | 'lsp' | 'debugger';
+export type NyTool = 'compiler' | 'interpreter' | 'lsp' | 'debugger' | 'builder';
 export interface NyToolchainOptions {
   sdkPath?: string;
   environment?: NodeJS.ProcessEnv;
@@ -16,10 +16,13 @@ export interface NyToolchain {
   interpreter: string | null;
   lsp: string | null;
   debugger: string | null;
+  builder: string | null;
+  family: 'nil' | 'ny' | null;
   source: string | null;
   error: string | null;
 }
-const names: Record<NyTool, string> = { compiler: 'nycompiler', interpreter: 'nyinterpreter', lsp: 'nylsp', debugger: 'nydebugger' };
+const names: Record<NyTool, string> = { compiler: 'nilcompiler', interpreter: 'nilinterpreter', lsp: 'nillsp', debugger: 'nildebugger', builder: 'nilbuild' };
+const legacyNames = { compiler: 'nycompiler', interpreter: 'nyinterpreter', lsp: 'nylsp', debugger: 'nydebugger' };
 const toolNames = Object.keys(names) as NyTool[];
 
 function executable(path: string): boolean {
@@ -56,7 +59,8 @@ export function resolveNyToolchain(root: string, options: NyToolchainOptions = {
   const environment = options.environment ?? process.env;
   const home = options.homeDirectory ?? homedir();
   const suffix = process.platform === 'win32' ? '.exe' : '';
-  const configured = options.sdkPath?.trim() || environment.NY_SDK_PATH?.trim() || environment.NY_SDK_DIR?.trim() || environment.NY_HOME?.trim();
+  const configured = options.sdkPath?.trim() || environment.NIL_SDK_PATH?.trim() || environment.NIL_SDK_DIR?.trim() || environment.NIL_HOME?.trim()
+    || environment.NY_SDK_PATH?.trim() || environment.NY_SDK_DIR?.trim() || environment.NY_HOME?.trim();
   const candidates: { directory: string; source: string }[] = [];
   if (configured) {
     candidates.push(...layouts(expandPath(configured, root, home)).map((directory) => ({ directory, source: 'configured' })));
@@ -66,7 +70,7 @@ export function resolveNyToolchain(root: string, options: NyToolchainOptions = {
     candidates.push(...pathValue.split(delimiter).filter(Boolean).map((directory) => ({ directory: resolve(directory), source: 'path' })));
     const bases = new Set([...ancestors(root), ...ancestors(options.appDirectory ?? process.cwd())]);
     for (const base of bases) {
-      for (const checkout of [join(base, 'exec-lang-ny'), join(base, 'Projects', 'exec-lang-ny')]) {
+      for (const checkout of [join(base, 'exec-nil-framework'), join(base, 'Projects', 'exec-nil-framework'), join(base, 'exec-lang-ny'), join(base, 'Projects', 'exec-lang-ny')]) {
         candidates.push(...layouts(checkout).map((directory) => ({ directory, source: 'sibling' })));
       }
     }
@@ -76,19 +80,24 @@ export function resolveNyToolchain(root: string, options: NyToolchainOptions = {
   for (const { directory, source } of candidates) {
     if (visited.has(directory)) continue;
     visited.add(directory);
-    const tools = Object.fromEntries(toolNames.map((tool) => {
-      const path = join(directory, names[tool] + suffix);
-      return [tool, executable(path) ? path : null];
-    })) as Pick<NyToolchain, NyTool>;
-    if (!toolNames.some((tool) => tools[tool])) continue;
-    const missing = toolNames.filter((tool) => !tools[tool]).map((tool) => names[tool]);
-    const found = { ...tools, sdkPath: directory, source, error: missing.length ? `Ny SDK is missing ${missing.join(', ')}. Choose the complete Ny v1 SDK folder.` : null };
-    if (!missing.length) return found;
-    partial ??= found;
+    for (const family of ['nil', 'ny'] as const) {
+      const selected = family === 'nil' ? names : legacyNames;
+      const required = Object.keys(selected) as NyTool[];
+      const tools = Object.fromEntries(toolNames.map((tool) => {
+        const name = selected[tool as keyof typeof selected];
+        const path = name ? join(directory, name + suffix) : null;
+        return [tool, path && executable(path) ? path : null];
+      })) as Pick<NyToolchain, NyTool>;
+      if (!required.some((tool) => tools[tool])) continue;
+      const missing = required.filter((tool) => !tools[tool]).map((tool) => selected[tool as keyof typeof selected]);
+      const found: NyToolchain = { ...tools, family, sdkPath: directory, source, error: missing.length ? `NIL Framework SDK is missing ${missing.join(', ')}. Choose a complete SDK folder.` : null };
+      if (!missing.length) return found;
+      partial ??= found;
+    }
   }
   return partial ?? {
-    sdkPath: null, compiler: null, interpreter: null, lsp: null, debugger: null, source: null,
-    error: configured ? `No Ny tools were found at the configured SDK path: ${configured}. Choose the SDK folder containing nycompiler.` : 'Ny SDK was not found. Choose a Ny SDK folder or set NY_SDK_PATH (NY_HOME is also supported).',
+    sdkPath: null, compiler: null, interpreter: null, lsp: null, debugger: null, builder: null, family: null, source: null,
+    error: configured ? `No NIL Framework tools were found at the configured SDK path: ${configured}. Choose the SDK folder containing nilcompiler.` : 'NIL Framework SDK was not found. Choose an SDK folder or set NIL_SDK_PATH (legacy NY_SDK_PATH is also supported).',
   };
 }
 
@@ -99,7 +108,8 @@ export function requireNyTool(root: string, tool: NyTool, options: NyToolchainOp
 }
 
 /** Argument vectors: source paths, including spaces and shell metacharacters, remain literal. */
-export function nyCompileArgs(source: string, output: string, options: { debugInfo?: boolean; sdkPath?: string; noStdlib?: boolean } = {}): string[] {
+export function nyCompileArgs(source: string, output: string, options: { debugInfo?: boolean; sdkPath?: string; noStdlib?: boolean; includePaths?: readonly string[] } = {}): string[] {
   return ['--no-bundle', '--quiet', ...(options.debugInfo ? ['--debug-info'] : []),
-    ...(options.noStdlib ? ['--no-stdlib'] : []), ...(options.sdkPath ? ['--sdk-path', options.sdkPath] : []), '--output', output, source];
+    ...(options.noStdlib ? ['--no-stdlib'] : []), ...(options.sdkPath ? ['--sdk-path', options.sdkPath] : []),
+    ...(options.includePaths ?? []).flatMap(path => ['-I', path]), '--output', output, source];
 }

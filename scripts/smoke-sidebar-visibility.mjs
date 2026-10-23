@@ -53,7 +53,7 @@ if (!process.versions.electron) {
       const toggle = async (label) => { await run(`sidebarSmoke.toggle(${JSON.stringify(label)})`); await tick(); };
       const click = async (label) => { await run(`sidebarSmoke.click(${JSON.stringify(label)})`); await tick(); };
       let snapshot = await snap();
-      const optional = ['Agents', 'Memory', 'Environment', 'Tools', 'Skills', 'Plugins', 'Models', 'Orchestrator', 'Scheduled', 'Pull requests', 'Developer', "What's New"];
+      const optional = ['Agents', 'Memory', 'Code', 'Tools', 'Skills', 'Plugins', 'Models', 'Orchestrator', 'Scheduled', 'Pull requests', 'Developer', "What's New"];
       for (const label of optional) assert.ok(snapshot.buttons.includes(label), `${label} visible by default`);
       assert.deepEqual(snapshot.sections, ['Pinned', 'Projects', 'Claude chats', 'Codex chats', 'OpenCode chats', 'Recent']);
       assert.ok(!snapshot.buttons.includes('Bot chat'));
@@ -105,10 +105,10 @@ if (!process.versions.electron) {
       for (const label of optional) assert.ok((await snap()).buttons.includes(label), `${label} restored`);
       assert.equal((await snap()).expansion, originalExpansion, 'Show all preserves import collapse preferences');
 
-      await click('Environment'); assert.match((await snap()).text, /No directory open/);
-      await click('Customize sidebar'); await toggle('Environment'); await click('Done');
+      await click('Code'); assert.match((await snap()).text, /No directory open/);
+      await click('Customize sidebar'); await toggle('Code'); await click('Done');
       assert.match((await snap()).text, /Current view: environment/);
-      await click('Back to chat'); assert.ok(!(await snap()).buttons.includes('Environment'));
+      await click('Back to chat'); assert.ok(!(await snap()).buttons.includes('Code'));
       await click('Customize sidebar'); await run('sidebarSmoke.appearance({theme:"light",secondaryAccent:"#176f83"})'); await tick();
       snapshot = await snap(); assert.notEqual(snapshot.accents.checkbox, 'auto');
       assert.match(snapshot.accents.checkbox, /^rgb/);
@@ -116,13 +116,13 @@ if (!process.versions.electron) {
       // Native Tab traverses the dialog; Escape remains available after keyboard navigation.
       await run('sidebarSmoke.focus("Close sidebar customization")'); await key('Tab'); assert.equal((await snap()).focus, 'Agents');
       await key('Escape'); assert.equal((await snap()).dialog, false);
-      await run('sidebarSmoke.externalReset()'); await tick(); assert.ok((await snap()).buttons.includes('Environment'));
+      await run('sidebarSmoke.externalReset()'); await tick(); assert.ok((await snap()).buttons.includes('Code'));
       window.setContentSize(760, 560); await tick(); await click('Customize sidebar');
       snapshot = await snap(); assert.ok(snapshot.panel.left >= 0 && snapshot.panel.top >= 0);
       assert.ok(snapshot.panel.right <= snapshot.panel.width && snapshot.panel.bottom <= snapshot.panel.height);
       await fs.writeFile(path.join(output, 'sidebar-customize-small.png'), (await window.webContents.capturePage()).toPNG());
       assert.deepEqual(failures, []);
-      console.log('Sidebar smoke passed: default visibility, individual groups, keyboard/Space/Escape/focus, outside dismissal, search recovery, no data changes, persistent hide-all, always-available controls and Show all, Bot chat feature gating, Environment access, theme accent, cross-window preference reset, and small viewport bounds.');
+      console.log('Sidebar smoke passed: default visibility, individual groups, keyboard/Space/Escape/focus, outside dismissal, search recovery, no data changes, persistent hide-all, always-available controls and Show all, Bot chat feature gating, Code access, theme accent, cross-window preference reset, and small viewport bounds.');
       window.destroy(); app.exit(0);
     } catch (error) {
       console.error(error, failures);

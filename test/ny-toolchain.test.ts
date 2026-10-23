@@ -58,3 +58,30 @@ test('Ny compile invocation preserves source paths literally and emits unbundled
     ['--no-bundle', '--quiet', '--debug-info', '--sdk-path', '/SDK path', '--output', output, source]);
   assert.ok(!nyCompileArgs(source, output).includes('--no-stdlib'));
 });
+
+test('NIL Framework resolves current names and nilbuild as one SDK while honoring NIL environment configuration', t => {
+  const root = fixture(t), repository = join(root, 'exec-nil-framework'), installed = join(repository, 'build', 'sdk');
+  sdk(installed, ['nilcompiler', 'nilinterpreter', 'nillsp', 'nildebugger', 'nilbuild']);
+  for (const options of [{ sdkPath: repository }, { environment: { NIL_SDK_PATH: repository } }, { environment: { NIL_HOME: installed } }]) {
+    const found = resolveNyToolchain(root, { environment: {}, ...options });
+    assert.equal(found.family, 'nil'); assert.equal(found.sdkPath, installed); assert.equal(found.error, null);
+    assert.equal(found.builder, join(installed, `nilbuild${process.platform === 'win32' ? '.exe' : ''}`));
+  }
+});
+
+test('NIL Framework discovery prefers the current sibling checkout and does not mix executable families', t => {
+  const root = fixture(t), app = join(root, 'projects', 'exec-antimatter');
+  const current = join(root, 'projects', 'exec-nil-framework', 'build', 'sdk');
+  const legacy = join(root, 'projects', 'exec-lang-ny', 'build', 'sdk');
+  sdk(current, ['nilcompiler', 'nilinterpreter', 'nillsp', 'nildebugger', 'nilbuild']); sdk(legacy);
+  assert.equal(resolveNyToolchain(root, { appDirectory: app, environment: {} }).sdkPath, current);
+  const mixed = join(root, 'mixed'); sdk(mixed, ['nilcompiler', 'nyinterpreter', 'nylsp', 'nydebugger']);
+  const partial = resolveNyToolchain(root, { sdkPath: mixed, environment: {} });
+  assert.equal(partial.family, 'nil'); assert.equal(partial.interpreter, null); assert.equal(partial.builder, null);
+  assert.match(partial.error!, /missing/);
+});
+
+test('project debug compilation keeps import roots literal and emits source metadata', () => {
+  const args = nyCompileArgs('/project/main.matrix', '/private/program.nil', { debugInfo: true, includePaths: ['/project/imports with spaces', '/other/$(literal)'] });
+  assert.deepEqual(args, ['--no-bundle', '--quiet', '--debug-info', '-I', '/project/imports with spaces', '-I', '/other/$(literal)', '--output', '/private/program.nil', '/project/main.matrix']);
+});

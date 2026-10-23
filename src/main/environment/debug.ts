@@ -18,7 +18,7 @@ import { NyDebugSession } from './nyDebug';
  */
 
 const DEBUGGABLE = new Set(['.js', '.mjs', '.cjs']);
-const NY_DEBUGGABLE = new Set(['.ny', '.nil']);
+const NY_DEBUGGABLE = new Set(['.ny', '.matrix', '.mat', '.nil']);
 
 export const debuggable = (path: string): boolean =>
   DEBUGGABLE.has(extname(path).toLowerCase()) || NY_DEBUGGABLE.has(extname(path).toLowerCase());
@@ -229,6 +229,8 @@ export interface DebugSpec {
   args?: string[];
   /** Explicit SDK chosen in Antimatter's Ny settings; discovery is used when omitted. */
   nySdkPath?: string;
+  /** Manifest selected within the open workspace; resolved again before compilation. */
+  nilProjectPath?: string;
 }
 
 export async function start(spec: DebugSpec): Promise<DebugState> {
@@ -239,7 +241,7 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
   };
   currentLaunch();
 
-  if (NY_DEBUGGABLE.has(extname(spec.file).toLowerCase())) {
+  if (spec.nilProjectPath || NY_DEBUGGABLE.has(extname(spec.file).toLowerCase())) {
     const current = new NyDebugSession(spec, {
       onState: (state) => events?.onState(state),
       onData: (data) => events?.onData(data),
@@ -251,7 +253,7 @@ export async function start(spec: DebugSpec): Promise<DebugState> {
 
   if (!debuggable(spec.file)) {
     throw new Error(
-      `Debugging supports Ny (.ny, source-mapped .nil) and JavaScript (.js, .mjs, .cjs). ${extname(spec.file) || 'This file'} has no ` +
+      `Debugging supports Ny and Matrix (.ny, .matrix, .mat, source-mapped .nil) and JavaScript (.js, .mjs, .cjs). ${extname(spec.file) || 'This file'} has no ` +
         `debug adapter here yet. Run it instead; the output still comes back.`
     );
   }

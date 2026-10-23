@@ -5,7 +5,7 @@ export const SIDEBAR_SECTION_GROUPS = [
   { label: 'Workspace', sections: [
     { id: 'agents', label: 'Agents' },
     { id: 'memory', label: 'Memory' },
-    { id: 'environment', label: 'Environment' },
+    { id: 'environment', label: 'Code' },
     { id: 'tools', label: 'Tools' },
     { id: 'skills', label: 'Skills' },
     { id: 'plugins', label: 'Plugins' },

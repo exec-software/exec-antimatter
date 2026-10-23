@@ -7,26 +7,26 @@ import type { NyBuildResult, NyDiagnostic, NyProjectResult } from '../../api/ny'
 import { nyCompileArgs, resolveNyToolchain, type NyToolchainOptions } from './ny';
 
 export function nySourcePath(root: string, path: string): string {
-  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0')) throw new Error('Choose a Ny source file.');
+  if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0')) throw new Error('Choose a Ny or Matrix source file.');
   const base = realpathSync(root); const file = realpathSync(resolve(base, path));
-  if (file === base || !file.startsWith(base + sep) || extname(file).toLowerCase() !== '.ny') throw new Error('Choose a .ny file inside this project.');
-  if (!statSync(file).isFile() || statSync(file).size > 4 * 1024 * 1024) throw new Error('The Ny source is not a supported text file.');
+  if (file === base || !file.startsWith(base + sep) || !/\.(ny|matrix|mat)$/i.test(file)) throw new Error('Choose a .ny, .matrix, or .mat file inside this project.');
+  if (!statSync(file).isFile() || statSync(file).size > 4 * 1024 * 1024) throw new Error('The source is not a supported text file.');
   return file;
 }
 
-export function parseNyDiagnostics(output: string, root: string, source: string): NyDiagnostic[] {
+export function parseNyDiagnostics(output: string, root: string, source: string, fallback = true): NyDiagnostic[] {
   const diagnostics: NyDiagnostic[] = [];
   for (const line of output.split(/\r?\n/)) {
     const local = line.match(/^\s*line (\d+):\s*(.+)$/);
-    const match = line.match(/^\s*(.+\.ny):(\d+)(?::(\d+))?:\s*(.+)$/) ?? (local ? ['', source, local[1], '', local[2]] : null);
+    const match = line.match(/^\s*(.+\.(?:ny|matrix|mat)):(\d+)(?::(\d+))?:\s*(.+)$/i) ?? (local ? ['', source, local[1], '', local[2]] : null);
     if (!match) continue;
     const target = resolve(root, match[1]); const path = relative(root, target).split(sep).join('/');
-    if (path.startsWith('../') || isAbsolute(path)) continue;
+    if (path === '..' || path.startsWith('../') || isAbsolute(path)) continue;
     const row = Math.max(0, Number(match[2]) - 1); const col = Math.max(0, Number(match[3] ?? 1) - 1);
-    diagnostics.push({ path, message: match[4], severity: 1, source: 'nycompiler', range: { start: { line: row, character: col }, end: { line: row, character: col + 1 } } });
+    diagnostics.push({ path, message: match[4], severity: /^warning\b/i.test(match[4]) ? 2 : 1, source: 'nilcompiler', range: { start: { line: row, character: col }, end: { line: row, character: col + 1 } } });
   }
-  if (!diagnostics.length && output.trim()) diagnostics.push({ path: relative(root, source).split(sep).join('/'), message: output.trim().slice(0, 4000), severity: 1,
-    source: 'nycompiler', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } });
+  if (!diagnostics.length && fallback && output.trim()) diagnostics.push({ path: relative(root, source).split(sep).join('/'), message: output.trim().slice(0, 4000), severity: 1,
+    source: 'nilcompiler', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } });
   return diagnostics;
 }
 
@@ -34,6 +34,7 @@ export function parseNyDiagnostics(output: string, root: string, source: string)
 export async function buildNyFile(root: string, path: string, mode: 'check' | 'build', options: NyToolchainOptions = {}, signal?: AbortSignal): Promise<NyBuildResult> {
   root = realpathSync(root); const source = nySourcePath(root, path);
   const tools = resolveNyToolchain(root, options);
+  if (extname(source).toLowerCase() !== '.ny' && tools.family !== 'nil') throw new Error('Matrix requires a current NIL Framework SDK containing nilcompiler.');
   if (!tools.compiler) throw new Error(tools.error || 'Select a Ny SDK containing nycompiler.');
   const temporary = mkdtempSync(join(tmpdir(), 'antimatter-ny-build-'));
   const outputFile = join(temporary, 'program.nil');

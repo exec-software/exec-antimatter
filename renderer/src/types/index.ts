@@ -1370,6 +1370,10 @@ declare global {
         evaluate(expression: string, frameId?: string): Promise<string>;
         debugStop(): Promise<void>;
       };
+      nilProject: import('../../../src/api/nilProject').NilProjectAPI & {
+        run(sourcePath?: string, target?: import('../../../src/api/nilProject').NilProjectTarget): Promise<RunState>;
+        debug(sourcePath: string | undefined, breakpoints: Breakpoint[]): Promise<DebugState>;
+      };
       ny: {
         status(): Promise<import('../../../src/api/ny').NyStatus>;
         restart(): Promise<import('../../../src/api/ny').NyStatus>;
@@ -1605,8 +1609,8 @@ declare global {
       }): Promise<OrchestrationProfileInfo>;
       removeProfile(id: string): Promise<OrchestrationProfileInfo[]>;
       onAgentsChanged(callback: (change: { at: number }) => void): () => void;
-      onEnvironmentOutput(callback: (chunk: { data: string; source: 'run' | 'debug' }) => void): () => void;
-      onEnvironmentExit(callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;
+      onEnvironmentOutput(callback: (chunk: { id?: string; data: string; source: 'run' | 'debug' }) => void): () => void;
+      onEnvironmentExit(callback: (exit: { id?: string; code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;
       onDebugState(callback: (state: DebugState) => void): () => void;
       onWorkspaceChanged(callback: (change: { workspace: string; confirmed: boolean }) => void): () => void;
       onRemoteChanged(callback: (state: RemoteHostState) => void): () => void;

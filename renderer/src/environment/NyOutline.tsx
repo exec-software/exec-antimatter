@@ -11,6 +11,7 @@ export interface NyOutlineProps {
 
 /** Outline of the current buffer, not a guessed workspace-wide semantic index. */
 export function NyOutline({ file, onReveal }: NyOutlineProps) {
+  const language = /\.(?:matrix|mat)$/i.test(file.path) ? 'Matrix' : 'Ny';
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [query, setQuery] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -51,17 +52,17 @@ export function NyOutline({ file, onReveal }: NyOutlineProps) {
     onReveal(file.path, item.line);
   };
 
-  return <aside aria-label="Ny symbol outline" className="flex h-full min-h-0 min-w-0 w-full flex-col bg-surface-2">
+  return <aside aria-label={`${language} symbol outline`} className="flex h-full min-h-0 min-w-0 w-full flex-col bg-surface-2">
     <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-2">
       <ListTree size={14} className="text-primary" />
-      <span className="font-medium">Ny outline</span>
-      <button type="button" aria-label="Refresh Ny outline" title="Refresh symbols from the selected Ny SDK" disabled={loading}
+      <span className="font-medium">{language} outline</span>
+      <button type="button" aria-label={`Refresh ${language} outline`} title="Refresh symbols from the selected NIL SDK" disabled={loading}
         onClick={() => setRefresh((value) => value + 1)}
         className="ml-auto rounded p-1 text-ink-3 hover:bg-surface-3 hover:text-primary disabled:opacity-40"><RefreshCw size={12} /></button>
     </div>
     <div className="relative m-2">
       <Search size={12} className="pointer-events-none absolute left-2 top-2 text-ink-3" />
-      <input aria-label="Filter Ny symbols" value={query} onChange={(event) => setQuery(event.target.value)}
+      <input aria-label={`Filter ${language} symbols`} value={query} onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => { if (event.key === 'Escape') setQuery(''); if (event.key === 'Enter' && visible.length === 1) reveal(visible[0]); }}
         placeholder="Find a symbol…" spellCheck={false}
         className="w-full rounded border border-line bg-surface px-2 py-1 pl-6 text-xs text-ink placeholder:text-ink-3 focus:border-primary focus:outline-none" />
@@ -69,7 +70,7 @@ export function NyOutline({ file, onReveal }: NyOutlineProps) {
     <p role="status" className="px-3 pb-2 text-[10px] text-ink-3">
       {loading ? 'Reading current buffer…' : error ? 'Outline unavailable' : `${visible.length} of ${items.length} symbols`}
     </p>
-    {error ? <p role="alert" className="overflow-auto px-3 pb-3 text-xs text-danger">{error} Select a working Ny SDK to load symbols.</p>
+    {error ? <p role="alert" className="overflow-auto px-3 pb-3 text-xs text-danger">{error} Select a working NIL SDK to load symbols.</p>
       : !loading && visible.length === 0 ? <p className="px-3 py-2 text-xs text-ink-3">{query.trim() ? 'No symbols match this filter.' : 'No declarations in this buffer.'}</p>
       : <ul className="min-h-0 flex-1 overflow-auto pb-2">
         {visible.map((item) => <li key={item.id}>

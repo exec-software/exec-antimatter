@@ -5,17 +5,20 @@ import { EditorView, hoverTooltip, keymap, ViewPlugin } from '@codemirror/view';
 import type { EditorState, Extension } from '@codemirror/state';
 import type { NyCompletionItem, NyDiagnostic, NyDocument, NyHover, NyLocation, NyPosition, NyStatus } from '../../../src/api/ny';
 import { nyLocalCompletions } from './nyLanguage';
+import { matrixLocalCompletions } from './matrixLanguage';
 
 export interface NyEditorApi {
   status(): Promise<NyStatus>;
   completion(document: NyDocument): Promise<NyCompletionItem[]>;
   hover(document: NyDocument): Promise<NyHover | null>;
   definition(document: NyDocument): Promise<NyLocation[]>;
+  diagnostics?(document: NyDocument): Promise<NyDiagnostic[]>;
 }
 export interface NyEditorOptions {
   api: () => NyEditorApi | undefined;
   reveal: (path: string, line: number) => void;
   onStatus: (message: string) => void;
+  documents?: () => Array<{ path: string; text: string }>;
 }
 
 export function nyPosition(state: EditorState, offset: number): NyPosition {
@@ -68,7 +71,7 @@ export function nyServerCompletion(item: NyCompletionItem, state: EditorState): 
 }
 
 export async function nyCompletions(context: CompletionContext, path: string, api?: NyEditorApi, onError?: (error: unknown) => void): Promise<CompletionResult | null> {
-  const local = nyLocalCompletions(context);
+  const local = /\.(?:matrix|mat)$/i.test(path) ? matrixLocalCompletions(context) : nyLocalCompletions(context);
   if (!local || !api) return local;
   try {
     const items = await api.completion(request(path, context.state, context.pos));
@@ -90,24 +93,38 @@ export function nyEditorDiagnostics(state: EditorState, diagnostics: NyDiagnosti
     if (diagnostic.path && diagnostic.path !== path) return [];
     const from = nyOffset(state, diagnostic.range.start), end = nyOffset(state, diagnostic.range.end);
     if (from === null || end === null || end < from) return [];
-    return [{ from, to: end, message: diagnostic.message, source: diagnostic.source ?? 'Ny compiler',
+    return [{ from, to: end, message: diagnostic.message, source: diagnostic.source ?? (/\.(?:matrix|mat)$/i.test(path) ? 'Matrix compiler' : 'Ny compiler'),
       severity: diagnostic.severity === 2 ? 'warning' as const : diagnostic.severity === 3 || diagnostic.severity === 4 ? 'info' as const : 'error' as const }];
   });
 }
 
 /** Main owns the SDK process and workspace path checks; the renderer only sends editor buffers. */
 export function nyIntelligence(path: string, options: NyEditorOptions): Extension {
+  const language = /\.(?:matrix|mat)$/i.test(path) ? 'Matrix' : 'Ny';
   let available = true;
   let live = true;
   let generation = 0;
-  const client = () => available ? options.api() : undefined;
+  const withDocuments = (document: NyDocument): NyDocument => ({ ...document, ...(options.documents ? { documents: options.documents() } : {}) });
+  const checked = async <T,>(document: NyDocument, run: (input: NyDocument) => Promise<T>): Promise<T> => {
+    const input = withDocuments(document), overlay = JSON.stringify(input.documents);
+    const result = await run(input);
+    if (options.documents && JSON.stringify(options.documents()) !== overlay) throw new Error('Source buffers changed; retry language query.');
+    return result;
+  };
+  const client = (): NyEditorApi | undefined => {
+    const api = available ? options.api() : undefined;
+    if (!api) return undefined;
+    return { status: () => api.status(), completion: (document) => checked(document, (input) => api.completion(input)),
+      hover: (document) => checked(document, (input) => api.hover(input)), definition: (document) => checked(document, (input) => api.definition(input)),
+      ...(api.diagnostics ? { diagnostics: (document: NyDocument) => api.diagnostics!(withDocuments(document)) } : {}) };
+  };
   const unavailable = (error: unknown) => {
-    if (live) options.onStatus(`Ny snippets · ${error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '') : 'Language server unavailable'}`);
+    if (live) options.onStatus(`${language} snippets · ${error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '') : 'Language server unavailable'}`);
   };
   return [
-    autocompletion({ override: [(context) => {
+    autocompletion({ activateOnTypingDelay: 250, override: [(context) => {
       const currentGeneration = generation;
-      return nyCompletions(context, path, client(), (error) => { if (generation === currentGeneration) unavailable(error); });
+      return nyCompletions(context, path, client(), (error) => { if (generation === currentGeneration) unavailable(error); }).then((result) => live && generation === currentGeneration ? result : null);
     }] }),
     lintGutter(),
     keymap.of([
@@ -120,7 +137,7 @@ export function nyIntelligence(path: string, options: NyEditorOptions): Extensio
           if (!live || generation !== currentGeneration || view.state !== state) return;
           const destination = locations.find((location) => location.path !== undefined);
           if (destination?.path !== undefined) options.reveal(destination.path, destination.range.start.line + 1);
-          else options.onStatus('Ny · No definition found in this project');
+          else options.onStatus(`${language} · No definition found in this project`);
         }).catch((error) => { if (generation === currentGeneration) unavailable(error); });
         return true;
       } },
@@ -153,14 +170,34 @@ export function nyIntelligence(path: string, options: NyEditorOptions): Extensio
     ViewPlugin.define((view) => {
       live = true;
       const currentGeneration = ++generation;
+      let analysisTimer: ReturnType<typeof setTimeout> | undefined;
+      let analysisGeneration = 0;
+      const analyze = () => {
+        clearTimeout(analysisTimer);
+        const revision = ++analysisGeneration;
+        analysisTimer = setTimeout(() => {
+          const api = options.api();
+          if (!api?.diagnostics) return;
+          const text = view.state.doc.toString(), documents = options.documents?.();
+          const current = () => live && generation === currentGeneration && analysisGeneration === revision && view.state.doc.toString() === text &&
+            (!options.documents || JSON.stringify(options.documents()) === JSON.stringify(documents));
+          void api.diagnostics({ path, text, ...(documents ? { documents } : {}) }).then((items) => {
+            if (!current()) return;
+            window.dispatchEvent(new CustomEvent('antimatter:ny-diagnostics', { detail: { path, text, diagnostics: items, documents } }));
+          }).catch((error: unknown) => {
+            if (current()) options.onStatus(`${language} · Live analysis unavailable: ${error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '') : 'Check SDK settings'}`);
+          });
+        }, 550);
+      };
       const refresh = () => {
-        options.onStatus('Ny · Connecting language tools…');
+        analyze();
+        options.onStatus(`${language} · Connecting language tools…`);
         const api = options.api();
-        if (!api) { available = false; options.onStatus('Ny · Local snippets'); }
+        if (!api) { available = false; options.onStatus(`${language} · Local snippets`); }
         else void api.status().then((status) => {
           if (!live || generation !== currentGeneration) return;
-          available = status.lsp;
-          options.onStatus(status.lsp ? 'Ny · Completion, hover, F12 definition' : `Ny snippets · ${status.message}`);
+          available = status.lsp || status.compiler;
+          options.onStatus(status.lsp || status.compiler ? `${language} · Completion${status.lsp ? ", hover" : ""}, F12 definition` : `${language} snippets · ${status.message}`);
         }).catch((error) => { if (generation === currentGeneration) unavailable(error); });
       };
       refresh();
@@ -174,11 +211,12 @@ export function nyIntelligence(path: string, options: NyEditorOptions): Extensio
       return {
         update(update) {
           if (update.docChanged) {
+            analyze();
             // Compiler diagnostics describe the checked buffer. An edit retires those results.
             queueMicrotask(() => { if (live && view.state.doc === update.state.doc) view.dispatch(setDiagnostics(view.state, [])); });
           }
         },
-        destroy() { live = false; generation++; window.removeEventListener('antimatter:ny-diagnostics', diagnostics); window.removeEventListener('antimatter:ny-sdk-changed', refresh); },
+        destroy() { live = false; generation++; analysisGeneration++; clearTimeout(analysisTimer); window.removeEventListener('antimatter:ny-diagnostics', diagnostics); window.removeEventListener('antimatter:ny-sdk-changed', refresh); },
       };
     }),
   ];

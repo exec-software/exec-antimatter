@@ -1,139 +1,80 @@
-import { useState } from 'react';
-import { ArrowLeft, FileCode2, ListTree, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, FileCode2, ListTree, PanelBottom, X } from 'lucide-react';
 import { beginDrag } from '../plugins/drag';
 import { CodeEditor } from './CodeEditor';
 import { ConsolePane } from './ConsolePane';
 import { Toolbar } from './Toolbar';
-import { NyProjectPanel } from './NyProjectPanel';
+import { FrameworkProjectPanel } from './FrameworkProjectPanel';
 import { NilInspector } from './NilInspector';
 import { NyOutline } from './NyOutline';
+import { CodeWelcome } from './CodeWelcome';
+import { CODE_PANE_EVENT } from './workspaceUi';
 import { actions, isDirty, useEnvironment } from './store';
 
-/**
- * The coding environment: tabs, the editor, and the console under it.
- *
- * The sidebar is the file tree and the assistant floats over the whole thing; both are mounted by
- * the shell rather than here, because they are not inside this pane — that is the point of them.
- */
+/** Code keeps source at the center, with project commands above and task results below. */
+const MIN_CONSOLE = 100;
+const MIN_EDITOR = 160;
 
-const MIN_CONSOLE = 80;
-const MIN_EDITOR = 120;
-
-interface Props {
-  onLeave(): void;
-}
+interface Props { onLeave(): void }
 
 export function EnvironmentPage({ onLeave }: Props) {
   const state = useEnvironment();
   const [consoleHeight, setConsoleHeight] = useState(200);
+  const [consoleOpen, setConsoleOpen] = useState(true);
   const [outline, setOutline] = useState(true);
-
+  const [closing, setClosing] = useState<string | null>(null);
+  const editorHost = useRef<HTMLDivElement>(null);
+  const consoleHost = useRef<HTMLDivElement>(null);
   const file = state.files.find((entry) => entry.path === state.activePath) ?? null;
+  const source = !!file && /\.(ny|matrix|mat)$/i.test(file.path);
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-w-0 shrink-0 items-center border-b border-line bg-surface-2">
-        <button
-          type="button"
-          onClick={onLeave}
-          title="Back to the agent view"
-          className="flex shrink-0 items-center gap-1 border-r border-line px-2.5 py-1.5 text-[11px] text-ink-2 transition hover:bg-surface-3 hover:text-ink"
-        >
-          <ArrowLeft size={12} />
-          Chat
-        </button>
+  useEffect(() => { setClosing(null); }, [state.root]);
+  useEffect(() => {
+    const reveal = () => setConsoleOpen(true);
+    window.addEventListener(CODE_PANE_EVENT, reveal);
+    return () => window.removeEventListener(CODE_PANE_EVENT, reveal);
+  }, []);
+  useEffect(() => { if (state.debug.phase !== 'stopped' || state.nyBuilding) setConsoleOpen(true); }, [state.debug.phase, state.nyBuilding]);
+  const consoleCeiling = () => Math.max(MIN_CONSOLE, (editorHost.current?.clientHeight ?? MIN_EDITOR) + (consoleHost.current?.clientHeight ?? consoleHeight) - MIN_EDITOR);
+  const resizeConsole = (height: number, ceiling = consoleCeiling()) => setConsoleHeight(Math.min(Math.max(MIN_CONSOLE, height), ceiling));
 
-        <div className="flex min-w-0 flex-1 overflow-x-auto">
-          {state.files.length === 0 ? (
-            <span className="px-3 py-1.5 text-[11px] text-ink-3">No file open</span>
-          ) : (
-            state.files.map((entry) => {
-              const isActive = entry.path === state.activePath;
-              const dirty = isDirty(entry);
-              return (
-                <div
-                  key={entry.path}
-                  className={`group flex min-w-0 shrink-0 items-center gap-1 border-r border-line px-2 py-1.5 text-[11px] transition ${
-                    isActive ? 'bg-surface text-ink' : 'text-ink-3 hover:bg-surface-3/60 hover:text-ink-2'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => actions.select(entry.path)}
-                    className="flex min-w-0 items-center gap-1"
-                    title={entry.path}
-                  >
-                    <FileCode2 size={11} className={isActive ? 'text-primary' : ''} />
-                    <span className="max-w-[160px] truncate">{entry.path.split('/').pop()}</span>
-                  </button>
-                  <button
-                    type="button"
-                    title={dirty ? 'Unsaved changes — close anyway' : 'Close'}
-                    onClick={() => actions.close(entry.path)}
-                    className="rounded p-0.5 text-ink-3 transition hover:text-ink"
-                  >
-                    {dirty ? (
-                      <span className="block size-1.5 rounded-full bg-primary group-hover:hidden" />
-                    ) : null}
-                    <X size={10} className={dirty ? 'hidden group-hover:block' : ''} />
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-
-      <Toolbar />
-      <NyProjectPanel />
-      {file && /\.ny$/i.test(file.path) && <div className="flex shrink-0 justify-end border-b border-line-soft bg-surface px-2 py-1">
-        <button type="button" aria-pressed={outline} onClick={() => setOutline(!outline)} className={`inline-flex items-center gap-1 text-[10px] ${outline ? 'text-primary' : 'text-ink-3'} hover:text-ink`}><ListTree size={12} />Outline</button>
-      </div>}
-
-      {state.error && (
-        <button
-          type="button"
-          onClick={() => actions.clearError()}
-          className="shrink-0 border-b border-danger/40 bg-danger/10 px-3 py-1 text-left text-[11px] text-danger"
-        >
-          {state.error}
-        </button>
-      )}
-
-      <div className="flex min-h-0 flex-1 overflow-hidden bg-surface">
-        {file ? (
-          /\.nil$/i.test(file.path) ? <NilInspector key={`${state.root}:${file.path}`} path={file.path} refreshKey={file.modified} onReveal={(path, line) => void actions.reveal(path, line)} /> : <>
-            <div className="min-w-0 flex-1"><CodeEditor key={state.root} file={file} /></div>
-            {outline && /\.ny$/i.test(file.path) && <div className="w-56 max-w-[35%] shrink-0 border-l border-line"><NyOutline key={state.root} file={file} onReveal={(path, line) => void actions.reveal(path, line)} /></div>}
-          </>
-        ) : (
-          <div className="flex h-full flex-1 items-center justify-center px-6 text-center">
-            <div className="max-w-sm">
-              <p className="wordmark text-lg text-ink">Environment</p>
-              <p className="mt-2 text-xs leading-relaxed text-ink-3">
-                Pick a file from the tree to start. Run it from the toolbar, click the gutter to set a
-                breakpoint, and ask the core — the floating one — about whatever is on screen.
-              </p>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div
-        onPointerDown={(event) =>
-          beginDrag(event, ({ dy }) => {
-            const next = consoleHeight - dy;
-            const ceiling = window.innerHeight - MIN_EDITOR;
-            setConsoleHeight(Math.min(Math.max(MIN_CONSOLE, next), ceiling));
-          })
-        }
-        className="h-1 shrink-0 cursor-row-resize bg-line transition-colors hover:bg-primary/60"
-        title="Drag to resize"
-      />
-
-      <div className="flex shrink-0 flex-col overflow-hidden" style={{ height: consoleHeight }}>
-        <ConsolePane />
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Code workspace">
+    <FrameworkProjectPanel />
+    <div className="flex min-w-0 shrink-0 items-center border-b border-line bg-surface-2">
+      <button type="button" onClick={onLeave} title="Back to chat" className="flex shrink-0 items-center gap-1 border-r border-line px-2.5 py-2 text-[11px] text-ink-2 transition hover:bg-surface-3 hover:text-ink"><ArrowLeft size={12} />Chat</button>
+      <div className="flex min-w-0 flex-1 overflow-x-auto" role="tablist" aria-label="Open files">
+        {state.files.length === 0 ? <span className="px-3 py-2 text-[11px] text-ink-3">Welcome</span> : state.files.map(entry => {
+          const selected = entry.path === state.activePath;
+          const dirty = isDirty(entry);
+          return <div key={entry.path} className={`group flex min-w-0 shrink-0 items-center gap-1 border-r border-t-2 border-line px-2 py-1.5 text-[11px] transition ${selected ? 'border-t-primary bg-surface text-ink' : 'border-t-transparent text-ink-3 hover:bg-surface-3/60 hover:text-ink-2'}`}>
+            <button type="button" role="tab" aria-selected={selected} onClick={() => actions.select(entry.path)} className="flex min-w-0 items-center gap-1.5" title={entry.path}><FileCode2 size={11} className={selected ? 'text-primary' : ''} /><span className="max-w-[180px] truncate">{entry.path.split('/').pop()}</span></button>
+            <button type="button" aria-label={`Close ${entry.path}`} title={dirty ? 'Unsaved changes' : 'Close file'} onClick={() => dirty ? setClosing(entry.path) : actions.close(entry.path)} className="rounded p-0.5 text-ink-3 transition hover:text-ink">
+              {dirty && <span className="block size-1.5 rounded-full bg-primary group-hover:hidden" />}<X size={10} className={dirty ? 'hidden group-hover:block' : ''} />
+            </button>
+          </div>;
+        })}
       </div>
     </div>
-  );
+    <Toolbar />
+    <div className="flex min-w-0 shrink-0 items-center gap-2 border-b border-line-soft bg-surface px-3 py-1.5">
+      <span className="min-w-0 flex-1 truncate font-mono text-[10px] text-ink-3" title={file?.path ?? state.root}>{file?.path ?? (state.root || 'No folder open')}</span>
+      {source && <button type="button" aria-pressed={outline} onClick={() => setOutline(!outline)} className={`inline-flex items-center gap-1 text-[10px] ${outline ? 'text-primary' : 'text-ink-3'} hover:text-ink`}><ListTree size={12} />Outline</button>}
+      <button type="button" aria-pressed={consoleOpen} onClick={() => setConsoleOpen(!consoleOpen)} className={`inline-flex items-center gap-1 text-[10px] ${consoleOpen ? 'text-primary' : 'text-ink-3'} hover:text-ink`}><PanelBottom size={12} />Panels</button>
+    </div>
+    {closing && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-ink" role="alert">
+      <span className="min-w-0 flex-1">Save changes to <span className="font-mono">{closing}</span> before closing?</span>
+      <button type="button" className="rounded bg-primary px-2 py-1 text-on-primary" onClick={async () => { const path = closing; if (await actions.save(path)) { actions.close(path); setClosing(null); } }}>Save & close</button>
+      <button type="button" className="rounded border border-line px-2 py-1 text-ink-2" onClick={() => { actions.close(closing); setClosing(null); }}>Discard</button>
+      <button type="button" className="px-2 py-1 text-ink-2" onClick={() => setClosing(null)}>Keep open</button>
+    </div>}
+    {state.error && <button type="button" onClick={() => actions.clearError()} title="Dismiss error" className="shrink-0 border-b border-danger/40 bg-danger/10 px-3 py-2 text-left text-[11px] text-danger">{state.error}</button>}
+    <div ref={editorHost} className="flex min-h-0 flex-1 overflow-hidden bg-surface">
+      {file ? /\.nil$/i.test(file.path)
+        ? <NilInspector key={`${state.root}:${file.path}`} path={file.path} refreshKey={file.modified} onReveal={(path, line) => void actions.reveal(path, line)} />
+        : <><div className="min-w-0 flex-1"><CodeEditor key={state.root} file={file} /></div>{outline && source && <div className="w-56 max-w-[30%] shrink-0 border-l border-line"><NyOutline key={state.root} file={file} onReveal={(path, line) => void actions.reveal(path, line)} /></div>}</>
+        : <CodeWelcome projectName={state.project?.name} entry={state.project?.entry.startsWith(`${state.root}/`) ? state.project.entry.slice(state.root.length + 1) : state.project?.entry} onOpenEntry={state.project ? () => void actions.openFile(state.project!.entry.startsWith(`${state.root}/`) ? state.project!.entry.slice(state.root.length + 1) : state.project!.entry) : undefined} />}
+    </div>
+    {consoleOpen && <div role="separator" aria-label="Resize code panels" aria-orientation="horizontal" aria-valuemin={MIN_CONSOLE} aria-valuenow={consoleHeight} tabIndex={0} onKeyDown={event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); resizeConsole(consoleHeight + (event.key === 'ArrowUp' ? 24 : -24)); } }} onPointerDown={event => { const ceiling = consoleCeiling(); beginDrag(event, ({ dy }) => resizeConsole(consoleHeight - dy, ceiling)); }} className="h-1 shrink-0 cursor-row-resize bg-line transition-colors hover:bg-primary/60 focus-visible:bg-primary focus-visible:outline-none" title="Drag to resize panels" />}
+    <div ref={consoleHost} className={`flex shrink-0 flex-col overflow-hidden ${consoleOpen ? '' : 'invisible'}`} style={{ height: consoleOpen ? consoleHeight : 0 }} aria-hidden={!consoleOpen}><ConsolePane /></div>
+  </div>;
 }

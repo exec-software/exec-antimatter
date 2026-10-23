@@ -1,123 +1,137 @@
-# Ny language support
+# Ny and Matrix in Antimatter Code
 
-Antimatter uses the installed Ny SDK for completion, hover, definition lookup,
-compilation, execution, and source debugging. Syntax highlighting and starter
-snippets also work without an SDK. The integration targets Ny's current v1
-toolchain contracts; it does not certify the language's release readiness.
+**Code** is the editor workspace for NIL Framework projects. Ny (`.ny`) and
+Matrix (`.matrix` and `.mat`) share the compiler, runtime, debugger, project
+configuration, and NIL inspector. Existing folder editing and custom run
+commands remain available for other languages. The internal `environment`
+route and saved sidebar visibility preference are retained during upgrades.
 
-## Start a project
+## Create or open a project
 
-Open the coding environment and choose **New Ny project**. Enter a name and
-choose its parent folder. Antimatter creates a new folder containing
-`src/main.ny`, `tests/smoke.ny`, `.gitignore`, and a README, then opens the entry
-file. An existing folder is never overwritten. The smoke test is a standalone
-Ny program: open it and choose **Run**.
+Choose **Code → New project**, select **Ny**, **Matrix**, or **Ny + Matrix**,
+enter a name, and choose a parent folder. Antimatter creates a new folder with
+`nil.project.json`, a runnable entrypoint under `src`, an explicit smoke-test
+project under `tests`, `.gitignore`, and a README. The mixed starter calls a Ny
+module from Matrix. An existing folder is never overwritten.
 
-Use **Ny SDK** to select the full SDK directory, or the Ny repository containing
-`build/sdk`. It must provide `nycompiler`, `nyinterpreter`, `nylsp`, and
-`nydebugger`. Antimatter also discovers coherent SDKs through `NY_SDK_PATH`,
-`NY_SDK_DIR`, `NY_HOME`, the workspace, `PATH`, and a sibling `exec-lang-ny`
-checkout. An explicit SDK selection takes precedence. Tools from different
-SDK installations are not combined.
+**Open folder** opens an existing workspace. The nearest `nil.project.json`
+inside that workspace supplies the entrypoint, include paths, output directory,
+and analyzer policy. Opening a source in a nested project selects that project.
+**Project settings** opens the actual manifest for editing. Invalid manifests
+show an error and block project tasks instead of silently running a single file.
 
-## Edit, check, and run
+Use **SDK → Choose SDK** to select a complete NIL Framework SDK or repository.
+Current SDKs provide `nilcompiler`, `nilinterpreter`, `nillsp`, `nildebugger`, and
+`nilbuild`. The resolver also supports coherent legacy Ny SDKs for single-file
+work. Project tasks require `nilbuild`. Discovery checks configured NIL/NY SDK
+environment variables, the workspace, PATH, and sibling framework checkouts;
+an explicit SDK selection takes precedence. Tools from different installations
+or tool families are not combined. Manifest SDK paths configure imports, not
+executable tool selection.
 
-Ny files have Ny-specific highlighting, indentation, comments, bracket
-matching, and snippets. **Ctrl+Space** requests completion; hover shows symbol
-information and **F12** opens a definition within the project. Language-server
-requests include the current editor buffer, including unsaved edits. The
-editor identifies when only local snippets are available because an SDK could
-not be started.
+## Edit and navigate
 
-The **Outline** panel lists the current buffer's modules, types, functions,
-parameters, and local declarations using the SDK's hierarchical symbol index.
-Filter by name or signature and select a symbol to jump to its declaration.
-Matching members retain their parent context. The outline refreshes after edits,
-uses unsaved text, and discards results from a previous file or buffer version.
-Its toolbar toggle leaves more room for the editor when the outline is hidden.
+Both languages have highlighting, indentation, folding, comments, completion,
+and language-specific snippets. **Ctrl+Space** requests completion, hover shows
+information, and **F12** navigates to a definition. The **Outline** shows the
+current buffer's hierarchy and can be filtered or hidden to make more room.
 
-The current `nylsp` provides document-local semantic information. Whole-project
-import resolution, references, rename, formatting, signature help, inherited
-member resolution, and full compiler type inference are not implemented by this
-SDK. Antimatter does not substitute guessed results for those capabilities.
+With a current NIL compiler, live analysis includes open unsaved source buffers
+and the project's import roots and analyzer policy. Diagnostics appear inline
+and in **Problems**; select a problem to open its source line. Editing a buffer
+retires its old diagnostics. Requests are serialized, bounded, and cancelled
+when superseded. Compiler byte ranges are converted to editor UTF-16 positions,
+and returned source snapshots are checked before navigation or edits.
 
-**Check**, **Build**, **Run**, and **Debug** save open modified files first.
-Saving stops if a file changed on disk, so a failed save does not silently run
-an older version. Check performs a real compiler invocation without executing
-the program. Compiler diagnostics appear in the Ny tools panel and the editor;
-click a diagnostic to navigate to its line. Editing a checked buffer retires
-the old diagnostics. The SDK's structural LSP diagnostics are not treated as
-authoritative compiler errors.
+Compiler completion and definitions use the SDK's partial semantic index;
+unsupported or ambiguous bindings return no result. The language server still
+supplies tolerant hover and document outline. Offline snippets remain usable
+when tools are unavailable. Antimatter does not advertise workspace rename,
+formatting, references, or signature-help controls in this pass.
 
-Build writes fresh NIL beneath `.antimatter/build/`. The default Ny runner
-compiles first and starts `nyinterpreter` only after a successful build; a
-failed compile never runs an earlier artifact. **Stop** cancels a pending Run
-compile or stops the running program. **Cancel build** cancels Check or Build.
-Custom commands remain available beside the default runner.
+## Check, build, and run
 
-## Inspect NIL
+**Check**, **Build**, **Run**, and **Debug** save modified open files first. A
+save conflict blocks the task. For projects, the commands operate on the
+manifest entrypoint, even while an imported module is selected.
 
-Open a `.nil` file from the project tree, or choose **Inspect NIL** after a
-successful Build. The read-only inspector displays module metadata, functions
-and signatures, named instructions and operands, constants, retained annotations,
-structs, enums, classes, and source records. Search functions or instruction
-contents; the instruction index is local to its function, not a byte address.
-Large instruction and constant lists are paged.
+- **Check** invokes `nilbuild check` without executing the program.
+- **Build** invokes `nilbuild build` for **NIL VM** or **Native**.
+- **Run** invokes `nilbuild run`, which checks and builds fresh output before
+  executing it. A failed check cannot run an earlier successful artifact.
+- **Stop** cancels a pending task or stops the owned program/debugger.
 
-Build includes debug information so mapped instructions can link back to Ny
-source and show retained lexical binding metadata. These bindings describe the
-compiled scope; live values remain in the debugger. Source links open only
-existing Ny files inside the selected project. Artifacts without source maps
-remain inspectable; line hints alone do not identify a source file.
+The manifest controls output paths (normally `build/<name>.nil` for the VM).
+Native builds require an LLVM-enabled SDK and a compatible host C++ linker.
+Native debugging is not offered; select **NIL VM** for source debugging.
+Without a manifest, the managed source runner compiles the selected Ny or
+Matrix file into `.antimatter/build/`; custom commands are also available.
 
-The inspector reads text NIL and supported binary versions 1–5 without running
-the artifact or starting an SDK process. It accepts modules up to 16 MiB and
-50,000 instructions, with additional record/string limits. Unsupported versions,
-opcodes, truncated records, and invalid sections produce an actionable error.
-Inspection explains the stored structure; the compiler and VM still determine
-whether a program is valid and runnable. **Reload** refreshes an artifact changed
-on disk. **Run** explicitly executes the selected compiled NIL with the SDK;
-**Debug** requires its source maps.
+**Output** has separate **Program** and **Build** channels. The terminal remains
+mounted while other panels are open, so switching to Problems or Variables
+does not discard streamed output. Failed checks expose line-linked diagnostics.
+
+The generated smoke test is its own manifest, since the current driver has no
+test-discovery command. Open `tests/smoke.ny` to select it, or run:
+
+```sh
+nilbuild run --project tests/nil.project.json
+```
 
 ## Debug
 
-Choose **Debug** on a `.ny` file to compile an owned temporary NIL artifact with
-`--debug-info` and launch `nydebugger --dap`. Execution stops at the entry point.
-Click the editor gutter to set breakpoints, then use Continue, Pause, Step Over,
-Step Into, Step Out, or Stop. Verified executable positions are distinguished
-from breakpoints the adapter cannot resolve. Breakpoints can be replaced or
-cleared during a session, including while the program is running.
+Click a source gutter to set a breakpoint, then choose **Debug**. Project debug
+first runs the project check and compiles a temporary source-mapped NIL artifact
+with the same imports and SDK. `nildebugger --dap` pauses at entry; Continue,
+Pause, Step Over, Step Into, Step Out, and Stop operate on the real VM session.
+Matrix and Ny source locations and breakpoints are preserved across mixed calls.
 
-The console exposes live program output, lexical variables, and the call
-stack. Selecting a caller frame changes the displayed locals and evaluation
-context. Ny evaluation supports read-only names and member access. Runtime
-exceptions retain their source location and error details. Existing `.nil`
-artifacts can be debugged only if they contain source maps; otherwise the
-adapter asks for recompilation with `--debug-info`. Temporary debug artifacts
-are removed when the session ends or launch fails.
+**Variables** shows lexical locals and read-only name/member inspection.
+**Call stack** selects the frame used for locals and evaluation. Verified source
+breakpoints are distinguished from unresolved positions. Runtime exceptions
+retain their source location. Owned temporary artifacts are removed on exit,
+failed launch, or cancellation.
 
-The current SDK debugs source-mapped NIL in its VM. Native executable attach,
-DWARF, interactive debuggee stdin, individually stepping parallel workers,
-variable mutation, and arbitrary expression execution are not supported by
-this adapter. Source-backed libraries can be stepped into; library files outside
-the open project remain visible as stack locations but are not opened by the
-workspace editor. Binary-only library
-frames can retain their function names without an editor-openable source
-location. Pause is cooperative inside the VM; Stop also terminates the owned
-adapter process if a blocking operation prevents a timely exit.
+Keyboard shortcuts while Code is open:
+
+| Shortcut | Action |
+| --- | --- |
+| F5 | Debug, or continue when paused |
+| Ctrl/Cmd+F5 | Run |
+| Shift+F5 | Stop |
+| F10 | Step over |
+| F11 / Shift+F11 | Step into / step out |
+| Ctrl/Cmd+Shift+B | Build |
+| Ctrl/Cmd+S | Save current file |
+| F12 | Go to definition |
+
+The current adapter debugs source-mapped NIL, not native executable attachment.
+Variable mutation, arbitrary expression execution, interactive debuggee stdin,
+and stepping individual parallel workers are not exposed. Library frames
+outside the open workspace remain visible but cannot be opened in its editor.
+
+## Inspect compiled NIL
+
+Open a `.nil` file or choose **Inspect NIL** after a VM build. The read-only
+inspector displays metadata, functions, instructions and operands, constants,
+annotations, types, and available source records. Mapped source links navigate
+to Ny or Matrix inside the workspace. Project builds use the driver's standard
+artifact settings; **Debug** creates a separate artifact with source maps.
+
+The inspector reads text NIL and supported binary versions 1–5 without executing
+the program. Unsupported records or versions produce an error. Opening an
+artifact does not run it. **Reload** refreshes an artifact changed on disk.
+Aperture remains a separate framework prototype; this workspace does not imply
+that profiling or tracing integration is already available.
 
 ## Verification
 
-The debugger integration tests exercise the actual installed compiler and DAP
-adapter, including Unicode source paths, entry and source breakpoints,
-step-in/over/out, caller-local inspection, stale-frame rejection, live output,
-pause, breakpoint replacement and clearing, cancellation, clean exit, runtime
-exceptions, invalid-source rejection, missing-source-map rejection, and
-temporary artifact cleanup. Separate tests cover bounded DAP framing and
-outstanding requests when an adapter exits.
+Set `ANTIMATTER_NY_TEST_SDK` to a current complete SDK to run installed-toolchain
+integration tests. Coverage includes starter creation, real checks/builds/runs,
+failed-check rejection of stale artifacts, dirty-buffer compiler analysis,
+Matrix and mixed-language source debugging, locals, stepping, cancellation,
+and legacy Ny debugger regression cases. These tests use temporary projects
+and do not modify the SDK. Without the variable, SDK-specific tests are skipped.
 
-Set `ANTIMATTER_NY_TEST_SDK` to the complete SDK directory when running the test
-suite to include these installed-toolchain checks. Without that environment
-variable, the installed-SDK debugger cases are explicitly skipped; the
-protocol tests still run. The Ny SDK source and binaries are not modified by
-these integration tests.
+`scripts/smoke-ny-workflow.mjs` exercises the Code UI against a controlled host:
+project creation, project tasks, diagnostics, output, debug panels, and themes.

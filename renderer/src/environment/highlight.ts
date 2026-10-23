@@ -10,6 +10,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { python } from '@codemirror/lang-python';
 import { rust } from '@codemirror/lang-rust';
 import { ny } from './nyLanguage';
+import { matrix } from './matrixLanguage';
 import { paletteFor } from '../theme';
 
 /**
@@ -129,6 +130,9 @@ export function languageFor(path: string): LanguageSupport | null {
   switch (extension) {
     case '.ny':
       return ny();
+    case '.matrix':
+    case '.mat':
+      return matrix();
     case '.js':
     case '.mjs':
     case '.cjs':
@@ -179,7 +183,7 @@ export function languageName(path: string): string {
     ts: 'TypeScript', tsx: 'TSX', py: 'Python', json: 'JSON', md: 'Markdown',
     html: 'HTML', css: 'CSS', scss: 'SCSS', rs: 'Rust', c: 'C', h: 'C', cpp: 'C++',
     hpp: 'C++', sh: 'Shell', yaml: 'YAML', yml: 'YAML', toml: 'TOML', sql: 'SQL',
-    go: 'Go', rb: 'Ruby', php: 'PHP', lua: 'Lua', txt: 'Text', ny: 'Ny', nil: 'NIL',
+    go: 'Go', rb: 'Ruby', php: 'PHP', lua: 'Lua', txt: 'Text', ny: 'Ny', matrix: 'Matrix', mat: 'Matrix', nil: 'NIL',
   };
   return names[extension] ?? (extension && !path.slice(1).includes('.') ? 'Text' : extension.toUpperCase() || 'Text');
 }

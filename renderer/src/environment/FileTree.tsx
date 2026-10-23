@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ChevronRight,
   File,
+  FileCode2,
   FilePlus2,
   FolderOpen,
   FolderPlus,
@@ -21,7 +22,7 @@ import { actions, isDirty, useEnvironment } from './store';
  */
 
 const row = 'group flex w-full items-center gap-1 rounded px-1.5 py-[3px] text-left text-xs transition';
-const iconButton = 'rounded p-0.5 text-ink-3 opacity-0 transition group-hover:opacity-100 hover:text-ink';
+const iconButton = 'rounded p-0.5 text-ink-3 opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:text-ink';
 
 /** A small inline prompt: naming a file should not open a modal over the whole window. */
 function NameInput({
@@ -108,7 +109,7 @@ function Node({ entry, depth, renaming, onRename, onDelete }: NodeProps) {
           {entry.kind === 'directory' ? (
             <FolderOpen size={12} className={`shrink-0 ${open ? 'text-primary' : 'text-ink-3'}`} />
           ) : (
-            <File size={12} className={`shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
+            entry.name === 'nil.project.json' || /\.(ny|matrix|mat|nil)$/i.test(entry.name) ? <FileCode2 size={12} className={`shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} /> : <File size={12} className={`shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
           )}
           <span className={`min-w-0 flex-1 truncate ${entry.name.startsWith('.') ? 'opacity-70' : ''}`}>
             {entry.name}
@@ -159,14 +160,15 @@ export function FileTree() {
       <div className="flex min-w-0 items-center gap-1 border-b border-line px-2 py-1.5">
         <FolderOpen size={12} className="shrink-0 text-primary" />
         <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-ink" title={state.root}>
-          {folder}
+          {folder || 'Explorer'}
         </span>
-        <button type="button" title="New file" onClick={() => setCreating('file')} className="rounded p-0.5 text-ink-3 hover:text-ink">
+        <button type="button" title="New file" disabled={!state.root || state.busy} onClick={() => setCreating('file')} className="rounded p-0.5 text-ink-3 hover:text-ink">
           <FilePlus2 size={12} />
         </button>
         <button
           type="button"
           title="New folder"
+          disabled={!state.root || state.busy}
           onClick={() => setCreating('directory')}
           className="rounded p-0.5 text-ink-3 hover:text-ink"
         >
@@ -175,6 +177,7 @@ export function FileTree() {
         <button
           type="button"
           title="Reread this directory"
+          disabled={!state.root || state.busy}
           onClick={() => void actions.reload('')}
           className="rounded p-0.5 text-ink-3 hover:text-ink"
         >
@@ -185,6 +188,7 @@ export function FileTree() {
       <button
         type="button"
         onClick={async () => {
+          if (!await actions.saveAll()) return;
           const chosen = await window.electronAPI.workspace.chooseDirectory();
           if (chosen) await actions.open(chosen);
         }}
@@ -209,7 +213,7 @@ export function FileTree() {
         )}
 
         {entries.length === 0 && !state.busy ? (
-          <p className="px-3 py-4 text-[11px] text-ink-3">This directory is empty.</p>
+          <p className="px-3 py-4 text-[11px] text-ink-3">{state.root ? 'This folder is empty. Create a project to add source and a build manifest.' : 'Open a folder or create a project to begin.'}</p>
         ) : (
           entries.map((entry) => (
             <Node
