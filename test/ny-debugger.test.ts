@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import test from 'node:test';
 import { DapClient, DapReader } from '../src/main/environment/dap';
 import { NyDebugSession } from '../src/main/environment/nyDebug';
+import { resolveNyToolchain } from '../src/main/environment/ny';
 import { debuggable, type DebugState } from '../src/main/environment/debug';
 import * as debuggerIntegration from '../src/main/environment/debug';
 
@@ -48,6 +49,8 @@ test('adapter exit rejects outstanding requests instead of leaving Debug stuck',
 
 test('Ny source and mapped NIL are eligible for debugging; unsupported native files stay disabled', () => {
   assert.equal(debuggable('src/main.ny'), true);
+  assert.equal(debuggable('src/main.matrix'), true);
+  assert.equal(debuggable('src/MAIN.MAT'), true);
   assert.equal(debuggable('build/PROGRAM.NIL'), true);
   assert.equal(debuggable('main.js'), true);
   assert.equal(debuggable('program.exe'), false);
@@ -180,7 +183,7 @@ test('installed Ny SDK: invalid source and unmapped NIL fail without executing s
     assert.equal(invalid.state.phase, 'stopped');
     await writeFile(file, 'fn main() -> i32\n    return 0\nend fn\n');
     const program = join(root, 'ordinary.nil');
-    await promisify(execFile)(join(sdk!, 'nycompiler'), ['--no-bundle', '--quiet', '--output', program, file]);
+    await promisify(execFile)(resolveNyToolchain(root, { sdkPath: sdk }).compiler!, ['--no-bundle', '--quiet', '--output', program, file]);
     const unmapped = new NyDebugSession({ file: program, root, nySdkPath: sdk, breakpoints: [] }, events);
     try {
       await assert.rejects(unmapped.start(), /--debug-info/);
@@ -218,7 +221,7 @@ test('installed Ny SDK: overlapping Debug clicks launch only the newest session'
   const file = join(root, 'main.ny');
   await writeFile(file, 'fn main() -> i32\n    return 0\nend fn\n');
   let compiles = 0;
-  debuggerIntegration.connect({ onState() {}, onData(data) { if (data.includes('Compiling Ny')) compiles++; }, onExit() {} });
+  debuggerIntegration.connect({ onState() {}, onData(data) { if (data.includes('Compiling with source maps')) compiles++; }, onExit() {} });
   try {
     const spec = { file, root, nySdkPath: sdk, breakpoints: [] };
     const [first, second] = await Promise.allSettled([debuggerIntegration.start(spec), debuggerIntegration.start(spec)]);

@@ -337,12 +337,12 @@ export async function inspectNyModule(root: string, path: string): Promise<NyMod
       let workspacePath: string | undefined;
       try {
         const candidate = resolve(base, source), lexical = relative(base, candidate);
-        if (lexical && !isAbsolute(lexical) && lexical !== '..' && !lexical.startsWith(`..${sep}`) && extname(candidate).toLowerCase() === '.ny') {
+        if (lexical && !isAbsolute(lexical) && lexical !== '..' && !lexical.startsWith(`..${sep}`) && /\.(?:ny|matrix|mat)$/i.test(candidate)) {
           if (lookups >= MAX_SOURCE_LOOKUPS) sourceLimitReached = true;
           else {
             lookups++;
             const target = realpathSync(candidate), local = relative(base, target);
-            if (local && !isAbsolute(local) && local !== '..' && !local.startsWith(`..${sep}`) && extname(target).toLowerCase() === '.ny' && statSync(target).isFile()) workspacePath = local.split(sep).join('/');
+            if (local && !isAbsolute(local) && local !== '..' && !local.startsWith(`..${sep}`) && /\.(?:ny|matrix|mat)$/i.test(target) && statSync(target).isFile()) workspacePath = local.split(sep).join('/');
           }
         }
       } catch { /* Metadata is not authority to read missing or external source files. */ }

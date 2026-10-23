@@ -10,7 +10,7 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
-import { actions, breakpointsIn, pausedAt, useEnvironment, type OpenFile } from './store';
+import { actions, analysisDocuments, breakpointsIn, pausedAt, useEnvironment, type OpenFile } from './store';
 import { editorAppearanceFor, languageFor } from './highlight';
 import { registerEditor } from './editorBridge';
 import { getAppearance, subscribeAppearance } from '../appearance';
@@ -135,7 +135,7 @@ export function CodeEditor({ file }: Props) {
   /** Per-file editor state, so switching tabs keeps the cursor and the undo history. */
   const states = useRef(new Map<string, EditorState>());
   const appearance = useRef(new Compartment());
-  const [nyStatus, setNyStatus] = useState('Ny · Local snippets');
+  const [nyStatus, setNyStatus] = useState('NIL · Local snippets');
   /** The listener lives as long as the view, so it reads the current path rather than closing over one. */
   const activePath = useRef(file.path);
   activePath.current = file.path;
@@ -180,8 +180,9 @@ export function CodeEditor({ file }: Props) {
         basicSetup,
         appearance.current.of(editorAppearanceFor(getAppearance())),
         ...(language ? [language] : []),
-        ...(/\.ny$/i.test(content.path) ? [nyIntelligence(content.path, {
+        ...(/\.(?:ny|matrix|mat)$/i.test(content.path) ? [nyIntelligence(content.path, {
           api: () => window.electronAPI.ny,
+          documents: analysisDocuments,
           reveal: (path, line) => { void actions.reveal(path, line); },
           onStatus: setNyStatus,
         })] : []),
@@ -236,7 +237,7 @@ export function CodeEditor({ file }: Props) {
 
   // Breakpoints for this file.
   useEffect(() => {
-    const verifyNy = /\.(?:ny|nil)$/i.test(file.path) && state.debug.phase !== 'stopped';
+    const verifyNy = /\.(?:ny|matrix|mat|nil)$/i.test(file.path) && state.debug.phase !== 'stopped';
     view.current?.dispatch({ effects: [
       setBreakpointLines.of(breakpointsIn(file.path)),
       setVerifiedBreakpointLines.of(verifyNy ? state.debug.resolved.filter((breakpoint) => breakpoint.file === file.path).map((breakpoint) => breakpoint.line) : null),
@@ -287,6 +288,6 @@ export function CodeEditor({ file }: Props) {
 
   return <div className="flex h-full min-h-0 flex-col overflow-hidden">
     <div ref={host} className="min-h-0 flex-1 overflow-hidden" />
-    {/\.ny$/i.test(file.path) && <div className="shrink-0 truncate border-t border-line bg-surface-2 px-3 py-1 text-[10px] text-ink-3" title={`${nyStatus} · Ctrl+Space completion · F12 definition · Ctrl+Shift+M diagnostics`} role="status">{nyStatus}</div>}
+    {/\.(?:ny|matrix|mat)$/i.test(file.path) && <div className="shrink-0 truncate border-t border-line bg-surface-2 px-3 py-1 text-[10px] text-ink-3" title={`${nyStatus} · Ctrl+Space completion · F12 definition · Ctrl+Shift+M diagnostics`} role="status">{nyStatus}</div>}
   </div>;
 }

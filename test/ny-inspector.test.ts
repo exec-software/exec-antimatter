@@ -102,13 +102,23 @@ test('NIL rejects nonmodules, unknown instructions, orphan metadata and truncate
   assert.throws(() => parseNyModule(Buffer.alloc(MAX_NY_INSPECTION_BYTES + 1)), /16 MiB/);
 });
 
-test('NIL source links use only existing mapped workspace Ny sources and block symlink escapes', async (t) => {
+test('NIL source links use only existing mapped workspace Ny and Matrix sources and block symlink escapes', async (t) => {
   const root = fixture(t), outside = fixture(t);
   writeFileSync(join(root, 'main.ny'), 'fn main()\nend fn\n'); writeFileSync(join(outside, 'outside.ny'), 'private');
   const source = (path: string) => `module sample\nfunction main:\n# source_debug 0 ${JSON.stringify(path)} 0\nRET ; line 2\nend function\n`;
   const file = join(root, 'program.nil'); writeFileSync(file, source(join(root, 'main.ny')));
   let parsed = await inspectNyModule(root, 'program.nil'); assert.equal(parsed.path, 'program.nil'); assert.ok(parsed.modified > 0);
   assert.equal(parsed.functions[0].instructions[0].source?.workspacePath, 'main.ny');
+  for (const path of ['source.matrix', 'source.mat', 'UPPER.MATRIX']) {
+    writeFileSync(join(root, path), 'main returns number begin paragraph\n    give 0\nend paragraph\n');
+    writeFileSync(file, source(join(root, path)));
+    parsed = await inspectNyModule(root, 'program.nil');
+    assert.equal(parsed.functions[0].instructions[0].source?.workspacePath, path);
+  }
+  writeFileSync(join(root, 'plain.txt'), 'text');
+  writeFileSync(file, source(join(root, 'plain.txt')));
+  parsed = await inspectNyModule(root, 'program.nil');
+  assert.equal(parsed.functions[0].instructions[0].source?.workspacePath, undefined);
   for (const path of [join(outside, 'outside.ny'), join(root, 'missing.ny')]) {
     writeFileSync(file, source(path)); parsed = await inspectNyModule(root, 'program.nil'); assert.equal(parsed.functions[0].instructions[0].source?.workspacePath, undefined);
   }

@@ -39,7 +39,8 @@ export interface ExecEvents {
 
 let events: ExecEvents | null = null;
 let pty: typeof import('node-pty') | null = null;
-let running: { state: RunState; pty: IPty } | null = null;
+interface Running { state: RunState; pty: IPty; killTimer?: ReturnType<typeof setTimeout> }
+let running: Running | null = null;
 let launchGeneration = 0;
 
 export const connect = (handlers: ExecEvents): void => {
@@ -72,6 +73,8 @@ export function suggestCommand(relativePath: string, root: string): string {
 
   switch (extname(relativePath).toLowerCase()) {
     case '.ny':
+    case '.matrix':
+    case '.mat':
     case '.nil':
       return `ny run ${JSON.stringify(relativePath)}`;
     case '.js':
@@ -141,13 +144,15 @@ export async function start(spec: RunSpec, loadPty: () => Promise<typeof import(
   }
 
   state.pid = child.pid;
-  running = { state, pty: child };
+  const owned: Running = { state, pty: child };
+  running = owned;
 
-  child.onData((data) => events?.onData(id, data));
+  child.onData((data) => { if (running?.state.id === id) events?.onData(id, data); });
   child.onExit(({ exitCode, signal }) => {
+    clearTimeout(owned.killTimer);
     const exit = { code: exitCode, signal };
     state.exit = exit;
-    events?.onExit(id, exit);
+    if (running?.state.id === id) events?.onExit(id, exit);
   });
 
   return state;
@@ -171,11 +176,17 @@ export function resize(cols: number, rows: number): void {
 export function stop(): void {
   launchGeneration++;
   if (!running || running.state.exit) return;
+  const owned = running;
+  if (owned.killTimer) return;
   try {
-    running.pty.kill();
-  } catch {
-    // Already gone.
-  }
+    // nilbuild forwards TERM to compiler process groups and needs up to two seconds
+    // to reap them. PTY's default HUP bypasses that cleanup and can orphan a compiler.
+    owned.pty.kill('SIGTERM');
+    owned.killTimer = setTimeout(() => {
+      if (!owned.state.exit) { try { owned.pty.kill('SIGKILL'); } catch { /* already gone */ } }
+    }, 5000);
+    owned.killTimer.unref();
+  } catch { /* already gone */ }
 }
 
 export function shutdown(): void {

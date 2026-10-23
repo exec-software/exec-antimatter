@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { DapClient, type DapMessage } from './dap';
 import { nyCompileArgs, requireNyTool, resolveNyToolchain } from './ny';
+import { buildNilProject, describeNilProject, nilProjectCompileArgs } from './nilProjects';
 import type { Breakpoint, DebugEvents, DebugSpec, DebugState, Frame, Variable } from './debug';
 
 const execute = promisify(execFile);
@@ -42,15 +43,25 @@ export class NyDebugSession {
       const options = { sdkPath: this.spec.nySdkPath };
       const sdk = resolveNyToolchain(this.spec.root, options);
       const debuggerTool = requireNyTool(this.spec.root, 'debugger', options);
-      let program = resolve(this.spec.file);
-      if (extname(program).toLowerCase() === '.ny') {
+      const project = this.spec.nilProjectPath
+        ? await describeNilProject(this.spec.root, this.spec.nilProjectPath, options, this.controller.signal) : null;
+      if (this.spec.nilProjectPath && !project) throw new Error('The NIL project manifest is no longer available.');
+      const source = project?.entry ?? this.spec.file;
+      let program = resolve(source);
+      if (/\.(ny|matrix|mat)$/i.test(program)) {
+        if (project) {
+          this.events.onData('Checking project before debugging…\r\n');
+          const checked = await buildNilProject(this.spec.root, project.projectFile, 'check', options, this.controller.signal);
+          if (checked.output) this.events.onData(checked.output + '\r\n');
+          if (!checked.success) throw new Error('Project check failed. Resolve the reported problems before debugging.');
+        }
         const compiler = requireNyTool(this.spec.root, 'compiler', options);
         this.directory = await mkdtemp(join(tmpdir(), 'antimatter-ny-debug-'));
         this.controller.signal.throwIfAborted();
         program = join(this.directory, 'program.nil');
-        this.events.onData('Compiling Ny with source maps…\r\n');
+        this.events.onData('Compiling with source maps…\r\n');
         try {
-          const result = await execute(compiler, nyCompileArgs(this.spec.file, program, {
+          const result = await execute(compiler, project ? nilProjectCompileArgs(project, program, sdk, { debugInfo: true }) : nyCompileArgs(source, program, {
             debugInfo: true,
             sdkPath: sdk.sdkPath ?? undefined,
           }), {
@@ -66,7 +77,7 @@ export class NyDebugSession {
           const failure = error as Error & { stdout?: string; stderr?: string };
           if (!this.ended && failure.stdout) this.events.onData(failure.stdout);
           if (!this.ended && failure.stderr) this.events.onData(failure.stderr);
-          throw new Error(`Ny debug compilation failed: ${(failure.stderr || failure.message).slice(0, 4000)}`);
+          throw new Error(`NIL debug compilation failed: ${(failure.stderr || failure.message).slice(0, 4000)}`);
         }
       }
       this.controller.signal.throwIfAborted();
@@ -93,7 +104,7 @@ export class NyDebugSession {
       await this.client.request('configurationDone');
       return this.state;
     } catch (error) {
-      const message = this.controller.signal.aborted ? 'Ny debugging stopped.' : (error as Error).message;
+      const message = this.controller.signal.aborted ? 'NIL debugging stopped.' : (error as Error).message;
       if (!this.ended) this.publish({ error: message });
       await this.finish();
       // Stop may have arrived while mkdtemp was resolving.
@@ -174,7 +185,7 @@ export class NyDebugSession {
     if (!Array.isArray(breakpoints) || breakpoints.length > 4096) throw new Error('Too many Ny breakpoints.');
     const groups = new Map<string, number[]>();
     for (const entry of breakpoints) {
-      if (!entry || typeof entry.file !== 'string' || extname(entry.file).toLowerCase() !== '.ny') continue;
+      if (!entry || typeof entry.file !== 'string' || !/\.(ny|matrix|mat)$/i.test(entry.file)) continue;
       if (!Number.isSafeInteger(entry.line) || entry.line < 1) throw new Error('Ny breakpoint lines must be positive integers.');
       const file = resolve(this.spec.root, entry.file);
       groups.set(file, [...(groups.get(file) ?? []), entry.line]);
@@ -278,7 +289,7 @@ export class NyDebugSession {
     this.ended = true;
     this.controller.abort();
     this.inspection++;
-    this.settlePause(new Error('Ny debugging stopped.'));
+    this.settlePause(new Error('NIL debugging stopped.'));
     this.client?.close();
     this.publish({ phase: 'stopped', reason: null, frames: [], variables: [], selectedFrameId: undefined, resolved: [] });
     await this.cleanup();

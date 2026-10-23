@@ -82,8 +82,11 @@ import * as envExec from './environment/exec';
 import * as envFiles from './environment/files';
 import { resolveNyToolchain } from './environment/ny';
 import { NyLanguageServer } from './environment/nyLanguageServer';
+import { NilAnalysisService } from './environment/nilAnalysis';
 import { inspectNyModule, nyModulePath } from './environment/nyInspector';
 import { buildNyFile, createNyProject, nySourcePath } from './environment/nyProjects';
+import { buildNilProject, createNilProject, describeNilProject, findNilProject, nilProjectInvocation } from './environment/nilProjects';
+import type { NilProjectLanguage, NilProjectTarget } from '../api/nilProject';
 import type { NyDocument, NyLocation, NyStatus } from '../api/ny';
 import * as editLock from './editLock';
 import { isAllowedExternalUrl } from './externalLinks';
@@ -3060,8 +3063,8 @@ ipcMain.handle('agents:session', (_event, taskId: string) => {
  * assistant useful: it is reading and writing the same tree you have open, not a different one.
  */
 envExec.connect({
-  onData: (_id, data) => send('env:output', { data, source: 'run' }),
-  onExit: (_id, exit) => send('env:exit', { ...exit, source: 'run' }),
+  onData: (id, data) => send('env:output', { id, data, source: 'run' }),
+  onExit: (id, exit) => send('env:exit', { id, ...exit, source: 'run' }),
 });
 
 envDebug.connect({
@@ -3073,7 +3076,7 @@ envDebug.connect({
 async function openEnvironment(directory: string | null): Promise<{ root: string; entries: envFiles.Entry[] }> {
   const target = directory || mcpStore.workspace();
   if (envFiles.location() && resolve(target) !== envFiles.location()) {
-    nyBuildController?.abort(); nyLanguageService?.dispose(); nyLanguageService = null;
+    nyBuildController?.abort(); nyLanguageService?.dispose(); nyLanguageService = null; disposeNilAnalysis();
     envExec.stop(); await envDebug.stop();
   }
   const root = envFiles.useRoot(target);
@@ -3117,7 +3120,7 @@ ipcMain.handle('env:debuggable', (_event, path: string) => envDebug.debuggable(p
 ipcMain.handle('env:debugStart', (_event, path: string, breakpoints: envDebug.Breakpoint[]) => {
   assertNotCommittingAutomaticRestart();
   const file = envFiles.within(path);
-  const nySdkPath = /\.(ny|nil)$/i.test(file) ? resolveNyToolchain(envFiles.location(), nyOptions()).sdkPath ?? nyOptions().sdkPath : undefined;
+  const nySdkPath = /\.(ny|matrix|mat|nil)$/i.test(file) ? resolveNyToolchain(envFiles.location(), nyOptions()).sdkPath ?? nyOptions().sdkPath : undefined;
   return envDebug.start({ file, root: envFiles.location(), breakpoints, nySdkPath });
 });
 ipcMain.handle('env:debugState', () => envDebug.state());
@@ -3148,13 +3151,41 @@ const nyOptions = () => {
 };
 let nyLanguageService: NyLanguageServer | null = null;
 let nyLanguageKey = '';
+let nilAnalysisService: NilAnalysisService | null = null;
+let nilAnalysisKey = '';
+let nilAnalysisGeneration = 0;
+let nilDescriptionController = new AbortController();
+let nilDescriptionQueue: Promise<unknown> = Promise.resolve();
+const nilDescriptions = new Map<string, ReturnType<typeof describeNilProject>>();
+const disposeNilAnalysis = () => {
+  nilAnalysisGeneration++; nilAnalysisService?.dispose(); nilAnalysisService = null;
+  nilDescriptionController.abort(); nilDescriptionController = new AbortController(); nilDescriptions.clear();
+};
+// Coalesce editor requests for one manifest version and serialize uncached descriptions.
+// Saving the manifest changes the key; workspace/SDK changes cancel queued work.
+const analysisProject = (root: string, path: string, options: ReturnType<typeof nyOptions>) => {
+  const manifest = findNilProject(root, path);
+  if (!manifest) return Promise.resolve(null);
+  const stat = statSync(manifest);
+  const key = JSON.stringify([root, options, manifest, stat.mtimeMs, stat.ctimeMs, stat.size]);
+  const cached = nilDescriptions.get(key); if (cached) return cached;
+  const signal = nilDescriptionController.signal;
+  const description = nilDescriptionQueue.catch(() => undefined).then(() => {
+    signal.throwIfAborted(); return describeNilProject(root, manifest, options, signal);
+  });
+  nilDescriptionQueue = description;
+  nilDescriptions.set(key, description);
+  if (nilDescriptions.size > 8) nilDescriptions.delete(nilDescriptions.keys().next().value!);
+  void description.catch(() => { if (nilDescriptions.get(key) === description) nilDescriptions.delete(key); });
+  return description;
+};
 let nyBuildController: AbortController | null = null;
 const nyRoot = () => envFiles.location() || mcpStore.workspace();
 const nyStatus = (): NyStatus => {
   const options = nyOptions(); const tools = resolveNyToolchain(nyRoot(), options);
-  const available = !!tools.lsp;
+  const available = !!tools.lsp || !!tools.compiler;
   return { available, sdkPath: tools.sdkPath, configuredPath: options.sdkPath ?? '', compiler: !!tools.compiler, interpreter: !!tools.interpreter,
-    debugger: !!tools.debugger, lsp: !!tools.lsp, message: available ? 'Ny language tools ready. Completion and navigation use the current document.' : tools.error || 'Select a Ny SDK to enable language tools.' };
+    debugger: !!tools.debugger, lsp: !!tools.lsp, builder: !!tools.builder, family: tools.family, message: available ? 'NIL Framework language tools ready.' : tools.error || 'Select a NIL Framework SDK to enable language tools.' };
 };
 const nyLanguage = (document: NyDocument) => {
   const root = nyRoot(); nySourcePath(root, document?.path);
@@ -3169,31 +3200,48 @@ const nyBuild = async (path: string, mode: 'check' | 'build') => {
   try { return await buildNyFile(nyRoot(), path, mode, nyOptions(), controller.signal); }
   finally { if (nyBuildController === controller) nyBuildController = null; }
 };
+const nilAnalysis = async (document: NyDocument) => {
+  const root = nyRoot(); nySourcePath(root, document?.path);
+  const generation = nilAnalysisGeneration; const options = nyOptions(); const tools = resolveNyToolchain(root, options);
+  if (tools.family !== 'nil' || !tools.compiler) return null;
+  const project = await analysisProject(root, document.path, options);
+  if (generation !== nilAnalysisGeneration || root !== nyRoot()) throw new Error('The language workspace changed.');
+  const context = project ? { includePaths: project.includePaths, sdkPath: project.sdkPath ?? undefined, ...project.analysis } : {};
+  const key = JSON.stringify([root, options, context]);
+  if (!nilAnalysisService || key !== nilAnalysisKey) {
+    nilAnalysisService?.dispose(); nilAnalysisService = new NilAnalysisService(root, options, context); nilAnalysisKey = key;
+  }
+  return nilAnalysisService;
+};
 ipcMain.handle('ny:status', event => { requireMainFrame(event); return nyStatus(); });
 ipcMain.handle('ny:restart', event => {
-  requireMainFrame(event); nyLanguageService?.dispose(); nyLanguageService = null;
+  requireMainFrame(event); nyLanguageService?.dispose(); nyLanguageService = null; disposeNilAnalysis();
   return nyStatus();
 });
 ipcMain.handle('ny:chooseSdk', async event => {
   requireMainFrame(event);
-  const chosen = await dialog.showOpenDialog(mainWindow!, { title: 'Select Ny SDK or Ny repository', properties: ['openDirectory'] });
+  const chosen = await dialog.showOpenDialog(mainWindow!, { title: 'Select NIL Framework SDK or repository', properties: ['openDirectory'] });
   if (chosen.canceled || !chosen.filePaths[0]) return null;
   const sdkPath = chosen.filePaths[0]; const tools = resolveNyToolchain(nyRoot(), { sdkPath });
-  if (!tools.compiler || !tools.interpreter || !tools.lsp || !tools.debugger) throw new Error('Choose a complete Ny SDK with nycompiler, nyinterpreter, nylsp, and nydebugger.');
+  if (!tools.compiler || !tools.interpreter || !tools.lsp || !tools.debugger) throw new Error('Choose a complete NIL Framework SDK with compiler, interpreter, language server, and debugger tools.');
   writePrivateFileAtomic(nySettingsPath, JSON.stringify({ version: 1, sdkPath }, null, 2) + '\n');
-  nyLanguageService?.dispose(); nyLanguageService = null;
+  nyLanguageService?.dispose(); nyLanguageService = null; disposeNilAnalysis();
   return nyStatus();
 });
 ipcMain.handle('ny:completion', async (event, document: NyDocument) => {
-  requireMainFrame(event); const result = await nyLanguage(document).query('completion', document);
+  requireMainFrame(event); const analyzer = await nilAnalysis(document);
+  if (analyzer) return analyzer.completion(document);
+  const result = await nyLanguage(document).query('completion', document);
   return Array.isArray(result) ? result : (result && typeof result === 'object' && 'items' in result && Array.isArray(result.items) ? result.items : []);
 });
 ipcMain.handle('ny:hover', (event, document: NyDocument) => { requireMainFrame(event); return nyLanguage(document).query('hover', document); });
 ipcMain.handle('ny:symbols', (event, document: NyDocument) => { requireMainFrame(event); return nyLanguage(document).query('documentSymbol', document); });
 ipcMain.handle('ny:inspectNil', (event, path: string) => { requireMainFrame(event); return inspectNyModule(nyRoot(), path); });
-ipcMain.handle('ny:diagnostics', (event, document: NyDocument) => { requireMainFrame(event); return nyLanguage(document).diagnostics(document); });
+ipcMain.handle('ny:diagnostics', async (event, document: NyDocument) => { requireMainFrame(event); const analyzer = await nilAnalysis(document); return analyzer ? analyzer.diagnostics(document) : nyLanguage(document).diagnostics(document); });
 ipcMain.handle('ny:definition', async (event, document: NyDocument) => {
-  requireMainFrame(event); const result = await nyLanguage(document).query('definition', document);
+  requireMainFrame(event); const analyzer = await nilAnalysis(document);
+  if (analyzer) return analyzer.definition(document);
+  const result = await nyLanguage(document).query('definition', document);
   return (Array.isArray(result) ? result : result ? [result] : []).flatMap((location: NyLocation) => {
     try { const file = nySourcePath(nyRoot(), fileURLToPath(location.uri)); return [{ ...location, path: relative(realpathSync(nyRoot()), file).replace(/\\/g, '/') }]; }
     catch { return []; }
@@ -3204,7 +3252,7 @@ ipcMain.handle('ny:build', (event, path: string) => { requireMainFrame(event); r
 ipcMain.handle('ny:cancel', event => { requireMainFrame(event); nyBuildController?.abort(); });
 ipcMain.handle('ny:run', async (event, path: string) => {
   requireMainFrame(event); const root = nyRoot(); const tools = resolveNyToolchain(root, nyOptions());
-  if (!tools.interpreter) throw new Error('Select a Ny SDK containing nyinterpreter.');
+  if (!tools.interpreter) throw new Error('Select a NIL Framework SDK containing an interpreter.');
   if (typeof path === 'string' && /\.nil$/i.test(path)) {
     assertNotCommittingAutomaticRestart();
     return envExec.start({ command: tools.interpreter, args: [nyModulePath(root, path)], cwd: root, label: `NIL · ${path}` });
@@ -3219,6 +3267,52 @@ ipcMain.handle('ny:createProject', async (event, name: string) => {
   const chosen = await dialog.showOpenDialog(mainWindow!, { title: 'Choose parent folder for the new Ny project', properties: ['openDirectory', 'createDirectory'] });
   if (chosen.canceled || !chosen.filePaths[0]) return null;
   return createNyProject(chosen.filePaths[0], name);
+});
+
+// Project tasks share cancellation with single-file builds. No command text comes from manifests.
+async function nilOperation<T>(operation: (root: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+  assertNotCommittingAutomaticRestart();
+  if (nyBuildController) throw new Error('A build is already running. Stop it before starting another task.');
+  const controller = new AbortController(); nyBuildController = controller;
+  try { return await operation(nyRoot(), controller.signal); }
+  finally { if (nyBuildController === controller) nyBuildController = null; }
+}
+ipcMain.handle('nil-project:describe', (event, path?: string) => {
+  requireMainFrame(event); return describeNilProject(nyRoot(), path, nyOptions());
+});
+ipcMain.handle('nil-project:check', (event, path?: string) => {
+  requireMainFrame(event); return nilOperation((root, signal) => buildNilProject(root, path, 'check', nyOptions(), signal));
+});
+ipcMain.handle('nil-project:build', (event, path?: string, target: NilProjectTarget = 'vm') => {
+  requireMainFrame(event); return nilOperation((root, signal) => buildNilProject(root, path, 'build', nyOptions(), signal, target));
+});
+ipcMain.handle('nil-project:run', (event, path?: string, target: NilProjectTarget = 'vm') => {
+  requireMainFrame(event);
+  return nilOperation(async (root, signal) => {
+    const options = nyOptions();
+    const project = await describeNilProject(root, path, options, signal);
+    signal.throwIfAborted();
+    if (root !== nyRoot()) throw new Error('The workspace changed. Run again in the selected workspace.');
+    if (!project) throw new Error('No nil.project.json was found in this workspace.');
+    await envDebug.stop();
+    signal.throwIfAborted();
+    return envExec.start(nilProjectInvocation(project, resolveNyToolchain(root, options), 'run', target));
+  });
+});
+ipcMain.handle('nil-project:debug', (event, path: string | undefined, breakpoints: envDebug.Breakpoint[]) => {
+  requireMainFrame(event); assertNotCommittingAutomaticRestart();
+  if (nyBuildController) throw new Error('Stop the current build before debugging.');
+  const root = nyRoot(); const projectFile = findNilProject(root, path);
+  if (!projectFile) throw new Error('No nil.project.json was found in this workspace.');
+  envExec.stop();
+  const options = nyOptions();
+  return envDebug.start({ file: projectFile, nilProjectPath: projectFile, root, breakpoints, nySdkPath: resolveNyToolchain(root, options).sdkPath ?? options.sdkPath });
+});
+ipcMain.handle('nil-project:create', async (event, name: string, language: NilProjectLanguage) => {
+  requireMainFrame(event);
+  const chosen = await dialog.showOpenDialog(mainWindow!, { title: 'Choose parent folder for the new NIL Framework project', properties: ['openDirectory', 'createDirectory'] });
+  if (chosen.canceled || !chosen.filePaths[0]) return null;
+  return createNilProject(chosen.filePaths[0], name, language);
 });
 
 // Conversations: the threads themselves, what is selected, what is pinned, and anything typed
@@ -5370,7 +5464,7 @@ app.on('will-quit', (event) => {
   void orchestrator.stop();
   terminal.shutdown();
   envExec.shutdown();
-  nyBuildController?.abort(); nyLanguageService?.dispose();
+  nyBuildController?.abort(); nyLanguageService?.dispose(); disposeNilAnalysis();
   void envDebug.stop();
   void mcp.shutdown();
 });

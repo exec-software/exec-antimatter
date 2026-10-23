@@ -429,7 +429,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     debugStop: () => ipcRenderer.invoke('env:debugStop'),
   },
 
-  // Per-model context window and output ceiling
+  nilProject: {
+    describe: (sourcePath?: string) => ipcRenderer.invoke('nil-project:describe', sourcePath),
+    create: (name: string, language: import('../api/nilProject').NilProjectLanguage) => ipcRenderer.invoke('nil-project:create', name, language),
+    check: (sourcePath?: string) => ipcRenderer.invoke('nil-project:check', sourcePath),
+    build: (sourcePath?: string, target?: import('../api/nilProject').NilProjectTarget) => ipcRenderer.invoke('nil-project:build', sourcePath, target),
+    run: (sourcePath?: string, target?: import('../api/nilProject').NilProjectTarget) => ipcRenderer.invoke('nil-project:run', sourcePath, target),
+    debug: (sourcePath: string | undefined, breakpoints: unknown[]) => ipcRenderer.invoke('nil-project:debug', sourcePath, breakpoints),
+  },
+
+  // Shared NIL Framework language services (legacy API name retained).
   ny: {
     status: () => ipcRenderer.invoke('ny:status'),
     restart: () => ipcRenderer.invoke('ny:restart'),
@@ -668,9 +677,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     subscribe('agents:content', callback),
 
   // Console output from a run or a debug session, and how it ended.
-  onEnvironmentOutput: (callback: (chunk: { data: string; source: 'run' | 'debug' }) => void) =>
+  onEnvironmentOutput: (callback: (chunk: { id?: string; data: string; source: 'run' | 'debug' }) => void) =>
     subscribe('env:output', callback),
-  onEnvironmentExit: (callback: (exit: { code: number; signal?: number; source: 'run' | 'debug' }) => void) =>
+  onEnvironmentExit: (callback: (exit: { id?: string; code: number; signal?: number; source: 'run' | 'debug' }) => void) =>
     subscribe('env:exit', callback),
   onDebugState: (callback: (state: unknown) => void) => subscribe('env:debug-state', callback),
   /** The workspace moved because a directory was opened in the environment. */

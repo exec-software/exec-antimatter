@@ -11,19 +11,20 @@ function fixture(t: test.TestContext): string {
   t.after(() => rmSync(root, { recursive: true, force: true })); return root;
 }
 const fakeLsp = `#!${process.execPath}
-let buffer = Buffer.alloc(0), documents = new Map();
+let buffer = Buffer.alloc(0), documents = new Map(), languages = new Map();
 const send = value => { const data = Buffer.from(JSON.stringify(value)); process.stdout.write('Content-Length: ' + data.length + '\\r\\n\\r\\n'); process.stdout.write(data.subarray(0, 3)); process.stdout.write(data.subarray(3)); };
 process.stdin.on('data', chunk => { buffer = Buffer.concat([buffer, chunk]); while (true) {
   const end = buffer.indexOf('\\r\\n\\r\\n'); if (end < 0) return;
   const size = Number(buffer.subarray(0,end).toString().split(':')[1]); if (buffer.length < end + 4 + size) return;
   const message = JSON.parse(buffer.subarray(end+4,end+4+size)); buffer = buffer.subarray(end+4+size);
   const doc = message.params?.textDocument;
-  if (message.method === 'textDocument/didOpen') documents.set(doc.uri, doc.text);
+  if (message.method === 'textDocument/didOpen') { documents.set(doc.uri, doc.text); languages.set(doc.uri, doc.languageId); }
   if (message.method === 'textDocument/didChange') documents.set(doc.uri, message.params.contentChanges[0].text);
   if (message.method === 'textDocument/didClose') documents.delete(doc.uri);
   if (message.id) {
     const text = documents.get(doc?.uri);
     if (documents.size > 64) { send({jsonrpc:'2.0',id:message.id,error:{message:'Document limit exceeded without didClose'}}); continue; }
+    if (text === 'language-id') { send({jsonrpc:'2.0',id:message.id,result:languages.get(doc.uri)}); continue; }
     if (text === 'crash') process.exit(9);
     if (text === 'malformed') { process.stdout.write('Content-Length: -1\\r\\n\\r\\n'); continue; }
     if (text === 'huge') { process.stdout.write('Content-Length: 999999999\\r\\n\\r\\n'); continue; }
@@ -82,7 +83,7 @@ test('Ny LSP bounds queued requests and disposal rejects work without orphan rej
   const results = await Promise.allSettled(queries); assert.ok(results.every((result) => result.status === 'rejected'));
 });
 
-const installed = resolveNyToolchain(process.cwd());
+const installed = resolveNyToolchain(process.cwd(), { sdkPath: process.env.ANTIMATTER_NY_TEST_SDK });
 test('installed Ny v1 LSP supplies real member completion, hover, definition, and updated local symbols through Antimatter', { skip: !installed.lsp }, async (t) => {
   const root = fixture(t), service = new NyLanguageServer(root, { sdkPath: installed.sdkPath! }); t.after(() => service.dispose());
   const text = 'struct Point\n    x: i32\n    y: i32\nend struct\nfn main() -> i32\n    let point: Point\n    point.\n    return 0\nend fn\n';
@@ -98,4 +99,26 @@ test('installed Ny v1 LSP supplies real member completion, hover, definition, an
   const structural = await service.diagnostics({ path: 'main.ny', text: 'fn incomplete()\n' }, { structural: true });
   assert.ok(structural.some((item) => item.message.includes('Unclosed')));
   assert.ok(resolve(root));
+});
+
+test('NIL LSP opens Ny and both Matrix extensions with the actual language ID', { skip: process.platform === 'win32' }, async (t) => {
+  const { service } = fake(t);
+  for (const [path, language] of [['main.ny', 'ny'], ['main.matrix', 'matrix'], ['MAIN.MAT', 'matrix']]) {
+    assert.equal(await service.query('completion', { path, text: 'language-id' }), language);
+  }
+});
+
+test('installed NIL LSP supplies Matrix hyphenated completion, hover, definition and paragraph outline', { skip: !installed.lsp || installed.family !== 'nil' }, async (t) => {
+  const root = fixture(t), service = new NyLanguageServer(root, { sdkPath: installed.sdkPath! }); t.after(() => service.dispose());
+  const text = 'main begin paragraph\n value local-count as number is 4\n say local-\nend paragraph\n';
+  const result = await service.query('completion', { path: 'main.mat', text, line: 2, character: 11 }) as { items: Array<{ label: string }> };
+  assert.deepEqual(result.items.map((item) => item.label), ['local-count']);
+  const complete = text.replace('say local-', 'say local-count');
+  const locations = await service.query('definition', { path: 'main.mat', text: complete, line: 2, character: 10 }) as Array<{ range: { start: { line: number } } }>;
+  assert.equal(locations[0].range.start.line, 1);
+  const hover = await service.query('hover', { path: 'main.mat', text: complete, line: 2, character: 10 }) as { contents: { value: string } };
+  assert.match(hover.contents.value, /matrix/);
+  const symbols = await service.query('documentSymbol', { path: 'main.mat', text: complete }) as Array<{ name: string; children: Array<{ name: string }> }>;
+  assert.equal(symbols[0].name, 'main');
+  assert.ok(symbols[0].children.some((item) => item.name === 'local-count'));
 });

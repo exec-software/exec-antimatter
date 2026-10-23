@@ -1,4 +1,4 @@
-import { Atom, BookOpen, Bot, Brain, CircleArrowUp, Clock, GitPullRequest, MessagesSquare, PackageSearch, Plus, Puzzle, Search, Settings, SlidersHorizontal, Sparkles, SquareTerminal, Waypoints, Wrench } from 'lucide-react';
+import { Atom, BookOpen, Bot, Brain, CircleArrowUp, Clock, GitPullRequest, MessagesSquare, PackageSearch, Plus, Puzzle, Search, Settings, SlidersHorizontal, Sparkles, Code2, Waypoints, Wrench } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import type { AppPage, Draft, PinnedConversation, Project, Thread } from '../../types';
 import Sidebar from '../Sidebar/Sidebar';
@@ -297,11 +297,11 @@ export function LeftRail({
             </button>}
             {visibility['environment'] && <button
               onClick={() => onChangePage('environment')}
-              title="A file tree, an editor and a debugger, with the core floating over them"
+              title="Projects, code, language tools and debugging"
               className={pageRow('environment')}
             >
-              <SquareTerminal size={14} className={pageIcon('environment')} />
-              Environment
+              <Code2 size={14} className={pageIcon('environment')} />
+              Code
             </button>}
             {visibility['tools'] && <button onClick={() => onChangePage('tools')} className={pageRow('tools')}>
               <Wrench size={14} className={pageIcon('tools')} />
