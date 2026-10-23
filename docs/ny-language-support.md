@@ -135,3 +135,8 @@ and do not modify the SDK. Without the variable, SDK-specific tests are skipped.
 
 `scripts/smoke-ny-workflow.mjs` exercises the Code UI against a controlled host:
 project creation, project tasks, diagnostics, output, debug panels, and themes.
+
+`scripts/smoke-nil-runtime.mjs` runs a real generated Matrix project through
+Electron and node-pty, verifies streamed output and exit, and checks that Stop
+retires nilbuild and its compiler child. It requires the SDK environment
+variable and a native node-pty build compatible with the host and Electron.
