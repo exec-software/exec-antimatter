@@ -99,6 +99,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     list: (workspace: string | null) => ipcRenderer.invoke('pull-requests:list', workspace),
     read: (workspace: string | null, number: number) => ipcRenderer.invoke('pull-requests:read', workspace, number),
   },
+  codeReview: {
+    list: (workspace: string) => ipcRenderer.invoke('code-review:list', workspace),
+    create: (workspace: string, input: import('../api/codeReview').CreateReviewInput) => ipcRenderer.invoke('code-review:create', workspace, input),
+    read: (workspace: string, id: string) => ipcRenderer.invoke('code-review:read', workspace, id),
+    mutate: (workspace: string, id: string, revision: number, mutation: import('../api/codeReview').ReviewMutation) =>
+      ipcRenderer.invoke('code-review:mutate', workspace, id, revision, mutation),
+    onChanged: (callback: (event: { workspace: string; reviewId: string }) => void) => subscribe('code-review:changed', callback),
+  } satisfies import('../api/codeReview').CodeReviewAPI,
   extensions: {
     catalog: (workspace: string | null) => ipcRenderer.invoke('extensions:catalog', workspace),
     importPlugin: () => ipcRenderer.invoke('extensions:importPlugin'),

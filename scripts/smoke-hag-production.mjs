@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Real production main/preload/App IPC, with isolated state and a bounded synthetic HTTP peer.
- * Add --full-catalog for 39-tool composer admission/refusal; neither mode runs inference or tools.
+ * Add --full-catalog for 45-tool composer admission/refusal; neither mode runs inference or tools.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -87,6 +87,10 @@ if (!process.versions.electron) {
   for (const name of ['home', 'user-data', 'config', 'cache', 'state', 'data', 'runtime', 'workspace']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
   await fs.writeFile(path.join(output, 'package.json'), '{"name":"antimatter-hag-production-smoke","version":"11.0.0"}\n');
   await writeJson('user-data/setup.json', { version: 1, assistant: { name: 'Antimatter', personality: '' }, completedAt: 1 });
+  // Exercise the composer with the v12 offer already dismissed, without opting into HAG.
+  // Programmatic clicks must not bypass an unrelated modal covering the real panel.
+  await fs.mkdir(path.join(output, 'user-data/hag'), { mode: 0o700 });
+  await writeJson('user-data/hag/settings.json', { version: 1, enabled: false, welcomeSeen: true, modelPath: null });
   await writeJson('user-data/mcp-servers.json', { version: 1, adoptedBuiltin: true, enabledMedia: true, confirmedWorkspace: null,
     servers: [{ id: 'antimatter', name: 'Antimatter tools', command: 'disabled', args: [], enabled: fullCatalogMode, builtin: true, createdAt: 1,
       env: { ANTIMATTER_WORKSPACE: path.join(output, 'workspace'), CODING_WORKSPACE_PATH: path.join(output, 'workspace') } }] });
@@ -171,7 +175,7 @@ if (!process.versions.electron) {
         assert.equal(record.body.model, model); assert.equal(record.body.stream, true);
         if (fullCatalogMode) {
           assert.equal(state.phase, 'cap16384-full-catalog');
-          assert.equal(record.body.tools?.length, 39, 'complete interactive catalog must reach HTTP');
+          assert.equal(record.body.tools?.length, 45, 'complete interactive catalog must reach HTTP');
           assert.equal(record.body.max_tokens, 4096);
           const file = path.join(output, `request-${state.phase}.wire.json`);
           await fs.writeFile(file, raw, { flag: 'wx' });
@@ -263,11 +267,11 @@ if (!process.versions.electron) {
     });
     await run('window.__hagToolActivities = []; window.electronAPI.onToolActivity(item => window.__hagToolActivities.push(item)); void 0;');
     const checkCatalog = definitions => {
-      assert.equal(definitions.length, 39);
+      assert.equal(definitions.length, 45);
       const names = definitions.map(tool => tool.function.name);
-      assert.equal(new Set(names).size, 39);
+      assert.equal(new Set(names).size, 45);
       const groups = { antimatter: 21, antimatter_preview: 6, antimatter_agents: 4,
-        antimatter_memory: 4, 'antimatter_pull-requests': 1, antimatter_conversations: 3 };
+        antimatter_memory: 4, 'antimatter_pull-requests': 1, antimatter_conversations: 3, 'antimatter_code-review': 6 };
       assert.deepEqual(Object.fromEntries(Object.entries(groups).map(([group]) =>
         [group, names.filter(name => name.startsWith(group + '__')).length])), groups);
       assert.ok(names.every(name => Object.keys(groups).some(group => name.startsWith(group + '__'))),
@@ -282,6 +286,8 @@ if (!process.versions.electron) {
       assert.equal(byName('antimatter_conversations__list_connected_chats').properties.limit.maximum, 64);
       assert.equal(byName('antimatter_conversations__read_chat').properties.limit.maximum, 32);
       assert.equal(byName('antimatter_conversations__read_chat').properties.max_chars.maximum, 32768);
+      assert.deepEqual(byName('antimatter_code-review__update_review_finding').properties.status.enum, ['open', 'addressed']);
+      assert.equal(byName('antimatter_code-review__read_code_review').properties.limit.maximum, 16000);
     };
     let acceptedTools;
     for (const [index, capacity] of [16384, 8192].entries()) {
@@ -348,6 +354,31 @@ if (!process.versions.electron) {
     assert.ok(state.mcpTransports.every(transport => transport.opened && transport.closed && transport.tools.length === 21),
       'all global and per-turn catalog transports must retire');
     state.fullCatalog.discovery = { acceptedCapacity: 16384, refusedCapacity: 8192, savedContext: saved.contextTokens };
+    // Exercise the actual review IPC, panel registration, shell action and mounted composer.
+    // A fixture-only panel callback cannot catch a stale parent draft or a composer that
+    // seeds its local text only on mount. This must stay draft-only: no extra HTTP turn.
+    const workspace = path.join(output, 'workspace');
+    await fs.writeFile(path.join(workspace, 'review-fixture.ts'), 'export const ready = true;\n');
+    const review = await invoke(`electronAPI.codeReview.create(${JSON.stringify(workspace)}, ${JSON.stringify({
+      title: 'Production review integration', scope: { kind: 'file', path: 'review-fixture.ts' },
+    })})`);
+    assert.equal(review.author.kind, 'human');
+    const beforeReview = posts();
+    await run('window.dispatchEvent(new Event("antimatter:code-review-selection")); void 0;');
+    await waitFor('registered Code Review panel', () => run('Boolean(document.querySelector(\'[aria-label="Saved reviews"]\'))'));
+    await run(`(() => { const picker = document.querySelector('[aria-label="Saved reviews"]'); picker.value = ${JSON.stringify(review.id)}; picker.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await waitFor('loaded review discussion', () => run('Boolean([...document.querySelectorAll("button")].find(button => button.textContent === "Ask agent to review"))'));
+    const unsent = 'Keep this unsent note.';
+    await run(`(() => { const input = document.querySelector('textarea[aria-label="Message"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(unsent)}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await run('[...document.querySelectorAll("button")].find(button => button.textContent === "Ask agent to review").click()');
+    await waitFor('review prompt appended to live composer', () => run(`document.querySelector('textarea[aria-label="Message"]')?.value.startsWith(${JSON.stringify(unsent + '\n\n')}) && document.querySelector('textarea[aria-label="Message"]')?.value.includes(${JSON.stringify(review.id)})`));
+    const expectedDraft = await run('document.querySelector(\'textarea[aria-label="Message"]\').value');
+    await run(`document.querySelector('[data-thread-row="${fullCatalogChats[0].id}"]').click()`);
+    await waitFor('different composer mounted', () => run('document.querySelector(\'textarea[aria-label="Message"]\')?.value === ""'));
+    await run(`document.querySelector('[data-thread-row="${fullCatalogChats[1].id}"]').click()`);
+    await waitFor('review draft restored after chat switch', () => run(`document.querySelector('textarea[aria-label="Message"]')?.value === ${JSON.stringify(expectedDraft)}`));
+    assert.equal(posts(), beforeReview, 'Ask agent only drafts; it must never send automatically');
+    state.codeReviewDraft = { passed: true, reviewId: review.id, liveDraftPreserved: true, survivesChatSwitch: true, postDelta: 0 };
     return savedAfter;
   };
   // Let this ESM entry finish evaluating so Electron can emit ready and run the
@@ -426,7 +457,7 @@ if (!process.versions.electron) {
       scope: { productionMain: 'src/main/index.ts', productionPreload: 'src/preload/index.ts', renderer: 'renderer/src/main.tsx and actual App; source setup/refresh through real preload IPC',
         composerClicked: true, sourceButtonsClicked: false, modelExecution: false, backendQualified: false, toolExecution: false,
         noToolsCases: fullCatalogMode ? null : 'real preload chat.startStream with useTools:false; distinct from final actual composer refusal with tools',
-        catalogMode: fullCatalogMode ? 'two real composer submissions with production 39-tool assembly; C16384 synthetic success and C8192 pre-HTTP refusal' : null,
+        catalogMode: fullCatalogMode ? 'two real composer submissions with production 45-tool assembly; C16384 synthetic success and C8192 pre-HTTP refusal' : null,
         mcpBoundary: fullCatalogMode ? 'real SDK client/listTools and production runtime composition; in-memory SDK peer lists production ALL_TOOLS; no MCP subprocess or tools/call' : 'bundled MCP disabled',
         boundaryShims: ['private os.homedir', 'deny child_process/node-pty', 'bundled Beholdd startup/status', 'automatic updater startup', 'headless native system tray/menu', 'real BrowserWindow with hidden offscreen rendering'],
         noPublishedCapMeans: fullCatalogMode ? null : 'finite saved/model profile; no fixed server cap was advertised',

@@ -6,6 +6,7 @@ import { ChatHistory } from './components/chat/ChatHistory';
 import { ConversationOverlay } from './components/chat/ConversationOverlay';
 import { ConversationUiProvider } from './components/chat/conversationUi';
 import { PreviewPanelProvider } from './plugins/preview/context';
+import { CODE_REVIEW_SELECTION_EVENT } from './plugins/codeReview/selection';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { HagPreviewNotice } from './components/chat/HagPreviewNotice';
 import { HAG_SOURCE_ID } from '../../src/api/hag';
@@ -323,6 +324,11 @@ export default function App() {
    * arrangement, and it survives the turn now.
    */
   const revealTerminal = useCallback(() => revealToolWindow(toolWindowsRef.current, 'terminal.shell'), []);
+  useEffect(() => {
+    const show = () => revealToolWindow(toolWindowsRef.current, 'code-review.workspace');
+    window.addEventListener(CODE_REVIEW_SELECTION_EVENT, show);
+    return () => window.removeEventListener(CODE_REVIEW_SELECTION_EVENT, show);
+  }, []);
 
   useEffect(() => window.electronAPI.onTerminalCommand((session) => {
     // Select it either way, so the console already has the session when it is opened; only a
@@ -548,10 +554,34 @@ export default function App() {
         setModelSelection(request ?? null);
         setPage('hub');
       },
+      draftReview: (prompt: string, reviewWorkspace?: string) => {
+        if (reviewWorkspace && reviewWorkspace !== workspace) {
+          const next = { ...createNewThread(activeProjectId, activeProviderId, activeModelId),
+            directory: reviewWorkspace, accessMode: 'read' as const };
+          setThreads((current) => [next, ...current]);
+          setDrafts((current) => ({ ...current, [next.id]: { text: prompt, attachments: [] } }));
+          setActiveThreadId(next.id);
+          setPage('chat');
+          return;
+        }
+        const live = composerRef.current?.currentDraft();
+        if (live) {
+          // The mounted composer owns its current text; its persisted draft is debounced.
+          const next = { ...live, text: [live.text, prompt].filter(Boolean).join('\n\n') };
+          composerRef.current?.setText(next.text);
+          setDrafts((current) => ({ ...current, [activeThreadId]: next }));
+        } else {
+          setDrafts((current) => {
+            const draft = current[activeThreadId] ?? { text: '', attachments: [] };
+            return { ...current, [activeThreadId]: { ...draft, text: [draft.text, prompt].filter(Boolean).join('\n\n') } };
+          });
+        }
+        setPage('chat');
+      },
     }),
     // selectProvider closes over a handler declared below; it is only ever called from a click,
     // long after this render, so the binding is resolved by then.
-    [access.directory, activeThread, providers, activeProviderId, selectedModel?.id]
+    [workspace, access.directory, activeProjectId, activeModelId, activeThreadId, activeThread, providers, activeProviderId, selectedModel?.id]
   );
 
   const refreshProviders = useCallback(() => {

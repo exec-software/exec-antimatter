@@ -132,6 +132,12 @@ maintainer side.
   requires fresh approval naming the image, provider, model, and redacted endpoint; redirects are refused.
 - The Symphony orchestrator in-process: unattended agent runs, one workspace per issue
 - Plugins that extend the shell with JetBrains-style tool windows
+- Code Review: a shared human/agent panel for working changes or selected source lines. Saved
+  snapshots keep findings anchored as code evolves; attributed discussion, verification states,
+  and human review decisions persist per workspace. Open **Code Review** on the tool stripe or
+  **Review code** in the editor. **Ask agent to review** prepares a chat draft; agents can also
+  create and annotate reviews through their tools. The Review partner specialist reviews source
+  without editing it. Review annotations never stage files, change source, or publish to GitHub.
 - Snitch: multi-project issue and request tracking, with one-click fixes
 - Vitals: a live health readout of the machine underneath
 - Terminal: inline/floating manual shells and approved built-in agent commands, including direct

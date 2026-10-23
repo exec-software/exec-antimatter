@@ -112,3 +112,48 @@ test('the explorer covers ground, and stays a different job from the researcher'
   assert.match(explorer.description, /explor/i);
   assert.match(researcher.description, /answers questions/i);
 });
+
+test('the review partner can annotate captured code while retaining read-only source access', (t) => {
+  scratch(t);
+  registry.ensureSeeded();
+  const partner = registry.find('review-partner')!;
+  assert.equal(partner.access, 'read');
+  assert.deepEqual(partner.tags, ['code', 'review']);
+  for (const tool of ['list_code_reviews', 'read_code_review', 'create_code_review', 'add_review_finding', 'reply_to_review', 'update_review_finding']) {
+    assert.ok(partner.tools.includes(tool), `missing ${tool}`);
+  }
+  assert.ok(!partner.tools.some((tool) => /write_file|edit_file|run_command/.test(tool)));
+  assert.match(partner.prompt, /immutable/);
+  assert.match(partner.prompt, /Only the human can resolve/);
+});
+
+test('offering the review partner on upgrade preserves customized and deleted agents', (t) => {
+  const root = scratch(t);
+  registry.ensureSeeded();
+  registry.remove('review-partner');
+  // Simulate the last release's offered list: this starter has never been offered there.
+  const marker = join(root, '.seeded');
+  writeFileSync(marker, readFileSync(marker, 'utf8').replace('review-partner\n', ''));
+  const customized = registry.find('code-reviewer')!;
+  registry.save({ ...customized, name: 'My reviewer', prompt: 'My carefully customized instructions.' });
+  registry.remove('security-reviewer');
+  const originalBytes = readFileSync(customized.path, 'utf8');
+  registry.ensureSeeded();
+  assert.ok(registry.find('review-partner'));
+  assert.equal(readFileSync(customized.path, 'utf8'), originalBytes);
+  assert.equal(registry.find('security-reviewer'), null);
+  registry.remove('review-partner');
+  registry.ensureSeeded();
+  assert.equal(registry.find('review-partner'), null, 'deleting the new starter is respected on later launches');
+});
+
+test('a user-created review-partner id is not overwritten when the starter is first offered', (t) => {
+  const root = scratch(t);
+  registry.save({ id: 'review-partner', name: 'My existing partner', description: '', tags: [], tools: ['read_file'],
+    provider: null, model: null, maxRounds: 2, access: 'read', prompt: 'Keep this user definition.' });
+  const path = join(root, 'review-partner.yaml');
+  const bytes = readFileSync(path, 'utf8');
+  registry.ensureSeeded();
+  assert.equal(readFileSync(path, 'utf8'), bytes);
+  assert.ok(readFileSync(join(root, '.seeded'), 'utf8').includes('review-partner'));
+});
