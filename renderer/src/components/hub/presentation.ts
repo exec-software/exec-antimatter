@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BUNDLED_BEHOLDD_ARCHITECTURES } from '../../../../src/api/beholdd';
-import { isBundledCpuSource } from '../../lib/inferenceUx';
+import { isBundledNativeSource } from '../../lib/inferenceUx';
 import type { HubDownload, ProviderConfig } from '../../types';
 
 export { bytes, rate } from '../../plugins/vitals/format';
@@ -54,7 +54,7 @@ export function remaining(bytesLeft: number, bytesPerSecond: number | undefined)
 /** Local beholdd servers other than the bundled one: where any GGUF can be registered by path. */
 export const externalBeholdds = (providers: ProviderConfig[]): ProviderConfig[] =>
   providers.filter((provider) => {
-    if ((provider.kind ?? 'beholdd') !== 'beholdd' || isBundledCpuSource(provider)) return false;
+    if ((provider.kind ?? 'beholdd') !== 'beholdd' || isBundledNativeSource(provider)) return false;
     try {
       return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(new URL(provider.baseUrl).hostname);
     } catch {
@@ -70,7 +70,7 @@ export const isActive = (record: HubDownload) => record.state !== 'ready';
 
 /**
  * Where a finished download can be used right now. A registered GPU source comes before the
- * bundled CPU one, because both load the same file and one of them answers fifty times faster.
+ * bundled native one; the two servers can expose the same checkpoint through different runtimes.
  */
 export function usableTarget(record: HubDownload, providers: ProviderConfig[]): { providerId: string; modelId: string } | null {
   const usable = record.registrations

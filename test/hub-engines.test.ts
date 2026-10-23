@@ -475,3 +475,22 @@ test('a model registered before its quantization was known is taken back off the
   );
   assert.ok(calls.changed > changedBefore, 'and the source list change is announced');
 });
+
+test('Hub downloads use CPU dials even when a qualified HAG entry is first', () => {
+  const hag = { id: 'openmythos-27b-hag', path: '/m/mythos.gguf', execution_backend: 'hag', hag: { context_capacity: 2048 }, hag_qwen35: { tile_rows: 4096 }, memory_budget_bytes: 24_000_000_000 };
+  const cpu = { id: 'cpu', path: '/m/cpu.gguf', execution_backend: 'cpu', weight_mode: 'streaming', pinned_cache_bytes: 123,
+    hag: { context_capacity: 999 }, hag_qwen35: { tile_rows: 1 } };
+  const overlay = buildOverlay(JSON.stringify({ models: [hag, cpu] }), '/m', [{ id: 'download', path: '/m/download.gguf' }]);
+  const rows = overlay.config.models as Record<string, unknown>[];
+  assert.deepEqual(rows.slice(0, 2), [hag, cpu], 'base entries remain unchanged');
+  assert.deepEqual(rows[2], { id: 'download', path: '/m/download.gguf', weight_mode: 'streaming', pinned_cache_bytes: 123 });
+});
+
+test('a HAG-only base uses the CPU streaming fallback and keeps same-path reuse', () => {
+  const hag = { id: 'openmythos-27b-hag', path: '/m/mythos.gguf', execution_backend: 'hag', hag: { context_capacity: 2048 }, hag_qwen35: { tile_rows: 4096 } };
+  const overlay = buildOverlay(JSON.stringify({ models: [hag] }), '/m', [
+    { id: 'duplicate', path: '/m/mythos.gguf' }, { id: 'download', path: '/m/download.gguf' },
+  ]);
+  assert.equal(overlay.ids.get('/m/mythos.gguf'), hag.id);
+  assert.deepEqual((overlay.config.models as Record<string, unknown>[])[1], { ...STREAMING_PROFILE, id: 'download', path: '/m/download.gguf' });
+});

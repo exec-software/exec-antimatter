@@ -905,3 +905,19 @@ test('a tool-calling turn carries an empty string, never null', async () => {
   assert.equal(messages[1].content, '', 'null here throws inside the template, before the model is reached');
   assert.notEqual(messages[1].content, null);
 });
+
+test('chat and stream pass their selected model and cancellation signal to managed admission before HTTP', async () => {
+  const manager = ProviderManager.fromConfigs([config]);
+  const controller = new AbortController();
+  const calls: Array<[string, string | undefined, AbortSignal | undefined]> = [];
+  manager.usePrepareProvider(async (id, model, signal) => {
+    assert.equal(manager.busy(id), true);
+    calls.push([id, model, signal]);
+    throw new Error('admission refused');
+  });
+  const provider = manager.getProvider(config.id)!;
+  await assert.rejects(provider.chat(request, controller.signal), /admission refused/);
+  await assert.rejects(provider.stream(request, () => {}, undefined, controller.signal), /admission refused/);
+  assert.deepEqual(calls, [[config.id, request.model, controller.signal], [config.id, request.model, controller.signal]]);
+  assert.equal(manager.busy(config.id), false);
+});

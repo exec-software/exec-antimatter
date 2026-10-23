@@ -24,6 +24,7 @@ interface EngineStatus {
   port: number | null;
   lastExit: { code: number | null; signal: string | null; at: number } | null;
   logs: string[];
+  executionScope?: string;
 }
 
 /** Supplied by the caller so the real selection resolver stays in the main entry point. */
@@ -53,7 +54,7 @@ export interface InferenceServerDeps {
     /** Whether the router has a checkpoint to load with no explicit selection. */
     hasPackagedModel(): boolean;
   };
-  /** The native CPU engine is reached through its own configured source id. */
+  /** The native engine is reached through its own configured source id. */
   beholddSourceId: string;
   /**
    * The unit-backed loopback engines Antimatter has registered. Only sources present here can be
@@ -69,8 +70,8 @@ export interface InferenceServerDeps {
 
 const NAMES: Record<'bundled-beholdd' | 'bundled-llama-vulkan', { name: string; role: string }> = {
   'bundled-beholdd': {
-    name: 'Beholdd (bundled CPU)',
-    role: 'The native CPU engine. Serves the bundled checkpoint without a GPU.',
+    name: 'Beholdd (native)',
+    role: 'The native engine. Serves configured CPU and qualified HAG models.',
   },
   'bundled-llama-vulkan': {
     name: 'llama.cpp router (Vulkan)',
@@ -91,6 +92,7 @@ export class InferenceServers {
     return {
       id: 'bundled-beholdd',
       ...NAMES['bundled-beholdd'],
+      ...(status.executionScope ? { role: status.executionScope } : {}),
       running: status.running,
       ready: status.ready,
       ownership: status.ownership,

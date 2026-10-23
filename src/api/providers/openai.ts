@@ -154,7 +154,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
   constructor(
     config: ProviderConfig,
     private readonly track?: () => () => void,
-    private readonly prepare?: () => Promise<PreparedProviderConnection | void>
+    private readonly prepare?: (modelId?: string, signal?: AbortSignal) => Promise<PreparedProviderConnection | void>
   ) {
     super(config);
   }
@@ -448,7 +448,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
       // Reserve the source before preparation. A managed-source preflight may need to stop a
       // different local runtime, and that decision must see requests which are preparing as well
       // as requests already on the wire.
-      const connection = await this.prepare?.();
+      const connection = await this.prepare?.(chatRequest.model, signal);
       const response = await this.post(body, signal, connection);
       const data = (await boundedResponseJson(response)) as any;
       const error = responseError(data);
@@ -468,7 +468,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     const body = this.body(chatRequest, true);
     const end = this.track?.();
     try {
-      const connection = await this.prepare?.();
+      const connection = await this.prepare?.(chatRequest.model, signal);
       return await this.streamOnce(chatRequest, body, callback, onAlive, signal, connection);
     } finally {
       end?.();

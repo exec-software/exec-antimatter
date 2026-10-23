@@ -1,3 +1,4 @@
+import { LocalInferenceCoordinator } from './localInferenceCoordinator';
 import { DetachedWindowManager } from './detachedWindows';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
@@ -260,7 +261,7 @@ const localEngines = new LocalEngineLifecycle({
 
 const hagDirectory = join(app.getPath('userData'), 'hag');
 const hagPreviousChoice = join(hagDirectory, 'previous-model.json');
-const hag = new HagExperimental({
+const hag: HagExperimental = new HagExperimental({
   directory: hagDirectory,
   vendorRoot: app.isPackaged ? join(process.resourcesPath, 'vendor', 'beholdd-hag') : join(app.getAppPath(), 'vendor', 'beholdd-hag'),
   home: homedir(),
@@ -290,68 +291,63 @@ const hag = new HagExperimental({
     }
     send('providers:changed', { at: Date.now() });
   },
-  beforeStart: async () => {
-    const local = localEngines.states().filter((engine) => engine.running);
-    if (local.some((engine) => engine.ownership === 'external')) throw new Error('Stop the externally managed local model server before starting experimental HAG.');
-    const ids = [llamaVulkan.managedSourceId(), llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID, ...local.map((engine) => engine.sourceId)].filter((id): id is string => !!id);
-    if (ids.some((id) => providerManager.busy(id))) throw new Error('A local inference request is active. Wait for it to finish before starting HAG.');
-    if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
-    if (beholdd.status().ownership === 'app') await beholdd.stop();
-    for (const engine of local) await localEngines.stopSource(engine.sourceId);
-  },
+  beforeStart: () => localInference.retireFor({ kind: 'preview' }),
   changed: (state) => send('hag:changed', state),
 });
 
-/**
- * The Vulkan bridge is a separate, temporary llama.cpp source. Starting it is tied to the first
- * request using that source. Every other request retires it first so the same 30B checkpoint
- * cannot remain resident in both app-managed engines.
- */
-let preparation: Promise<unknown> = Promise.resolve();
-providerManager.usePrepareProvider((providerId) => {
-  // Serialize the check with the switch. Another chat may be reserving a different workload.
-  const next = preparation.then(async () => {
-    assertRuntimeProfileReady(providerId);
-    if (providerId === HAG_SOURCE_ID) {
-      const source = sourceStore.find(providerId);
-      if (!source || !isOwnedHagSource(source)) throw new Error('The experimental HAG source no longer matches its owned configuration.');
-      await hag.start();
-      return;
-    }
-    // Retire resident HAG storage before another provider is allowed to prepare.
-    if (hag.state().enabled) await hag.stop();
-    const activeSource = llamaVulkan.managedSourceId();
-    if (activeSource && activeSource !== providerId && providerManager.busy(activeSource)) {
-      throw new Error('The current local workload is serving a request. Wait for it to finish before switching sources.');
-    }
-    const managed = providerId === llamaVulkan.SOURCE_ID || isWorkloadSource(providerId);
-    if (managed) {
-      if (providerManager.busy(llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID)) throw new Error('Bundled CPU inference is busy. Wait for it to finish before switching workloads.');
-      const selection = isWorkloadSource(providerId) ? workloadDeployments.runtime(providerId) : undefined;
-      if (beholdd.status().ownership === 'app') await beholdd.stop();
-      return llamaVulkan.start(selection);
-    }
-    if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
-    if (providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
-      const state = await beholdd.start({});
-      if (!state.ready) throw new Error('beholdd (bundled CPU) did not become ready');
-      return;
-    }
-    // Any other local loopback llama-server source: bring its unit up now, on the first request
-    // that needs it. A remote provider has no endpoint we recognise and is left alone.
-    const configured = providerManager.getConfig(providerId);
-    if (configured && engineEndpoint(configured.baseUrl)) {
-      await localEngines.ensureRunning({
-        sourceId: providerId,
-        baseUrl: configured.baseUrl,
-        // One model on the port is a checkable claim; several cannot be told apart from here.
-        model: configured.models.length === 1 ? configured.models[0].id : null,
-      });
-    }
-  });
-  preparation = next.catch(() => undefined);
-  return next;
+/** One transition queue covers first prompts, Hub restarts and manual engine controls. */
+const localInference: LocalInferenceCoordinator = new LocalInferenceCoordinator({
+  nativeSourceId: llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID,
+  previewSourceId: HAG_SOURCE_ID,
+  busy: (id) => providerManager.busy(id),
+  native: { inspect: () => beholdd.inspectStatus(), stop: () => beholdd.stop() },
+  router: { status: () => llamaVulkan.status(), sourceId: () => llamaVulkan.managedSourceId(), stop: () => llamaVulkan.stop() },
+  direct: { states: () => localEngines.states(), stop: (id) => localEngines.stopSource(id) },
+  preview: { enabled: () => hag.state().enabled, stop: () => hag.stop() },
 });
+const startNative = (options: { configPath?: string; host?: string; port?: number }, restart = false) =>
+  localInference.run(async () => {
+    await localInference.retireFor({ kind: 'native' });
+    return restart ? beholdd.restart(options) : beholdd.start(options);
+  });
+const startRouter = (selection?: Parameters<typeof llamaVulkan.start>[0]) => localInference.run(async () => {
+  await localInference.retireFor({ kind: 'router', sourceId: selection?.sourceId ?? llamaVulkan.SOURCE_ID });
+  return llamaVulkan.start(selection);
+});
+
+providerManager.usePrepareProvider((providerId, modelId, signal) => localInference.run(async () => {
+  assertRuntimeProfileReady(providerId);
+  if (providerId === HAG_SOURCE_ID) {
+    const source = sourceStore.find(providerId);
+    if (!source || !isOwnedHagSource(source)) throw new Error('The experimental HAG source no longer matches its owned configuration.');
+    await hag.start();
+    return;
+  }
+  const managed = providerId === llamaVulkan.SOURCE_ID || isWorkloadSource(providerId);
+  if (managed) {
+    await localInference.retireFor({ kind: 'router', sourceId: providerId });
+    return llamaVulkan.start(isWorkloadSource(providerId) ? workloadDeployments.runtime(providerId) : undefined);
+  }
+  if (providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
+    await localInference.retireFor({ kind: 'native' });
+    const state = await beholdd.start({});
+    if (!state.ready) throw new Error('Beholdd (native) did not become ready');
+    if (modelId !== undefined) await beholdd.prepareModel(modelId, signal);
+    return;
+  }
+  const configured = providerManager.getConfig(providerId);
+  if (configured && engineEndpoint(configured.baseUrl)) {
+    await localInference.retireFor({ kind: 'direct', sourceId: providerId });
+    await localEngines.ensureRunning({ sourceId: providerId, baseUrl: configured.baseUrl,
+      model: configured.models.length === 1 ? configured.models[0].id : null });
+    return;
+  }
+  // Preserve the existing remote-provider release behavior without starting a local engine.
+  if (hag.state().enabled) await hag.stop();
+  const activeSource = llamaVulkan.managedSourceId();
+  if (activeSource && providerManager.busy(activeSource)) throw new Error('The current local workload is serving a request. Wait for it to finish before switching sources.');
+  if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
+}));
 
 // Where the projects root is remembered. The projects themselves live wherever it points,
 // which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
@@ -455,7 +451,7 @@ const hub = new HubService({
     basePath: () => beholdd.resolveDefaultConfig(),
     port: () => beholdd.status().port ?? beholdd.DEFAULT_PORT,
     status: () => beholdd.inspectStatus(),
-    restart: async (target) => { await hag.stop(); return beholdd.restart(target); },
+    restart: (target) => startNative(target, true),
   },
 });
 beholdd.usePreparedConfig(() => hub.registrar.prepareStart());
@@ -470,13 +466,13 @@ const workloadDeployments = new WorkloadDeployments(app.getPath('userData'), hub
 const inferenceServers = new InferenceServers({
   beholdd: {
     inspectStatus: () => beholdd.inspectStatus(),
-    start: async (options) => { await hag.stop(); return beholdd.start(options); },
+    start: (options) => startNative(options),
     stop: () => beholdd.stop(),
-    restart: async (options) => { await hag.stop(); return beholdd.restart(options); },
+    restart: (options) => startNative(options, true),
   },
   router: {
     status: () => llamaVulkan.status(),
-    start: async (selection) => { await hag.stop(); return llamaVulkan.start(selection); },
+    start: (selection) => startRouter(selection),
     stop: () => llamaVulkan.stop(),
     managedSourceId: () => llamaVulkan.managedSourceId(),
     compatibilitySourceId: llamaVulkan.SOURCE_ID,
@@ -951,7 +947,15 @@ function createTray(): void {
 }
 
 // Inference source IPC handlers
-ipcMain.handle('providers:list', () => sourceStore.listPublic());
+ipcMain.handle('providers:list', () => {
+  const allowed = beholdd.qualifiedModelScope();
+  return sourceStore.listPublic().map((source) => !allowed || source.id !== llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID ? source : {
+    ...source, name: `${source.name} — OpenMythos HAG only`,
+    models: source.models.map((model) => model.id === allowed ? model : {
+      ...model, name: `${model.name || model.id} — unavailable in this HAG service`,
+    }),
+  });
+});
 
 ipcMain.handle('providers:add', (_event, input: unknown) => {
   const source = validateNewSource(input, new Set(sourceStore.listPublic().map((entry) => entry.id)));
@@ -4610,10 +4614,10 @@ ipcMain.handle('hag:dismissWelcome', (event) => { requireMainFrame(event); retur
 ipcMain.handle('beholdd:info', () => beholdd.info());
 ipcMain.handle('beholdd:status', () => beholdd.inspectStatus());
 ipcMain.handle('beholdd:start', async (_event, options: { configPath?: string; host?: string; port?: number }) => {
-  await hag.stop(); return beholdd.start(options ?? {});
+  return startNative(options ?? {});
 });
 ipcMain.handle('beholdd:restart', async (_event, options: { configPath?: string; host?: string; port?: number }) => {
-  await hag.stop(); return beholdd.restart(options ?? {});
+  return startNative(options ?? {}, true);
 });
 ipcMain.handle('beholdd:stop', () => beholdd.stop());
 
@@ -5138,7 +5142,7 @@ if (primaryInstance) {
         const owned = localStatus.ownership === 'app';
         const seeded = sourceStore.save({
           id: owned ? 'bundled-beholdd' : 'local-beholdd-external',
-          name: owned ? 'beholdd (bundled CPU)' : 'beholdd (external local server)',
+          name: owned ? 'Beholdd (native)' : 'beholdd (external local server)',
           kind: 'beholdd',
           protocol: 'openai-chat',
           apiKey: '',
@@ -5257,8 +5261,18 @@ let waitForLlamaVulkanHeld = false;
 let waitForRemoteHeld = false;
 let waitForLocalEnginesHeld = false;
 let waitForHagHeld = false;
+let waitForNativeHeld = false;
 
 app.on('will-quit', (event) => {
+  if (!waitForNativeHeld) {
+    event.preventDefault(); waitForNativeHeld = true;
+    void beholdd.stopOnQuit().then(() => app.quit()).catch((error) => {
+      waitForNativeHeld = false;
+      console.error('[beholdd] shutdown failed:', error);
+      dialog.showErrorBox('Native engine could not stop', String(error));
+    });
+    return;
+  }
   if (!waitForHagHeld) {
     event.preventDefault(); waitForHagHeld = true;
     void hag.stop(true).catch((error) => console.error('[hag] shutdown failed:', error)).finally(() => app.quit());
@@ -5332,7 +5346,6 @@ app.on('will-quit', (event) => {
   // The listener and, more importantly, any pairing material still in memory.
   void nodeAgent?.stop();
   void orchestrator.stop();
-  beholdd.stopOnQuit();
   terminal.shutdown();
   envExec.shutdown();
   nyBuildController?.abort(); nyLanguageService?.dispose();

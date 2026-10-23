@@ -22,7 +22,8 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
     units, clock: 0, commands: [] as string[][], portFree: true,
     model: options.model === undefined ? 'qwen3-coder-30b' : options.model,
     busy: false, applying: false, servedModels: ['qwen3-coder-30b'],
-    unhealthy: false, failOnStart: false,
+    unhealthy: false, failOnStart: false, keepRunningOnStop: false,
+    onSleep: null as null | ((ms: number) => Promise<void>),
     missingFiles: new Set<string>(),
     conflicts: options.conflicts ?? {} as Record<string, string[]>,
   };
@@ -48,7 +49,7 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
       if (entry) entry.state = state.failOnStart ? 'failed' : 'active';
       return '';
     }
-    if (args[0] === 'stop') { const entry = find(args[1]); if (entry) entry.state = 'inactive'; return ''; }
+    if (args[0] === 'stop') { const entry = find(args[1]); if (entry && !state.keepRunningOnStop) entry.state = 'inactive'; return ''; }
     throw new Error(`unexpected systemctl call: ${args.join(' ')}`);
   };
   const lifecycle = new LocalEngineLifecycle({
@@ -65,7 +66,7 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
     portFree: async () => state.portFree,
     fileAvailable: (path) => !state.missingFiles.has(path),
     now: () => state.clock,
-    sleep: async (ms) => { state.clock += ms; },
+    sleep: async (ms) => { state.clock += ms; await state.onSleep?.(ms); },
     startupTimeoutMs: 10_000,
     log: () => {},
   });
@@ -463,4 +464,27 @@ test('an engine that conflicts with nothing may start beside a busy sibling', as
   await lifecycle.ensureRunning({ sourceId: 'omni', baseUrl: 'http://127.0.0.1:8081/v1', model: null });
   assert.equal(find('llama-omni.service')!.state, 'active');
   assert.equal(find('llama-coder-next.service')!.state, 'active');
+});
+
+
+test('a delayed supervisor never resurrects a record after an intentional backend switch', async (t) => {
+  const f = world(); t.after(() => f.lifecycle.stopOnQuit());
+  await f.ensure(); f.find('llama-coder.service')!.state = 'failed';
+  let reached!: () => void; const delayed = new Promise<void>((resolve) => { reached = resolve; });
+  let release!: () => void; const barrier = new Promise<void>((resolve) => { release = resolve; });
+  f.state.onSleep = async () => { reached(); await barrier; };
+  const tick = f.lifecycle.tick(); await delayed;
+  await f.lifecycle.stopSource(f.source.sourceId);
+  f.state.commands.length = 0; release(); await tick;
+  assert.equal(f.lifecycle.states().length, 0);
+  assert.equal(f.state.commands.some((args) => args[0] === 'start'), false);
+});
+
+test('systemctl success without actual retirement keeps ownership and refuses the switch', async (t) => {
+  const f = world(); t.after(async () => { f.state.keepRunningOnStop = false; await f.lifecycle.stopOnQuit(); });
+  await f.ensure(); f.state.keepRunningOnStop = true;
+  await assert.rejects(f.lifecycle.stopSource(f.source.sourceId), /retirement could not be confirmed/);
+  assert.equal(f.lifecycle.owns(f.source.sourceId), true);
+  f.state.keepRunningOnStop = false; await f.lifecycle.stopSource(f.source.sourceId);
+  assert.equal(f.lifecycle.owns(f.source.sourceId), false);
 });

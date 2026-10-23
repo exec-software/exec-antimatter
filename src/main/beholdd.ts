@@ -1,3 +1,5 @@
+import { launchHag, HagProcessCleanupError, type HagProcess } from './hagProcess';
+import { nativeHagPlan, nativeHagIdentity, nativeConfigText } from './nativeHagQualification';
 import { app } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { EventEmitter } from 'node:events';
@@ -40,6 +42,7 @@ export interface BeholddStatus {
   configPath: string | null;
   lastExit: { code: number | null; signal: string | null; at: number } | null;
   logs: string[];
+  executionScope?: string;
 }
 
 // Vendored by `npm run deps:sync`; packaged builds carry the same tree in resources.
@@ -47,6 +50,11 @@ const vendorRoot = () =>
   app.isPackaged ? join(process.resourcesPath, 'vendor', 'beholdd') : join(app.getAppPath(), 'vendor', 'beholdd');
 
 let child: ChildProcess | null = null;
+let nativeOwner: HagProcess | null = null;
+let nativeGeneration = 0;
+let nativeFault: string | null = null;
+let nativeStarting: AbortController | null = null;
+let nativeModelScope: string | null = null;
 let startedAt: number | null = null;
 let runningWith: { host: string; port: number; configPath: string } | null = null;
 let ownedReady = false;
@@ -164,16 +172,17 @@ export const info = (): BeholddInfo => {
 };
 
 export const status = (): BeholddStatus => ({
-  running: (!!child && child.exitCode === null) || externalEndpoint !== null,
+  running: nativeOwner !== null || (!!child && child.exitCode === null) || externalEndpoint !== null,
   ready: externalEndpoint !== null || ownedReady,
-  ownership: child && child.exitCode === null ? 'app' : externalEndpoint ? 'external' : null,
-  pid: child?.pid ?? null,
+  ownership: nativeOwner || (child && child.exitCode === null) ? 'app' : externalEndpoint ? 'external' : null,
+  pid: nativeOwner?.pid ?? child?.pid ?? null,
   startedAt,
   host: runningWith?.host ?? null,
   port: runningWith?.port ?? null,
   configPath: runningWith?.configPath ?? null,
   lastExit,
   logs,
+  ...(nativeModelScope ? { executionScope: 'This service is qualified only for OpenMythos HAG. Other listed models require a CPU-only configuration or another source.' } : {}),
 });
 
 const connectHost = (host: string) => {
@@ -242,6 +251,15 @@ export function endpointAnswers(host: string, port: number, timeoutMs = ENDPOINT
 
 /** Refresh endpoint health before exposing status to a polling renderer. */
 export async function inspectStatus(): Promise<BeholddStatus> {
+  // Discover an external listener without adopting it. Transitions must not assume it is empty.
+  if (!nativeOwner && !nativeStarting && !child && !externalEndpoint) {
+    const host = runningWith?.host ?? DEFAULT_HOST; const port = runningWith?.port ?? DEFAULT_PORT;
+    if (await endpointAnswers(host, port)) {
+      externalEndpoint = { host, port };
+      runningWith = { host, port, configPath: runningWith?.configPath ?? resolveDefaultConfig() };
+    }
+  }
+  if (nativeOwner) return status();
   const external = externalEndpoint;
   if (external) {
     const ready = await endpointAnswers(external.host, external.port);
@@ -279,6 +297,8 @@ async function waitForEndpoint(
 
 async function startUnlocked(options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus> {
   if (shuttingDown) throw new Error('Antimatter is shutting down');
+  if (nativeFault) throw new Error(`${nativeFault} Restart the native engine explicitly after resolving the cause.`);
+  if (nativeOwner) return status();
 
   if (child && child.exitCode === null) {
     const current = runningWith;
@@ -305,14 +325,24 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
   }
   const configPath = options.configPath || prepared || resolveDefaultConfig();
 
+  const installation = info();
+  const configText = existsSync(configPath) ? nativeConfigText(configPath) : null;
+  const native = configText === null ? null : nativeHagPlan(configText, installation.manifest);
+  nativeModelScope = native?.modelId ?? null;
+  if (native && (host !== DEFAULT_HOST || port !== DEFAULT_PORT)) throw new Error('The qualified native HAG service uses only 127.0.0.1:6768.');
+
   // A previous Antimatter crash or a separately managed service may already own this listener.
   // Probe before requiring our binary or config: an existing endpoint is usable even on a fresh
   // install, but it remains explicitly external and is never killed from Stop/Quit.
   const existingReady = await endpointAnswers(host, port);
-  // Quit can arrive while the endpoint probe is pending. From this point through spawn there is
-  // no await, so this second guard closes the only gap that could orphan a newly created child.
+  // Quit can arrive during this probe. The contained native branch also checks its abort signal
+  // after identity verification and throughout the bounded startup wait.
   if (shuttingDown) throw new Error('Antimatter is shutting down');
   if (existingReady) {
+    if (native) {
+      externalEndpoint = { host, port }; runningWith = { host, port, configPath };
+      throw new Error('A native HAG listener already exists outside this app. Stop it before starting the qualified managed service.');
+    }
     logs = [];
     lastExit = null;
     startedAt = null;
@@ -324,7 +354,7 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
   }
 
   externalEndpoint = null;
-  const { binaryPath, installed } = info();
+  const { binaryPath, installed } = installation;
   if (!installed) {
     throw new Error(`beholdd is not vendored yet — run "npm run deps:sync" (expected ${binaryPath})`);
   }
@@ -338,8 +368,38 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
   if (prepareError) appendLog(`Model Hub downloads were left out of this start: ${prepareError}`);
   appendLog(`$ beholdd serve --config ${configPath} --host ${host} --port ${port}`);
 
+  if (native && configText !== null) {
+    const generation = ++nativeGeneration;
+    const operation = new AbortController(); nativeStarting = operation;
+    try {
+      const identity = await nativeHagIdentity(binaryPath, configPath, configText, native);
+      operation.signal.throwIfAborted();
+      if (shuttingDown) throw new Error('Antimatter is shutting down');
+      nativeOwner = await launchHag({ binary: binaryPath, config: configPath, port, modelId: native.modelId,
+        containment: native.containment, privateMemory: native.privateMemory, expectedModels: native.expectedModels, ...identity, signal: operation.signal,
+        onExit: (reason, retired = false) => {
+          if (generation !== nativeGeneration) return;
+          nativeFault = reason; ownedReady = false; appendLog(reason);
+          lastExit = { code: null, signal: null, at: Date.now() };
+          if (retired) { nativeOwner = null; startedAt = null; runningWith = null; }
+        },
+      });
+      ownedReady = true;
+      appendLog(`Qualified native Beholdd is ready at http://${host}:${port}; all models are cold. Only OpenMythos HAG is qualified for execution in this service.`);
+    } catch (error) {
+      if (error instanceof HagProcessCleanupError) nativeOwner = error.process;
+      nativeFault = error instanceof Error ? error.message : String(error);
+      appendLog(nativeFault);
+      ownedReady = false;
+      if (!nativeOwner) { startedAt = null; runningWith = null; }
+      throw error;
+    } finally { if (nativeStarting === operation) nativeStarting = null; }
+    return status();
+  }
+
   const next = spawn(binaryPath, ['serve', '--config', configPath, '--host', host, '--port', String(port)], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, HAG_TRACE_SUBMISSION: '0' },
   });
   child = next;
 
@@ -387,6 +447,14 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
 }
 
 async function stopUnlocked(): Promise<BeholddStatus> {
+  const native = nativeOwner;
+  if (native) {
+    // This verifies the complete service and cgroup, not merely the systemd-run launcher.
+    await native.stop();
+    if (nativeOwner === native) nativeOwner = null;
+    nativeGeneration += 1; ownedReady = false; startedAt = null; runningWith = null;
+    return status();
+  }
   const current = child;
   if (!current || current.exitCode !== null) {
     if (externalEndpoint) appendLog('The listener is managed outside Antimatter and was left running.');
@@ -411,9 +479,10 @@ async function restartUnlocked(options: { configPath?: string; host?: string; po
     return status();
   }
   await stopUnlocked();
-  if (child && child.exitCode === null) {
+  if (nativeOwner || (child && child.exitCode === null)) {
     throw new Error('beholdd could not be stopped; refusing to start a second server on the same listener');
   }
+  nativeFault = null;
   return startUnlocked(options);
 }
 
@@ -421,7 +490,10 @@ async function restartUnlocked(options: { configPath?: string; host?: string; po
 export const start = (options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus> =>
   lifecycle.run(() => startUnlocked(options));
 
-export const stop = (): Promise<BeholddStatus> => lifecycle.run(stopUnlocked);
+export const stop = (): Promise<BeholddStatus> => {
+  nativeStarting?.abort();
+  return lifecycle.run(stopUnlocked);
+};
 
 export const restart = (options: {
   configPath?: string;
@@ -429,8 +501,21 @@ export const restart = (options: {
   port?: number;
 }): Promise<BeholddStatus> => lifecycle.run(() => restartUnlocked(options));
 
+/** First-request-only admission; selection, status polling and cold registry startup do not call it. */
+export const prepareModel = (modelId: string | undefined, signal?: AbortSignal): Promise<void> => lifecycle.run(async () => {
+  signal?.throwIfAborted();
+  if (nativeFault) throw new Error(`${nativeFault} Restart the native engine explicitly after resolving the cause.`);
+  if (!nativeOwner) return;
+  if (!modelId || !nativeOwner.prepareRequest) throw new Error('Native HAG request admission requires the selected model identity.');
+  await nativeOwner.prepareRequest(modelId, signal);
+});
+
+/** Read-only presentation of the current qualified service scope; no startup or model I/O. */
+export const qualifiedModelScope = (): string | null => nativeModelScope;
+
 /** Best-effort stop for a full app shutdown. Hiding the window never calls this. */
-export const stopOnQuit = () => {
+export const stopOnQuit = (): Promise<BeholddStatus> => {
   shuttingDown = true;
-  child?.kill('SIGTERM');
+  nativeStarting?.abort();
+  return lifecycle.run(stopUnlocked);
 };
