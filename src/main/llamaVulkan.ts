@@ -8,6 +8,7 @@ import { isAbsolute, join } from 'node:path';
 import type { InferenceSource } from './sourceStore';
 import { ensurePrivateDirectory, writePrivateFileAtomic } from './privateState';
 import type { SourceReadiness } from './sourceReadiness';
+import { abortableRead, LocalInferenceQueue } from './localInferenceQueue';
 
 export const SOURCE_ID = 'bundled-llama-vulkan';
 export const SOURCE_NAME = 'llama.cpp compatibility (Vulkan)';
@@ -103,18 +104,7 @@ export const connectionFor = (sourceId: string): ManagedConnection | null => own
 });
 
 /** A failed start must not poison later lifecycle requests. */
-export class LifecycleQueue {
-  private tail: Promise<void> = Promise.resolve();
-
-  run<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.tail.then(operation, operation);
-    this.tail = result.then(
-      () => undefined,
-      () => undefined
-    );
-    return result;
-  }
-}
+export class LifecycleQueue extends LocalInferenceQueue {}
 
 const lifecycle = new LifecycleQueue();
 
@@ -350,23 +340,25 @@ export function isLiveCandidate(process: ChildProcess, current: ChildProcess | n
   return current === process && process.exitCode === null && process.signalCode === null;
 }
 
-async function confirmLiveEndpoint(process: ChildProcess, apiKey: string): Promise<boolean> {
-  await delay(ENDPOINT_STABILITY_MS);
+async function confirmLiveEndpoint(process: ChildProcess, apiKey: string, signal?: AbortSignal): Promise<boolean> {
+  signal?.throwIfAborted();
+  await abortableRead(delay(ENDPOINT_STABILITY_MS), signal);
   if (shuttingDown || !isLiveCandidate(process, child)) return false;
-  if (!(await endpointAnswers(apiKey)) || shuttingDown || !isLiveCandidate(process, child)) return false;
-  await delay(ENDPOINT_STABILITY_MS);
+  if (!(await abortableRead(endpointAnswers(apiKey), signal)) || shuttingDown || !isLiveCandidate(process, child)) return false;
+  await abortableRead(delay(ENDPOINT_STABILITY_MS), signal);
   if (shuttingDown || !isLiveCandidate(process, child)) return false;
-  return (await endpointAnswers(apiKey)) && !shuttingDown && isLiveCandidate(process, child);
+  return (await abortableRead(endpointAnswers(apiKey), signal)) && !shuttingDown && isLiveCandidate(process, child);
 }
 
-async function waitForEndpoint(process: ChildProcess, apiKey: string): Promise<boolean> {
+async function waitForEndpoint(process: ChildProcess, apiKey: string, signal?: AbortSignal): Promise<boolean> {
   const deadline = Date.now() + STARTUP_TIMEOUT_MS;
   while (!shuttingDown && isLiveCandidate(process, child) && Date.now() < deadline) {
     // Give a bind loser time to report its exit before an authenticated probe. Then require two
     // answers with liveness checks after every await: a foreign process which wins the port race
     // must never be adopted merely because it can mimic /v1/models.
-    if (await confirmLiveEndpoint(process, apiKey)) return true;
-    await delay(ENDPOINT_RETRY_MS);
+    signal?.throwIfAborted();
+    if (await confirmLiveEndpoint(process, apiKey, signal)) return true;
+    await abortableRead(delay(ENDPOINT_RETRY_MS), signal);
   }
   return false;
 }
@@ -416,15 +408,18 @@ export function startupReadiness(selection?: ManagedModel): SourceReadiness {
   } catch (error) { return { state: 'unreachable', detail: error instanceof Error ? error.message : String(error) }; }
 }
 
-async function startUnlocked(selection?: ManagedModel): Promise<LlamaVulkanConnection> {
+async function startUnlocked(selection?: ManagedModel, signal?: AbortSignal): Promise<LlamaVulkanConnection> {
+  signal?.throwIfAborted();
   const modelPath = selection?.modelPath ?? configuredModelPath(process.env, true);
   if (!modelPath || !isAbsolute(modelPath) || !existsSync(modelPath) || !statSync(modelPath).isFile()) throw new Error('The managed model file is unavailable.');
   const requested: ManagedModel = selection ?? { sourceId: SOURCE_ID, modelId: MODEL_ID, modelPath, preset: renderPreset(modelPath) };
   if (currentModel && (currentModel.sourceId !== requested.sourceId || currentModel.preset !== requested.preset)) await stopUnlocked();
+  signal?.throwIfAborted();
   currentModel = requested;
   if (shuttingDown) throw new Error(`${SOURCE_NAME} is shutting down`);
   const runningChild = child;
-  if (runningChild && currentApiKey && (await confirmLiveEndpoint(runningChild, currentApiKey))) {
+  if (runningChild && currentApiKey && (await confirmLiveEndpoint(runningChild, currentApiKey, signal))) {
+    signal?.throwIfAborted();
     ready = true;
     return { baseUrl: `http://${DEFAULT_HOST}:${DEFAULT_PORT}/v1`, apiKey: currentApiKey };
   }
@@ -442,6 +437,7 @@ async function startUnlocked(selection?: ManagedModel): Promise<LlamaVulkanConne
   if (await listenerOccupied()) {
     throw new Error(`${SOURCE_NAME} port ${DEFAULT_PORT} is already in use; refusing to adopt that listener`);
   }
+  signal?.throwIfAborted();
 
   const root = vendorRoot();
   const binary = join(root, 'runtime', 'llama-server');
@@ -533,15 +529,20 @@ async function startUnlocked(selection?: ManagedModel): Promise<LlamaVulkanConne
     }
   });
 
-  if (!(await waitForEndpoint(next, apiKey))) {
-    await terminateProcessGroup(groupPid).catch((error) => appendLog(`cleanup failed: ${(error as Error).message}`));
-    if (ownedGroupPid === groupPid) ownedGroupPid = null;
-    currentApiKey = null;
-    rmSync(apiKeyPath(), { force: true });
-    const detail = logs.slice(-8).join('\n');
-    throw new Error(
-      `${SOURCE_NAME} did not become ready within ${STARTUP_TIMEOUT_MS / 1000}s${detail ? `:\n${detail}` : ''}`
-    );
+  try {
+    if (!(await waitForEndpoint(next, apiKey, signal))) {
+      const detail = logs.slice(-8).join('\n');
+      throw new Error(
+        `${SOURCE_NAME} did not become ready within ${STARTUP_TIMEOUT_MS / 1000}s${detail ? `:\n${detail}` : ''}`
+      );
+    }
+    signal?.throwIfAborted();
+  } catch (error) {
+    // This start created the group. Retire it before releasing the request's provider lease.
+    if ((await stopUnlocked()).running) {
+      throw new Error(`${SOURCE_NAME} startup could not be retired; another engine was not started.`);
+    }
+    throw error;
   }
 
   ready = true;
@@ -569,7 +570,8 @@ async function stopUnlocked(): Promise<LlamaVulkanStatus> {
   return publicStatus();
 }
 
-export const start = (selection?: ManagedModel): Promise<LlamaVulkanConnection> => lifecycle.run(() => startUnlocked(selection));
+export const start = (selection?: ManagedModel, signal?: AbortSignal): Promise<LlamaVulkanConnection> =>
+  lifecycle.run(() => startUnlocked(selection, signal), signal);
 export const stop = (): Promise<LlamaVulkanStatus> => lifecycle.run(stopUnlocked);
 
 /** Full app exit only. Closing the window to the tray never calls this. */

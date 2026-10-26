@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, FileCode2, ListTree, PanelBottom, X } from 'lucide-react';
 import { beginDrag } from '../plugins/drag';
 import { CodeEditor } from './CodeEditor';
@@ -9,15 +9,20 @@ import { NilInspector } from './NilInspector';
 import { NyOutline } from './NyOutline';
 import { CodeWelcome } from './CodeWelcome';
 import { CODE_PANE_EVENT } from './workspaceUi';
-import { actions, isDirty, useEnvironment } from './store';
+import { actions, isDirty, useEnvironment, type CodeWorkspaceContext } from './store';
 
 /** Code keeps source at the center, with project commands above and task results below. */
 const MIN_CONSOLE = 100;
 const MIN_EDITOR = 160;
 
-interface Props { onLeave(): void }
+interface Props {
+  onLeave(): void;
+  workspaceContext?: CodeWorkspaceContext;
+  onChooseWorkspace?(): Promise<string | null>;
+  onBindWorkspace?(path: string): Promise<string | null>;
+}
 
-export function EnvironmentPage({ onLeave }: Props) {
+export function EnvironmentPage({ onLeave, workspaceContext, onChooseWorkspace, onBindWorkspace }: Props) {
   const state = useEnvironment();
   const [consoleHeight, setConsoleHeight] = useState(200);
   const [consoleOpen, setConsoleOpen] = useState(true);
@@ -26,6 +31,11 @@ export function EnvironmentPage({ onLeave }: Props) {
   const editorHost = useRef<HTMLDivElement>(null);
   const consoleHost = useRef<HTMLDivElement>(null);
   const file = state.files.find((entry) => entry.path === state.activePath) ?? null;
+  useLayoutEffect(() => {
+    if (!workspaceContext || !onChooseWorkspace || !onBindWorkspace) return;
+    void actions.followWorkspace(workspaceContext, { chooseWorkspace: onChooseWorkspace, bindWorkspace: onBindWorkspace });
+  }, [workspaceContext?.threadId, workspaceContext?.path, workspaceContext?.title, workspaceContext?.available,
+    workspaceContext?.reason, workspaceContext?.ready, onChooseWorkspace, onBindWorkspace]);
   const source = !!file && /\.(ny|matrix|mat)$/i.test(file.path);
 
   useEffect(() => { setClosing(null); }, [state.root]);
@@ -40,6 +50,15 @@ export function EnvironmentPage({ onLeave }: Props) {
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Code workspace">
     <FrameworkProjectPanel />
+    {state.pendingWorkspace && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-ink" role="alert">
+      <span className="min-w-0 flex-1">{!state.pendingWorkspace.ready ? 'Finding this chat’s folder…' : <>Code is still open in <strong>{state.boundChatTitle || 'the previous folder'}</strong>. {state.files.some(isDirty) ? 'Keep your unsaved changes before switching' : 'Stop the current task before switching'} to <strong>{state.pendingWorkspace.title || 'the active chat'}</strong>.</>}</span>
+      {state.pendingWorkspace.ready && <>
+        <button type="button" disabled={state.busy || state.workspaceSwitching} className="rounded bg-primary px-2 py-1 text-on-primary disabled:opacity-40" onClick={() => void actions.switchWorkspace('save')}>{state.files.some(isDirty) ? 'Save & switch' : 'Stop & switch'}</button>
+        {state.files.some(isDirty) && <button type="button" disabled={state.busy || state.workspaceSwitching} className="rounded border border-line px-2 py-1 text-ink-2 disabled:opacity-40" onClick={() => void actions.switchWorkspace('discard')}>Discard & switch</button>}
+        <button type="button" className="px-2 py-1 text-ink-2" onClick={onLeave}>Back to chat</button>
+      </>}
+    </div>}
+    {state.workspaceUnavailable && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-warning/40 bg-warning/10 px-3 py-2 text-[11px] text-warning"><p className="flex-1">{state.workspaceUnavailable}</p><button type="button" disabled={state.busy || state.workspaceSwitching} onClick={() => void actions.chooseFolder()} className="font-medium hover:underline">Choose chat folder</button></div>}
     <div className="flex min-w-0 shrink-0 items-center border-b border-line bg-surface-2">
       <button type="button" onClick={onLeave} title="Back to chat" className="flex shrink-0 items-center gap-1 border-r border-line px-2.5 py-2 text-[11px] text-ink-2 transition hover:bg-surface-3 hover:text-ink"><ArrowLeft size={12} />Chat</button>
       <div className="flex min-w-0 flex-1 overflow-x-auto" role="tablist" aria-label="Open files">

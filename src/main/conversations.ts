@@ -6,6 +6,7 @@ import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } f
 import type { ImportedChatOrigin } from '../api/chatImports';
 import type { ConversationWorkspaceBinding } from '../api/conversationWorkspace';
 import { inspectConversationWorkspace, normalizeWorkspaceBinding, resolveConversationWorkspace } from './conversationWorkspace';
+import { normalizeOperationalError, operationalError, separateOperationalError, type OperationalError } from '../api/operationalErrors';
 
 /**
  * The compatibility shape spoken by the current renderer. New host-side callers should use
@@ -89,6 +90,8 @@ export interface ConversationToolActivity {
 }
 
 export interface ConversationMessageMeta {
+  /** Private diagnostic detail, separate from assistant prose and model history. */
+  operationalError?: OperationalError;
   voiceGuidance?: import('../api/voice').VoiceGuidance[];
   inputSource?: 'voice';
   createdAt: number;
@@ -438,6 +441,8 @@ function normalizeMeta(value: unknown, fallbackCreatedAt: number): ConversationM
     if (value !== undefined) meta[key] = value;
   }
   if (typeof item.failed === 'boolean') meta.failed = item.failed;
+  const failure = normalizeOperationalError(item.operationalError);
+  if (failure) meta.operationalError = failure;
   if (item.inputSource === 'voice') meta.inputSource = 'voice';
   if (Array.isArray(item.voiceGuidance)) meta.voiceGuidance = item.voiceGuidance.slice(0, 256).flatMap((raw) => {
     const entry = record(raw);
@@ -465,7 +470,7 @@ function normalizeMessage(value: unknown, fallbackCreatedAt: number): Conversati
         .map(normalizeAttachment)
         .filter((attachment): attachment is ConversationAttachment => !!attachment);
     }
-    return message;
+    return separateOperationalError(message);
   } catch {
     return null;
   }
@@ -1466,13 +1471,10 @@ export function failAssistantMessage(
   const { thread, index } = threadAt(state, threadId, expectedRevision);
   const target = assistantAt(thread, messageId);
   const failure = input.userMessage ? cleanContent(input.userMessage, 'Failure message') : '';
-  const content = failure
-    ? `${target.message.content}${target.message.content ? '\n\n' : ''}Error: ${failure.replace(/^Error:\s*/i, '')}`
-    : target.message.content;
   const message = {
     ...target.message,
-    content,
-    meta: { ...target.message.meta, finishedAt: input.finishedAt, failed: true },
+    meta: { ...target.message.meta, finishedAt: input.finishedAt, failed: true,
+      ...(failure ? { operationalError: operationalError(failure, input.finishedAt) } : {}) },
   };
   return commitThread('fail', state, index, thread, replaceMessage(thread, target.index, message, input.finishedAt));
 }

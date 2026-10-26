@@ -184,8 +184,17 @@ test('failure, pin, rename and delete are atomic revisioned mutations', (t) => {
     finishedAt: 4,
     userMessage: 'The source became unavailable.',
   }, thread.revision);
-  assert.equal(thread.messages[0].content, 'Partial\n\nError: The source became unavailable.');
+  assert.equal(thread.messages[0].content, 'Partial');
   assert.equal(thread.messages[0].meta.failed, true);
+  assert.deepEqual(thread.messages[0].meta.operationalError, {
+    kind: 'operational-error', message: 'The source became unavailable.', at: 4,
+  });
+  conversations.useStorePath(path);
+  assert.deepEqual(conversations.snapshot().threads[0].messages[0].meta.operationalError,
+    thread.messages[0].meta.operationalError, 'diagnostic detail survives a process reload without entering prose');
+  assert.equal(conversations.remoteProjection().threads[0].messages[0].content, 'Partial');
+  assert.equal('operationalError' in conversations.remoteProjection().threads[0].messages[0], false,
+    'private diagnostics do not leak into the mobile message DTO');
 
   thread = conversations.renameThread('thread', 'Renamed', thread.revision);
   thread = conversations.setThreadPinned('thread', 50, thread.revision);

@@ -1,11 +1,11 @@
 /** Actual Code workspace with a synthetic host. No processes, network or workspace writes. */
-import React from 'react';
+import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { EditorView } from '@codemirror/view';
 import { diagnosticCount } from '@codemirror/lint';
 import { EnvironmentPage } from '../../renderer/src/environment/EnvironmentPage';
 import { FileTree } from '../../renderer/src/environment/FileTree';
-import { actions, useEnvironment, type EnvironmentState } from '../../renderer/src/environment/store';
+import { actions, useEnvironment, type CodeWorkspaceContext, type EnvironmentState } from '../../renderer/src/environment/store';
 import { initializeAppearance, saveAppearance } from '../../renderer/src/appearance';
 import { DEFAULT_APPEARANCE, type AppearanceAPI } from '../../src/api/appearance';
 import type { NyBuildResult } from '../../src/api/ny';
@@ -27,7 +27,8 @@ let saveFailure = false, compilerFailure = false, held = false, sdk = true, inva
 let resolveBuild: ((value: NyBuildResult) => void) | null = null;
 let holdWrite = false; let resolveWrite: (() => void) | null = null;
 let project: NilProjectDescription | null = null;
-const calls = { create: [] as unknown[], write: [] as string[], check: [] as string[], build: [] as unknown[], inspect: [] as string[], run: [] as unknown[], custom: [] as string[], cancel: 0, debug: [] as string[] };
+let setChat: (context: CodeWorkspaceContext) => void = () => {};
+const calls = { create: [] as unknown[], write: [] as string[], writeRoots: [] as string[], open: [] as unknown[], bind: [] as unknown[], picker: [] as string[], stop: 0, check: [] as string[], build: [] as unknown[], inspect: [] as string[], run: [] as unknown[], custom: [] as string[], cancel: 0, debug: [] as string[] };
 const status = () => ({ available: sdk, lsp: sdk, compiler: sdk, debugger: sdk, interpreter: sdk, builder: sdk, family: 'nil' as const, sdkPath: sdk ? '/synthetic/nil-sdk' : null, configuredPath: '', message: sdk ? 'NIL Framework SDK ready' : 'Choose a NIL Framework SDK to enable language tools' });
 const result = (): NyBuildResult => compilerFailure ? { success: false, output: 'NIL0001: Synthetic compiler error', artifact: null,
   diagnostics: [{ path: state.activePath?.endsWith('.mat') ? 'src/alternate.mat' : 'src/main.matrix', range: { start: { line: 3, character: 4 }, end: { line: 3, character: 10 } }, message: 'Synthetic compiler error', severity: 1 }] } : { success: true, output: 'Checked the entrypoint and source imports.', artifact: null, diagnostics: [] };
@@ -39,15 +40,15 @@ const noDebug = { phase: 'stopped', reason: null, frames: [], variables: [], res
 window.electronAPI = {
   workspace: { chooseDirectory: async () => '/synthetic/existing' },
   environment: {
-    open: async (directory: string | null) => { root = directory ?? root; return { root, entries: entries() }; },
+    open: async (directory: string | null, threadId?: string) => { calls.open.push({ directory, threadId }); root = directory ?? root; return { root, entries: entries() }; },
     list: async (path: string) => path === 'src' ? Object.keys(files).filter(name => name.startsWith('src/')).map(name => ({ name: name.slice(4), path: name, kind: 'file' })) : entries(),
     read: async (path: string) => ({ path, text: path.endsWith('.nil') ? '' : files[path] ?? '', modified: serial, binary: path.endsWith('.nil') }),
     unchanged: async () => true,
-    write: async (path: string, text: string) => { if (saveFailure) throw new Error('Synthetic save failure'); calls.write.push(path); if (holdWrite) { holdWrite = false; await new Promise<void>(resolve => { resolveWrite = resolve; }); } files[path] = text; return { path, text, modified: ++serial, binary: false }; },
+    write: async (path: string, text: string) => { if (saveFailure) throw new Error('Synthetic save failure'); calls.write.push(path); calls.writeRoots.push(root); if (holdWrite) { holdWrite = false; await new Promise<void>(resolve => { resolveWrite = resolve; }); } files[path] = text; return { path, text, modified: ++serial, binary: false }; },
     suggestCommand: async (path: string) => `ny run ${JSON.stringify(path)}`,
     debuggable: async () => true,
     run: async (command: string) => { calls.custom.push(command); return run(command); },
-    stop: async () => {}, debugStop: async () => noDebug, resize: async () => {}, input: async () => {},
+    stop: async () => { calls.stop++; }, debugStop: async () => noDebug, resize: async () => {}, input: async () => {},
   },
   nilProject: {
     describe: async () => { if (invalidProject) throw new Error('Invalid nil.project.json: entry is required'); return root === project?.projectDirectory ? project : null; },
@@ -78,7 +79,10 @@ window.electronAPI = {
 
 function Fixture() {
   state = useEnvironment();
-  return <div style={{ height: '100vh', display: 'flex', minWidth: 0 }}><aside className="flex w-60 shrink-0 flex-col border-r border-line bg-surface-2"><div className="border-b border-line px-3 py-3 text-sm font-semibold text-ink">Antimatter <span className="text-primary">Code</span></div><FileTree /></aside><EnvironmentPage onLeave={() => {}} /></div>;
+  const [chat, updateChat] = useState<CodeWorkspaceContext>(); setChat = updateChat;
+  return <div style={{ height: '100vh', display: 'flex', minWidth: 0 }}><aside className="flex w-60 shrink-0 flex-col border-r border-line bg-surface-2"><div className="border-b border-line px-3 py-3 text-sm font-semibold text-ink">Antimatter <span className="text-primary">Code</span></div><FileTree /></aside><EnvironmentPage onLeave={() => {}} workspaceContext={chat}
+    onChooseWorkspace={async () => { calls.picker.push(chat?.threadId ?? ''); if (chat) updateChat({ ...chat, path: '/synthetic/picked', available: true, reason: undefined }); return '/synthetic/picked'; }}
+    onBindWorkspace={async path => { calls.bind.push({ threadId: chat?.threadId, path }); if (chat) updateChat({ ...chat, path, available: true, reason: undefined }); return path; }} /></div>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture />);
 const view = () => { const editor = document.querySelector('.cm-editor'); return editor ? EditorView.findFromDOM(editor as HTMLElement) : null; };
@@ -99,6 +103,7 @@ Object.assign(window, { nyWorkflowSmoke: {
   holdSave: () => { holdWrite = true; }, releaseSave: () => { resolveWrite?.(); resolveWrite = null; }, saveAll: actions.saveAll,
   edit: (path: string) => { actions.edit(path, (state.files.find(file => file.path === path)?.text ?? '') + (/\.(matrix|mat)$/i.test(path) ? '\n!!! unsaved' : '\n// unsaved')); },
   openFile: actions.openFile, open: actions.open, setCommand: actions.setCommand, refresh: actions.refreshProject,
+  chat: (context: CodeWorkspaceContext) => setChat(context), setBuilding: actions.setNyBuilding,
   theme: (light: boolean) => saveAppearance({ theme: light ? 'light' : 'dark', secondaryAccent: '#7954c9' }),
   snapshot: () => ({ state, calls, writePending: !!resolveWrite, diagnostics: view() ? diagnosticCount(view()!.state) : 0, text: document.body.textContent, commandInput: (document.querySelector('input[placeholder="command to run"]') as HTMLInputElement | null)?.value,
     buttons: [...document.querySelectorAll('button')].map(button => ({ text: button.textContent?.trim(), label: button.getAttribute('aria-label'), disabled: button.disabled })) }),

@@ -6,6 +6,19 @@ configuration, and NIL inspector. Existing folder editing and custom run
 commands remain available for other languages. The internal `environment`
 route and saved sidebar visibility preference are retained during upgrades.
 
+## Chat folders
+
+Code follows the active chat's saved working folder. **Open folder** binds another
+folder to that chat; creating a project binds its new folder too. Switching chats
+updates Code automatically when there is no unsaved work. Modified buffers or a
+running task offer **Save & switch**, **Discard & switch**, or **Stop & switch**;
+**Back to chat** leaves the existing Code workspace intact. Chats using the same
+folder share the current open buffers. Missing folders show a repair action rather
+than silently opening an unrelated default folder.
+
+Opening a chat-bound Code workspace does not change the global tools folder or
+reconnect another chat's tool servers.
+
 ## Create or open a project
 
 Choose **Code → New project**, select **Ny**, **Matrix**, or **Ny + Matrix**,

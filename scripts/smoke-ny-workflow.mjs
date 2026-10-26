@@ -166,8 +166,51 @@ if (!process.versions.electron) {
       assert.deepEqual((await snapshot()).calls.run.at(-1), { path: 'src/alternate.mat' }, 'Standalone .mat source uses the NIL runner');
       await run('nyWorkflowSmoke.setCommand("echo custom")'); await click('Run');
       assert.deepEqual((await snapshot()).calls.custom, ['echo custom']);
+
+      const chat = async (threadId, directory, extra = {}) => {
+        await run(`nyWorkflowSmoke.chat(${JSON.stringify({ threadId, title: `Chat ${threadId}`, path: directory, available: true, ready: true, ...extra })})`); await tick();
+      };
+      await chat('a', '/synthetic/chat-a', { ready: false });
+      assert.match((await snapshot()).text, /Finding this chat’s folder/);
+      await chat('a', '/synthetic/chat-a');
+      current = await snapshot();
+      assert.deepEqual(current.calls.open.at(-1), { directory: '/synthetic/chat-a', threadId: 'a' });
+      assert.match(current.text, /Chat: Chat a/);
+      await run('nyWorkflowSmoke.openFile("src/main.matrix")'); await tick();
+      await run('nyWorkflowSmoke.edit("src/main.matrix")'); await chat('b', '/synthetic/chat-b');
+      current = await snapshot();
+      assert.equal(current.state.root, '/synthetic/chat-a');
+      assert.match(current.text, /Keep your unsaved changes before switching/);
+      assert.ok(current.buttons.find(button => button.text === 'Run').disabled);
+      await screenshot('code-chat-switch-light.png');
+      await click('Save & switch');
+      current = await snapshot();
+      assert.equal(current.calls.writeRoots.at(-1), '/synthetic/chat-a');
+      assert.equal(current.state.root, '/synthetic/chat-b');
+      assert.equal(current.state.boundThreadId, 'b');
+
+      await run('nyWorkflowSmoke.openFile("src/main.matrix")'); await tick();
+      await run('nyWorkflowSmoke.edit("src/main.matrix")'); await chat('c', '/synthetic/chat-c');
+      const writesBeforeDiscard = (await snapshot()).calls.write.length;
+      await click('Discard & switch');
+      current = await snapshot();
+      assert.equal(current.state.root, '/synthetic/chat-c'); assert.equal(current.calls.write.length, writesBeforeDiscard);
+      await run('nyWorkflowSmoke.setBuilding(true)'); await chat('d', '/synthetic/chat-d');
+      const stopsBeforeSwitch = (await snapshot()).calls.stop;
+      await click('Stop & switch');
+      current = await snapshot();
+      assert.equal(current.calls.stop, stopsBeforeSwitch + 1); assert.equal(current.state.root, '/synthetic/chat-d');
+      await chat('missing', '/synthetic/missing', { available: false, reason: 'This chat folder is missing.' });
+      assert.equal((await snapshot()).state.root, '');
+      await click('Choose chat folder');
+      current = await snapshot();
+      assert.equal(current.state.root, '/synthetic/picked'); assert.equal(current.calls.picker.at(-1), 'missing');
+      await click('Create Matrix application'); await change('Project name', 'chat-project'); await click('Choose folder & create');
+      current = await snapshot();
+      assert.deepEqual(current.calls.bind.at(-1), { threadId: 'missing', path: '/synthetic/generated/chat-project' });
+      assert.equal(current.state.activePath, 'src/main.matrix'); assert.equal(current.state.boundThreadId, 'missing');
       assert.deepEqual(failures, []);
-      await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ passed: true, checks: ['Matrix starter creation', 'project check/build and diagnostics', 'NIL artifact inspection', 'project-entry run/debug', 'VM/native selection and native debug guard', 'keyboard task shortcuts', 'save failure and edit-during-save guards', 'edit-during-compile freshness', 'unsaved close guard', 'terminal preservation', 'SDK change', 'invalid manifest block', 'cancel and stale workspace protection', 'standalone .mat and custom command', 'narrow/light/accent visuals'] }, null, 2));
+      await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ passed: true, checks: ['Matrix starter creation', 'project check/build and diagnostics', 'NIL artifact inspection', 'project-entry run/debug', 'VM/native selection and native debug guard', 'keyboard task shortcuts', 'save failure and edit-during-save guards', 'edit-during-compile freshness', 'unsaved close guard', 'terminal preservation', 'SDK change', 'invalid manifest block', 'cancel and stale workspace protection', 'standalone .mat and custom command', 'chat folder binding, save/discard/stop switch, missing folder and new project binding', 'narrow/light/accent visuals'] }, null, 2));
       console.log('Code workspace smoke passed: Matrix starter, project context, Problems, build/NIL, VM/native and debugger, keyboard shortcuts, save/close/cancellation guards, fallback runner and narrow/light visuals. Mock IPC only.');
       window.destroy(); app.exit(0);
     } catch (error) {

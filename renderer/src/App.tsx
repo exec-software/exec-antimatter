@@ -27,7 +27,9 @@ import { HagWelcomeDialog } from './components/setup/HagWelcomeDialog';
 import { useHagExperimental } from './lib/useHagExperimental';
 import { InferenceDebugOverlay } from './components/developer/InferenceDebugOverlay';
 import { ToastHost } from './components/ToastHost';
-import { onToastAction } from './toasts';
+import { onToastAction, showToast } from './toasts';
+import { operationalError, isOperationalPlaceholder, separateOperationalError } from '../../src/api/operationalErrors';
+import { ChatDiagnostics } from './components/chat/ChatDiagnostics';
 import { announceFinishedTurn } from './notifications';
 import {
   DECLINE_PROJECT_ACTION,
@@ -460,9 +462,7 @@ export default function App() {
   const selectedModel = conversationModel.model;
   const modelUnavailableReason = conversationModel.unavailableReason;
   const hagHistoryBlockedReason = hagPreviewHistoryProblem(resolvedProvider?.id, activeThread?.messages ?? []);
-  // A striped host reports "Loading model" for as long as it is pulling weights across the
-  // network. A turn sent into that window aborts the host and the load restarts from nothing,
-  // so the overlay below holds the whole window shut rather than merely warning.
+  // Keep new requests out of a loading source without trapping Stop or model navigation.
   const { readiness, loadingSince } = useSourceReadiness(resolvedProvider?.id);
   const sourceLoading = readiness.state === 'loading' && loadingSince !== null;
   // An installed, app-manageable idle engine is startable: its first turn performs startup.
@@ -789,6 +789,10 @@ export default function App() {
   // turn finishes does not leave that turn's window report over the wrong transcript.
   useEffect(() => window.electronAPI.onChatContext((report) => changeTurns((current) => noteContext(current, report))), [changeTurns]);
 
+  useEffect(() => window.electronAPI.onChatNotice?.((notice) => {
+    showToast({ ...notice, key: `chat-notice:${notice.id}` });
+  }), []);
+
   // Set in Settings, or filled in by a model that was told a name mid-conversation.
   const refreshPerson = useCallback(() => {
     window.electronAPI.user.get().then(setPerson).catch((error) => console.error('Could not read who you are:', error));
@@ -818,9 +822,36 @@ export default function App() {
         if (sequence !== workspaceRequestRef.current || workspaceThreadRef.current !== threadId) return;
         setWorkspaceState({ ...state, threadId });
       })
-      .catch(console.error);
+      .catch((error) => {
+        if (sequence !== workspaceRequestRef.current || workspaceThreadRef.current !== threadId) return;
+        setWorkspaceState({ threadId, path: activeThread?.workspaceBinding?.path ?? activeThread?.directory ?? '',
+          confirmed: false, available: false, reason: error instanceof Error ? error.message : String(error) });
+      });
   }, [hydrated, activeThreadId, activeThread?.directory, activeThread?.workspaceBinding?.path,
     activeThread?.workspaceBinding?.confirmed, checkpointForCoordination]);
+
+  const chooseChatWorkspace = useCallback(async () => {
+    const threadId = activeThreadId;
+    await checkpointForCoordination(threadId);
+    if (workspaceThreadRef.current !== threadId) return null;
+    const selected = await window.electronAPI.workspace.chooseDirectory(threadId);
+    if (!selected || workspaceThreadRef.current !== threadId) return null;
+    const state = await window.electronAPI.mcp.workspaceState(threadId);
+    if (workspaceThreadRef.current !== threadId) return null;
+    setWorkspaceState({ ...state, threadId });
+    return state.path;
+  }, [activeThreadId, checkpointForCoordination]);
+
+  const bindChatWorkspace = useCallback(async (path: string) => {
+    const threadId = activeThreadId;
+    await checkpointForCoordination(threadId);
+    if (workspaceThreadRef.current !== threadId) return null;
+    await window.electronAPI.workspace.setDirectory(threadId, path);
+    const state = await window.electronAPI.mcp.workspaceState(threadId);
+    if (workspaceThreadRef.current !== threadId) return null;
+    setWorkspaceState({ ...state, threadId });
+    return state.path;
+  }, [activeThreadId, checkpointForCoordination]);
 
   /**
    * Read last session's conversations once, on the way in.
@@ -1163,34 +1194,24 @@ export default function App() {
         pendingDispatchRef.current.delete(assistantMessageId);
         await window.electronAPI.chat.startStream(request);
       } catch (err) {
-        if (dispatch.cancelled) return;
+        if (dispatch.cancelled || stoppedRunsRef.current.has(assistantMessageId)) return;
         failed = true;
         console.error('Stream failed:', err);
-        const detail = (err as Error).message.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
-        changeTurns((current) => noteError(current, activeThreadId, detail || 'Error: Failed to get response'));
-        setThreads((prev) =>
-          prev.map((thread) => {
-            if (thread.id !== activeThreadId) return thread;
-
-            const messages = thread.messages;
-            // Keep partial text and its tool anchors. Replacing a streamed prefix with the error
-            // used to discard useful work and made every chronological tool offset point at the
-            // wrong text. The failure is the final event in the visible turn, so append it.
-            const existing = messages.find((message) => message.id === assistantMessageId);
-            const failure = (detail || 'Failed to get response').replace(/^Error:\s*/, '');
-            const renderedFailure = `Error: ${failure}`;
-            const errorMessage: Message = {
-              ...assistantPlaceholder,
-              ...existing,
-              content: existing?.content ? `${existing.content}\n\n${renderedFailure}` : renderedFailure,
-              meta: existing?.meta ?? assistantPlaceholder.meta,
-            };
-            if (messages.length && messages[messages.length - 1].id === assistantMessageId) {
-              return { ...thread, messages: [...messages.slice(0, -1), errorMessage] };
-            }
-            return { ...thread, messages: [...messages, errorMessage] };
-          })
-        );
+        const diagnostic = operationalError(err instanceof Error ? err.message : String(err), Date.now());
+        showToast({ tone: 'danger', title: 'Could not finish response', body: diagnostic.message,
+          key: `chat-notice:${assistantMessageId}` });
+        setThreads((prev) => prev.map((thread) => {
+          if (thread.id !== activeThreadId) return thread;
+          const existing = thread.messages.find((message) => message.id === assistantMessageId);
+          const errorMessage: Message = {
+            ...assistantPlaceholder, ...existing,
+            content: existing?.content ?? '',
+            meta: { ...assistantPlaceholder.meta!, ...existing?.meta, operationalError: diagnostic, failed: true },
+          };
+          return { ...thread, messages: existing
+            ? thread.messages.map((message) => message.id === assistantMessageId ? errorMessage : message)
+            : [...thread.messages, errorMessage] };
+        }));
       } finally {
         pendingDispatchRef.current.delete(assistantMessageId);
         const finishedAt = Date.now();
@@ -1699,14 +1720,16 @@ export default function App() {
   );
 
   const renderConversation = (thread: Thread) => {
-    const shared = { messages: thread.messages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
+    const messages = thread.messages.map(separateOperationalError).filter((message) =>
+      !isOperationalPlaceholder(message) || !!message.meta?.tools?.length || !!message.attachments?.length || !!message.meta?.voiceGuidance?.length);
+    const shared = { messages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
     switch (viewMode) {
       case 'atlas':
         return <AtlasView key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
       case 'research':
         return <ResearchView key={thread.id} {...shared} />;
       case 'code':
-        return <CodeView key={thread.id} messages={thread.messages} />;
+        return <CodeView key={thread.id} messages={messages} />;
       case 'flow':
         return <FlowView key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
       default:
@@ -1818,7 +1841,12 @@ export default function App() {
                   }}
                   onClose={() => setPage('chat')} onReview={(prompt) => composeNewDraft(prompt, true)} />
               ) : page === 'environment' ? (
-                <EnvironmentPage onLeave={() => setPage('chat')} />
+                <EnvironmentPage onLeave={() => setPage('chat')}
+                  workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
+                    path: currentWorkspaceState?.path || workspace, available: currentWorkspaceState?.available !== false,
+                    reason: currentWorkspaceState?.reason, ready: hydrated && !!currentWorkspaceState &&
+                      (currentWorkspaceState.available === false || currentWorkspaceState.path === workspace) }}
+                  onChooseWorkspace={chooseChatWorkspace} onBindWorkspace={bindChatWorkspace} />
               ) : page === 'whatsnew' ? (
                 <WhatsNewPage onClose={() => setPage('chat')} />
               ) : page === 'hub' ? (
@@ -1901,6 +1929,8 @@ export default function App() {
                       />}
                   </div>
 
+                  <ChatDiagnostics messages={activeThread?.messages ?? []} />
+
                   {activeTurn.steer && activeTurn.steer.runId === activeTurn.runId && (
                     <div className="px-4">
                       <div className="mx-auto w-full max-w-3xl">
@@ -1946,10 +1976,7 @@ export default function App() {
                     draft={drafts[activeThreadId]}
                     onDraftChange={handleDraftChange}
                     onSubmit={handleSubmit}
-                    // While loading, the overlay already puts this out of reach; disabling it here
-                    // too means the send path is honest on its own rather than relying on
-                    // something drawn over it. Unreachable has no overlay, so this is the only
-                    // thing standing between a click and a raw ECONNREFUSED.
+                    // Loading blocks new requests while Stop and model selection stay available.
                     disabled={
                       !!restartPreparing ||
                       activeThreadIsStreaming ||
@@ -1984,13 +2011,10 @@ export default function App() {
                     workspace={workspace}
                     workspaceConfirmed={workspaceConfirmed}
                     onChooseWorkspace={async () => {
-                      const threadId = activeThreadId;
-                      try {
-                        await checkpointForCoordination(threadId);
-                        const selected = await window.electronAPI.workspace.chooseDirectory(threadId);
-                        return workspaceThreadRef.current === threadId ? selected : null;
-                      } catch (error) {
-                        changeTurns((current) => noteError(current, threadId, error instanceof Error ? error.message : String(error)));
+                      try { return await chooseChatWorkspace(); }
+                      catch (error) {
+                        showToast({ tone: 'danger', title: 'Could not change chat folder',
+                          body: error instanceof Error ? error.message : String(error), key: 'chat-folder' });
                         return null;
                       }
                     }}
@@ -2051,12 +2075,14 @@ export default function App() {
             onCancel={() => setPendingDelete(null)}
           />
         )}
-        {!showSetup && sourceLoading && loadingSince !== null && (
+        {!showSetup && page === 'chat' && sourceLoading && loadingSince !== null && (
           <SourceLoadingOverlay
             sourceName={resolvedProvider?.name ?? 'The selected source'}
             modelId={selectedModel?.id ?? activeModelId ?? 'the model'}
             detail={readiness.detail}
             since={loadingSince}
+            onStop={activeThreadIsStreaming ? handleStopTurn : undefined}
+            onChooseModel={() => { setModelSelection(null); setPage('hub'); }}
           />
         )}
         {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); setPage('hub'); }} onOpenRemoteSettings={() => { setShowSetup(false); openSettings({ section: 'devices' }); }} />}

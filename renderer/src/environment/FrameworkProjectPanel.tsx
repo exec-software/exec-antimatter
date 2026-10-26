@@ -17,7 +17,7 @@ export function FrameworkProjectPanel() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const root = useRef(state.root); root.current = state.root;
-  const working = busy || state.busy || !!state.task || state.nyBuilding || (!!state.run && !state.run.exit) || state.debug.phase !== 'stopped';
+  const working = busy || state.busy || state.workspaceSwitching || !!state.pendingWorkspace || !!state.task || state.nyBuilding || (!!state.run && !state.run.exit) || state.debug.phase !== 'stopped';
   const status = state.sdk;
   useEffect(() => {
     const open = (event: Event) => {
@@ -62,9 +62,10 @@ export function FrameworkProjectPanel() {
         </div>
       </div>
       <button type="button" className={button} disabled={working} onClick={() => { setCreating(!creating); setError(''); }} aria-expanded={creating}><FolderPlus size={12} />New project</button>
-      <button type="button" className={button} disabled={working} onClick={() => void openCodeFolder()}><FolderOpen size={12} />Open folder</button>
+      <button type="button" className={button} disabled={working} onClick={() => void openCodeFolder()}><FolderOpen size={12} />{state.boundThreadId ? 'Change chat folder' : 'Open folder'}</button>
       <button type="button" className={`${button} ${sdkOpen ? 'border-primary/60 text-primary' : ''}`} disabled={working} onClick={() => setSdkOpen(!sdkOpen)} aria-expanded={sdkOpen} title={status?.sdkPath ?? 'Configure the NIL Framework SDK'}><Settings2 size={12} />SDK<ChevronDown size={10} className={sdkOpen ? 'rotate-180' : ''} /></button>
     </div>
+    <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-line-soft px-3 py-1.5 text-[10px] text-ink-3"><span className="shrink-0">{state.boundThreadId ? `Chat: ${state.boundChatTitle || 'Untitled chat'}` : 'Folder workspace'}</span><span className="min-w-0 flex-1 truncate font-mono" title={state.root}>{state.root || 'No folder available'}</span></div>
     {status && !status.compiler && !sdkOpen && <div className="flex flex-wrap items-center gap-2 border-t border-warning/30 bg-warning/10 px-3 py-1.5 text-[11px] text-warning"><p className="flex-1">Choose a NIL Framework SDK to enable checking, builds and debugging.</p><button type="button" disabled={working} onClick={() => void sdkAction('choose')} className="font-medium hover:underline">Choose SDK</button></div>}
     {creating && <form className="border-t border-line-soft px-3 py-3" aria-label="New NIL Framework project" onSubmit={event => { event.preventDefault(); if (validName && !working) void create(); }}>
       <div className="mb-2 flex items-center gap-2"><p className="flex-1 text-xs font-medium text-ink">Create a runnable project</p><button type="button" className="rounded p-1 text-ink-3 hover:text-ink" onClick={() => setCreating(false)} disabled={busy} aria-label="Close new project"><X size={12} /></button></div>

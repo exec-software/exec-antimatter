@@ -10,6 +10,27 @@ Choose **Apply profile** to reload the engine with the saved configuration. The 
 
 Context is per slot: 32,768 tokens × 2 slots allocates a 65,536-token pool. More slots allow concurrent inference requests, including subagents; additional requests queue at the engine. They do not create agents automatically. The prompt budget used by chats, delegated agents, and orchestrated runs is capped to the active engine's context, even if an older prompt override was larger. A reduced allocation also caps the reply reservation to one quarter of that context so project instructions and tool results still fit. Switching back restores the original capacity and reply budget without rewriting saved preferences.
 
+## Changing models within a chat
+
+Stop the current response, choose a model, then send a message or use **Continue**.
+Selection alone does not start inference. The next request starts the selected
+app-managed engine and retires idle app-owned siblings automatically. Stop also
+cancels cold startup; the next engine waits for owned startup cleanup to finish.
+Readiness is refreshed before deciding that an older service is still running.
+A service started outside Antimatter remains externally owned and is not stopped
+on behalf of another model.
+
+Conversation history and tool results carry forward. Every request is fitted to
+the selected model's current context and output limits. When history must be
+compacted, the summary request also fits that destination window. The original
+visible conversation remains available. A mandatory prompt that cannot fit still
+requires a shorter request or a larger model.
+
+Service failures appear as toasts and in the chat's collapsed **Diagnostics**
+audit. They are saved separately from assistant prose and excluded from model
+context. Partial generated responses remain intact; cancellation and runtime
+pause notices likewise do not become assistant messages.
+
 ## Switching and recovery
 
 Changing context allocation requires an engine reload, which can take time for a large model. Antimatter requires chats, agents, and inference requests to be idle before switching, then verifies the engine's model, context, and slot count. New model requests are held out while a switch is in progress. The engine's own slots must also be idle, including requests from other clients.

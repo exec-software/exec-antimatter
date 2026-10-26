@@ -107,6 +107,7 @@ export interface MessageMeta {
   finishedAt?: number;
   chunks?: number;
   failed?: boolean;
+  operationalError?: import('../../../src/api/operationalErrors').OperationalError;
   tools?: ToolActivity[];
   /**
    * Roughly how much the model thought before answering, in tokens.
@@ -1343,7 +1344,7 @@ declare global {
         pipeline(): Promise<PipelineEntry[]>;
       };
       environment: {
-        open(directory: string | null): Promise<{ root: string; entries: FileEntry[] }>;
+        open(directory: string | null, threadId?: string): Promise<{ root: string; entries: FileEntry[] }>;
         list(directory: string): Promise<FileEntry[]>;
         read(path: string): Promise<FileContent>;
         write(path: string, text: string): Promise<FileContent>;
@@ -1554,6 +1555,7 @@ declare global {
       inferenceServers: import('../../../src/api/inferenceServers').InferenceServersAPI;
       workspace: {
         chooseDirectory(threadId?: string): Promise<string | null>;
+        setDirectory(threadId: string, directory: string): Promise<string>;
         chooseFile(options?: { title?: string }): Promise<string | null>;
       };
       recovery: {
@@ -1622,6 +1624,7 @@ declare global {
       }) => void): () => void;
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
       onAgentContent(callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void): () => void;
+      onChatNotice(callback: (notice: import('../../../src/api/toasts').ToastInput & { id: string; threadId: string }) => void): () => void;
       onChatContext(callback: (report: ContextReport) => void): () => void;
       onMemoryChanged(callback: (change: { at: number }) => void): () => void;
       onHubDownloads(callback: (records: HubDownload[]) => void): () => void;

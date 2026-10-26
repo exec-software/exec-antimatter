@@ -107,6 +107,8 @@ import * as memoryStore from './memory/store';
 import { withMemory } from './memory/tools';
 import { mergeInstructions, withSituation, type Situation } from './prompt';
 import { prepareInteractiveRequest } from './interactiveRequest';
+import { compactionRequest } from './compactionRequest';
+import { sanitizeConversationRequest } from '../api/requestMessages';
 import { HubService } from './hub/service';
 import { detectInstallation } from './updates/installation';
 import {
@@ -297,7 +299,7 @@ const hag: HagExperimental = new HagExperimental({
     }
     send('providers:changed', { at: Date.now() });
   },
-  beforeStart: () => localInference.retireFor({ kind: 'preview' }),
+  beforeStart: (signal) => localInference.retireFor({ kind: 'preview' }, signal),
   changed: (state) => send('hag:changed', state),
 });
 
@@ -308,7 +310,7 @@ const localInference: LocalInferenceCoordinator = new LocalInferenceCoordinator(
   busy: (id) => providerManager.busy(id),
   native: { inspect: () => beholdd.inspectStatus(), stop: () => beholdd.stop() },
   router: { status: () => llamaVulkan.status(), sourceId: () => llamaVulkan.managedSourceId(), stop: () => llamaVulkan.stop() },
-  direct: { states: () => localEngines.states(), stop: (id) => localEngines.stopSource(id) },
+  direct: { states: () => localEngines.states(), inspect: () => localEngines.inspectStates(), stop: (id) => localEngines.stopSource(id) },
   preview: { enabled: () => hag.state().enabled, stop: () => hag.stop() },
 });
 const startNative = (options: { configPath?: string; host?: string; port?: number }, restart = false) =>
@@ -326,34 +328,35 @@ providerManager.usePrepareProvider((providerId, modelId, signal) => localInferen
   if (providerId === HAG_SOURCE_ID) {
     const source = sourceStore.find(providerId);
     if (!source || !isOwnedHagSource(source)) throw new Error('The experimental HAG source no longer matches its owned configuration.');
-    await hag.start();
+    await hag.start(signal);
     return;
   }
   const managed = providerId === llamaVulkan.SOURCE_ID || isWorkloadSource(providerId);
   if (managed) {
-    await localInference.retireFor({ kind: 'router', sourceId: providerId });
-    return llamaVulkan.start(isWorkloadSource(providerId) ? workloadDeployments.runtime(providerId) : undefined);
+    await localInference.retireFor({ kind: 'router', sourceId: providerId }, signal);
+    return llamaVulkan.start(isWorkloadSource(providerId) ? workloadDeployments.runtime(providerId) : undefined, signal);
   }
   if (providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
-    await localInference.retireFor({ kind: 'native' });
-    const state = await beholdd.start({});
+    await localInference.retireFor({ kind: 'native' }, signal);
+    const state = await beholdd.start({}, signal);
     if (!state.ready) throw new Error('Beholdd (native) did not become ready');
     if (modelId !== undefined) await beholdd.prepareModel(modelId, signal);
     return;
   }
   const configured = providerManager.getConfig(providerId);
   if (configured && engineEndpoint(configured.baseUrl)) {
-    await localInference.retireFor({ kind: 'direct', sourceId: providerId });
+    await localInference.retireFor({ kind: 'direct', sourceId: providerId, endpoint: engineEndpoint(configured.baseUrl) ?? undefined }, signal);
     await localEngines.ensureRunning({ sourceId: providerId, baseUrl: configured.baseUrl,
-      model: configured.models.length === 1 ? configured.models[0].id : null });
+      model: configured.models.length === 1 ? configured.models[0].id : null }, signal);
     return;
   }
   // Preserve the existing remote-provider release behavior without starting a local engine.
   if (hag.state().enabled) await hag.stop();
+  signal?.throwIfAborted();
   const activeSource = llamaVulkan.managedSourceId();
   if (activeSource && providerManager.busy(activeSource)) throw new Error('The current local workload is serving a request. Wait for it to finish before switching sources.');
   if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
-}));
+}, signal));
 
 // Where the projects root is remembered. The projects themselves live wherever it points,
 // which is usually ~/.antimatter/snitch but is just as happily an existing Snitch checkout.
@@ -1398,38 +1401,10 @@ async function summarizeDropped(
   dropped: ChatRequest['messages'],
   signal?: AbortSignal
 ): Promise<string | undefined> {
-  // Previous summaries contain the highest-density retained facts. Put them before a very large
-  // dropped tool result so the 24k safety cap can never cut them off before consolidation.
-  const prioritized = [
-    ...dropped.filter(isCompactionNotice),
-    ...dropped.filter((message) => !isCompactionNotice(message)),
-  ];
-  const transcript = prioritized
-    .map((message) => `${message.role}: ${message.content}`)
-    .join('\n\n')
-    .slice(0, 24_000);
-  if (!transcript.trim()) return undefined;
-
+  const request = compactionRequest(profile, dropped);
+  if (!request) return undefined;
   try {
-    const summary = await provider.chat(
-      {
-        messages: [
-          {
-            id: 'compaction',
-            role: 'user',
-            content:
-              `Summarize this earlier part of a conversation so it can replace the original and ` +
-              `still be worked from. Keep decisions, file names, identifiers, and anything left ` +
-              `unfinished. Drop pleasantries. Write prose, no preamble.\n\n${transcript}`,
-          },
-        ],
-        model: profile.modelId,
-        providerId: '',
-        maxTokens: Math.min(512, profile.maxOutputTokens),
-        useTools: false,
-      },
-      signal
-    );
+    const summary = await provider.chat(request, signal);
     return summary.trim() || undefined;
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -1769,13 +1744,13 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
 
   // Pick up where the last turn left off, tool results and all, when this is the same thread
   // carrying on. Otherwise the conversation is what the renderer sent.
-  const resumed = transcriptCache.resume(request.threadId, request.messages);
-  // Expanded history already contains consumed guidance. Only rebuild spoken user rows from
-  // persisted metadata when that cache is unavailable; keep visible aliases unchanged.
-  const savedVoiceMessages = !resumed && request.threadId
+  const savedMessages = request.threadId
     ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : [];
-  const conversation = resumed ?? restoreDeliveredVoiceHistory(request.messages,
-    new Map(savedVoiceMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []])));
+  request = { ...request, messages: sanitizeConversationRequest(request.messages, savedMessages, { preserveVoiceGuidance: true }) };
+  const resumed = transcriptCache.resume(request.threadId, request.messages);
+  // Host-owned diagnostic provenance is applied both before and after transcript recovery.
+  const conversation = sanitizeConversationRequest(resumed ?? restoreDeliveredVoiceHistory(request.messages,
+    new Map(savedMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []]))), savedMessages);
   if (hagPreview) {
     assertHagVisibleHistory(request.threadId ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : []);
     request = prepareHagPreview(request, conversation);
@@ -2033,7 +2008,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     if (summary) {
       noteCarbon(summary);
       if (outcomes.some((outcome) => !outcome.ready)) {
-        send('chat:stream-data', { id: runId, content: `_${summary}_\n\n` });
+        send('chat:notice', { id: runId, threadId: carbonKey, tone: 'warning', title: 'Model peer unavailable', body: summary });
       }
     }
   }
@@ -2264,48 +2239,22 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     if (!modelsAgree(request.model, result.servedModel)) {
       const warning = substitutionWarning(request.model, result.servedModel as string);
       noteCarbon(warning);
-      send('chat:stream-data', { id: runId, content: `\n\n_${warning}_` });
+      send('chat:notice', { id: runId, threadId: carbonKey, tone: 'warning', title: 'A different model answered', body: warning });
     }
 
     // Keep the expanded conversation so "carry on" is a real continuation and not a fresh start
     // working from the model's own account of what it did.
     rememberInteractiveTranscript(result.transcript);
 
-    // Say which of the three ways it ended, and what to do about it. A turn that was cut off
-    // reads exactly like one that gave up unless this is spelled out.
-    if (result.reason === 'limit') {
-      send('chat:stream-data', {
-        id: runId,
-        content:
-          `\n\n_Paused after ${result.rounds} rounds of tool calls — the ceiling, not the end of the job. ` +
-          `Say "continue" and it picks up with every tool result from this turn still in front of it._`,
-      });
-    } else if (result.reason === 'truncated') {
-      send('chat:stream-data', {
-        id: runId,
-        content:
-          `\n\n_Stopped: this model spent whole replies thinking and reached its output limit before ` +
-          `writing anything, ${result.rounds} rounds in, and asking it for the step instead did not get ` +
-          `one either. Everything it found is still here — say what to do with it, or narrow the job. ` +
-          `Raising this model's maximum output in Settings buys longer deliberation, at the cost of the ` +
-          `prompt budget it comes out of._`,
-      });
-    } else if (result.reason === 'stalled') {
-      send('chat:stream-data', {
-        id: runId,
-        content:
-          `\n\n_Stopped: the same tool call was repeating with no change, ${result.rounds} rounds in. ` +
-          `Something it needs is not where it is looking — say what, and it can carry on._`,
-      });
-    } else if (result.reason === 'flooding') {
-      send('chat:stream-data', {
-        id: runId,
-        content:
-          `\n\n_Stopped: every reply for ${result.rounds} rounds asked for more tool calls than one reply ` +
-          `may carry, and each was cut off at the limit. Narrowing the job — one file, one question — ` +
-          `usually settles it, and the limit for this model is in the Model Library._`,
-      });
-    }
+    // Runtime status belongs to diagnostics, never assistant prose or a later model prompt.
+    const notices: Record<string, string> = {
+      limit: `Paused after ${result.rounds} rounds of tool calls. Say “continue” to resume with this turn’s tool results.`,
+      truncated: 'The model reached its output limit before answering. Narrow the request or adjust its maximum output in Settings.',
+      stalled: 'The same tool call was repeating without progress. Clarify the next step to continue.',
+      flooding: 'The model repeatedly exceeded its tool-call limit. Narrow the request or adjust the limit in the Model Library.',
+    };
+    if (notices[result.reason]) send('chat:notice', { id: runId, threadId: carbonKey,
+      tone: 'warning', title: 'Response paused', body: notices[result.reason] });
   } catch (error) {
     if (!carbonTurnStarted) {
       // Workspace/tool startup can fail before an inference request exists. That is still a real
@@ -2324,13 +2273,13 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           ? 'Stopped because the conversation renderer reloaded or exited.'
           : 'Stopped by the user.'
       );
-      send('chat:stream-data', {
-        id: runId,
-        content: rendererLost ? '\n\n_Stopped because the conversation view reloaded._' : '\n\n_Stopped._',
-      });
+      send('chat:notice', { id: runId, threadId: carbonKey, tone: 'info', title: 'Response stopped',
+        body: rendererLost ? 'The conversation view reloaded. Your partial response is saved.' : 'You can choose another model and continue this chat.' });
       return;
     }
     noteCarbon(`Failed: ${(error as Error).message}`);
+    send('chat:notice', { id: runId, threadId: carbonKey, tone: 'danger', title: 'Could not finish response',
+      body: error instanceof Error ? error.message : String(error) });
     turnFailed = true;
     throw error;
   } finally {
@@ -3073,28 +3022,41 @@ envDebug.connect({
   onExit: (exit) => send('env:exit', { ...exit, source: 'debug' }),
 });
 
-async function openEnvironment(directory: string | null): Promise<{ root: string; entries: envFiles.Entry[] }> {
-  const target = directory || mcpStore.workspace();
-  if (envFiles.location() && resolve(target) !== envFiles.location()) {
-    nyBuildController?.abort(); nyLanguageService?.dispose(); nyLanguageService = null; disposeNilAnalysis();
-    envExec.stop(); await envDebug.stop();
-  }
-  const root = envFiles.useRoot(target);
-
-  // Choosing a directory to work in is exactly the nomination the write guard waits for.
-  if (mcpStore.workspace() !== root || !mcpStore.workspaceConfirmed()) {
-    await withMcpControl(async () => {
-      mcpStore.setWorkspace(root, true);
-      await mcp.shutdown();
-      await mcp.connectEnabled();
-    });
-    send('mcp:workspace-changed', { workspace: root, confirmed: true });
-  }
-
-  return { root, entries: envFiles.list('') };
+let environmentOpenTail: Promise<unknown> = Promise.resolve();
+function openEnvironment(directory: string | null, threadId?: string): Promise<{ root: string; entries: envFiles.Entry[] }> {
+  const opening = environmentOpenTail.then(async () => {
+    const bound = threadId === undefined ? null : workspaceForConversation(threadId);
+    if (threadId !== undefined && !bound) throw new Error('Conversation not found.');
+    if (bound && !bound.available) throw new Error(bound.reason);
+    if (bound && directory && resolve(directory) !== bound.path) {
+      throw new Error('This chat’s folder changed. Reopen Code to use its current folder.');
+    }
+    const target = bound?.path ?? (directory || mcpStore.workspace());
+    if (envFiles.location() && resolve(target) !== envFiles.location()) {
+      nyBuildController?.abort(); nyLanguageService?.dispose(); nyLanguageService = null; disposeNilAnalysis();
+      envExec.stop(); await envDebug.stop();
+    }
+    const root = envFiles.useRoot(target);
+    if (!bound && (mcpStore.workspace() !== root || !mcpStore.workspaceConfirmed())) {
+      await withMcpControl(async () => {
+        mcpStore.setWorkspace(root, true);
+        await mcp.shutdown();
+        await mcp.connectEnabled();
+      });
+      send('mcp:workspace-changed', { workspace: root, confirmed: true });
+    }
+    return { root, entries: envFiles.list('') };
+  });
+  environmentOpenTail = opening.catch(() => undefined);
+  return opening;
 }
 
-ipcMain.handle('env:open', (_event, directory: string | null) => openEnvironment(directory));
+ipcMain.handle('env:open', (event, directory: string | null, threadId?: string) => {
+  requireMainFrame(event);
+  if (threadId !== undefined && (typeof threadId !== 'string' || !threadId)) throw new Error('Invalid conversation ID.');
+  if (directory !== null && typeof directory !== 'string') throw new Error('Invalid Code folder.');
+  return openEnvironment(directory, threadId);
+});
 ipcMain.handle('env:list', (_event, directory: string) => envFiles.list(directory));
 ipcMain.handle('env:read', (_event, path: string) => envFiles.read(path));
 ipcMain.handle('env:write', (_event, path: string, text: string) => envFiles.write(path, text));
@@ -5147,6 +5109,17 @@ ipcMain.handle('workspace:choose-directory', async (event, threadId?: string) =>
     conversations.setWorkspaceDirectory(thread.id, chosen, thread.revision);
   }
   return chosen;
+});
+
+// A newly created Code project is an explicit folder selection for the active chat.
+ipcMain.handle('workspace:set-directory', (event, threadId: string, directory: string) => {
+  requireMainFrame(event);
+  if (typeof threadId !== 'string' || !threadId || typeof directory !== 'string' || !directory) {
+    throw new Error('Choose a valid chat and folder.');
+  }
+  if (activeThreads.runFor(threadId)) throw new Error('Stop this conversation’s active turn before changing its folder.');
+  const thread = conversations.setWorkspaceDirectory(threadId, directory);
+  return thread.workspaceBinding?.path ?? directory;
 });
 
 ipcMain.handle('workspace:choose-file', async (_event, options?: { title?: string; filters?: Electron.FileFilter[] }) => {

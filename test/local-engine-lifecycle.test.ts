@@ -24,12 +24,16 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
     busy: false, applying: false, servedModels: ['qwen3-coder-30b'],
     unhealthy: false, failOnStart: false, keepRunningOnStop: false,
     onSleep: null as null | ((ms: number) => Promise<void>),
+    onCommand: null as null | ((args: string[]) => Promise<void>),
+    onPortFree: null as null | (() => Promise<boolean>),
+    busySources: new Set<string>(),
     missingFiles: new Set<string>(),
     conflicts: options.conflicts ?? {} as Record<string, string[]>,
   };
   const find = (unit: string) => state.units.find((entry) => entry.unit === unit);
   const command = async (args: string[]): Promise<string> => {
     state.commands.push([...args]);
+    await state.onCommand?.(args);
     if (args[0] === 'list-unit-files') return state.units.map((entry) => `${entry.unit} disabled enabled`).join('\n') + '\n';
     if (args[0] === 'show') {
       const property = args.find((arg) => arg.startsWith('--property='))?.slice('--property='.length);
@@ -53,7 +57,7 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
     throw new Error(`unexpected systemctl call: ${args.join(' ')}`);
   };
   const lifecycle = new LocalEngineLifecycle({
-    busy: () => state.busy,
+    busy: (id) => state.busy || state.busySources.has(id),
     applying: () => state.applying,
     command,
     probe: async (endpoint, path) => {
@@ -63,7 +67,7 @@ function world(options: { units?: Array<{ unit: string; port: number; state?: st
       if (path === '/health') return { status: 'ok' };
       return { data: state.servedModels.map((id) => ({ id })) };
     },
-    portFree: async () => state.portFree,
+    portFree: async () => state.onPortFree ? state.onPortFree() : state.portFree,
     fileAvailable: (path) => !state.missingFiles.has(path),
     now: () => state.clock,
     sleep: async (ms) => { state.clock += ms; await state.onSleep?.(ms); },
@@ -186,7 +190,7 @@ test('verified failed engines allow explicit retry but real startup errors reach
   assert.equal(retry.state, 'startable'); assert.match(retry.detail!, /failed to start.*retry/s);
 });
 
-test('readiness rejects missing/ambiguous services, missing files, occupied ports, and remembered external ownership', async () => {
+test('readiness rejects missing/ambiguous services, missing files and occupied ports but forgets a departed external owner', async () => {
   for (const units of [[], [{ unit: 'other.service', port: 8086, binary: '/bin/python' }],
     [{ unit: 'one.service', port: 8086 }, { unit: 'two.service', port: 8086 }]]) {
     const f = world({ units });
@@ -201,7 +205,8 @@ test('readiness rejects missing/ambiguous services, missing files, occupied port
   assert.match((await occupied.lifecycle.startability(occupied.source)).detail!, /Something else/);
   const external = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'active' }] });
   await external.ensure(); external.find('llama-coder.service')!.state = 'inactive';
-  assert.match((await external.lifecycle.startability(external.source)).detail!, /managed outside/);
+  assert.equal((await external.lifecycle.startability(external.source)).state, 'startable');
+  assert.deepEqual(external.lifecycle.states(), [], 'a verified stopped external service no longer blocks later startup');
   assert.ok(external.state.commands.every((args) => ['show', 'list-unit-files'].includes(args[0])));
   assert.equal((await world().lifecycle.startability({ sourceId: 'remote', baseUrl: 'https://remote.example/v1' })).state, 'unreachable');
 });
@@ -487,4 +492,114 @@ test('systemctl success without actual retirement keeps ownership and refuses th
   assert.equal(f.lifecycle.owns(f.source.sourceId), true);
   f.state.keepRunningOnStop = false; await f.lifecycle.stopSource(f.source.sourceId);
   assert.equal(f.lifecycle.owns(f.source.sourceId), false);
+});
+
+const deferred = () => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+};
+const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test('canceling cold preparation retains the provider lease until owned unit retirement is verified', async (t) => {
+  const f = world({ units: [{ unit: 'llama-coder.service', port: 8086 }, { unit: 'llama-next.service', port: 8087 }] });
+  t.after(() => f.lifecycle.stopOnQuit());
+  const waiting = deferred(); const sleeping = deferred(); const stopping = deferred(); const retired = deferred();
+  f.state.unhealthy = true;
+  f.state.onSleep = async () => { waiting.resolve(); await sleeping.promise; };
+  f.state.onCommand = async (args) => { if (args[0] === 'stop') { stopping.resolve(); await retired.promise; } };
+  const manager = ProviderManager.fromConfigs([{ id: f.source.sourceId, name: 'Local', baseUrl: f.source.baseUrl,
+    apiKey: '', supportsStreaming: true, models: [{ id: f.source.model!, name: 'Local model' }] }]);
+  manager.usePrepareProvider((_id, _model, signal) => f.lifecycle.ensureRunning(f.source, signal));
+  const originalFetch = globalThis.fetch; t.after(() => { globalThis.fetch = originalFetch; });
+  let requests = 0; globalThis.fetch = async () => { requests++; throw new Error('inference must not start after cancellation'); };
+  const controller = new AbortController();
+  const response = manager.getProvider(f.source.sourceId)!.chat({ providerId: f.source.sourceId, model: f.source.model!, messages: [] }, controller.signal);
+  let rejected = false; const rejection = assert.rejects(response, /stop cold load/).then(() => { rejected = true; });
+  await waiting.promise; controller.abort(new Error('stop cold load')); await stopping.promise;
+  assert.equal(manager.busy(f.source.sourceId), true); assert.equal(rejected, false);
+  const next = f.lifecycle.ensureRunning({ sourceId: 'next', baseUrl: 'http://127.0.0.1:8087/v1', model: null });
+  await turn();
+  assert.equal(f.state.commands.some((args) => args[0] === 'start' && args[1] === 'llama-next.service'), false);
+  f.state.unhealthy = false; f.state.onSleep = null; retired.resolve(); sleeping.resolve();
+  await Promise.all([rejection, next]);
+  assert.equal(manager.busy(f.source.sourceId), false); assert.equal(requests, 0);
+  assert.equal(f.find('llama-coder.service')!.state, 'inactive');
+  assert.equal(f.find('llama-next.service')!.state, 'active');
+  assert.deepEqual(f.state.commands.filter((args) => ['start', 'stop'].includes(args[0])).map((args) => args.slice(0, 2)),
+    [['start', 'llama-coder.service'], ['stop', 'llama-coder.service'], ['start', 'llama-next.service']]);
+});
+
+test('failed cancellation cleanup retains ownership instead of pretending the engine retired', async (t) => {
+  const f = world(); t.after(async () => { f.state.keepRunningOnStop = false; await f.lifecycle.stopOnQuit(); });
+  const waiting = deferred(); const sleeping = deferred();
+  f.state.unhealthy = true; f.state.keepRunningOnStop = true;
+  f.state.onSleep = async () => { waiting.resolve(); await sleeping.promise; };
+  const controller = new AbortController();
+  const response = f.lifecycle.ensureRunning(f.source, controller.signal);
+  const rejection = assert.rejects(response, /retirement could not be confirmed/);
+  await waiting.promise; controller.abort(new Error('stop')); await rejection; sleeping.resolve();
+  assert.equal(f.lifecycle.owns(f.source.sourceId), true);
+  assert.equal(f.find('llama-coder.service')!.state, 'active');
+});
+
+test('canceling an already-loading external unit never stops or adopts it', async () => {
+  const f = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'activating' }] });
+  const waiting = deferred(); const sleeping = deferred();
+  f.state.onSleep = async () => { waiting.resolve(); await sleeping.promise; };
+  const controller = new AbortController();
+  const response = f.lifecycle.ensureRunning(f.source, controller.signal);
+  const rejection = assert.rejects(response, /stop external wait/);
+  await waiting.promise; controller.abort(new Error('stop external wait')); await rejection; sleeping.resolve();
+  assert.equal(f.lifecycle.states()[0].ownership, 'external');
+  assert.deepEqual(verbs(f.state.commands).filter((verb) => ['start', 'stop'].includes(verb)), []);
+});
+
+test('inspection forgets departed external services but retains unknown occupied listeners', async () => {
+  const f = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'active' }] });
+  await f.ensure(); f.find('llama-coder.service')!.state = 'inactive';
+  f.state.portFree = false;
+  assert.equal((await f.lifecycle.inspectStates())[0].ownership, 'external');
+  await assert.rejects(f.lifecycle.ensureRunning(f.source), /did not start/);
+  f.state.portFree = true;
+  assert.deepEqual(await f.lifecycle.inspectStates(), []);
+  assert.equal((await f.lifecycle.startability(f.source)).state, 'startable');
+  assert.deepEqual(verbs(f.state.commands).filter((verb) => ['start', 'stop'].includes(verb)), []);
+});
+
+test('source aliases share an owned endpoint, protect each other while busy and retire together', async (t) => {
+  const f = world(); t.after(() => f.lifecycle.stopOnQuit());
+  await f.ensure();
+  const alias = { ...f.source, sourceId: 'other-card', baseUrl: 'http://localhost:8086/v1/' };
+  await f.lifecycle.ensureRunning(alias);
+  assert.deepEqual(verbs(f.state.commands).filter((verb) => verb === 'start'), ['start']);
+  assert.equal(f.lifecycle.owns(alias.sourceId), true);
+  f.state.busySources.add(alias.sourceId); await f.lifecycle.background();
+  assert.deepEqual(verbs(f.state.commands).filter((verb) => verb === 'stop'), []);
+  f.state.busySources.clear(); await f.lifecycle.tick();
+  assert.deepEqual(verbs(f.state.commands).filter((verb) => verb === 'stop'), ['stop']);
+  assert.deepEqual(f.lifecycle.states(), []);
+});
+
+test('an alias asking for another checkpoint cannot pass readiness using the original model identity', async (t) => {
+  const f = world(); t.after(() => f.lifecycle.stopOnQuit()); await f.ensure();
+  await assert.rejects(f.lifecycle.ensureRunning({ ...f.source, sourceId: 'wrong-model-alias', model: 'different-checkpoint' }),
+    /different-checkpoint did not become ready/);
+  assert.deepEqual(verbs(f.state.commands).filter((verb) => verb === 'start'), ['start']);
+});
+
+test('a canceled stale-owner inspection cannot forget a record reused by a newer healthy request', async () => {
+  const f = world({ units: [{ unit: 'llama-coder.service', port: 8086, state: 'active' }] });
+  await f.ensure(); f.find('llama-coder.service')!.state = 'inactive';
+  const readingPort = deferred(); const portAnswer = deferred();
+  f.state.onPortFree = async () => { readingPort.resolve(); await portAnswer.promise; return true; };
+  const controller = new AbortController();
+  const request = f.lifecycle.ensureRunning(f.source, controller.signal);
+  const rejection = assert.rejects(request, /cancel inspection/);
+  await readingPort.promise; controller.abort(new Error('cancel inspection')); await rejection;
+  f.find('llama-coder.service')!.state = 'active'; f.state.onPortFree = null;
+  await f.ensure(); portAnswer.resolve(); await turn();
+  assert.equal(f.lifecycle.states().length, 1);
+  assert.equal(f.lifecycle.states()[0].ownership, 'external');
+  assert.equal(f.lifecycle.states()[0].ready, true);
 });
