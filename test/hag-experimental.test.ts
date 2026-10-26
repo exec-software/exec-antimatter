@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { HagExperimental, hagSource, hagConfig, isOwnedHagSource, parseHagSettings, hagDownloadUrl,
   verifyHagModel, HAG_MODEL_BYTES, HAG_MODEL_SHA256, HAG_MODEL_FILE } from '../src/main/hagExperimental';
-import { hagResourceFailure, hagSystemdArgs, validateHagLimits, type HagLaunchOptions } from '../src/main/hagProcess';
+import { HagProcessCleanupError, hagResourceFailure, hagSystemdArgs, validateHagLimits, type HagLaunchOptions } from '../src/main/hagProcess';
 import { HAG_MODEL_ID, HAG_SOURCE_ID, HAG_PREVIEW_MAX_EVALUATED_TOKENS, HAG_PREVIEW_MAX_OUTPUT_TOKENS,
   HAG_PREVIEW_SYSTEM, prepareHagPreview, assertHagPreview, assertHagVisibleHistory, hagPreviewPromptBound } from '../src/api/hag';
 import { fitHagPreview } from '../src/main/hagPreviewContext';
@@ -113,6 +113,58 @@ test('re-enabling an uncertain process retires it before offering fresh first-re
   const f = fixture(t); await f.instance.enable(); await f.instance.start(); f.exit('uncertain exit', false); f.calls.length = 0;
   await f.instance.enable(); assert.equal(f.calls[0], 'stop'); assert.equal(f.instance.state().status, 'stopped');
   assert.equal(f.calls.includes('launch'), false); await f.instance.start(); assert.equal(f.calls.filter((call) => call === 'launch').length, 1);
+});
+
+test('cancelling HAG launch waits for its cleanup, preserves enablement, and permits the next prompt', async (t) => {
+  const f = fixture(t); await f.instance.enable(); f.calls.length = 0;
+  const controller = new AbortController();
+  let launched!: () => void; const launchReached = new Promise<void>((resolve) => { launched = resolve; });
+  let retire!: () => void; const retirement = new Promise<void>((resolve) => { retire = resolve; });
+  const launch = f.options.launch;
+  f.options.launch = async (input) => {
+    f.calls.push('launch'); launched();
+    await new Promise<void>((resolve) => input.signal!.addEventListener('abort', () => resolve(), { once: true }));
+    await retirement;
+    input.signal!.throwIfAborted();
+    throw new Error('unreachable');
+  };
+  let settled = false;
+  const pending = f.instance.start(controller.signal).finally(() => { settled = true; });
+  const rejected = assert.rejects(pending, { name: 'AbortError' });
+  await launchReached; controller.abort();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(settled, false);
+  f.options.launch = launch;
+  const retry = f.instance.start();
+  assert.equal(f.calls.filter((call) => call === 'launch').length, 1);
+  retire(); await rejected; await retry;
+  assert.equal(f.calls.filter((call) => call === 'launch').length, 2);
+  assert.equal(f.instance.state().enabled, true); assert.equal(f.instance.state().status, 'ready');
+  await f.instance.stop();
+});
+
+test('cancelling HAG verification never retires siblings or launches and remains startable', async (t) => {
+  const f = fixture(t); await f.instance.enable(); f.calls.length = 0;
+  const controller = new AbortController();
+  f.options.verifyModel = async () => { f.calls.push('verify'); controller.abort(); };
+  await assert.rejects(f.instance.start(controller.signal), { name: 'AbortError' });
+  assert.deepEqual(f.calls, ['verify']);
+  assert.equal(f.instance.state().enabled, true); assert.equal(f.instance.state().error, null);
+  assert.equal(f.instance.readiness().state, 'startable');
+});
+
+test('cancelled HAG launch retains an uncertain owner and requires verified cleanup before retry', async (t) => {
+  const f = fixture(t); await f.instance.enable(); f.calls.length = 0;
+  const controller = new AbortController();
+  f.options.launch = async () => {
+    controller.abort();
+    throw new HagProcessCleanupError('retirement unconfirmed', { stop: async () => { f.calls.push('cleanup'); } });
+  };
+  await assert.rejects(f.instance.start(controller.signal), /retirement unconfirmed/);
+  assert.equal(f.instance.state().enabled, true); assert.equal(f.instance.state().status, 'error');
+  await assert.rejects(f.instance.start(), /retirement unconfirmed/);
+  await f.instance.stop();
+  assert.ok(f.calls.includes('cleanup'));
 });
 
 test('source ownership never covers another model or endpoint; YAML paths cannot add fields', () => {

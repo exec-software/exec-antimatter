@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ChevronRight,
   File,
@@ -152,6 +152,8 @@ export function FileTree() {
   const [creating, setCreating] = useState<'file' | 'directory' | null>(null);
   const [pendingDelete, setPendingDelete] = useState<FileEntry | null>(null);
 
+  useEffect(() => { setRenaming(null); setCreating(null); setPendingDelete(null); }, [state.root, state.busy]);
+
   const entries = state.tree[''] ?? [];
   const folder = state.root.split('/').filter(Boolean).pop() ?? state.root;
 
@@ -187,13 +189,10 @@ export function FileTree() {
 
       <button
         type="button"
-        onClick={async () => {
-          if (!await actions.saveAll()) return;
-          const chosen = await window.electronAPI.workspace.chooseDirectory();
-          if (chosen) await actions.open(chosen);
-        }}
+        disabled={state.busy || state.workspaceSwitching || !!state.pendingWorkspace}
+        onClick={() => void actions.chooseFolder()}
         className="truncate border-b border-line-soft px-2 py-1 text-left font-mono text-[10px] text-ink-3 transition hover:text-ink-2"
-        title={`${state.root}\nClick to open a different directory`}
+        title={`${state.root}\nClick to choose this chat’s folder`}
       >
         {state.root || 'No directory open'}
       </button>

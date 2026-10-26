@@ -13,7 +13,5 @@ export function showCodePane(pane: CodePane): void {
 
 export async function openCodeFolder(): Promise<void> {
   const { actions } = await import('./store');
-  if (!await actions.saveAll()) return;
-  const directory = await window.electronAPI.workspace.chooseDirectory();
-  if (directory) await actions.open(directory);
+  await actions.chooseFolder();
 }

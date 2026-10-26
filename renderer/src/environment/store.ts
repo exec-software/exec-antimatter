@@ -32,9 +32,27 @@ const NO_DEBUG: DebugState = {
   error: null,
 };
 
+export interface CodeWorkspaceContext {
+  threadId: string | null;
+  title: string;
+  path: string | null;
+  available: boolean;
+  reason?: string;
+  ready: boolean;
+}
+export interface CodeWorkspaceActions {
+  chooseWorkspace(): Promise<string | null>;
+  bindWorkspace(path: string): Promise<string | null>;
+}
+
 export interface EnvironmentState {
   root: string;
   ready: boolean;
+  boundThreadId: string | null;
+  boundChatTitle: string;
+  pendingWorkspace: CodeWorkspaceContext | null;
+  workspaceUnavailable: string | null;
+  workspaceSwitching: boolean;
   /** Directory path → its children. Loaded a level at a time as things are expanded. */
   tree: Record<string, FileEntry[]>;
   expanded: string[];
@@ -65,6 +83,7 @@ export interface EnvironmentState {
 const EMPTY: EnvironmentState = {
   root: '',
   ready: false,
+  boundThreadId: null, boundChatTitle: '', pendingWorkspace: null, workspaceUnavailable: null, workspaceSwitching: false,
   tree: {},
   expanded: [],
   files: [],
@@ -89,6 +108,14 @@ let openRequest = 0;
 let runRequest = 0;
 let nyBuildVersion = 0;
 let projectRequest = 0;
+let workspaceContext: CodeWorkspaceContext | null = null;
+let workspaceCallbacks: CodeWorkspaceActions | null = null;
+let workspaceContextVersion = 0;
+let workspaceContextKey = '';
+let workspaceContextConfigured = false;
+const contextKey = (context: CodeWorkspaceContext) => JSON.stringify([context.threadId, context.path, context.available, context.ready, context.reason]);
+const hasWork = () => !!state.task || state.nyBuilding || !!(state.run && !state.run.exit) || state.debug.phase !== 'stopped';
+export const environmentSnapshot = (): Readonly<EnvironmentState> => state;
 const projectTargets = new Map<string, NilProjectTarget>();
 const commands = new Map<string, string>();
 const completedRuns = new Map<string, { code: number; signal?: number }>();
@@ -106,6 +133,33 @@ const subscribe = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
+
+async function waitForWorkspaceSwitch(): Promise<void> {
+  while (state.workspaceSwitching) await new Promise<void>(resolve => {
+    const unsubscribe = subscribe(() => {
+      if (!state.workspaceSwitching) { unsubscribe(); resolve(); }
+    });
+  });
+}
+
+/** Host binding events can reach React before the picker/bind IPC reply does. */
+async function adoptChosenWorkspace(path: string, context: CodeWorkspaceContext | null, version: number): Promise<boolean> {
+  const sameChoice = () => workspaceContext?.threadId === context?.threadId && workspaceContext?.path === path;
+  const waitingForHost = workspaceContext?.threadId === context?.threadId && workspaceContext?.ready === false;
+  if (version !== workspaceContextVersion && !sameChoice() && !waitingForHost) return false;
+  if (workspaceContext && (version === workspaceContextVersion || waitingForHost)) {
+    workspaceContext = { ...workspaceContext, path, available: true, ready: true, reason: undefined };
+    // Keep the last prop key until React delivers the host's changed binding. A sync store
+    // render can otherwise replay the old props before its queued setState is committed.
+    workspaceContextVersion++;
+  }
+  if (workspaceContext) {
+    await actions.switchWorkspace('preserve');
+    await waitForWorkspaceSwitch();
+    return sameChoice() && state.root === path && !state.pendingWorkspace;
+  }
+  return actions.open(path);
+}
 
 const api = () => window.electronAPI.environment;
 
@@ -156,42 +210,112 @@ function saveBreakpoints(root: string, breakpoints: Breakpoint[]): void {
 }
 
 export const actions = {
-  /** Opens a directory as the environment. Null means "whatever the workspace already is". */
-  async open(directory: string | null): Promise<void> {
+  /** Follow the active chat without discarding buffers or stopping tasks implicitly. */
+  async followWorkspace(context: CodeWorkspaceContext, callbacks: CodeWorkspaceActions): Promise<void> {
+    workspaceContextConfigured = true;
+    workspaceCallbacks = callbacks;
+    const key = contextKey(context);
+    if (key === workspaceContextKey) {
+      if (state.boundThreadId === context.threadId && state.boundChatTitle !== context.title) set({ boundChatTitle: context.title });
+      return;
+    }
+    workspaceContext = context;
+    workspaceContextKey = key;
+    const version = ++workspaceContextVersion;
+    if (!context.ready) { set({ pendingWorkspace: context }); return; }
+    const changesRoot = !context.available || context.path !== state.root;
+    if (state.root && changesRoot && (dirtyFilePaths().length || hasWork())) {
+      set({ pendingWorkspace: context }); return;
+    }
+    await actions.switchWorkspace('preserve', version);
+  },
+
+  async switchWorkspace(choice: 'save' | 'discard' | 'preserve', expectedVersion = workspaceContextVersion): Promise<boolean> {
+    const context = workspaceContext;
+    if (!context?.ready || expectedVersion !== workspaceContextVersion || state.workspaceSwitching) return false;
+    set({ workspaceSwitching: true, error: '' });
+    try {
+      const changesRoot = !context.available || context.path !== state.root;
+      if (choice === 'save' && !await actions.saveAll()) return false;
+      if (expectedVersion !== workspaceContextVersion) return false;
+      if (choice === 'preserve' && state.root && changesRoot && (dirtyFilePaths().length || hasWork())) {
+        set({ pendingWorkspace: context }); return false;
+      }
+      if (hasWork() && changesRoot) await actions.stop();
+      if (expectedVersion !== workspaceContextVersion) return false;
+      if (!context.available) {
+        openRequest++; workspaceVersion++; runRequest++; nyBuildVersion++; projectRequest++;
+        set({ ...EMPTY, ready: true, boundThreadId: context.threadId, boundChatTitle: context.title,
+          workspaceUnavailable: context.reason || 'This chat’s folder is unavailable. Choose a folder to continue.',
+          outputEpoch: state.outputEpoch + 1, workspaceSwitching: true });
+        return true;
+      }
+      const opened = await actions.open(context.path, context.threadId ?? undefined, context.title);
+      if (opened && expectedVersion === workspaceContextVersion) set({ pendingWorkspace: null, workspaceUnavailable: null });
+      return opened;
+    } finally {
+      set({ workspaceSwitching: false });
+      // A newer chat may have arrived while an older open/save was awaiting IPC.
+      if (expectedVersion !== workspaceContextVersion && workspaceContext?.ready) {
+        const latest = workspaceContext;
+        if (state.root && latest.path !== state.root && (dirtyFilePaths().length || hasWork())) set({ pendingWorkspace: latest });
+        else void actions.switchWorkspace('preserve');
+      }
+    }
+  },
+
+  async chooseFolder(): Promise<void> {
+    if (state.busy || state.workspaceSwitching || state.pendingWorkspace || hasWork()) return;
+    const version = workspaceContextVersion;
+    const context = workspaceContext; const callbacks = workspaceCallbacks;
+    if (!await actions.saveAll() || version !== workspaceContextVersion) return;
+    try {
+      const chosen = callbacks ? await callbacks.chooseWorkspace() : await window.electronAPI.workspace.chooseDirectory();
+      if (chosen) await adoptChosenWorkspace(chosen, context, version);
+    } catch (error) { if (version === workspaceContextVersion) set({ error: readable(error) }); }
+  },
+
+  /** Open a host-selected folder; chat IDs bind the host's file service to the same identity. */
+  async open(directory: string | null, threadId?: string, chatTitle = ''): Promise<boolean> {
     const opening = ++openRequest;
+    const previousRoot = state.root;
+    // Invalidate outstanding root-relative reads/saves before the host begins switching.
+    if (directory !== previousRoot) { workspaceVersion++; runRequest++; nyBuildVersion++; }
+    projectRequest++;
     set({ busy: true, error: '' });
     try {
-      const { root, entries } = await api().open(directory);
-      if (opening !== openRequest) return;
-      if (root !== state.root) { workspaceVersion++; runRequest++; nyBuildVersion++; }
-      const changed = root !== state.root;
+      const { root, entries } = await api().open(directory, threadId);
+      if (opening !== openRequest) return false;
+      const changed = root !== previousRoot;
       set({
-        ...(changed ? { project: null, projectError: null, diagnostics: [], buildOutput: '', buildResult: null, task: null, debug: NO_DEBUG } : {}),
-        root,
-        ready: true,
-        tree: { '': entries },
-        expanded: [],
-        // Files from another root are meaningless here.
-        files: root === state.root ? state.files : [],
-        activePath: root === state.root ? state.activePath : null,
-        breakpoints: loadBreakpoints(root),
-        run: root === state.root ? state.run : null,
-        nyBuilding: root === state.root ? state.nyBuilding : false,
+        ...(changed ? { project: null, projectError: null, diagnostics: [], buildOutput: '', buildResult: null, task: null, debug: NO_DEBUG,
+          command: '', reveal: null, outputEpoch: state.outputEpoch + 1 } : {}),
+        root, ready: true, boundThreadId: threadId ?? null, boundChatTitle: chatTitle,
+        workspaceUnavailable: null, tree: { '': entries }, expanded: [],
+        files: changed ? [] : state.files,
+        activePath: changed ? null : state.activePath,
+        breakpoints: loadBreakpoints(root), run: changed ? null : state.run,
+        nyBuilding: changed ? false : state.nyBuilding,
       });
       await actions.refreshProject();
+      return opening === openRequest;
     } catch (error) {
       if (opening === openRequest) set({ error: readable(error) });
+      return false;
     } finally {
       if (opening === openRequest) set({ busy: false });
     }
   },
 
   async reload(directory = ''): Promise<void> {
+    if (!state.root || state.busy) return;
+    const version = workspaceVersion;
     try {
       const entries = await api().list(directory);
+      if (version !== workspaceVersion) return;
       set({ tree: { ...state.tree, [directory]: entries } });
     } catch (error) {
-      set({ error: readable(error) });
+      if (version === workspaceVersion) set({ error: readable(error) });
     }
   },
 
@@ -205,6 +329,7 @@ export const actions = {
   },
 
   async openFile(path: string): Promise<void> {
+    if (!state.root || state.busy) return;
     const version = workspaceVersion;
     const already = state.files.find((file) => file.path === path);
     if (already && !/\.nil$/i.test(path)) {
@@ -267,13 +392,14 @@ export const actions = {
   async save(path?: string): Promise<boolean> {
     const file = path ? state.files.find((entry) => entry.path === path) : active();
     if (!file || file.binary) return false;
-    const root = state.root;
+    const root = state.root; const version = workspaceVersion;
+    if (state.busy) return false;
 
     try {
       if (!await api().unchanged(file.path, file.modified)) throw new Error(`${file.path} changed on disk. Reopen it or reconcile the changes before saving.`);
-      if (root !== state.root) return false;
+      if (root !== state.root || version !== workspaceVersion || state.busy) return false;
       const written = await api().write(file.path, file.text);
-      if (root !== state.root) return false;
+      if (root !== state.root || version !== workspaceVersion || state.busy) return false;
       set({
         files: state.files.map((entry) =>
           entry.path === file.path ? { ...entry, saved: written.text, modified: written.modified } : entry
@@ -283,45 +409,55 @@ export const actions = {
       if (/(^|\/)nil\.project\.json$/.test(file.path)) await actions.refreshProject();
       return true;
     } catch (error) {
-      set({ error: readable(error) });
+      if (root === state.root && version === workspaceVersion) set({ error: readable(error) });
       return false;
     }
   },
 
   async create(path: string, kind: 'file' | 'directory'): Promise<void> {
+    if (!state.root || state.busy || state.workspaceSwitching) return;
+    const version = workspaceVersion;
     try {
       const entry = await api().create(path, kind);
+      if (version !== workspaceVersion) return;
       const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
       await actions.reload(parent);
-      if (kind === 'file') await actions.openFile(entry.path);
+      if (version === workspaceVersion && kind === 'file') await actions.openFile(entry.path);
     } catch (error) {
-      set({ error: readable(error) });
+      if (version === workspaceVersion) set({ error: readable(error) });
     }
   },
 
   async rename(from: string, to: string): Promise<void> {
+    if (!state.root || state.busy || state.workspaceSwitching) return;
+    const version = workspaceVersion;
     try {
       await api().rename(from, to);
+      if (version !== workspaceVersion) return;
       const parent = to.includes('/') ? to.slice(0, to.lastIndexOf('/')) : '';
       await actions.reload(parent);
       if (parent !== '') await actions.reload('');
+      if (version !== workspaceVersion) return;
       set({
         files: state.files.map((file) => (file.path === from ? { ...file, path: to } : file)),
         activePath: state.activePath === from ? to : state.activePath,
       });
     } catch (error) {
-      set({ error: readable(error) });
+      if (version === workspaceVersion) set({ error: readable(error) });
     }
   },
 
   async remove(path: string): Promise<void> {
+    if (!state.root || state.busy || state.workspaceSwitching) return;
+    const version = workspaceVersion;
     try {
       await api().remove(path);
+      if (version !== workspaceVersion) return;
       const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
       await actions.reload(parent);
-      actions.close(path);
+      if (version === workspaceVersion) actions.close(path);
     } catch (error) {
-      set({ error: readable(error) });
+      if (version === workspaceVersion) set({ error: readable(error) });
     }
   },
 
@@ -374,23 +510,29 @@ export const actions = {
   },
 
   async createProject(name: string, language: NilProjectLanguage): Promise<boolean> {
-    if (state.task || state.busy || state.nyBuilding || state.debug.phase !== 'stopped' || (state.run && !state.run.exit) || !await actions.saveAll()) return false;
+    if (state.pendingWorkspace || state.workspaceSwitching || state.task || state.busy || state.nyBuilding || state.debug.phase !== 'stopped' || (state.run && !state.run.exit)) return false;
+    const contextVersion = workspaceContextVersion;
+    const context = workspaceContext; const callbacks = workspaceCallbacks;
+    if (!await actions.saveAll() || contextVersion !== workspaceContextVersion) return false;
     try {
       const created = await window.electronAPI.nilProject.create(name, language);
-      if (!created) return false;
-      await actions.open(created.root);
+      if (!created || contextVersion !== workspaceContextVersion) return false;
+      if (context?.threadId && callbacks) {
+        const bound = await callbacks.bindWorkspace(created.root);
+        if (!bound || !await adoptChosenWorkspace(bound, context, contextVersion)) return false;
+      } else await actions.open(created.root);
       if (state.root !== created.root) return false;
       await actions.openFile(created.entry);
       await actions.refreshProject();
       return true;
-    } catch (error) { set({ error: readable(error) }); return false; }
+    } catch (error) { if (workspaceContext?.threadId === context?.threadId) set({ error: readable(error) }); return false; }
   },
 
   async check(): Promise<void> { await buildTask('check'); },
   async build(): Promise<void> { await buildTask('build'); },
 
   async run(): Promise<void> {
-    if (state.task || state.nyBuilding || state.busy || state.projectLoading || state.debug.phase !== 'stopped') return;
+    if (state.pendingWorkspace || state.workspaceSwitching || state.workspaceUnavailable || state.task || state.nyBuilding || state.busy || state.projectLoading || state.debug.phase !== 'stopped') return;
     const request = ++runRequest; const version = workspaceVersion; const root = state.root;
     const file = active(); const command = state.command; const project = state.project;
     const current = () => version === workspaceVersion && request === runRequest && root === state.root;
@@ -446,7 +588,7 @@ export const actions = {
   },
 
   async debug(): Promise<void> {
-    if (state.busy || state.task || state.nyBuilding || state.projectLoading || state.debug.phase !== 'stopped') return;
+    if (state.pendingWorkspace || state.workspaceSwitching || state.workspaceUnavailable || state.busy || state.task || state.nyBuilding || state.projectLoading || state.debug.phase !== 'stopped') return;
     const version = workspaceVersion; const request = ++runRequest; const file = active(); const project = state.project;
     const current = () => version === workspaceVersion && request === runRequest;
     set({ task: 'debug' });
@@ -505,7 +647,7 @@ export const actions = {
 };
 
 async function buildTask(mode: 'check' | 'build'): Promise<void> {
-  if (state.task || state.nyBuilding || state.busy || state.projectLoading || state.debug.phase !== 'stopped' || (state.run && !state.run.exit)) return;
+  if (state.pendingWorkspace || state.workspaceSwitching || state.workspaceUnavailable || state.task || state.nyBuilding || state.busy || state.projectLoading || state.debug.phase !== 'stopped' || (state.run && !state.run.exit)) return;
   const version = workspaceVersion; const token = ++nyBuildVersion;
   const project = state.project; const file = active(); const target = state.target;
   const current = () => version === workspaceVersion && token === nyBuildVersion;
@@ -567,7 +709,7 @@ export function useEnvironment(): EnvironmentState {
   const snapshot = useSyncExternalStore(subscribe, () => state);
   useEffect(() => {
     wire();
-    if (!state.ready && !state.busy) void actions.open(null);
+    if (!workspaceContextConfigured && !state.ready && !state.busy) void actions.open(null);
   }, []);
   return snapshot;
 }

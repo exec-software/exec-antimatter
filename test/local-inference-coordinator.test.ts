@@ -6,7 +6,7 @@ function harness() {
   const calls: string[] = [];
   const state = { native: { running: false, ownership: null as 'app' | 'external' | null },
     router: { running: false, ownership: null as 'app' | 'external' | null }, routerId: 'router',
-    direct: [] as Array<{ running: boolean; ownership: 'app' | 'external'; sourceId: string }>,
+    direct: [] as Array<{ running: boolean; ownership: 'app' | 'external'; sourceId: string; endpoint?: string }>,
     busy: new Set<string>(), preview: false };
   const deps: LocalInferenceCoordinatorDeps = {
     nativeSourceId: 'native', previewSourceId: 'preview', busy: (id) => state.busy.has(id),
@@ -83,4 +83,41 @@ test('same direct engine and same router are not retired by their own request re
   f.state.direct = []; f.state.router = { running: true, ownership: 'app' }; f.state.busy.add('router');
   await f.coordinator.run(() => f.coordinator.retireFor({ kind: 'router', sourceId: 'router' }));
   assert.deepEqual(f.calls, []);
+});
+
+test('fresh inspection retires a stale external record without blocking the next engine', async () => {
+  const f = harness(); f.state.direct = [{ sourceId: 'external', running: true, ownership: 'external' }];
+  let inspections = 0;
+  f.deps.direct.inspect = async () => { inspections++; f.state.direct = []; return []; };
+  await f.coordinator.run(async () => { await f.coordinator.retireFor({ kind: 'native' }); f.calls.push('native-start'); });
+  assert.equal(inspections, 1); assert.deepEqual(f.calls, ['native-start']);
+});
+
+test('same-endpoint aliases reuse one service while a busy alias protects it from a different backend', async () => {
+  const f = harness(); const endpoint = 'http://127.0.0.1:8086';
+  f.state.direct = [
+    { sourceId: 'original', running: true, ownership: 'app', endpoint },
+    { sourceId: 'alias', running: true, ownership: 'app', endpoint },
+  ];
+  f.state.busy.add('alias');
+  await f.coordinator.run(() => f.coordinator.retireFor({ kind: 'direct', sourceId: 'third-alias', endpoint }));
+  assert.deepEqual(f.calls, [], 'same endpoint must not be unloaded to prepare its alias');
+  await assert.rejects(f.coordinator.run(() => f.coordinator.retireFor({ kind: 'native' })), /serving a request/);
+  assert.deepEqual(f.calls, [], 'all aliases are checked before any stop is issued');
+});
+
+test('cancellation during retirement waits for the stop then prevents a replacement start', async () => {
+  const f = harness(); f.state.native = { running: true, ownership: 'app' };
+  let release!: () => void; const barrier = new Promise<void>((resolve) => { release = resolve; });
+  const stop = f.deps.native.stop; f.deps.native.stop = async () => { f.calls.push('retiring'); await barrier; return stop(); };
+  const controller = new AbortController();
+  const run = f.coordinator.run(async () => {
+    await f.coordinator.retireFor({ kind: 'direct', sourceId: 'next' }, controller.signal); f.calls.push('replacement-start');
+  }, controller.signal);
+  let settled = false;
+  const rejected = assert.rejects(run, /cancel switch/).then(() => { settled = true; });
+  await new Promise<void>((resolve) => setImmediate(resolve)); controller.abort(new Error('cancel switch'));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(settled, false); assert.deepEqual(f.calls, ['retiring']);
+  release(); await rejected; assert.deepEqual(f.calls, ['retiring', 'native-stop']);
 });

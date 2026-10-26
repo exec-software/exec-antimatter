@@ -397,7 +397,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // The coding environment: files, running, and the debugger
   environment: {
-    open: (directory: string | null) => ipcRenderer.invoke('env:open', directory),
+    open: (directory: string | null, threadId?: string) => ipcRenderer.invoke('env:open', directory, threadId),
     list: (directory: string) => ipcRenderer.invoke('env:list', directory),
     read: (path: string) => ipcRenderer.invoke('env:read', path),
     write: (path: string, text: string) => ipcRenderer.invoke('env:write', path, text),
@@ -583,6 +583,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Workspace
   workspace: {
     chooseDirectory: (threadId?: string): Promise<string | null> => ipcRenderer.invoke('workspace:choose-directory', threadId),
+    setDirectory: (threadId: string, directory: string): Promise<string> => ipcRenderer.invoke('workspace:set-directory', threadId, directory),
     chooseFile: (options?: { title?: string }): Promise<string | null> =>
       ipcRenderer.invoke('workspace:choose-file', options),
   },
@@ -658,6 +659,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     subscribe('snitch:changed', callback),
 
   // What the window looked like for a turn: how full it was, and what had to be folded away.
+  onChatNotice: (callback: (notice: import('../api/toasts').ToastInput & { id: string; threadId: string }) => void) => subscribe('chat:notice', callback),
   onChatContext: (callback: (report: unknown) => void) => subscribe('chat:context', callback),
   onMemoryChanged: (callback: (change: { at: number }) => void) => subscribe('memory:changed', callback),
 

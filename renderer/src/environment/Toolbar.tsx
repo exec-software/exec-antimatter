@@ -23,6 +23,7 @@ export function Toolbar() {
   const debugging = state.debug.phase !== 'stopped';
   const paused = state.debug.phase === 'paused';
   const working = running || debugging;
+  const switching = state.workspaceSwitching || !!state.pendingWorkspace || !!state.workspaceUnavailable;
   const dirty = !!file && isDirty(file);
   const canCompile = !!state.sdk?.compiler && (!state.project || !!state.sdk.builder) && !state.projectError;
   const canRun = state.project ? canCompile && (state.target === 'native' || !!state.sdk?.interpreter)
@@ -69,11 +70,11 @@ export function Toolbar() {
   return <div className="shrink-0 border-b border-line bg-surface-2" aria-label="Build and run">
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-3 py-2">
       {working ? <button type="button" onClick={() => void (debugging ? actions.debugStop() : actions.stop())} className="inline-flex items-center gap-1.5 rounded-md bg-danger px-2.5 py-1.5 text-[11px] font-semibold text-on-danger"><CircleStop size={12} />Stop</button>
-        : <button type="button" onClick={() => { showCodePane('output'); void actions.run(); }} disabled={!canRun || state.busy || state.projectLoading} className={primary} title={state.project ? 'Run project — Ctrl+F5 (saves all files first)' : 'Run — Ctrl+F5 (saves files first)'}><Play size={12} />Run</button>}
-      <button type="button" onClick={() => { showCodePane('output'); void actions.debug(); }} disabled={!canDebug || working || state.busy || state.projectLoading} title={nativeDebug ? 'Source debugging uses the NIL VM. Select NIL VM to debug.' : canDebug ? 'Debug — F5 (saves files first)' : 'A compatible debugger is required for this language'} className={button}><Bug size={12} />Debug</button>
+        : <button type="button" onClick={() => { showCodePane('output'); void actions.run(); }} disabled={!canRun || state.busy || state.projectLoading || switching} className={primary} title={state.project ? 'Run project — Ctrl+F5 (saves all files first)' : 'Run — Ctrl+F5 (saves files first)'}><Play size={12} />Run</button>}
+      <button type="button" onClick={() => { showCodePane('output'); void actions.debug(); }} disabled={!canDebug || working || state.busy || state.projectLoading || switching} title={nativeDebug ? 'Source debugging uses the NIL VM. Select NIL VM to debug.' : canDebug ? 'Debug — F5 (saves files first)' : 'A compatible debugger is required for this language'} className={button}><Bug size={12} />Debug</button>
       {(state.project || source) && <>
-        <button type="button" className={button} disabled={working || state.busy || !canCompile || state.projectLoading} onClick={() => { showCodePane('output'); void actions.check(); }} title="Save all files and run compiler and analyzer checks"><CheckCheck size={12} />Check</button>
-        <button type="button" className={button} disabled={working || state.busy || !canCompile || state.projectLoading} onClick={() => { showCodePane('output'); void actions.build(); }} title="Build — Ctrl+Shift+B (saves all files first)"><Hammer size={12} />Build</button>
+        <button type="button" className={button} disabled={working || state.busy || !canCompile || state.projectLoading || switching} onClick={() => { showCodePane('output'); void actions.check(); }} title="Save all files and run compiler and analyzer checks"><CheckCheck size={12} />Check</button>
+        <button type="button" className={button} disabled={working || state.busy || !canCompile || state.projectLoading || switching} onClick={() => { showCodePane('output'); void actions.build(); }} title="Build — Ctrl+Shift+B (saves all files first)"><Hammer size={12} />Build</button>
       </>}
       {state.project && <label className="ml-1 inline-flex items-center gap-1.5 text-[10px] text-ink-3">Target<select aria-label="Build target" value={state.target} disabled={working || state.busy} onChange={event => actions.setTarget(event.target.value as 'vm' | 'native')} className="rounded-md border border-line bg-surface px-1.5 py-1.5 text-[11px] text-ink focus:border-primary focus:outline-none"><option value="vm">NIL VM</option><option value="native">Native</option></select></label>}
       <span className="min-w-0 flex-1" />

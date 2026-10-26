@@ -135,6 +135,7 @@ export function CodeEditor({ file }: Props) {
   /** Per-file editor state, so switching tabs keeps the cursor and the undo history. */
   const states = useRef(new Map<string, EditorState>());
   const appearance = useRef(new Compartment());
+  const editing = useRef(new Compartment());
   const [nyStatus, setNyStatus] = useState('NIL · Local snippets');
   /** The listener lives as long as the view, so it reads the current path rather than closing over one. */
   const activePath = useRef(file.path);
@@ -200,7 +201,7 @@ export function CodeEditor({ file }: Props) {
         EditorView.updateListener.of((update) => {
           if (update.docChanged) actions.edit(activePath.current, update.state.doc.toString());
         }),
-        EditorState.readOnly.of(content.binary),
+        editing.current.of(EditorState.readOnly.of(content.binary || state.busy || state.workspaceSwitching)),
       ],
     });
   };
@@ -222,6 +223,10 @@ export function CodeEditor({ file }: Props) {
       if (view.current) states.current.set(file.path, view.current.state);
     };
   }, [file.path]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: editing.current.reconfigure(EditorState.readOnly.of(file.binary || state.busy || state.workspaceSwitching)) });
+  }, [file.path, file.binary, state.busy, state.workspaceSwitching]);
 
   /**
    * The store is the truth for the text, so an edit made elsewhere — the assistant inserting a

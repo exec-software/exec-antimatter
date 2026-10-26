@@ -8,6 +8,7 @@ import type { InferenceSource } from './sourceStore';
 import type { SourceReadiness } from './sourceReadiness';
 import { ensurePrivateDirectory, writePrivateFileAtomic } from './privateState';
 import { hagCapability, launchHag, HagProcessCleanupError, type HagProcess } from './hagProcess';
+import { abortableRead, LocalInferenceQueue } from './localInferenceQueue';
 
 export { HAG_SOURCE_ID, HAG_MODEL_ID } from '../api/hag';
 export const HAG_PORT = 6769;
@@ -114,7 +115,7 @@ export interface HagExperimentalOptions {
   busy(): boolean;
   register(source: InferenceSource): void;
   remove(): void;
-  beforeStart(): Promise<void>;
+  beforeStart(signal?: AbortSignal): Promise<void>;
   changed(state: HagExperimentalState): void;
   capability?: typeof hagCapability;
   verifyModel?: typeof verifyHagModel;
@@ -128,7 +129,7 @@ export class HagExperimental {
   private phase: HagExperimentalState['status'] = 'disabled';
   private error: string | null = null;
   private progress: HagExperimentalState['downloadProgress'] = null;
-  private tail: Promise<unknown> = Promise.resolve();
+  private readonly operations = new LocalInferenceQueue();
   private verifiedPath: string | null = null;
   private stopping = false;
   private operation = new AbortController();
@@ -142,8 +143,8 @@ export class HagExperimental {
   private get settingsPath(): string { return join(this.options.directory, 'settings.json'); }
   private save(): void { writePrivateFileAtomic(this.settingsPath, JSON.stringify(this.saved, null, 2) + '\n'); }
   private changed(): void { this.options.changed(this.state()); }
-  private queue<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.tail.then(fn, fn); this.tail = next.then(() => undefined, () => undefined); return next;
+  private queue<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.operations.run(fn, signal);
   }
   private capability() { return (this.options.capability ?? hagCapability)(this.options.vendorRoot); }
   state(): HagExperimentalState {
@@ -203,32 +204,47 @@ export class HagExperimental {
       return this.state();
     } catch (error) { this.phase = 'error'; this.error = error instanceof Error ? error.message : String(error); this.progress = null; this.changed(); throw error; }
   }); }
-  start(): Promise<void> { return this.queue(async () => {
+  start(signal?: AbortSignal): Promise<void> { return this.queue(async () => {
+    signal?.throwIfAborted();
     this.operation = new AbortController();
     if (!this.saved.enabled) throw new Error('Enable HAG in Settings before selecting its model.');
     if (this.process && this.phase === 'ready') return;
     if (this.phase === 'error') throw new Error(this.error ?? 'Re-enable HAG in Settings to retry.');
+    const operation = this.operation;
+    const abort = () => operation.abort(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
     try {
       const capability = this.capability();
       if (!capability.device || !this.saved.modelPath) throw new Error(capability.reason ?? 'The HAG checkpoint is unavailable.');
       this.phase = 'starting'; this.changed();
-      await (this.options.verifyModel ?? verifyHagModel)(this.saved.modelPath);
-      await this.options.beforeStart();
+      await abortableRead((this.options.verifyModel ?? verifyHagModel)(this.saved.modelPath), operation.signal);
+      operation.signal.throwIfAborted();
+      await this.options.beforeStart(operation.signal);
+      operation.signal.throwIfAborted();
       const config = join(this.options.directory, 'config.yaml');
       writePrivateFileAtomic(config, hagConfig(this.saved.modelPath, capability.device));
       const generation = ++this.generation;
       this.process = await (this.options.launch ?? launchHag)({ binary: join(this.options.vendorRoot, 'bin', 'beholdd'), config,
-        port: HAG_PORT, modelId: HAG_MODEL_ID, signal: this.operation.signal, onExit: (reason, retired = true) => {
+        port: HAG_PORT, modelId: HAG_MODEL_ID, signal: operation.signal, onExit: (reason, retired = true) => {
           if (generation !== this.generation) return;
           if (retired) this.process = null;
           if (!this.stopping) { this.phase = 'error'; this.error = reason; this.changed(); }
         } });
+      if (operation.signal.aborted) {
+        await this.stopNow(true);
+        operation.signal.throwIfAborted();
+      }
       this.phase = 'ready'; this.error = null; this.changed();
     } catch (error) {
       if (error instanceof HagProcessCleanupError) this.process = error.process;
-      this.phase = 'error'; this.error = error instanceof Error ? error.message : String(error); this.changed(); throw error;
+      const cancelled = operation.signal.aborted && !this.process;
+      this.phase = cancelled ? 'stopped' : 'error';
+      this.error = cancelled ? null : error instanceof Error ? error.message : String(error);
+      this.changed(); throw error;
+    } finally {
+      signal?.removeEventListener('abort', abort);
     }
-  }); }
+  }, signal); }
   stop(force = false): Promise<void> {
     if (force) this.operation.abort();
     return this.queue(() => this.stopNow(force));

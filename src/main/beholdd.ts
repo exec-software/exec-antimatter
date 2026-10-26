@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { abortableRead, LocalInferenceQueue } from './localInferenceQueue';
 
 /** beholdd v2's default listener. The legacy exec-bog service keeps 6767. */
 export const DEFAULT_HOST = '127.0.0.1';
@@ -65,18 +66,7 @@ let logs: string[] = [];
 let shuttingDown = false;
 
 /** A rejection must not poison the queue for later lifecycle requests. */
-export class LifecycleQueue {
-  private tail: Promise<void> = Promise.resolve();
-
-  run<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.tail.then(operation, operation);
-    this.tail = result.then(
-      () => undefined,
-      () => undefined
-    );
-    return result;
-  }
-}
+export class LifecycleQueue extends LocalInferenceQueue {}
 
 const lifecycle = new LifecycleQueue();
 
@@ -285,24 +275,28 @@ async function waitForEndpoint(
   host: string,
   port: number,
   process: ChildProcess,
-  timeoutMs = STARTUP_TIMEOUT_MS
+  timeoutMs = STARTUP_TIMEOUT_MS,
+  signal?: AbortSignal
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (child === process && process.exitCode === null && Date.now() < deadline) {
-    if (await endpointAnswers(host, port)) return true;
-    await new Promise<void>((resolve) => setTimeout(resolve, ENDPOINT_RETRY_MS));
+    signal?.throwIfAborted();
+    if (await abortableRead(endpointAnswers(host, port), signal)) return true;
+    await abortableRead(new Promise<void>((resolve) => setTimeout(resolve, ENDPOINT_RETRY_MS)), signal);
   }
   return false;
 }
 
-async function startUnlocked(options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus> {
+async function startUnlocked(options: { configPath?: string; host?: string; port?: number }, signal?: AbortSignal): Promise<BeholddStatus> {
+  signal?.throwIfAborted();
   if (shuttingDown) throw new Error('Antimatter is shutting down');
   if (nativeFault) throw new Error(`${nativeFault} Restart the native engine explicitly after resolving the cause.`);
   if (nativeOwner) return status();
 
   if (child && child.exitCode === null) {
     const current = runningWith;
-    if (current && (await waitForEndpoint(current.host, current.port, child))) {
+    if (current && (await waitForEndpoint(current.host, current.port, child, STARTUP_TIMEOUT_MS, signal))) {
+      signal?.throwIfAborted();
       ownedReady = true;
       return status();
     }
@@ -334,7 +328,8 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
   // A previous Antimatter crash or a separately managed service may already own this listener.
   // Probe before requiring our binary or config: an existing endpoint is usable even on a fresh
   // install, but it remains explicitly external and is never killed from Stop/Quit.
-  const existingReady = await endpointAnswers(host, port);
+  const existingReady = await abortableRead(endpointAnswers(host, port), signal);
+  signal?.throwIfAborted();
   // Quit can arrive during this probe. The contained native branch also checks its abort signal
   // after identity verification and throughout the bounded startup wait.
   if (shuttingDown) throw new Error('Antimatter is shutting down');
@@ -371,8 +366,10 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
   if (native && configText !== null) {
     const generation = ++nativeGeneration;
     const operation = new AbortController(); nativeStarting = operation;
+    const abort = () => operation.abort(signal?.reason);
+    signal?.addEventListener('abort', abort, { once: true });
     try {
-      const identity = await nativeHagIdentity(binaryPath, configPath, configText, native);
+      const identity = await abortableRead(nativeHagIdentity(binaryPath, configPath, configText, native), operation.signal);
       operation.signal.throwIfAborted();
       if (shuttingDown) throw new Error('Antimatter is shutting down');
       nativeOwner = await launchHag({ binary: binaryPath, config: configPath, port, modelId: native.modelId,
@@ -384,16 +381,26 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
           if (retired) { nativeOwner = null; startedAt = null; runningWith = null; }
         },
       });
+      if (operation.signal.aborted) {
+        await nativeOwner.stop();
+        nativeOwner = null;
+        operation.signal.throwIfAborted();
+      }
       ownedReady = true;
       appendLog(`Qualified native Beholdd is ready at http://${host}:${port}; all models are cold. Only OpenMythos HAG is qualified for execution in this service.`);
     } catch (error) {
       if (error instanceof HagProcessCleanupError) nativeOwner = error.process;
-      nativeFault = error instanceof Error ? error.message : String(error);
-      appendLog(nativeFault);
+      const detail = error instanceof Error ? error.message : String(error);
+      // A cleanly cancelled start is retryable; failed containment cleanup remains a hard fault.
+      nativeFault = operation.signal.aborted && !nativeOwner ? null : detail;
+      appendLog(detail);
       ownedReady = false;
       if (!nativeOwner) { startedAt = null; runningWith = null; }
       throw error;
-    } finally { if (nativeStarting === operation) nativeStarting = null; }
+    } finally {
+      signal?.removeEventListener('abort', abort);
+      if (nativeStarting === operation) nativeStarting = null;
+    }
     return status();
   }
 
@@ -436,11 +443,19 @@ async function startUnlocked(options: { configPath?: string; host?: string; port
   // Do not merely wait for the process to survive its first few milliseconds. A renderer can
   // send immediately after opening, so Start resolves only after the HTTP listener is actually
   // accepting requests (or after a bounded timeout that leaves the logs available for diagnosis).
-  if (await waitForEndpoint(host, port, next)) {
-    if (child === next) ownedReady = true;
-    appendLog(`beholdd is ready at http://${connectHost(host)}:${port}`);
-  } else if (child === next && next.exitCode === null) {
-    appendLog(`beholdd is running but did not answer HTTP within ${STARTUP_TIMEOUT_MS / 1000}s`);
+  try {
+    if (await waitForEndpoint(host, port, next, STARTUP_TIMEOUT_MS, signal)) {
+      signal?.throwIfAborted();
+      if (child === next) ownedReady = true;
+      appendLog(`beholdd is ready at http://${connectHost(host)}:${port}`);
+    } else if (child === next && next.exitCode === null) {
+      appendLog(`beholdd is running but did not answer HTTP within ${STARTUP_TIMEOUT_MS / 1000}s`);
+    }
+  } catch (error) {
+    if (signal?.aborted && child === next && !await terminateChildProcess(next)) {
+      throw new Error('Cancelled beholdd startup could not be retired; another engine was not started.');
+    }
+    throw error;
   }
 
   return status();
@@ -473,7 +488,8 @@ async function stopUnlocked(): Promise<BeholddStatus> {
  * Stop then start, so a wedged server is one button rather than two. Sequencing lives here
  * because the renderer cannot guarantee the stop finished before the start begins.
  */
-async function restartUnlocked(options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus> {
+async function restartUnlocked(options: { configPath?: string; host?: string; port?: number }, signal?: AbortSignal): Promise<BeholddStatus> {
+  signal?.throwIfAborted();
   if (externalEndpoint) {
     appendLog('The listener is managed outside Antimatter and cannot be restarted here.');
     return status();
@@ -483,12 +499,12 @@ async function restartUnlocked(options: { configPath?: string; host?: string; po
     throw new Error('beholdd could not be stopped; refusing to start a second server on the same listener');
   }
   nativeFault = null;
-  return startUnlocked(options);
+  return startUnlocked(options, signal);
 }
 
 /** Lifecycle mutations share one queue across every mounted Settings control and startup. */
-export const start = (options: { configPath?: string; host?: string; port?: number }): Promise<BeholddStatus> =>
-  lifecycle.run(() => startUnlocked(options));
+export const start = (options: { configPath?: string; host?: string; port?: number }, signal?: AbortSignal): Promise<BeholddStatus> =>
+  lifecycle.run(() => startUnlocked(options, signal), signal);
 
 export const stop = (): Promise<BeholddStatus> => {
   nativeStarting?.abort();
@@ -499,7 +515,7 @@ export const restart = (options: {
   configPath?: string;
   host?: string;
   port?: number;
-}): Promise<BeholddStatus> => lifecycle.run(() => restartUnlocked(options));
+}, signal?: AbortSignal): Promise<BeholddStatus> => lifecycle.run(() => restartUnlocked(options, signal), signal);
 
 /** First-request-only admission; selection, status polling and cold registry startup do not call it. */
 export const prepareModel = (modelId: string | undefined, signal?: AbortSignal): Promise<void> => lifecycle.run(async () => {
@@ -508,7 +524,7 @@ export const prepareModel = (modelId: string | undefined, signal?: AbortSignal):
   if (!nativeOwner) return;
   if (!modelId || !nativeOwner.prepareRequest) throw new Error('Native HAG request admission requires the selected model identity.');
   await nativeOwner.prepareRequest(modelId, signal);
-});
+}, signal);
 
 /** Read-only presentation of the current qualified service scope; no startup or model I/O. */
 export const qualifiedModelScope = (): string | null => nativeModelScope;

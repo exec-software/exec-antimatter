@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { accessSync, constants, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { SourceReadiness } from './sourceReadiness';
+import { abortableRead, LocalInferenceQueue } from './localInferenceQueue';
 
 /**
  * Lifecycle for the local llama.cpp model servers that run as user systemd units.
@@ -128,6 +129,7 @@ interface Record_ {
   endpoint: string;
   model: string | null;
   ownership: EngineOwnership;
+  running: boolean;
   startedAt: number | null;
   failures: number;
   gaveUp: boolean;
@@ -223,7 +225,7 @@ export class LocalEngineLifecycle {
   private readonly now: () => number;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   /** One lifecycle action at a time, so a stop can never overtake the start it belongs to. */
-  private tail: Promise<unknown> = Promise.resolve();
+  private readonly operations = new LocalInferenceQueue();
   private timer: NodeJS.Timeout | null = null;
   private visible = true;
   private stopped = false;
@@ -243,10 +245,16 @@ export class LocalEngineLifecycle {
     this.options.log?.(`[local-engine] ${record.unit}: ${line}`);
   }
 
-  private queue<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.tail.then(operation, operation);
-    this.tail = next.then(() => undefined, () => undefined);
-    return next;
+  private queue<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.operations.run(operation, signal);
+  }
+
+  private busy(record: Record_): boolean {
+    return [...this.records].some(([sourceId, candidate]) => candidate === record && this.options.busy(sourceId));
+  }
+
+  private forget(record: Record_): void {
+    for (const [sourceId, candidate] of this.records) if (candidate === record) this.records.delete(sourceId);
   }
 
   private async unit(name: string): Promise<UnitFacts | null> {
@@ -287,8 +295,8 @@ export class LocalEngineLifecycle {
    * alone, because starting it displaces nothing.
    */
   private async conflictingBusy(unit: string): Promise<string | null> {
-    const busy = [...this.records.values()].filter((other) =>
-      other.unit !== unit && isAddressableUnit(other.unit) && this.options.busy(other.sourceId));
+    const busy = [...new Set(this.records.values())].filter((other) =>
+      other.unit !== unit && isAddressableUnit(other.unit) && this.busy(other));
     if (!busy.length) return null;
     const forward = await this.conflictsOf(unit);
     for (const other of busy) {
@@ -327,14 +335,44 @@ export class LocalEngineLifecycle {
    * source cannot be checked that way from the preflight, which only knows the source, so it is
    * held to the weaker claim that the server is up and serving something.
    */
-  private async healthy(endpoint: string, model: string | null): Promise<boolean> {
+  private async healthy(endpoint: string, model: string | null, signal?: AbortSignal): Promise<boolean> {
     try {
-      const health = await this.probe(endpoint, '/health') as { status?: unknown };
+      signal?.throwIfAborted();
+      const health = await abortableRead(this.probe(endpoint, '/health'), signal) as { status?: unknown };
       if (health?.status !== 'ok') return false;
-      const models = await this.probe(endpoint, '/v1/models') as { data?: Array<{ id?: unknown }> };
+      const models = await abortableRead(this.probe(endpoint, '/v1/models'), signal) as { data?: Array<{ id?: unknown }> };
+      signal?.throwIfAborted();
       const served = models?.data ?? [];
       return model === null ? served.length > 0 : served.some((entry) => entry.id === model);
-    } catch { return false; }
+    } catch { signal?.throwIfAborted(); return false; }
+  }
+
+  /** Refresh ownership without starting or stopping anything. A departed external owner is forgotten. */
+  private async inspectRecord(record: Record_, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const facts = await abortableRead(this.unit(record.unit), signal);
+    const unitStopped = facts && ['inactive', 'failed'].includes(facts.state) && facts.pid === 0;
+    if (unitStopped || (!facts && record.ownership === 'external')) {
+      const free = await abortableRead(this.portFree(record.endpoint), signal);
+      signal?.throwIfAborted();
+      if (this.records.get(record.sourceId) !== record) return;
+      record.running = !free;
+      record.healthySince = null;
+      if (record.ownership === 'external' && free) this.forget(record);
+      // A listener remaining after our unit exited belongs to somebody else.
+      else if (!free) record.ownership = 'external';
+    } else {
+      signal?.throwIfAborted();
+      // Missing/unreadable app units are not proof of retirement. stopRecord verifies it.
+      record.running = true;
+    }
+  }
+
+  inspectStates(): Promise<LocalEngineState[]> {
+    return this.queue(async () => {
+      for (const record of new Set(this.records.values())) await this.inspectRecord(record);
+      return this.states();
+    });
   }
 
   /**
@@ -347,8 +385,12 @@ export class LocalEngineLifecycle {
     if (!endpoint) return { state: 'unreachable' };
     try {
       if (this.stopped) throw new Error('Antimatter is shutting down.');
-      const existing = this.records.get(source.sourceId);
+      let existing = this.records.get(source.sourceId);
       if (existing && existing.endpoint !== endpoint) throw new Error('This source endpoint changed. Restart Antimatter before managing its new engine.');
+      if (existing?.ownership === 'external') {
+        await this.inspectRecord(existing);
+        existing = this.records.get(source.sourceId);
+      }
       if (existing?.ownership === 'external') throw new Error('This server is managed outside Antimatter. Restart it yourself.');
       // Always rediscover: settings or unit files may have changed since a previous request.
       const name = await this.unitForEndpoint(endpoint);
@@ -377,37 +419,45 @@ export class LocalEngineLifecycle {
     } catch (error) { return { state: 'unreachable', detail: message(error) }; }
   }
 
-  private async waitHealthy(record: Record_): Promise<void> {
+  private async waitHealthy(record: Record_, signal?: AbortSignal, model: string | null = record.model): Promise<void> {
     const deadline = this.now() + (this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
     while (this.now() < deadline) {
-      const facts = await this.unit(record.unit);
+      signal?.throwIfAborted();
+      const facts = await abortableRead(this.unit(record.unit), signal);
       if (!facts) throw new Error(`${record.unit} is no longer available.`);
       if (facts.state === 'failed') {
         throw new Error(`${record.unit} failed to start. Check \`journalctl --user -u ${record.unit}\`.`);
       }
-      if (facts.state === 'active' && await this.healthy(record.endpoint, record.model)) {
+      if (facts.state === 'active' && await this.healthy(record.endpoint, model, signal)) {
+        signal?.throwIfAborted();
+        record.running = true;
         record.healthySince = this.now();
         return;
       }
-      await this.sleep(READY_POLL_MS);
+      await abortableRead(this.sleep(READY_POLL_MS), signal);
     }
-    throw new Error(`${record.model ?? record.unit} did not become ready within ${Math.round((this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS) / 1000)}s.`);
+    throw new Error(`${model ?? record.unit} did not become ready within ${Math.round((this.options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS) / 1000)}s.`);
   }
 
   /**
    * Called from the request preflight, before any model input leaves the process. Returns once the
    * server behind this source is answering for this model, having started its unit if needed.
    */
-  ensureRunning(source: LocalEngineSource): Promise<void> {
-    return this.queue(() => this.ensureUnlocked({ ...source, model: source.model ?? null }));
+  ensureRunning(source: LocalEngineSource, signal?: AbortSignal): Promise<void> {
+    return this.queue(() => this.ensureUnlocked({ ...source, model: source.model ?? null }, signal), signal);
   }
 
-  private async ensureUnlocked(source: { sourceId: string; baseUrl: string; model: string | null }): Promise<void> {
+  private async ensureUnlocked(source: { sourceId: string; baseUrl: string; model: string | null }, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.stopped) throw new Error('Antimatter is shutting down.');
     const endpoint = engineEndpoint(source.baseUrl);
     // Not a local loopback llama-server source: a remote provider needs no lifecycle from us.
     if (!endpoint) return;
-    const existing = this.records.get(source.sourceId);
-    if (existing && existing.endpoint === endpoint && await this.healthy(endpoint, source.model)) {
+    let existing = this.records.get(source.sourceId) ?? [...this.records.values()].find((record) => record.endpoint === endpoint);
+    if (existing && existing.endpoint !== endpoint) throw new Error('This source endpoint changed. Restart Antimatter before managing its new engine.');
+    if (existing) this.records.set(source.sourceId, existing);
+    if (existing && await this.healthy(endpoint, source.model, signal)) {
+      existing.running = true;
       existing.gaveUp = false;
       existing.lastError = null;
       existing.releaseWhenIdle = false;
@@ -416,27 +466,37 @@ export class LocalEngineLifecycle {
     }
     // Something is already answering for this model and it is not a server we started. Leave it
     // entirely alone: use it, never supervise it, and never stop it.
-    if (!existing && await this.healthy(endpoint, source.model)) {
+    if (!existing && await this.healthy(endpoint, source.model, signal)) {
       let unit = '(unknown)';
       try { unit = await this.unitForEndpoint(endpoint); } catch { /* An ad-hoc server has no unit. */ }
+      signal?.throwIfAborted();
       const record = this.record(source, endpoint, unit, 'external');
       record.healthySince = this.now();
       this.note(record, 'already serving; Antimatter did not start it and will not stop it');
       return;
     }
     if (existing?.ownership === 'external') {
+      await this.inspectRecord(existing, signal);
+      existing = this.records.get(source.sourceId);
+    }
+    if (existing?.ownership === 'external') {
       throw new Error(`${source.model ?? existing.unit} is served by a process Antimatter did not start, and it is not answering. Restart it yourself.`);
     }
 
     const unit = existing?.unit ?? await this.unitForEndpoint(endpoint);
-    const record = existing ?? this.record(source, endpoint, unit, 'app');
+    const facts = await this.unit(unit);
+    signal?.throwIfAborted();
+    if (!facts) throw new Error(`${unit} is no longer available.`);
+    const alreadyRunning = !['inactive', 'failed'].includes(facts.state) || facts.pid !== 0;
+    // An active/loading unit is external even before its health endpoint becomes ready.
+    const record = existing ?? this.record(source, endpoint, unit, alreadyRunning ? 'external' : 'app');
     record.gaveUp = false;
     record.lastError = null;
     record.releaseWhenIdle = false;
 
-    const facts = await this.unit(unit);
-    if (!facts) throw new Error(`${unit} is no longer available.`);
-    if (facts.state !== 'active') {
+    let startedHere = false;
+    try {
+      if (!alreadyRunning) {
       // Never attach this source to, or take credit for, a listener we did not spawn.
       if (!await this.portFree(endpoint)) {
         throw new Error(`Something else is already listening on ${endpoint}, so ${unit} was not started.`);
@@ -447,24 +507,35 @@ export class LocalEngineLifecycle {
       if (serving) {
         throw new Error(`${serving} is serving a request. Wait for it to finish before switching engines.`);
       }
+      signal?.throwIfAborted();
       if (facts.state === 'failed') await this.command(['reset-failed', unit]);
+      signal?.throwIfAborted();
       this.note(record, 'starting');
       record.startedAt = this.now();
+      startedHere = true;
       await this.command(['start', unit]);
-    }
-    try {
-      await this.waitHealthy(record);
+      record.running = true;
+      }
+      await this.waitHealthy(record, signal, source.model);
     } catch (error) {
+      if (signal?.aborted) {
+        // Wait for verified retirement before releasing the provider lease / next transition.
+        if (startedHere) await this.stopRecord(record, 'the requesting turn was cancelled');
+        else if (!existing && record.ownership === 'app') this.forget(record);
+        signal.throwIfAborted();
+      }
+      if (!startedHere && !existing && record.ownership === 'app') this.forget(record);
       record.lastError = message(error);
       this.note(record, `did not become ready: ${record.lastError}`);
       throw error;
     }
     this.note(record, 'ready');
-    this.supervise();
+    if (record.ownership === 'app') this.supervise();
   }
 
   private record(source: { sourceId: string; model: string | null }, endpoint: string, unit: string, ownership: EngineOwnership): Record_ {
     const record: Record_ = { sourceId: source.sourceId, unit, endpoint, model: source.model, ownership,
+      running: ownership === 'external',
       startedAt: null, failures: 0, gaveUp: false, lastError: null, logs: [],
       releaseWhenIdle: false, healthySince: null };
     this.records.set(source.sourceId, record);
@@ -489,30 +560,30 @@ export class LocalEngineLifecycle {
   }
 
   private async releaseIdle(reason: string): Promise<void> {
-    for (const record of [...this.records.values()]) {
+    for (const record of new Set(this.records.values())) {
       if (record.ownership !== 'app') continue;
-      if (this.options.busy(record.sourceId)) { record.releaseWhenIdle = true; continue; }
+      if (this.busy(record)) { record.releaseWhenIdle = true; continue; }
       await this.queue(() => this.stopRecord(record, reason)).catch((error) =>
         this.options.log?.(`[local-engine] ${record.unit}: stop failed: ${message(error)}`));
     }
   }
 
   private async stopRecord(record: Record_, reason: string): Promise<void> {
-    if (record.ownership !== 'app') return;
+    if (record.ownership !== 'app' || this.records.get(record.sourceId) !== record) return;
     this.note(record, `stopping (${reason})`);
     await this.command(['stop', record.unit]);
     const retired = await this.unit(record.unit);
     if (!retired || !['inactive', 'failed'].includes(retired.state) || retired.pid !== 0) {
       throw new Error(`${record.unit} retirement could not be confirmed; another engine was not started.`);
     }
-    this.records.delete(record.sourceId);
+    this.forget(record);
   }
 
   /** Full application exit. Everything we started comes down, in-flight turns included. */
   async stopOnQuit(): Promise<void> {
     this.stopped = true;
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
-    for (const record of [...this.records.values()]) {
+    for (const record of new Set(this.records.values())) {
       if (record.ownership !== 'app') continue;
       await this.queue(() => this.stopRecord(record, 'Antimatter is quitting'))
         .catch((error) => this.options.log?.(`[local-engine] ${record.unit}: stop failed: ${message(error)}`));
@@ -531,10 +602,10 @@ export class LocalEngineLifecycle {
    */
   async tick(): Promise<void> {
     if (this.stopped || this.options.applying?.()) return;
-    for (const record of [...this.records.values()]) {
+    for (const record of new Set(this.records.values())) {
       if (record.ownership !== 'app') continue;
       if (!this.visible) {
-        if (record.releaseWhenIdle && !this.options.busy(record.sourceId)) {
+        if (record.releaseWhenIdle && !this.busy(record)) {
           await this.queue(() => this.stopRecord(record, 'the window is closed and the turn finished'))
             .catch((error) => this.options.log?.(`[local-engine] ${record.unit}: stop failed: ${message(error)}`));
         }
@@ -545,6 +616,7 @@ export class LocalEngineLifecycle {
       try { facts = await this.unit(record.unit); } catch { continue; }
       if (!facts) continue;
       if (facts.state === 'active') {
+        record.running = true;
         if (record.healthySince !== null && this.now() - record.healthySince >= HEALTHY_RESET_MS && record.failures) {
           this.note(record, `healthy for ${Math.round(HEALTHY_RESET_MS / 60_000)} minutes; clearing ${record.failures} recorded failure(s)`);
           record.failures = 0;
@@ -552,6 +624,7 @@ export class LocalEngineLifecycle {
         continue;
       }
       // The unit died while we were meant to be keeping it up.
+      record.running = false;
       const delay = RESTART_DELAYS_MS[record.failures];
       record.failures += 1;
       record.healthySince = null;
@@ -590,9 +663,9 @@ export class LocalEngineLifecycle {
   }
 
   states(): LocalEngineState[] {
-    return [...this.records.values()].map((record) => ({
-      sourceId: record.sourceId, unit: record.unit, endpoint: record.endpoint, model: record.model,
-      ownership: record.ownership, running: true, ready: record.healthySince !== null,
+    return [...this.records].map(([sourceId, record]) => ({
+      sourceId, unit: record.unit, endpoint: record.endpoint, model: record.model,
+      ownership: record.ownership, running: record.running, ready: record.running && record.healthySince !== null,
       startedAt: record.startedAt, failures: record.failures, gaveUp: record.gaveUp,
       lastError: record.lastError, logs: [...record.logs],
     }));
