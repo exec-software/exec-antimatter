@@ -1,7 +1,7 @@
 # Model candidates
 
-Status: research note, 2026-10-12. Nothing here is a prepared workload; `src/main/workloads.ts`
-remains the catalog of record.
+Status: research note, 2026-10-12; DeepSeek V4.1 Flash and Gufo revisited 2026-10-27. Nothing
+here is a prepared workload; `src/main/workloads.ts` remains the catalog of record.
 
 What this records is which checkpoints are worth the disk, measured against the fleet rather than
 against a review. Every size below was read from a publisher's Hugging Face API on 2026-10-12, not
@@ -49,7 +49,7 @@ because the active path never grew. That stops being true one tier up.
 | **GLM-5.3** (flagship) | ~744–753B / **~40B** | 236.4 GiB UD-Q2_K_XL | yes, ~50 GiB spare | **already held** |
 | **MiMo V2.6 Pro RL** | ~1T / **~42B** | 220 GiB @ 2.0 BPW | yes, ~68 GiB spare | needs 236 GB |
 | MiMo V2.6 Pro RL | — | 297.78 GiB @ 2.5 BPW | **no**, over by ~10 GiB | — |
-| DeepSeek V4.1 Flash | 552B / 8B–16B | 335 GB Q2_K-Q5 | no | no |
+| **DeepSeek V4.1 Flash** | 763.2B / **6 of 384 experts** | 236.2 GB IQ1_M + Engram | n/a, single-node | **short ~96 GB** |
 | Kimi K3 | ~2.8T | — | no | no |
 | Mistral Large 4 | 1T / 49B | weights due ~2026-10-31 | ~250 GB at 2 bpw, maybe | watch |
 
@@ -101,14 +101,120 @@ both this and GLM-5.3. They are alternatives, not a sequence.
 
 ### Ruled out, with the reason
 
-- **DeepSeek V4.1 Flash** — 552B backbone, but the smallest genuine GGUF in
-  [smalinin's repo](https://huggingface.co/smalinin/DeepSeek-V4.1-Flash-GGUF) is 335 GB, and its
-  Engram tensors alone are two 104 GB shards. Even IQ2_XXS totals 371 GB. Out of reach by VRAM and
-  by disk.
+- **DeepSeek V4.1 Flash** — the 335 GB floor quoted here on 2026-10-12 (from
+  [smalinin's repo](https://huggingface.co/smalinin/DeepSeek-V4.1-Flash-GGUF)) is superseded: a
+  1.75 bpw build plus a disk-resident Engram table brings it to 236.2 GB. It is still out, but for
+  a different and more interesting reason. See [its own section](#deepseek-v41-flash--reopened-and-still-out).
 - **Kimi K3** — ~2.8T. Not close.
 - **GLM-5.3 at Q3_K_XL** — 343 GB. Over.
 - **Mistral Large 4** — 1T / 49B active, weights promised end of October 2026. Worth a look when
   they land; at 2 bpw it should come in near 250 GB, which fits VRAM and not kobold's disk.
+
+### DeepSeek V4.1 Flash — reopened, and still out
+
+Reopened 2026-10-27 by [a Strix Halo report](https://github.com/franzmoca/gufo/tree/feat/ds41)
+claiming "a 763B model on one Strix Halo, no SSD streaming." The claim is partly real and the
+arithmetic is worth keeping, because this is the first candidate the fleet cannot reach **by
+striping**, which has been the standard escape hatch.
+
+**What is actually real.** Verified against the publishers, not the post:
+
+- [ISTA-DASLab's GSQ-RCO GGUFs](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF)
+  exist. Quant types are assigned per tensor under a size budget rather than uniformly. Three
+  rungs: IQ1_M (1.75 bpw, 4 shards, **120.7 GB**), IQ2_XXS (2.00, ~138 GB), IQ2_XS (2.25, ~155 GB).
+- The base model is **763.2B total, 384 routed experts, 6 active per token**, 1M native context.
+  The 552B/8B–16B figures in the table above were wrong.
+- `DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf` is **110.6 GB** and is *not* resident. Gufo reads it
+  from NVMe **one row per token, on every prefill and decode step.**
+
+**The headline is wrong by the guide's own numbers.** "Fully resident, no SSD streaming" describes
+112.3 GiB of a 220 GiB model — 52%. The other 103 GiB is a hot per-token disk read. What the author
+means is that the *backbone* is not paged; the Engram path is still on the SSD, and "SSD streaming"
+appears in his own next-steps list. Nothing here removes the disk from the token loop.
+
+**Measured numbers, and why they do not make the case.** Both rows are the same engine on a 128 GB
+box, so they are directly comparable:
+
+| | prefill pp2048 | decode, 1 user | decode, 8 users |
+| --- | ---: | ---: | ---: |
+| DeepSeek V4 Flash 0731 IQ2XXS (held, serving) | 484.62 | 26.62 DSpark | 54.74 |
+| DeepSeek V4.1 Flash IQ1_M + Engram | **1,077** | 28.0 DSpark / 23.3 AR | 55.9 |
+
+**Decode is a wash — 28.0 against 26.62** — for 2.7x the total parameters, 236 GB of disk and a
+dedicated box. That is [[flash-tier-ceiling]] repeating itself exactly: 6 active experts is the
+same tier, so the active path never grew and neither did the speed. The 65.3 tok/s figure in the
+post is prompt-lookup on repetitive text, i.e. the file-editing best case, not a general rate.
+
+**Prefill is the one real win: 2.2x, 1,077 vs 484.62**, credited to decoder SWA bounded replay.
+For long-context coding work that is worth something. It is also the only number here that is.
+
+**Why it is out, and this time it is not VRAM.** Gufo is a single-node engine — upstream documents
+no RPC, no clustering, no tensor splitting, only an unmerged
+[RDMA dual-box variant](https://github.com/neuhaus/gufo). So the 288 GiB aggregate is irrelevant
+and the whole model must land on one box. Two constraints then cross:
+
+| | disk free | can go headless-dedicated? |
+| --- | ---: | :---: |
+| kobold | 140 GB (93% full) | **no** — build box, needs ~12 GB system RAM |
+| beholder | 44 GB | yes (usually powered off) |
+| mimic | 53 GB | yes (usually powered off) |
+
+Needed: **236.2 GB on one box** (120.7 backbone + 110.6 Engram + 4.9 drafter), and that box must
+run with the firmware UMA carve-out at *minimum*, `amdgpu.gttsize=126976 ttm.pages_limit=32505856`,
+booted to `multi-user.target`, leaving **1.75 GiB of host RAM**. The only box with the disk is the
+only box that cannot be dedicated; the two that can be dedicated are each ~190 GB short.
+
+**The unlock, if it is ever wanted, is a disk and not a model.** One ~1 TB NVMe in beholder or mimic
+turns an already-headless, already-powered-off box into the host, costs nothing on kobold, and
+displaces neither GLM-5.3 nor qwen3-vl-235b. Freeing kobold instead means deleting GLM-5.3 (237 GB)
+and permanently surrendering the box Nathan builds on, which is not a trade.
+
+**The quality rung is the other problem.** The resident rung is IQ1_M, and it is the compromised
+one. ISTA's card reports AIME25 100.00 and GPQA-D 88.38; an independent
+[Strata write-up](https://github.com/Niko1221/Strata/blob/main/docs/DEEPSEEK41.md) reports IQ1_M at
+**+21% perplexity, KL 0.217, top-1 agreement 82.5%**, weakest on prose, and treats 1.75 bpw as the
+fallback for when 2.00 is tight. Everything in this fleet runs at ~2.0–2.5 bpw, not 1.75. IQ2_XXS
+is the rung that would be wanted and at ~138 GB it does not fit resident at all — which is why
+the author's next step is the SSD streaming his title disclaims.
+
+**Verdict: not now, and not on these three boxes as configured.** It needs a fourth
+consideration — a disk — before the model question is even reachable. And the model question is
+still the [[flash-tier-ceiling]] question: 763B total buys a wash on decode, so the case has to be
+that V4.1 Flash is a *better model* than V4 Flash, which no number gathered here establishes.
+
+### Gufo, separately, is worth a bridge
+
+The engine is more interesting than the model it was found through.
+[gufo-org/gufo](https://github.com/gufo-org/gufo) is not a llama.cpp fork but a ground-up engine
+for exactly this hardware — `gfx1151` only, Ryzen AI MAX+ 395, Radeon 8060S — and it reads GGUF.
+It already publishes a **DeepSeek V4 Flash 0731 IQ2XXS** row, which is the checkpoint already held
+at `/Incubator/Execute/Models/deepseek-v4-flash-0731-ud-q2_k_xl` (91 GB on disk).
+
+That makes a zero-download experiment available: serve a model we already have on the engine we
+want to evaluate, and compare against our own llama.cpp numbers.
+
+- **It is OpenAI-compatible.** `gufo serve llm --model X.gguf --host 0.0.0.0 --port 8080` exposes
+  `/v1/chat/completions` plus a Responses API, with images, function tools, structured output and
+  streaming. Antimatter's existing custom OpenAI-compatible source can therefore talk to a
+  hand-started Gufo **with no code at all**; a managed bridge mirroring `src/main/llamaVulkan.ts`
+  is only needed for the packaged product.
+- **It does not speak llama.cpp's server API.** No `/health`, no `/props`, so readiness probing in
+  `sourceReadiness.ts` cannot be reused as-is; `gufo diagnose` is the natural substitute for
+  `probe.ts`. Flags differ too: `--model`/`-m`, `--context N` (not `-c`), `--host`, `--port`,
+  `--sessions N`, `--cache-disk DIR`, `--speculative dspark|dflash2|mtp`, and **no `-ngl`**.
+- **Two real prerequisites this fleet does not currently meet.** It is HIP/ROCm — qualified at
+  **ROCm 7.2.3 with GCC 15.3** — and kobold has no `/opt/rocm` at all; the whole stack here is
+  Vulkan (`vendor/llama-vulkan`). The container `ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`
+  avoids the host install. And Gufo is built around GTT rather than a dedicated carve-out, so the
+  fleet's 96 GiB firmware carve-out is likely the wrong shape even for the cheap experiment —
+  a reversible firmware change plus a reboot.
+- **One feature worth stealing regardless.** `--cache-disk` restored a 12K-token conversation in
+  13 ms after a server restart: 110 ms to first token instead of 12 s. That is directly relevant
+  to chat resume in Antimatter, independent of which engine serves.
+
+A shipped Gufo backend could not be bundled the way `llama-vulkan` is — gfx1151-only and
+ROCm-dependent makes it a detected external engine or a container, not a packaged binary.
+
 
 ## Specialist candidates
 
