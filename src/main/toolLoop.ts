@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import type { AccessMode, ChatRequest, InferenceMetrics, LivenessNote, Message, StreamCallback, StreamResult, ToolCall, ToolDefinition, ToolTier } from '../api/types';
 import { DEFAULT_MAX_TOOL_CALLS, isToolArgumentObject, toolCallCap, toolCallForHistory } from '../api/toolArguments';
+import { withoutReasoningHistory } from '../api/requestMessages';
 import * as mcp from './mcp';
 import * as modelUse from './modelUse';
 import {
@@ -89,6 +91,126 @@ const BATCH_OVERRUN_LIMIT = 3;
  */
 const REPEAT_LIMIT = 3;
 
+/** Changing the wording of an echo must not buy another round of completion summaries. */
+const COMPLETION_ONLY_LIMIT = 3;
+const COMPLETION_ONLY_NOTICE = 'Antimatter stopped this turn after three responses claimed completion while only ' +
+  'printing completion messages or exiting the shell. Those commands did not verify the application. ' +
+  'No further automatic retries were started.';
+const REPEATED_VALIDATION_LIMIT = 3;
+const REPEATED_VALIDATION_NOTICE = 'Antimatter stopped this turn after three completion claims repeated previously observed ' +
+  'validation results without intervening productive work. Repeating those checks does not establish that the requested ' +
+  'application is correct. No further automatic retries were started.';
+
+/** A deliberately narrow claim, not a general judgement about whether a task is finished. */
+function claimsCompletion(text: string): boolean {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/`[^`]*`/g, '').replace(/’/g, "'");
+  return prose.split(/[.!?;\n]+/).some(clause => {
+    // A negated status such as "Not all tests pass yet" is not a completion claim.
+    // Prefer missing an ambiguous claim over stopping an honest progress report.
+    if (/\b(?:not|never|no|neither|nor|cannot|\w+n't|false|untrue)\b/i.test(clause)) return false;
+    return /\b(?:implementation|task|work|project|application|engine)\s+(?:is\s+|has\s+been\s+)?(?:complete(?:d)?|finished|done)\b/i.test(clause) ||
+      /\b(?:i|we)\s+(?:have\s+)?(?:successfully\s+)?(?:completed|finished|implemented|delivered)\b/i.test(clause) ||
+      /\ball\s+(?:requirements|tests)\s+(?:are\s+|have\s+been\s+)?(?:met|implemented|satisfied|pass(?:ed)?|complete(?:d)?)\b/i.test(clause);
+  });
+}
+
+/**
+ * Recognize only literal echo/exit commands, optionally joined by &&. This is not a shell parser:
+ * any expansion, redirection, pipeline, glob, escape, comment or other command is unknown and
+ * cannot count against the guard. In particular, `echo "$(check)"` is real work, not an echo.
+ */
+function literalShellClauses(command: unknown): string[][] | null {
+  if (typeof command !== 'string' || command.length > 8192) return null;
+  const clauses: string[][] = [];
+  let words: string[] = []; let word = ''; let started = false; let quote = '';
+  const flush = () => { if (started) { words.push(word); word = ''; started = false; } };
+  for (let index = 0; index < command.length; index++) {
+    const character = command[index];
+    if (/[\n\r\0$`\\]/.test(character)) return null;
+    if (quote) {
+      if (character === quote) quote = ''; else word += character;
+    } else if (character === '"' || character === "'") {
+      quote = character; started = true;
+    } else if (character === ' ' || character === '\t') flush();
+    else if (character === '&' && command[index + 1] === '&') {
+      flush(); if (!words.length) return null;
+      clauses.push(words); words = []; index++;
+    } else if (/[;&|<>()*?\[\]{}#]/.test(character)) return null;
+    else { word += character; started = true; }
+  }
+  if (quote) return null;
+  flush(); if (!words.length) return null; clauses.push(words);
+  return clauses;
+}
+
+function isCompletionOnlyCall(call: ToolCall, target: ToolTarget | undefined): boolean {
+  if (target?.serverId !== BUILTIN_SERVER_ID || target.toolName !== 'run_command') return false;
+  let command: unknown;
+  try { command = JSON.parse(call.function.arguments).command; } catch { return false; }
+  const clauses = literalShellClauses(command);
+  if (!clauses) return false;
+  return clauses.every(clause => clause.length === 2 && clause[0] === 'exit' && clause[1] === '0' ||
+    clause[0] === 'echo' && claimsCompletion(clause.slice(1).join(' ')));
+}
+
+const VALIDATION_INSPECTIONS = new Set(['workspace_info', 'read_file', 'list_directory', 'find_files',
+  'search_text', 'file_info', 'git_status', 'git_diff', 'git_log']);
+type CompletionValidation = { signature: string; evidence: string } | 'inspection' | null;
+const validationDigest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+/**
+ * Only known literal validations are comparable. A shell result is not source attestation:
+ * this detects redundant completion checks after no observed edits, not unnoticed external
+ * changes that happen to print the same output. Pensieve supplies exact source identity.
+ */
+function completionValidation(call: ToolCall, target: ToolTarget | undefined, text: string): CompletionValidation {
+  if (!target) return null;
+  if (target.serverId === BUILTIN_SERVER_ID && VALIDATION_INSPECTIONS.has(target.toolName) ||
+      target.serverId === 'antimatter.pensieve' && target.toolName === 'pensieve_recall' ||
+      isCompletionOnlyCall(call, target)) return 'inspection';
+  const pensieveCheck = target.serverId === 'antimatter.pensieve' && target.toolName === 'pensieve_check_project';
+  if (!pensieveCheck && (target.serverId !== BUILTIN_SERVER_ID || target.toolName !== 'run_command')) return null;
+  let args: Record<string, unknown>;
+  try { args = JSON.parse(call.function.arguments); } catch { return null; }
+  if (!isToolArgumentObject(args)) return null;
+  if (pensieveCheck) {
+    if (Object.keys(args).some(key => key !== 'path') || args.path !== undefined && typeof args.path !== 'string') return null;
+    try {
+      const result = JSON.parse(text);
+      if (result.verification !== 'compile-only' || result.success !== true || result.sourceStable !== true ||
+          typeof result.entry !== 'string' || typeof result.task !== 'string' || typeof result.output !== 'string' ||
+          !isToolArgumentObject(result.capturedSourceHashes)) return null;
+      const hashes = Object.entries(result.capturedSourceHashes).sort(([a], [b]) => a.localeCompare(b));
+      if (!hashes.length || !hashes.every(([, value]) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))) return null;
+      return { signature: JSON.stringify([target.serverId, target.toolName, args.path ?? null]),
+        evidence: validationDigest(JSON.stringify([result.verification, result.success, result.entry, result.task,
+          result.output, hashes, result.entryScopeWarning ?? null])) };
+    } catch { return null; }
+  }
+  if (target.serverId !== BUILTIN_SERVER_ID || target.toolName !== 'run_command') return null;
+  const clauses = literalShellClauses(args.command);
+  if (clauses?.length !== 1) return null;
+  const words = clauses[0];
+  if (!/(?:^|\/)nilbuild(?:\.exe)?$/.test(words[0]) || !['check', 'run'].includes(words[1])) return null;
+  const seen = new Set<string>();
+  for (let index = 2; index < words.length; index += 2) {
+    if (!['--project', '--sdk'].includes(words[index]) || seen.has(words[index]) || !words[index + 1] || words[index + 1].startsWith('-')) return null;
+    seen.add(words[index]);
+  }
+  // Ignore the app-owned automatic feedback prefix; compare the production shell report.
+  const marker = '\nOriginal tool result:\n';
+  const original = text.slice(text.lastIndexOf(marker) < 0 ? 0 : text.lastIndexOf(marker) + marker.length);
+  if (original.includes('[timeout]') || original.includes('output truncated')) return null;
+  const report = /^\$ [^\n]*\n\[cwd\] ([^\n]+)\n\[exit\] 0\n--- stdout \(\d+ bytes\) ---\n([\s\S]*?)\n--- stderr \(\d+ bytes\) ---\n([\s\S]*)$/.exec(original);
+  if (!report) return null;
+  // nilbuild's compiler footer names a fresh staging directory on every run. Only this known
+  // footer is normalized; changed stdout, diagnostics, source paths and other output are new evidence.
+  const stderr = report[3].replace(/^(Compiled files to '[^'\n]*\/)\.nilbuild-[A-Za-z0-9]+(\/[^'\n]*' in topological order:)$/gm,
+    '$1.nilbuild-<stage>$2');
+  return { signature: JSON.stringify([target.serverId, target.toolName, words, report[1]]),
+    evidence: validationDigest(JSON.stringify([report[2], stderr])) };
+}
+
 /**
  * Drops a read-only call a reply has already made, keeping the first of each.
  *
@@ -164,7 +286,7 @@ const RAN_OUT_THINKING =
 const IDLE_POLL_MS = 1_000;
 const IDLE_ALIVE_MS = 5_000;
 
-export type StopReason = 'finished' | 'limit' | 'stalled' | 'truncated' | 'flooding';
+export type StopReason = 'finished' | 'limit' | 'stalled' | 'truncated' | 'flooding' | 'no-progress';
 
 export interface ToolActivity {
   /** Identifies the run these events belong to: a chat message id, or an agent session id. */
@@ -194,6 +316,8 @@ export interface ToolActivity {
 
 /** Structural, so the loop does not depend on a concrete provider class. */
 export interface StreamingProvider {
+  /** Only history this adapter can serialize should consume the active prompt budget. */
+  prepareMessages?(request: ChatRequest): Message[];
   stream(
     request: ChatRequest,
     callback: StreamCallback,
@@ -363,6 +487,8 @@ export interface ToolLoopOptions {
    * refused a prompt that was too long".
    */
   fit?(messages: Message[], tools: readonly ToolDefinition[]): Message[] | FitResult;
+  /** App-owned evidence enters before fitting so it shares the real context budget. */
+  prepareMessages?(messages: readonly Message[], round: number): Promise<Message[]>;
   /**
    * Narrows which tools are offered at all, by both their bare name and advertising server. An
    * agent with a short allowlist sees a short toolset, which is the difference between a
@@ -892,7 +1018,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       : enabled;
     return buildToolset(offered);
   };
-  const messages: Message[] = options.request.messages.map(messageForHistory);
+  const messages: Message[] = (options.provider.prepareMessages?.(options.request) ??
+    options.request.messages.map(withoutReasoningHistory)).map(messageForHistory);
   /** Whichever model the source first named as the one answering; see ToolLoopResult. */
   let servedModel: string | undefined;
   const checkpoint = () => options.onTranscript?.([...messages]);
@@ -970,6 +1097,11 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   /** The last few call signatures, for noticing when it is going round in circles. */
   const recent: string[] = [];
   let stalled = false;
+  /** Lives across developer auto-continue extensions; only new work/evidence resets it. */
+  let completionOnlyRounds = 0;
+  let repeatedValidationRounds = 0;
+  const validationResults = new Map<string, string>();
+  const resetValidationLoop = () => { repeatedValidationRounds = 0; validationResults.clear(); };
   /** Consecutive rounds whose reply asked for more tool calls than this model is allowed. */
   let batchOverruns = 0;
   let requiredSatisfied = false;
@@ -1023,7 +1155,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       );
       if (result.metrics) options.onMetrics?.({ round: rounds + 1, providerId: options.request.providerId, model: options.request.model, metrics: result.metrics });
       if (result.content.trim()) {
-        messages.push({ id: `report_answer_${rounds}`, role: 'assistant', content: result.content });
+        messages.push({ id: `report_answer_${rounds}`, role: 'assistant', content: result.content,
+          ...(result.reasoningHistory ? { reasoningHistory: result.reasoningHistory } : {}) });
         checkpoint();
       }
     } catch (error) {
@@ -1143,7 +1276,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // newest mandatory group when an extremely tight context can preserve only one of them.
     const reportedNow = absorbBackground();
     const noted = absorbSteer();
-    if (reportedNow || noted) separate = true;
+    if (reportedNow || noted) { separate = true; completionOnlyRounds = 0; resetValidationLoop(); }
     options.steer?.rearm();
     // Execution gates and the model's instructions must describe the same current mode. Replace
     // grounding rather than appending conflicting system notes after tool-call/result batches.
@@ -1154,6 +1287,13 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     reportConnectionErrors();
     const toolset = toolsetForRound();
     const tools = toolset?.definitions.length ? toolset.definitions : undefined;
+
+    if (options.prepareMessages) {
+      const prepared = await options.prepareMessages([...messages], round);
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      messages.splice(0, messages.length, ...prepared);
+      checkpoint();
+    }
 
     // Keep the turn inside the model's window as its own tool results accumulate. The exact live
     // definitions go with it: they are serialized into this same request and can be larger than
@@ -1361,7 +1501,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       const unfinished = !!background && (background.running() > 0 || background.ready() > 0);
       if (options.steer?.pending() || unfinished) {
         if (result.content.trim()) {
-          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content,
+            ...(result.reasoningHistory ? { reasoningHistory: result.reasoningHistory } : {}) });
           checkpoint();
           separate = true;
         }
@@ -1372,7 +1513,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       const missingAnyTool = !!options.requireToolCall && executedToolCalls === 0;
       if (missingNamedTool || missingAnyTool) {
         if (result.content.trim()) {
-          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content,
+            ...(result.reasoningHistory ? { reasoningHistory: result.reasoningHistory } : {}) });
           checkpoint();
         }
         if (requiredRetries >= 1) {
@@ -1438,7 +1580,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         })
       ) {
         if (result.content.trim()) {
-          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content });
+          messages.push({ id: `assistant_${round}`, role: 'assistant', content: result.content,
+            ...(result.reasoningHistory ? { reasoningHistory: result.reasoningHistory } : {}) });
         }
         autoContinued += 1;
         messages.push({
@@ -1461,6 +1604,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           id: options.request.responseMessageId ?? options.runId,
           role: 'assistant',
           content: result.content,
+          ...(result.reasoningHistory ? { reasoningHistory: result.reasoningHistory } : {}),
         });
         checkpoint();
       } else if (truncated) {
@@ -1505,6 +1649,11 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     /** The reply asked for more than it is allowed, whether the stream was cut or the loop trimmed. */
     const batchCut = overflowed > 0 || !!result.toolCallsCutOff;
     batchOverruns = batchCut ? batchOverruns + 1 : 0;
+    const completionOnly = !batchCut && batch.length > 0 && claimsCompletion(result.content) &&
+      batch.every(call => isCompletionOnlyCall(call, toolset.lookup.get(call.function.name)));
+    const executedBeforeRound = executedToolCalls;
+    const waitsBeforeRound = waits;
+    const validations: CompletionValidation[] = [];
 
     // Only the reply's last call can have been interrupted, and only by the output limit — and
     // only when that call is still in the batch. A cut batch ends well before it.
@@ -1517,6 +1666,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       id: `assistant_${round}`,
       role: 'assistant',
       content: result.content,
+      ...(result.reasoningHistory ? { reasoningHistory: result.reasoningHistory } : {}),
       toolCalls: batch.map((call, index) =>
         toolCallForHistory(call, index === cutOffAt ? 'output_limit' : 'invalid_json')
       ),
@@ -1610,6 +1760,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         throw error;
       }
       toolCalls += 1;
+      validations.push(completionValidation(call, target, text));
 
       messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
       checkpointToolBatch(batch.slice(callIndex + 1));
@@ -1675,6 +1826,40 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // callTool reports transport aborts as ordinary failed results so they can be shown in the
     // transcript. Reassert the run-level cancellation here, including on the final allowed round.
     if (options.signal?.aborted) throw new Error('the run was cancelled');
+
+    const backgroundBusy = !!options.background && (options.background.running() > 0 || options.background.ready() > 0);
+    completionOnlyRounds = completionOnly && executedToolCalls - executedBeforeRound === batch.length &&
+      waits === waitsBeforeRound && !backgroundBusy ? completionOnlyRounds + 1 : 0;
+    if (batchCut || executedToolCalls - executedBeforeRound !== batch.length || waits !== waitsBeforeRound ||
+        backgroundBusy || options.steer?.pending() || validations.some(value => value === null)) resetValidationLoop();
+    else {
+      const measured = validations.filter((value): value is Exclude<CompletionValidation, 'inspection' | null> => value !== 'inspection' && value !== null);
+      if (measured.length) {
+        const changed = measured.some(value => validationResults.has(value.signature) && validationResults.get(value.signature) !== value.evidence);
+        if (changed) resetValidationLoop();
+        const repeated = measured.every(value => validationResults.get(value.signature) === value.evidence);
+        repeatedValidationRounds = repeated && claimsCompletion(result.content) ? repeatedValidationRounds + 1 : 0;
+        for (const value of measured) validationResults.set(value.signature, value.evidence);
+      }
+      // Inspections can separate redundant validation rounds without changing their evidence.
+      // A new validation target or any changed result starts a fresh allowance; a batch counts once.
+    }
+    const completionLoop = completionOnlyRounds >= COMPLETION_ONLY_LIMIT;
+    const validationLoop = repeatedValidationRounds >= REPEATED_VALIDATION_LIMIT;
+    if ((completionLoop || validationLoop) && !options.steer?.pending()) {
+      // Do not ask the same model for yet another summary, even for unattended runs. Keep the
+      // reason in both the visible answer and recovery transcript, authored explicitly by the app.
+      const explanation = completionLoop ? COMPLETION_ONLY_NOTICE : REPEATED_VALIDATION_NOTICE;
+      messages.push({ id: `no_progress_${round}`, role: 'assistant', content: explanation });
+      checkpoint();
+      const notice = `${content.trim() ? '\n\n' : ''}${explanation}`;
+      content += notice; options.onContent(notice);
+      options.onActivity({ runId: options.runId, callId: `completion_loop_${round}`, activityId: `completion_loop_${round}`,
+        serverId: BUILTIN_SERVER_ID, serverName: 'Antimatter', toolName: 'completion_loop_guard', tier: 'read',
+        args: JSON.stringify(completionLoop ? { consecutiveRounds: completionOnlyRounds } : { repeatedValidationRounds }),
+        status: 'failed', result: explanation });
+      return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason: 'no-progress', transcript: messages, servedModel };
+    }
 
     // Told apart from a repeated call because the way out is different: a repeating model is
     // looking in the wrong place, while a flooding one is asking for too much at once.

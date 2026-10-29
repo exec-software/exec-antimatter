@@ -1266,6 +1266,7 @@ declare global {
       workloads: import('../../../src/api/workloads').WorkloadsAPI;
       setup: import('../../../src/api/setup').SetupAPI;
       hag?: import('../../../src/api/hag').HagExperimentalAPI;
+      pensieve?: import('../../../src/api/pensieve').PensieveExperimentalAPI;
       user: {
         get(): Promise<Person>;
         set(patch: Partial<Person>): Promise<Person>;

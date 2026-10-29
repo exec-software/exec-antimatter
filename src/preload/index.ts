@@ -44,6 +44,11 @@ try {
 } catch (error) { console.warn('[appearance] first-paint styling unavailable:', error); }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  pensieve: {
+    getState: (): Promise<import('../api/pensieve').PensieveExperimentalState> => ipcRenderer.invoke('pensieve:getState'),
+    setEnabled: (enabled: boolean): Promise<import('../api/pensieve').PensieveExperimentalState> => ipcRenderer.invoke('pensieve:setEnabled', enabled),
+    onChanged: (callback: (state: import('../api/pensieve').PensieveExperimentalState) => void) => subscribe('pensieve:changed', callback),
+  } satisfies import('../api/pensieve').PensieveExperimentalAPI,
   hag: {
     state: (): Promise<import('../api/hag').HagExperimentalState> => ipcRenderer.invoke('hag:state'),
     enable: (): Promise<import('../api/hag').HagExperimentalState> => ipcRenderer.invoke('hag:enable'),

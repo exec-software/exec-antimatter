@@ -21,6 +21,7 @@ import { ScreenCaptureSection } from './ScreenCaptureSection';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { BotChatSettings } from './BotChatSettings';
 import { HagExperimentalPanel } from './HagExperimentalPanel';
+import { PensieveExperimental } from './PensieveExperimental';
 import { matchingSource, SETTINGS_SECTIONS, type SettingsSection, type SettingsTarget } from './navigation';
 
 interface Props {
@@ -153,6 +154,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
               </>}</div>
               <div hidden={section !== 'voice'}>{shown('voice') && <VoicePreferencesPanel active={section === 'voice' && !showWhatsNew} onSaved={onVoiceConfigurationChanged} />}</div>
               <div hidden={section !== 'experimental'}>{shown('experimental') && <div className="space-y-4">
+                <PensieveExperimental active={section === 'experimental' && !showWhatsNew} />
                 <HagExperimentalPanel active={section === 'experimental' && !showWhatsNew} onChanged={onSourcesChanged} />
                 <BotChatSettings onOpen={onOpenBotChat} />
               </div>}</div>

@@ -36,6 +36,7 @@ export class RequestDiagnostics {
     const messageFingerprints = messages.slice(0, MAX_MESSAGE_FINGERPRINTS).map(fingerprint);
     const toolResults = messages.filter((message) => message.role === 'tool');
     const calls = messages.flatMap((message) => Array.isArray(message.tool_calls) ? message.tool_calls.map(object) : []);
+    const reasoningCharacters = messages.reduce((sum, message) => sum + length(message.reasoning_content), 0);
     const diagnostics: InferenceRequestDiagnostics = {
       fingerprintScope: 'app-session',
       payloadFingerprint: fingerprint(body),
@@ -43,7 +44,8 @@ export class RequestDiagnostics {
       toolsFingerprint: fingerprint(tools),
       settingsFingerprint: fingerprint(settings),
       messageCount: messages.length,
-      messageCharacters: messages.reduce((sum, message) => sum + length(message.content), 0),
+      messageCharacters: messages.reduce((sum, message) => sum + length(message.content), 0) + reasoningCharacters,
+      ...(reasoningCharacters ? { reasoningCharacters } : {}),
       toolResultCount: toolResults.length,
       toolResultCharacters: toolResults.reduce((sum, message) => sum + length(message.content), 0),
       toolCallCount: calls.length,
