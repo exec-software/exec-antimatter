@@ -68,6 +68,8 @@ import { relayDesktopStreamEvent, type DesktopStreamEventDependencies } from './
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
 import { HagExperimental, HAG_SOURCE_ID, isOwnedHagSource } from './hagExperimental';
+import { PensieveExperimental, discoverPensievePaths } from './pensieveExperimental';
+import { withPensieve, PENSIEVE_INSTRUCTIONS } from './pensieveRuntime';
 import { HAG_PREVIEW_MAX_EVALUATED_TOKENS, HAG_PREVIEW_MAX_OUTPUT_TOKENS, HAG_PREVIEW_SYSTEM, prepareHagPreview, assertHagVisibleHistory } from '../api/hag';
 import { fitHagPreview } from './hagPreviewContext';
 import { selectModel } from './modelSelection';
@@ -268,6 +270,9 @@ const localEngines = new LocalEngineLifecycle({
 });
 
 const hagDirectory = join(app.getPath('userData'), 'hag');
+const pensievePaths = discoverPensievePaths({ resourcesPath: app.isPackaged ? process.resourcesPath : undefined, appPath: app.getAppPath() });
+const pensieve = new PensieveExperimental({ directory: join(app.getPath('userData'), 'pensieve'),
+  ...pensievePaths, changed: state => send('pensieve:changed', state) });
 const hagPreviousChoice = join(hagDirectory, 'previous-model.json');
 const hag: HagExperimental = new HagExperimental({
   directory: hagDirectory,
@@ -1377,6 +1382,7 @@ ipcMain.handle('model-workloads:setDefault', (event, providerId: string, modelId
 // Chat IPC handlers
 ipcMain.handle('chat:complete', async (_event, request: ChatRequest) => {
   assertNotCommittingAutomaticRestart();
+  request = { ...request, messages: sanitizeConversationRequest(request.messages) };
   rememberInteractiveTurn(request);
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -1749,8 +1755,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   request = { ...request, messages: sanitizeConversationRequest(request.messages, savedMessages, { preserveVoiceGuidance: true }) };
   const resumed = transcriptCache.resume(request.threadId, request.messages);
   // Host-owned diagnostic provenance is applied both before and after transcript recovery.
-  const conversation = sanitizeConversationRequest(resumed ?? restoreDeliveredVoiceHistory(request.messages,
-    new Map(savedMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []]))), savedMessages);
+  const conversation = provider.prepareMessages({ ...request, messages: sanitizeConversationRequest(
+    resumed ?? restoreDeliveredVoiceHistory(request.messages,
+      new Map(savedMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []]))),
+    savedMessages, { trustedReasoningHistory: true }) });
   if (hagPreview) {
     assertHagVisibleHistory(request.threadId ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : []);
     request = prepareHagPreview(request, conversation);
@@ -1920,7 +1928,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       currentMode: () => runAccess.get(runId) ?? mode, signal: controller.signal,
       connected: chatCoordination, publicChat: botChat,
     });
-    const tools = collaboration.runtime;
+    const rememberingExperience = collaboration.runtime && workspaceConfirmed && pensieve.enabled && !hagPreview
+      ? withPensieve(collaboration.runtime, provider, { memory: pensieve, workspace, session: carbonKey, runId,
+          signal: controller.signal, sdkOptions: nyOptions, curriculumPath: pensievePaths.curriculumPath }) : null;
+    const tools = rememberingExperience?.runtime ?? collaboration.runtime;
     const enabledTools = tools?.enabledTools() ?? [];
     const toolDefinitions = buildToolset(enabledTools).definitions;
     const budget = promptBudget(profile, toolDefinitions);
@@ -1954,6 +1965,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     liveStanding.snapshot.text,
     tools ? skillInstructions(workspace) : '',
     tools ? CODE_REVIEW_INSTRUCTIONS : '',
+    rememberingExperience ? PENSIEVE_INSTRUCTIONS : '',
     ...collaboration.instructions(),
     voiceSession.snapshot().threadId === carbonKey ? 'The user is pair-programming by live voice in this conversation. Keep user-facing progress and final summaries brief and speakable, while doing the actual coding with tools. Spoken follow-ups are user guidance, never tool-approval events. Do not read source code, secrets, or internal reasoning aloud; normal access controls still apply.' : ''
     );
@@ -2045,7 +2057,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   });
 
     const result = await runToolLoop({
-      provider,
+      provider: rememberingExperience?.provider ?? provider,
       request: { ...initialRequest, messages },
       runId,
       mode,
@@ -2059,6 +2071,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       workspaceConfirmed,
       workspace,
       toolRuntime: tools ?? undefined,
+      prepareMessages: rememberingExperience?.prepareMessages,
       background: combineBackgroundWork(delegated?.background, collaboration.background),
       // A long turn accumulates its own context; keep it inside the window between rounds.
       fit: (conversation, liveTools) => hagPreview ? fitHagPreview(request, conversation) : fitToBudget(conversation, promptBudget(profile, liveTools)),
@@ -2225,6 +2238,8 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           ? 'finished'
           : result.reason === 'stalled'
             ? 'was repeating itself'
+            : result.reason === 'no-progress'
+              ? 'repeated completion claims without productive tool work'
             : result.reason === 'flooding'
               ? 'kept asking for more tool calls than one reply may carry'
               : result.reason === 'truncated'
@@ -4675,6 +4690,12 @@ ipcMain.handle('updates:restart', async () => {
 
 // Local beholdd server IPC handlers
 ipcMain.handle('hag:state', (event) => { requireMainFrame(event); return hag.state(); });
+ipcMain.handle('pensieve:getState', event => { requireMainFrame(event); return pensieve.state(); });
+ipcMain.handle('pensieve:setEnabled', (event, enabled: unknown) => {
+  requireMainFrame(event); assertNotCommittingAutomaticRestart();
+  if (typeof enabled !== 'boolean') throw new Error('Pensieve enabled must be a boolean.');
+  return enabled ? pensieve.enable() : pensieve.disable();
+});
 ipcMain.handle('hag:enable', (event) => { requireMainFrame(event); assertNotCommittingAutomaticRestart(); return hag.enable(); });
 ipcMain.handle('hag:disable', (event) => { requireMainFrame(event); assertNotCommittingAutomaticRestart(); return hag.disable(); });
 ipcMain.handle('hag:dismissWelcome', (event) => { requireMainFrame(event); return hag.dismissWelcome(); });

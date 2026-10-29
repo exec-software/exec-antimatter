@@ -59,6 +59,278 @@ const call = {
   function: { name: 'antimatter__run_command', arguments: '{"command":"pwd"}' },
 };
 
+const completionReply = (command: string, index = 0, content = 'I have successfully completed the implementation. All requirements are met.'): StreamResult => ({
+  content, toolCalls: [{ id: `completion-${index}`, type: 'function',
+    function: { name: 'antimatter__run_command', arguments: JSON.stringify({ command }) } }],
+});
+
+test('varying completion echoes and exit commands stop without asking for another summary', async () => {
+  const f = fixture([
+    completionReply('echo "Implementation complete and tested successfully"', 1),
+    completionReply('exit 0', 2),
+    completionReply('echo "SUCCESS: all requirements implemented" && echo "All tests pass"', 3),
+  ]);
+  const activities: string[] = []; let visible = '';
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full',
+    reportWhenStopped: true, autoContinue: { enabled: true, maxContinues: 3, onRoundLimit: true },
+    onContent: text => { visible += text; }, onActivity: activity => { activities.push(activity.toolName); }, requestApproval: async () => true });
+  assert.equal(result.reason, 'no-progress'); assert.equal(result.rounds, 3); assert.equal(result.toolCalls, 3);
+  assert.equal(f.requests.length, 3, 'no fourth model request to summarize the summaries');
+  assert.match(visible, /Antimatter stopped this turn after three responses/);
+  assert.match(result.content, /Those commands did not verify the application/);
+  assert.equal(result.transcript.at(-1)?.content, visible.slice(visible.indexOf('Antimatter stopped')));
+  assert.ok(activities.includes('completion_loop_guard'));
+  assert.equal(result.transcript.some(message => message.id.startsWith('report_')), false);
+});
+
+test('developer round-limit continuation cannot reset the completion-loop allowance', async () => {
+  const f = fixture([completionReply('echo "Implementation complete"', 1), completionReply('exit 0', 2),
+    completionReply('echo "All requirements met"', 3)]);
+  const nudges: string[] = [];
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full', maxRounds: 2,
+    autoContinue: { enabled: true, maxContinues: 3, onRoundLimit: true }, onAutoContinue: event => { nudges.push(event.reason); },
+    onContent() {}, onActivity() {}, requestApproval: async () => true });
+  assert.equal(result.reason, 'no-progress'); assert.equal(result.rounds, 3);
+  assert.deepEqual(nudges, ['round-limit']);
+});
+
+test('negated completion statuses in prose or echoed text do not stop useful work', async () => {
+  const statuses = [
+    'Not all tests pass yet', 'It is not true that the implementation is complete',
+    'I have not completed the implementation', 'I haven’t completed the task',
+    'No claim that all requirements are met', 'All tests pass is false',
+  ];
+  const replies = statuses.flatMap((status, index) => [
+    completionReply(`echo "Implementation complete ${index}"`, index * 2, status),
+    completionReply(`echo "${status}"`, index * 2 + 1),
+  ]);
+  const f = fixture([...replies, { content: 'The remaining work needs investigation.', toolCalls: [] }]);
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full',
+    onContent() {}, onActivity() {}, requestApproval: async () => true });
+  assert.equal(result.reason, 'finished'); assert.equal(f.calls.length, replies.length);
+});
+
+test('a real command resets completion-loop evidence before later completion-only rounds', async () => {
+  const f = fixture([completionReply('echo "Implementation complete"', 1), completionReply('exit 0', 2),
+    completionReply('./sdk/nilbuild check --project nil.project.json', 3),
+    completionReply('echo "All requirements met"', 4), completionReply('exit 0', 5),
+    completionReply('echo "All tests pass"', 6)]);
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full',
+    onContent() {}, onActivity() {}, requestApproval: async () => true });
+  assert.equal(result.reason, 'no-progress'); assert.equal(result.rounds, 6); assert.equal(f.calls.length, 6);
+});
+
+test('completion wording does not turn shell work, build retries or polling into completion-only rounds', async () => {
+  const commands = [
+    'echo "Implementation complete" > status.txt',
+    'echo "Implementation complete" && ./sdk/nilbuild check',
+    'echo "Implementation complete $(./sdk/nilbuild check)"',
+    'echo "Implementation complete `./sdk/nilbuild check`"',
+    'echo "Implementation complete" | tee status.txt',
+    'echo "Implementation complete"; ./sdk/nilbuild run',
+    './sdk/nilbuild check --project first.json',
+    './sdk/nilbuild check --project second.json',
+    'curl --fail http://127.0.0.1:8080/status',
+    'curl --fail http://127.0.0.1:8080/health',
+    'echo "Implementation complete" *.matrix',
+  ];
+  const f = fixture([...commands.map((command, index) => completionReply(command, index)), { content: 'Finished checking.', toolCalls: [] }]);
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full',
+    onContent() {}, onActivity() {}, requestApproval: async () => true });
+  assert.equal(result.reason, 'finished'); assert.equal(f.calls.length, commands.length);
+});
+
+test('echo commands without an assistant completion claim and useful mixed batches remain allowed', async () => {
+  const f = fixture([
+    completionReply('echo "Implementation complete"', 1, 'Checking the literal text output.'),
+    completionReply('echo "All requirements met"', 2, 'Checking a second literal text output.'),
+    completionReply('echo "All tests pass"', 3, 'Checking another output format.'),
+    { content: 'Implementation complete.', toolCalls: [
+      ...completionReply('echo "Implementation complete"', 4).toolCalls,
+      ...completionReply('./sdk/nilbuild check', 5).toolCalls,
+    ] },
+    completionReply('echo "All requirements met"', 6), completionReply('exit 0', 7),
+    { content: 'Finished checking.', toolCalls: [] },
+  ]);
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full',
+    onContent() {}, onActivity() {}, requestApproval: async () => true });
+  assert.equal(result.reason, 'finished'); assert.equal(result.rounds, 7);
+});
+
+test('several completion echoes in one response consume only one completion-only round', async () => {
+  const f = fixture([{ content: 'Implementation complete.', toolCalls: [
+    ...completionReply('echo "Implementation complete"', 1).toolCalls,
+    ...completionReply('exit 0', 2).toolCalls,
+    ...completionReply('echo "All requirements met"', 3).toolCalls,
+  ] }, { content: 'The requested output is above.', toolCalls: [] }]);
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full',
+    onContent() {}, onActivity() {}, requestApproval: async () => true });
+  assert.equal(result.reason, 'finished'); assert.equal(result.rounds, 2);
+});
+
+test('completion-only prose cannot stop a turn while background work is still running', async () => {
+  const f = fixture([completionReply('echo "Implementation complete"', 1), completionReply('exit 0', 2),
+    completionReply('echo "All requirements met"', 3), { content: 'Background work is finished.', toolCalls: [] }]);
+  const background: BackgroundWork = { take: () => [], running: () => f.requests.length < 4 ? 1 : 0,
+    ready: () => 0, onSettle: () => () => {} };
+  const result = await runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'run', mode: 'full', background,
+    onContent() {}, onActivity() {}, requestApproval: async () => true });
+  assert.equal(result.reason, 'finished'); assert.equal(result.rounds, 4);
+});
+
+const validationReply = (action: 'check' | 'run', index: number, content?: string) =>
+  completionReply(`./sdk/nilbuild ${action} --project nil.project.json`, index, content);
+const validationToolReply = (name: string, args: Record<string, unknown>, index: number, server = 'antimatter'): StreamResult => ({
+  content: 'The implementation is complete.', toolCalls: [{ id: `validation-${index}`, type: 'function',
+    function: { name: `${server.replaceAll('.', '_')}__${name}`, arguments: JSON.stringify(args) } }],
+});
+const validationInspection = (index: number) => validationToolReply('list_directory', { path: 'src' }, index);
+const doneValidation: StreamResult = { content: 'The recorded results are ready for review.', toolCalls: [] };
+const shellValidationReport = (command: string, index: number, stdout?: string, stderr?: string, code = 0) => {
+  const out = stdout ?? (command.includes(' run ') ? 'Warehouse compiled successfully' : '');
+  const err = stderr ?? (command.includes(' run ') ? `Compiled files to '/project/build/.nilbuild-${index}/warehouse.nil' in topological order:\n  - /project/src/main.matrix (module: warehouse)` : '');
+  return `Automatic compiler feedback prefix ${index}\n\nOriginal tool result:\n$ ${command}\n[cwd] /project\n[exit] ${code}\n--- stdout (${out.length} bytes) ---\n${out}\n--- stderr (${err.length} bytes) ---\n${err}`;
+};
+
+function validationFixture(replies: StreamResult[], output?: (name: string, args: Record<string, unknown>, index: number) => string) {
+  const f = fixture(replies); const base = f.runtime.enabledTools();
+  f.runtime.enabledTools = () => [...base, ...['list_directory', 'read_file', 'write_file', 'edit_file'].map(name => ({
+    serverId: 'antimatter', serverName: 'Antimatter', tool: { name, description: name, enabled: true,
+      inputSchema: { type: 'object', properties: {} } },
+  })), ...['antimatter.pensieve', 'other'].map(serverId => ({ serverId, serverName: serverId,
+    tool: { name: 'pensieve_check_project', description: 'Check project', enabled: true, inputSchema: { type: 'object', properties: {} } },
+  }))];
+  f.runtime.callTool = async (_server, name, args) => {
+    f.calls.push({ name, args });
+    return { ok: true, text: output ? output(name, args, f.calls.length) : name === 'run_command'
+      ? shellValidationReport(String(args.command), f.calls.length) : 'Observed source files.' };
+  };
+  return f;
+}
+
+const runValidation = (f: ReturnType<typeof validationFixture>, options: Partial<Parameters<typeof runToolLoop>[0]> = {}) =>
+  runToolLoop({ provider: f.provider, toolRuntime: f.runtime, request, runId: 'validation-run', mode: 'full',
+    onContent() {}, onActivity() {}, requestApproval: async () => true, ...options });
+
+test('alternating unchanged validations stop after three repeated completion claims across inspections and auto-continue', async () => {
+  // Plain shell reports expose output, not source hashes. This checks redundant completion
+  // behavior only; it cannot prove no external edit occurred with identical output.
+  const f = validationFixture([
+    validationReply('check', 1, 'Checking compilation.'), validationReply('run', 2, 'Running the application.'),
+    validationReply('check', 3), validationInspection(4), validationReply('run', 5), validationInspection(6), validationReply('check', 7),
+  ]);
+  const nudges: string[] = []; let visible = '';
+  const result = await runValidation(f, { maxRounds: 3, reportWhenStopped: true,
+    autoContinue: { enabled: true, maxContinues: 3, onRoundLimit: true }, onAutoContinue: event => { nudges.push(event.reason); },
+    onContent: text => { visible += text; } });
+  assert.equal(result.reason, 'no-progress'); assert.equal(result.rounds, 7); assert.equal(f.requests.length, 7);
+  assert.equal(nudges.length, 2, 'developer continuation cannot reset the validation history');
+  assert.match(visible, /three completion claims repeated previously observed validation results/);
+  assert.match(visible, /does not establish that the requested application is correct/);
+  assert.equal(result.transcript.at(-1)?.content, visible.slice(visible.indexOf('Antimatter stopped')));
+  assert.equal(result.transcript.some(message => message.id.startsWith('report_')), false);
+});
+
+test('initial distinct validation targets and normal check/run completion remain allowed', async () => {
+  const replies = ['one.json', 'two.json', 'three.json'].flatMap((project, index) => ['check', 'run'].map((action, offset) =>
+    completionReply(`./sdk/nilbuild ${action} --project ${project}`, index * 2 + offset)));
+  const f = validationFixture([...replies, doneValidation]);
+  const result = await runValidation(f);
+  assert.equal(result.reason, 'finished'); assert.equal(f.calls.length, 6);
+});
+
+test('source edits and complex shell work reset repeated validation history', async () => {
+  for (const change of [validationToolReply('write_file', { path: 'src/main.matrix', content: 'new source' }, 5),
+    validationToolReply('edit_file', { path: 'src/main.matrix', old_text: 'old', new_text: 'new' }, 5),
+    completionReply('./sdk/nilbuild check --project nil.project.json && echo inspected', 5)]) {
+    const f = validationFixture([
+      validationReply('check', 1), validationReply('run', 2), validationReply('check', 3), validationReply('run', 4), change,
+      validationReply('check', 6), validationReply('run', 7), validationReply('check', 8), validationReply('run', 9), validationReply('check', 10),
+    ]);
+    const result = await runValidation(f);
+    assert.equal(result.reason, 'no-progress'); assert.equal(result.rounds, 10);
+  }
+});
+
+test('changed diagnostics, runtime output and unsuccessful validations are new evidence', async () => {
+  for (const kind of ['diagnostic', 'stdout', 'failure', 'stage-in-stdout']) {
+    const f = validationFixture([...Array.from({ length: 8 }, (_, index) => validationReply(index % 2 ? 'run' : 'check', index)), doneValidation],
+      (_name, args, index) => shellValidationReport(String(args.command), index,
+        kind === 'stdout' ? `Observed value: ${index}` : kind === 'stage-in-stdout' ? `/project/build/.nilbuild-${index}/result` : '',
+        kind === 'diagnostic' ? `main.matrix:${index}: warning: changed diagnostic` : '', kind === 'failure' ? 1 : 0));
+    const result = await runValidation(f);
+    assert.equal(result.reason, 'finished', kind);
+  }
+});
+
+test('a changed diagnostic clears the prior repeat allowance before stable checks can count again', async () => {
+  const f = validationFixture(Array.from({ length: 9 }, (_, index) => validationReply(index % 2 ? 'run' : 'check', index)),
+    (_name, args, index) => shellValidationReport(String(args.command), index, '',
+      String(args.command).includes(' check ') && index >= 5 ? 'A newly observed warning.' : ''));
+  const result = await runValidation(f);
+  assert.equal(result.reason, 'no-progress'); assert.equal(result.rounds, 9);
+});
+
+test('complex validation commands and checks without completion claims are not guessed into a loop', async () => {
+  const commands = [
+    './sdk/nilbuild check --project nil.project.json && true', './sdk/nilbuild run --project nil.project.json | tee run.log',
+    './sdk/nilbuild check --project "$(select-project)"', './sdk/nilbuild run --target native',
+    './sdk/nilbuild check --project nil.project.json > check.log', './sdk/nilbuild run --project nil.project.json; inspect',
+  ];
+  const replies = [...commands, ...commands].map((command, index) => completionReply(command, index));
+  replies.push(...Array.from({ length: 8 }, (_, index) => validationReply(index % 2 ? 'run' : 'check', index + 20, 'Not all tests pass yet.')));
+  const f = validationFixture([...replies, doneValidation]);
+  const result = await runValidation(f);
+  assert.equal(result.reason, 'finished'); assert.equal(f.calls.length, replies.length);
+});
+
+const pensieveValidationOutput = (index: number, changes: Record<string, unknown> = {}) => JSON.stringify({
+  verification: 'compile-only', success: true, sourceStable: true, entry: 'src/main.matrix', task: 'nil.project.json',
+  output: 'A stable compiler warning.', capturedSourceHashes: index % 4 < 2
+    ? { 'src/main.matrix': 'a'.repeat(64), 'nil.project.json': 'b'.repeat(64) }
+    : { 'nil.project.json': 'b'.repeat(64), 'src/main.matrix': 'a'.repeat(64) },
+  memory: { event_id: `event-${index}`, repair_id: null }, ...changes,
+});
+
+test('app-owned Pensieve checks compare stable source evidence while ignoring memory event identities', async () => {
+  const replies = Array.from({ length: 4 }, (_, index) => [
+    validationToolReply('pensieve_check_project', {}, index * 2, 'antimatter.pensieve'), validationInspection(index * 2 + 1),
+  ]).flat();
+  const f = validationFixture(replies, (name, _args, index) => name === 'pensieve_check_project'
+    ? pensieveValidationOutput(index) : 'Source listing.');
+  const result = await runValidation(f);
+  assert.equal(result.reason, 'no-progress'); assert.equal(result.rounds, 7);
+});
+
+test('changed Pensieve source, entry, task or diagnostics reset evidence; other servers cannot trigger this guard', async () => {
+  for (const change of ['hash', 'entry', 'task', 'diagnostic', 'server']) {
+    const replies = Array.from({ length: 5 }, (_, index) => [validationToolReply('pensieve_check_project', {}, index * 2,
+      change === 'server' ? 'other' : 'antimatter.pensieve'), validationInspection(index * 2 + 1)]).flat();
+    const f = validationFixture([...replies, doneValidation], (name, _args, index) => name !== 'pensieve_check_project' ? 'Files.' :
+      pensieveValidationOutput(index, change === 'hash' ? { capturedSourceHashes: { 'src/main.matrix': String(index).repeat(64).slice(0, 64) } }
+        : change === 'entry' ? { entry: `src/entry${index}.matrix` } : change === 'task' ? { task: `project${index}.json` }
+          : change === 'diagnostic' ? { output: `Diagnostic ${index}` } : {}));
+    const result = await runValidation(f);
+    assert.equal(result.reason, 'finished', change);
+  }
+});
+
+test('background work and human input reset repeated validation evidence', async () => {
+  const replies = Array.from({ length: 8 }, (_, index) => validationReply(index % 2 ? 'run' : 'check', index));
+  const busy = validationFixture([...replies, doneValidation]);
+  const background: BackgroundWork = { take: () => [], running: () => busy.requests.length < 9 ? 1 : 0,
+    ready: () => 0, onSettle: () => () => {} };
+  assert.equal((await runValidation(busy, { background })).reason, 'finished');
+
+  const steeredFixture = validationFixture([...replies, doneValidation]); let delivered = false;
+  const steer: Steering = { take: () => {
+    if (!delivered && steeredFixture.requests.length === 4) { delivered = true; return 'Re-run both checks for my review.'; }
+    return null;
+  }, pending: () => false, interrupt: new AbortController().signal, rearm() {} };
+  const result = await runValidation(steeredFixture, { steer });
+  assert.equal(result.reason, 'finished'); assert.equal(delivered, true);
+});
+
 test('ordinary auto-selection may finish without a tool', async () => {
   const f = fixture([{ content: 'An explanation.', toolCalls: [] }]);
   const result = await runToolLoop({

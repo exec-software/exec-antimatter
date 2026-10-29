@@ -372,6 +372,8 @@ export function createRunner(deps: RunnerDeps): (job: AgentJob) => Promise<void>
       const failure =
         result.reason === 'stalled'
           ? new OrchestratorError('turn_failed', `${issue.identifier}: the agent repeated the same tool call without progress.`)
+          : result.reason === 'no-progress'
+            ? new OrchestratorError('turn_failed', `${issue.identifier}: the agent repeated completion claims without productive tool work.`)
           : result.reason === 'flooding'
           ? new OrchestratorError('turn_failed', `${issue.identifier}: every reply asked for more tool calls than one reply may carry.`)
           : result.reason === 'truncated'

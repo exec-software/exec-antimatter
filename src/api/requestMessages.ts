@@ -9,6 +9,13 @@ export interface VisibleRequestMessage {
   meta?: OperationalMessage['meta'];
 }
 
+/** Host-only reasoning must never be vouched for by caller-supplied provider/model strings. */
+export function withoutReasoningHistory(message: Message): Message {
+  if (!Object.hasOwn(message, 'reasoningHistory')) return message;
+  const { reasoningHistory: _reasoning, ...visible } = message;
+  return visible;
+}
+
 /** Preserve the same visible history when a conversation switches between desktop and phone. */
 export function visibleRequestMessages(messages: readonly VisibleRequestMessage[]): Message[] {
   return messages.map(separateOperationalError).filter((message) => !isOperationalPlaceholder(message) ||
@@ -27,10 +34,11 @@ export function visibleRequestMessages(messages: readonly VisibleRequestMessage[
 export function sanitizeConversationRequest(
   messages: readonly Message[],
   visible: readonly (OperationalMessage & { id: string })[] = [],
-  options: { preserveVoiceGuidance?: boolean } = {},
+  options: { preserveVoiceGuidance?: boolean; trustedReasoningHistory?: boolean } = {},
 ): Message[] {
   const stored = new Map(visible.map((message) => [message.id, separateOperationalError(message)]));
-  return messages.flatMap((message) => {
+  return messages.flatMap((incoming) => {
+    const message = options.trustedReasoningHistory ? incoming : withoutReasoningHistory(incoming);
     if (message.role !== 'assistant') return [message];
     const authoritative = stored.get(message.id);
     let normalized = separateOperationalError(message);

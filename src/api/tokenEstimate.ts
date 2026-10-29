@@ -8,6 +8,7 @@ export const estimateTokens = (text: string): number => Math.ceil(text.length / 
 
 export const messageTokens = (message: Message): number =>
   estimateTokens(message.content ?? '') +
+  (typeof message.reasoningHistory?.content === 'string' ? estimateTokens(message.reasoningHistory.content) : 0) +
   PER_MESSAGE_OVERHEAD +
   (message.toolCalls?.length ? estimateTokens(JSON.stringify(message.toolCalls)) : 0);
 

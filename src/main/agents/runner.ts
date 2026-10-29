@@ -440,6 +440,8 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
         ? null
         : result.reason === 'stalled'
           ? 'it kept repeating the same tool call'
+          : result.reason === 'no-progress'
+            ? 'it repeated completion claims without productive tool work'
           : result.reason === 'flooding'
             ? 'every reply asked for more tool calls than one reply may carry'
             : result.reason === 'truncated'

@@ -1,4 +1,5 @@
-import type { ChatRequest, LivenessCallback, Model, ProviderConfig, StreamCallback, StreamResult } from '../types';
+import type { ChatRequest, LivenessCallback, Message, Model, ProviderConfig, StreamCallback, StreamResult } from '../types';
+import { withoutReasoningHistory } from '../requestMessages';
 
 export abstract class BaseProvider {
   protected config: ProviderConfig;
@@ -13,6 +14,11 @@ export abstract class BaseProvider {
 
   getModels(): Model[] {
     return this.config.models;
+  }
+
+  /** Project host history before fitting it to this provider's actual wire contract. */
+  prepareMessages(request: ChatRequest): Message[] {
+    return request.messages.map(withoutReasoningHistory);
   }
 
   abstract chat(request: ChatRequest, signal?: AbortSignal): Promise<string>;

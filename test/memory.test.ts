@@ -306,6 +306,47 @@ test("a worktree shares its main checkout's notes, and a submodule keeps its own
   assert.equal(store.projectRoot(submodule), submodule);
 });
 
+test('a declared NIL application does not inherit another application’s repository notes', () => {
+  const top = repository(join(scratch, 'validation'));
+  const app = join(top, 'matrix-trial');
+  mkdirSync(join(app, 'src'), { recursive: true });
+  writeFileSync(join(app, 'nil.project.json'), JSON.stringify({ schema: 'nil.project.v1', entry: 'src/main.matrix' }));
+  store.rememberNote('project', top, { name: 'Older Ny work', content: 'Continue the old renderer.' });
+  const first = standingContext(app, 'write').snapshot;
+  assert.equal(first.summary.projectRoot, app);
+  assert.equal(first.summary.notes.project, 0);
+  assert.doesNotMatch(first.text ?? '', /Continue the old renderer|Older Ny work/);
+  assert.equal(store.projectRoot(join(app, 'src')), app);
+  assert.equal(store.notesFor('project', top).length, 1, 'parent notes remain stored');
+  store.rememberNote('project', app, { name: 'Matrix contract', content: 'Use this application’s contract.' });
+  assert.equal(standingContext(join(app, 'src'), 'write').snapshot.summary.notes.project, 1);
+});
+
+test('a malformed NIL manifest preserves application identity during repair', () => {
+  const top = repository(join(scratch, 'validation'));
+  const app = join(top, 'broken');
+  mkdirSync(app);
+  store.rememberNote('project', top, { name: 'Parent notes', content: 'Unrelated parent application.' });
+  for (const content of ['{', '{}', '{"schema":"other","entry":"main.matrix"}', '{"schema":"nil.project.v1","entry":""}']) {
+    writeFileSync(join(app, 'nil.project.json'), content);
+    assert.equal(store.projectRoot(app), app);
+    assert.equal(standingContext(app, 'write').snapshot.summary.notes.project, 0);
+  }
+});
+
+test('NIL application notes keep the same relative identity across worktrees', () => {
+  const main = repository(join(scratch, 'main'));
+  mkdirSync(join(main, '.git', 'worktrees', 'feature'), { recursive: true });
+  const branch = join(scratch, 'feature');
+  const app = join(branch, 'apps', 'matrix');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(branch, '.git'), `gitdir: ${join(main, '.git', 'worktrees', 'feature')}\n`);
+  writeFileSync(join(app, 'nil.project.json'), '{"schema":"nil.project.v1","entry":"main.matrix"}');
+  assert.equal(store.projectRoot(app), join(main, 'apps', 'matrix'));
+  writeFileSync(join(branch, 'nil.project.json'), '{"schema":"nil.project.v1","entry":"main.matrix"}');
+  assert.equal(store.projectRoot(branch), main);
+});
+
 test('each project records its root, and a second root that reads the same gets its own directory', () => {
   const first = repository(join(scratch, 'a', 'b-c'));
   const second = repository(join(scratch, 'a-b', 'c'));

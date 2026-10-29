@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { dump, FAILSAFE_SCHEMA, load } from 'js-yaml';
 import { SECRET_PATTERNS } from '../../../mcp/tools/security';
 import { ensurePrivateDirectory, migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from '../privateState';
@@ -17,8 +17,8 @@ import { ensurePrivateDirectory, migratePrivateDirectory, migratePrivateFile, wr
  * Two scopes, because a fact is either about the person or about the work. Notes about the user
  * live in ~/.antimatter/memory and are read into every conversation; notes about a project live
  * in ~/.antimatter/projects/<project>/memory and are read into conversations working in it. A
- * project is the top of the workspace's git repository, so subdirectories and worktrees of one
- * checkout share their notes, and outside a repository it is the workspace itself.
+ * project normally follows the git checkout. An explicitly declared NIL application inside a
+ * repository owns separate notes, so a validation app does not inherit another app's history.
  *
  * Both are private app state rather than files in the project. A model writing notes into the
  * repository it is working on would put them in front of every `git status` and every commit;
@@ -211,14 +211,29 @@ function mainCheckout(dotGit: string): string | null {
 /**
  * The directory a workspace's project notes belong to.
  *
- * The top of its repository, so a conversation opened in `renderer/` and one opened at the root
- * are working on the same project; a worktree belongs to the checkout it was made from, because
- * it is the same project on another branch. Outside a repository, the workspace itself.
+ * Ordinary subdirectories share repository notes. A nearest nil.project.json declares an
+ * application boundary, including when several applications live in one validation repository.
+ * Worktrees retain the same relative application identity in their main checkout.
  */
 export function projectRoot(workspace: string): string {
-  const top = repositoryTop(workspace);
-  if (!top) return canonical(workspace);
-  return kindOf(join(top, '.git')) === 'file' ? mainCheckout(join(top, '.git')) ?? top : top;
+  const here = canonical(workspace);
+  const top = repositoryTop(here);
+  let application: string | null = null;
+  for (let cursor = here; ; cursor = dirname(cursor)) {
+    const manifest = join(cursor, 'nil.project.json');
+    try {
+      // The marker declares identity even while its contents are being repaired.
+      // Parsing it here would reload parent notes whenever an edit breaks JSON.
+      if (lstatSync(manifest).isFile()) {
+        application = cursor;
+        break;
+      }
+    } catch { /* An absent marker does not declare an application. */ }
+    if (cursor === top || dirname(cursor) === cursor) break;
+  }
+  if (!top) return application ?? here;
+  const primary = kindOf(join(top, '.git')) === 'file' ? mainCheckout(join(top, '.git')) ?? top : top;
+  return application ? join(primary, relative(top, application)) : primary;
 }
 
 const hash = (value: string): string => createHash('sha256').update(value).digest('hex').slice(0, 8);

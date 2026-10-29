@@ -43,6 +43,8 @@ const READ_TOOLS = new Set([
   'preview_capture',
   // Reading one of the model's own notes.
   'recall',
+  'pensieve_recall',
+  'pensieve_check_project',
   'read_skill',
   'read_pull_request',
   'list_connected_chats',
@@ -199,6 +201,7 @@ const expectedServer = (toolName: string): string | null => {
   if (PREVIEW_TOOLS.has(toolName)) return 'antimatter.preview';
   if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
   if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
+  if (toolName === 'pensieve_recall' || toolName === 'pensieve_check_project') return 'antimatter.pensieve';
   if (CONVERSATION_TOOLS.has(toolName)) return 'antimatter.conversations';
   if (BOT_CHAT_TOOLS.has(toolName)) return 'antimatter.bot-chat';
   if (CODE_REVIEW_TOOLS.has(toolName)) return 'antimatter.code-review';

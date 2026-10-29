@@ -18,10 +18,19 @@ export interface ToolDefinition {
   function: { name: string; description: string; parameters: Record<string, unknown> };
 }
 
+/** Completed local-model reasoning, kept separate from visible prose and bound to its source. */
+export interface ReasoningHistory {
+  content: string;
+  providerId: string;
+  model: string;
+}
+
 export interface Message {
   id: string;
   role: Role;
   content: string;
+  /** Only a compatible adapter may replay this to the same provider/model. */
+  reasoningHistory?: ReasoningHistory;
   /** Set on an assistant turn that asked for tools. */
   toolCalls?: ToolCall[];
   /** Set on a tool result, linking it back to the call it answers. */
@@ -69,8 +78,9 @@ export interface InferenceRequestDiagnostics {
   toolsFingerprint: string;
   settingsFingerprint: string;
   messageCount: number;
-  /** UTF-16 content lengths, not token estimates. Tool-call arguments are included separately. */
+  /** UTF-16 content and retained-reasoning lengths; tool-call arguments are counted separately. */
   messageCharacters: number;
+  reasoningCharacters?: number;
   toolResultCount: number;
   toolResultCharacters: number;
   toolCallCount: number;
@@ -124,6 +134,8 @@ export interface StreamResult {
    * indistinguishable from a model with nothing to say.
    */
   reasoning?: string;
+  /** Opt-in adapter provenance for retaining completed reasoning between tool rounds. */
+  reasoningHistory?: ReasoningHistory;
   /** The server's `finish_reason`: 'stop', 'length', 'tool_calls'. */
   finishReason?: string;
   /**

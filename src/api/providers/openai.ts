@@ -1,8 +1,9 @@
 import { thinkingParameters, thinkingSupport } from '../thinking';
+import { withoutReasoningHistory } from '../requestMessages';
 import { InferenceMeter } from './metrics';
 import { RequestDiagnostics } from './requestDiagnostics';
 import { BaseProvider } from './base';
-import type { ChatRequest, LivenessCallback, Message, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
+import type { ChatRequest, LivenessCallback, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import { conversationTokens, toolDefinitionTokens } from '../tokenEstimate';
 import { HAG_SOURCE_ID, assertHagPreview } from '../hag';
@@ -163,6 +164,29 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return `${(connection?.baseUrl ?? this.config.baseUrl).replace(/\/+$/, '')}/chat/completions`;
   }
 
+  private supportsReasoningHistory(request: ChatRequest): boolean {
+    // Qwen3.8 explicitly preserves reasoning between tool calls. Keep this opt-in narrow:
+    // other compatible servers (especially strict beholdd) may reject extra message fields.
+    return this.config.kind === 'llama-cpp' && request.providerId === this.config.id &&
+      /(?:^|\/)qwen3[.-]8-27b(?:[-/:]|$)/i.test(request.model);
+  }
+
+  private completedReasoning(request: ChatRequest, reasoning: string, servedModel?: string) {
+    if (!reasoning || !this.supportsReasoningHistory(request) ||
+        (servedModel && servedModel !== request.model)) return {};
+    return { reasoningHistory: { content: reasoning, providerId: this.config.id, model: request.model } };
+  }
+
+  override prepareMessages(request: ChatRequest) {
+    const supported = this.supportsReasoningHistory(request);
+    return request.messages.map(message => {
+      const history = message.reasoningHistory;
+      return supported && message.role === 'assistant' && history?.providerId === this.config.id &&
+        history.model === request.model && typeof history.content === 'string'
+        ? message : withoutReasoningHistory(message);
+    });
+  }
+
   /**
    * Tool results and tool calls ride in fields the plain chat path never sets.
    *
@@ -180,14 +204,18 @@ export class OpenAICompatibleProvider extends BaseProvider {
    * an assistant turn carrying neither content nor tool calls. So canonicalize all three here,
    * the way the Anthropic path already coalesces for that API's own alternation rule.
    */
-  private wireMessages(messages: Message[]) {
-    type Wire = { role: string; content: string | null; tool_call_id?: string; tool_calls?: unknown[] };
+  private wireMessages(request: ChatRequest) {
+    type Wire = { role: string; content: string | null; tool_call_id?: string; tool_calls?: unknown[]; reasoning_content?: string };
     const wired: Wire[] = [];
     const system: string[] = [];
     // The newest counted turn, held by reference so a repeat can merge straight into it.
     let counted: Wire | undefined;
 
-    for (const message of messages) {
+    for (const message of request.messages) {
+      const history = message.reasoningHistory;
+      const reasoning = message.role === 'assistant' && this.supportsReasoningHistory(request) &&
+        history?.providerId === this.config.id && history.model === request.model &&
+        typeof history.content === 'string' ? history.content : undefined;
       if (message.role === 'system') {
         // Several system turns, or one that arrived late, collapse into the single leading block.
         if (message.content) system.push(message.content);
@@ -207,6 +235,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
           // the OpenAI schema accepts either for a turn that carries tool calls.
           role: message.role,
           content: message.content || '',
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
           tool_calls: message.toolCalls.map((call) => toolCallForHistory(call)),
         });
         continue;
@@ -222,9 +251,12 @@ export class OpenAICompatibleProvider extends BaseProvider {
         // it arrived, which is immaterial for one that was out-of-band to begin with, and is
         // preferable to inventing a turn to pad the sequence with.
         counted.content = counted.content ? `${counted.content}\n\n${message.content}` : message.content;
+        if (reasoning) counted.reasoning_content = counted.reasoning_content
+          ? `${counted.reasoning_content}\n\n${reasoning}` : reasoning;
         continue;
       }
-      const entry: Wire = { role: message.role, content: message.content };
+      const entry: Wire = { role: message.role, content: message.content,
+        ...(reasoning ? { reasoning_content: reasoning } : {}) };
       wired.push(entry);
       counted = entry;
     }
@@ -233,6 +265,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
   }
 
   private body(request: ChatRequest, stream: boolean): Record<string, unknown> {
+    request = { ...request, messages: this.prepareMessages(request) };
     if (this.config.id === HAG_SOURCE_ID) assertHagPreview(request);
     const capacity = this.config.models.find((model) => model.id === request.model)?.maxEvaluatedTokens;
     if (capacity !== undefined && capacity !== null) {
@@ -261,7 +294,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     return {
       model: request.model,
       ...thinkingParameters(this.config, request),
-      messages: this.wireMessages(request.messages),
+      messages: this.wireMessages(request),
       // Only sent when asked for: beholdd v2 accepts temperature omitted or exactly 0, and
       // every other server applies its own default when the field is absent.
       ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
@@ -567,7 +600,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
       applyPayload(payload);
       // A whole completion arrived at once, so nothing was saved by capping it — but the reply
       // still asked for more than it is allowed, and the loop has to say so.
-      return { content, toolCalls: this.finishToolCalls(partials), reasoning, finishReason, servedModel, toolCallsCutOff: cutOff, metrics: meter.finish() };
+      return { content, toolCalls: this.finishToolCalls(partials), reasoning,
+        ...this.completedReasoning(chatRequest, reasoning, servedModel),
+        finishReason, servedModel, toolCallsCutOff: cutOff, metrics: meter.finish() };
     }
 
     const reader = response.body?.getReader();
@@ -658,6 +693,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
       content,
       toolCalls: this.finishToolCalls(partials),
       reasoning,
+      ...this.completedReasoning(chatRequest, reasoning, servedModel),
       // The server never got to send one; this is what it was about to say.
       finishReason: cutOff ? (finishReason ?? 'tool_calls') : finishReason,
       servedModel,
