@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "component": "pensieve",
   "version": "v17",
-  "curriculumId": "nil-9e3341501ee6-42e5bb346568cdbf",
+  "curriculumId": "nil-a194bb8ab878-80932e9f77ab59f2",
   "sdk": {
-    "manifest_sha256": "d264f5f55fa14cb56cf9988a45894ef0e118c8fefb3e48e4f3d45c5cc30aedbf",
-    "source_revision": "9e3341501ee697dd5150464a4d7ffc952644145b",
-    "compiler_sha256": "bfc9999eead90ca32e5ba94055190d9f5f8bb81e8c50ddba34c58208de599062",
-    "path": "/Incubator/Execute/Projects/exec-nil-framework/.sdk.store/versions/d264f5f55fa14cb56cf9988a45894ef0e118c8fefb3e48e4f3d45c5cc30aedbf"
+    "manifest_sha256": "4ccc6ed2854b67b64b013bd7e5b5d561650f8c677f80b296165d73179229e92f",
+    "source_revision": "a194bb8ab8785d661c57438853941160669d164a",
+    "compiler_sha256": "e2dc1bda4e37b00c64bbdeacab020ad2a9cd3c307bd57b68309fa47a70c422a1",
+    "path": "/Incubator/Execute/Projects/exec-nil-framework/.sdk.store/versions/4ccc6ed2854b67b64b013bd7e5b5d561650f8c677f80b296165d73179229e92f"
   },
   "python": ">=3.10",
   "defaultEnabled": false,
@@ -28,6 +28,6 @@
     "pensieve/retrieval.py": "9df189eac4eb0ce2cf086aeb34df6b4cc8b157ccd27b1423533b3ab8577f852c",
     "pensieve/runtime.py": "ced86402cd6f24bc4c7005b82a1d76de321a374c3ace43f9a9e1989ee9a4532b",
     "pensieve/store.py": "bdb6dd467dc26bfa7066b747456948df6e9f4fef407dfc3be24ed4aed406a29a",
-    "curriculum.json": "d3242afda115df264bb27e82b26041cfef08caae940f1481d16676c65ae15b72"
+    "curriculum.json": "7e374a39cf41fb41934b7e25ec77f49370f7cbcf9f267cb606050f66da6d8166"
   }
 }

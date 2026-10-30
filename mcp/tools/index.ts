@@ -2,6 +2,7 @@ import type { ToolDef } from '../types';
 import { desktopTools } from './desktop';
 import { fileTools } from './files';
 import { gitTools } from './git';
+import { imageTools } from './images';
 import { recoveryTools } from './recovery';
 import { securityTools } from './security';
 import { shellTools } from './shell';
@@ -14,6 +15,7 @@ export const ALL_TOOLS: ToolDef[] = [
   ...securityTools,
   ...shellTools,
   ...desktopTools,
+  ...imageTools,
   ...webTools,
   ...recoveryTools,
 ];
