@@ -1,4 +1,67 @@
-# Antimatter v12
+# Antimatter v13
+
+Desktop **v13** adds persistent per-project memory, a review workspace shared between you and
+the agent, and one Code workspace that holds Ny and Matrix together. The compatibility build is
+**13.0.0**; Android remains **v1**, with upgrade counter **10010**.
+
+- **Pensieve project memory, experimental and off by default:** enable it under **Settings →
+  Experimental → Pensieve**. Project conversations gain a persistent memory of NIL, Ny and Matrix
+  references, observed results and verified repairs. Each canonical project root keeps its own
+  store under `<userData>/pensieve/projects/`, is recalled into later conversations, and survives
+  application restarts; turning Pensieve off preserves what it has saved. The model receives two
+  tools: `pensieve_recall` for bounded references and evidence, and `pensieve_check_project`, an
+  app-owned compile-only check that pins the SDK and verifies source identity before and after.
+  The switch applies to this profile and does not change the selected model.
+- **What the memory trial does not cover yet:** interactive chat and Code in a confirmed project
+  folder only — delegated and scheduled agents do not receive this runtime. The check needs a
+  `nil.project.json` manifest and an SDK matching the pinned curriculum (395 entries at SDK source
+  `9e3341501ee697dd5150464a4d7ffc952644145b`). Automatic checks cap source capture at 512 files
+  and 4 MiB, with a 60-second deadline and 64 checks per turn. A passing check proves that the
+  entry and its imports compile; it does not certify runtime or application behavior, so run the
+  application and its acceptance cases as part of the workload. Learned evidence currently
+  requires the same curriculum ID, and background consolidation stays disabled for the trial.
+- **Code Review, shared between you and the agent:** capture working changes or selected source
+  lines into an immutable snapshot, so findings stay anchored as the code moves on. Attributed
+  discussion, verification states and review decisions persist per workspace. Open **Code Review**
+  on the tool stripe or **Review code** in the editor; **Ask agent to review** prepares a chat
+  draft, and agents can create and annotate reviews through their own tools. Only you can resolve,
+  dismiss, approve or request changes. Review annotations never stage files, change source, or
+  publish to GitHub.
+- **One Code workspace for Ny and Matrix:** a new welcome screen starts a NIL Framework project
+  with source, a build manifest and a runnable entrypoint — as a Ny application, a Matrix
+  application, or a Matrix entrypoint with a Ny module — or opens an existing folder. Matrix joins
+  Ny in editor highlighting and intelligence, with a reworked toolbar, console pane and framework
+  project panel.
+- **Code folders now follow the chat that opened them:** Code waits for its host chat binding and
+  opens that exact folder and chat identity. Unsaved buffers hold a switch until **Save & switch**
+  writes them in the previous root, and **Discard & switch** never writes a discarded buffer into
+  either folder. Running work needs an explicit stop before another chat's folder opens, and a
+  missing folder no longer falls back silently — the picker binds its replacement.
+- **Service failures read as diagnostics, not as the model talking:** application and service
+  failures collect in a **Diagnostics** drawer beside the conversation, timestamped and selectable,
+  and are excluded from the context sent to providers. Model switching, cancellation and source
+  loading were rebuilt around a single inference queue.
+- **Guarded native OpenMythos HAG launch:** an explicitly qualified `openmythos-27b-hag` entry on
+  the managed native service now has a launch path. This does not replace the vendored binary,
+  enable the profile, or ship a qualification manifest — the existing Vulkan choice and the
+  separate tiny HAG preview remain what you select. Startup and model-list requests keep the
+  registry cold, each request for an unloaded OpenMythos model repeats memory and temperature
+  admission, and first prompts share one queue with manual engine transitions: they refuse busy or
+  externally owned sibling engines and await retirement before starting a replacement. Native
+  faults require an explicit restart, and quitting waits for verified native service retirement.
+- **NIL project streaming and cancellation** are verified end to end through the Electron PTY.
+
+Pensieve and the native HAG path are both experimental, and neither is on in a fresh
+installation. For the record on HAG sizing: the public `Hello.` fixture with the default built-in
+tools measures 3,433 prompt tokens against the pinned OpenMythos tokenizer and template, so
+reserving 512 output tokens needs at least 3,944 evaluated positions — already past the candidate
+2,048-position limit, before app tools, standing instructions or history are added. Whole-model
+numerical and lifecycle qualification remains outstanding.
+Existing Android pairing and the protected production signing identity are preserved.
+
+---
+
+# Antimatter v12 — previous release
 
 Desktop **v12** adds an optional experimental HAG backend. The compatibility build is
 **12.0.0**; Android remains **v1**, with upgrade counter **10009**.
