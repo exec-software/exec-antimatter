@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { dump, FAILSAFE_SCHEMA, load } from 'js-yaml';
 import { SECRET_PATTERNS } from '../../../mcp/tools/security';
 import { ensurePrivateDirectory, migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from '../privateState';
+import { NIL_MANIFEST_NAMES } from '../environment/nilProjects';
 
 /**
  * Memory: notes that outlast a conversation.
@@ -211,8 +212,11 @@ function mainCheckout(dotGit: string): string | null {
 /**
  * The directory a workspace's project notes belong to.
  *
- * Ordinary subdirectories share repository notes. A nearest nil.project.json declares an
+ * Ordinary subdirectories share repository notes. A nearest NIL project manifest declares an
  * application boundary, including when several applications live in one validation repository.
+ * Any of the driver's manifest formats counts: a v2 NILData project is as much an application as
+ * a legacy JSON one, and recognising only the latter silently merged a current-format project's
+ * notes into its parent repository's.
  * Worktrees retain the same relative application identity in their main checkout.
  */
 export function projectRoot(workspace: string): string {
@@ -220,15 +224,16 @@ export function projectRoot(workspace: string): string {
   const top = repositoryTop(here);
   let application: string | null = null;
   for (let cursor = here; ; cursor = dirname(cursor)) {
-    const manifest = join(cursor, 'nil.project.json');
-    try {
-      // The marker declares identity even while its contents are being repaired.
-      // Parsing it here would reload parent notes whenever an edit breaks JSON.
-      if (lstatSync(manifest).isFile()) {
-        application = cursor;
-        break;
-      }
-    } catch { /* An absent marker does not declare an application. */ }
+    // The marker declares identity even while its contents are being repaired.
+    // Parsing it here would reload parent notes whenever an edit breaks the manifest.
+    const declared = NIL_MANIFEST_NAMES.some(name => {
+      try { return lstatSync(join(cursor, name)).isFile(); }
+      catch { return false; /* An absent marker does not declare an application. */ }
+    });
+    if (declared) {
+      application = cursor;
+      break;
+    }
     if (cursor === top || dirname(cursor) === cursor) break;
   }
   if (!top) return application ?? here;
