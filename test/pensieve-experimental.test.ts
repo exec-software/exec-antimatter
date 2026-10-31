@@ -78,6 +78,27 @@ test('missing runtime and mismatched bridge curriculum cannot silently enable me
   assert.equal(missing.state().available, false); await assert.rejects(missing.enable(), /unavailable/);
 });
 
+test('an opt-in that outlived its bundle stands the experiment down instead of failing turns', async (t) => {
+  // vendor/pensieve/ is gitignored apart from its manifest, because the corpus is not
+  // distributable. So a checkout routinely carries the setting still switched on from an earlier
+  // run with no bridge.py to honour it, and `enabled` alone was enough to attach the runtime to
+  // every turn: each one then died with "Pensieve bundle unavailable: ENOENT ...", on every model,
+  // since the bundle has nothing to do with which model answers. Callers must gate on both.
+  const f = fixture(t);
+  await f.instance.enable();
+  assert.equal(f.instance.enabled, true);
+
+  rmSync(join(f.options.runtimeRoot, 'pensieve', 'bridge.py'));
+  const restarted = new PensieveExperimental(f.options);
+  assert.equal(restarted.enabled, true, 'the persisted opt-in is still the user\u2019s preference');
+  assert.equal(restarted.available, false, 'but there is nothing to run, so no turn may depend on it');
+  assert.equal(restarted.state().status, 'error');
+  assert.match(restarted.state().unavailableReason!, /bundle unavailable/);
+
+  // And the reason is reported rather than thrown at whatever happened to be running.
+  assert.equal(f.instance.available, true);
+});
+
 test('canonical project paths share memory across aliases and isolate separate projects', async (t) => {
   const f = fixture(t); const alias = join(f.root, 'alias'); const second = join(f.root, 'second');
   symlinkSync(f.project, alias, 'dir'); mkdirSync(second); await f.instance.enable();

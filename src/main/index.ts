@@ -1971,7 +1971,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       currentMode: () => runAccess.get(runId) ?? mode, signal: controller.signal,
       connected: chatCoordination, publicChat: botChat,
     });
-    const rememberingExperience = collaboration.runtime && workspaceConfirmed && pensieve.enabled && !hagPreview
+    // `available` as well as `enabled`: an experiment whose bundle is missing stands down and
+    // reports itself on the Experimental page, rather than failing the turn it was attached to.
+    const rememberingExperience = collaboration.runtime && workspaceConfirmed && pensieve.enabled && pensieve.available && !hagPreview
       ? withPensieve(collaboration.runtime, provider, { memory: pensieve, workspace, session: carbonKey, runId,
           signal: controller.signal, sdkOptions: nyOptions, curriculumPath: pensievePaths.curriculumPath }) : null;
     const withinExperience = rememberingExperience?.runtime ?? collaboration.runtime;
