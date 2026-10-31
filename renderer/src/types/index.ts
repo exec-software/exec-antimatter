@@ -172,6 +172,48 @@ export interface DeveloperSettings {
 /** The main process clamps it too; the page uses it to bound its own control. */
 export const MAX_CONTINUES_CEILING = 10;
 
+export type VaultSecretKind = 'password' | 'token' | 'passphrase' | 'key';
+
+/**
+ * One Vault credential as the renderer is allowed to know it: everything except the credential.
+ *
+ * There is no field here for the secret and no call that returns one. The Settings page lists,
+ * renames, retags and deletes credentials it has never been able to read, which is why the only
+ * way to change a value is to type a new one over it.
+ */
+export interface VaultEntrySummary {
+  id: string;
+  tag: string;
+  label: string;
+  kind: VaultSecretKind;
+  username?: string;
+  notes?: string;
+  /** The environment variable a granted secret arrives under, derived from the tag. */
+  envName: string;
+  createdAt: number;
+  updatedAt: number;
+  usedAt?: number;
+  useCount: number;
+}
+
+export interface VaultStatus {
+  enabled: boolean;
+  /** False when the session has no OS keyring; the Vault then cannot be turned on at all. */
+  sealingAvailable: boolean;
+  entries: VaultEntrySummary[];
+  path: string;
+}
+
+/** What the Add/Replace form sends inward. `secret` is omitted when editing only the labels. */
+export interface VaultEntryInput {
+  tag: string;
+  label?: string;
+  kind?: VaultSecretKind;
+  username?: string;
+  notes?: string;
+  secret?: string;
+}
+
 /** Whether a model is answering, was started and has stopped answering, or was never started. */
 export type ResidencyState = 'live' | 'dead' | 'absent';
 
@@ -1262,6 +1304,12 @@ declare global {
       developer: {
         get(): Promise<DeveloperSettings>;
         set(next: DeveloperSettings): Promise<DeveloperSettings>;
+      };
+      vault: {
+        status(): Promise<VaultStatus>;
+        setEnabled(enabled: boolean): Promise<VaultStatus>;
+        save(entry: VaultEntryInput): Promise<VaultStatus>;
+        remove(tag: string): Promise<VaultStatus>;
       };
       workloads: import('../../../src/api/workloads').WorkloadsAPI;
       setup: import('../../../src/api/setup').SetupAPI;

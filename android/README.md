@@ -5,9 +5,9 @@ uses the same flat Clay roles as the desktop renderer and treats a paired deskto
 authority for inference, tools, files, credentials, orchestration, and active turns.
 Public Android release: **v1**.
 
-Current release: **v13** (compatibility package 13.0.0).
+Current release: **v14** (compatibility package 14.0.0).
 
-The current Android package version is `13.0.0`, synchronized with the desktop compatibility identity;
+The current Android package version is `14.0.0`, synchronized with the desktop compatibility identity;
 the monotonically increasing versionCode remains separate from the public Android label. The drawer
 shows Android v1, and Settings includes the package build for support. The mobile public label does
 not reset the package identity or Android's upgrade counter.

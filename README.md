@@ -8,7 +8,7 @@ The desktop app is built with Electron, Vite, and React. The native Jetpack Comp
 [Android v1 companion](android/README.md) connects to authenticated remote workspaces while
 inference, tools, files, and credentials remain on the paired Antimatter host.
 
-## Linux v13
+## Linux v14
 
 This release adds a reversible experimental HAG opt-in under **Settings → Experimental →
 HAG runtime**. It uses a separate Qwen3 0.6B backend for bounded text-only previews on supported
@@ -540,7 +540,7 @@ a 90-second deadline. See [full-catalog evidence](docs/beholdd-execution-limits.
 
 ## Version
 
-Current release: **v13** (compatibility package 13.0.0).
+Current release: **v14** (compatibility package 14.0.0).
 
 Antimatter follows Execute's rolling release scheme: **v2 → v3 → v4**, with no public minor or
 patch releases. `VERSION` is authoritative. Every change committed to the default branch earns

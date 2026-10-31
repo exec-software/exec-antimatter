@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { matchingSource, SETTINGS_SECTIONS } from '../renderer/src/components/settings/navigation';
 
 test('settings groups have stable unique routes and human-facing labels', () => {
-  assert.deepEqual(SETTINGS_SECTIONS.map((section) => section.id), ['general', 'models', 'voice', 'devices', 'application', 'experimental']);
+  assert.deepEqual(SETTINGS_SECTIONS.map((section) => section.id), ['general', 'models', 'voice', 'devices', 'vault', 'application', 'experimental']);
   assert.equal(new Set(SETTINGS_SECTIONS.map((section) => section.label)).size, SETTINGS_SECTIONS.length);
   assert.ok(SETTINGS_SECTIONS.every((section) => section.description.length > 0));
 });

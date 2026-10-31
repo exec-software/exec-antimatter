@@ -41,6 +41,9 @@ const READ_TOOLS = new Set([
   // there is nothing here for a capture permission to protect.
   'preview_read',
   'preview_capture',
+  // Reading the Vault's catalogue. It returns tags, labels and account names — never a secret —
+  // so it is a read in the strict sense: there is nothing here for a permission to protect.
+  'vault_list',
   // Reading one of the model's own notes.
   'recall',
   'pensieve_recall',
@@ -122,8 +125,13 @@ const WRITE_TOOLS = new Set([
 /**
  * Posting publishes to a channel other people read, which is not undoable by editing a file.
  * These ask every time, including under Full access.
+ *
+ * `vault_use` is here for a different reason: it spends one of the user's own credentials. No
+ * permission level stands in for that decision, because the question is not "may this turn change
+ * things" but "may this turn act as you" — and the answer depends entirely on what it is about to
+ * do, which only the prompt in front of the person can say.
  */
-const ALWAYS_CONFIRM = new Set(['discord_post', 'discord_post_release', 'discord_post_status']);
+const ALWAYS_CONFIRM = new Set(['discord_post', 'discord_post_release', 'discord_post_status', 'vault_use']);
 
 export const BUILTIN_SERVER_ID = 'antimatter';
 
@@ -153,6 +161,12 @@ const OWN_TOOLS = new Set([
 const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot', 'preview_read', 'preview_capture']);
 const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent']);
 const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
+/**
+ * The Vault. Served by the app's own main process, which is where the keyring and the unsealed
+ * value live; no configured server can borrow these names, because a credential handed to an
+ * unknown implementation is a credential given away.
+ */
+const VAULT_TOOLS = new Set(['vault_list', 'vault_use']);
 const CONVERSATION_TOOLS = new Set(['list_connected_chats', 'read_chat', 'send_chat_message']);
 const BOT_CHAT_TOOLS = new Set(['list_bot_chat_channels', 'list_bot_chat_participants', 'read_bot_chat', 'post_bot_chat_message']);
 // These operations read source and write only the review's local annotations. They cannot edit
@@ -201,6 +215,7 @@ const expectedServer = (toolName: string): string | null => {
   if (PREVIEW_TOOLS.has(toolName)) return 'antimatter.preview';
   if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
   if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
+  if (VAULT_TOOLS.has(toolName)) return 'antimatter.vault';
   if (toolName === 'pensieve_recall' || toolName === 'pensieve_check_project') return 'antimatter.pensieve';
   if (CONVERSATION_TOOLS.has(toolName)) return 'antimatter.conversations';
   if (BOT_CHAT_TOOLS.has(toolName)) return 'antimatter.bot-chat';
@@ -236,6 +251,9 @@ export const tierOf = (toolName: string, serverId?: string): ToolTier => {
  * effects yet.
  */
 export const allowedUnattended = (toolName: string, serverId?: string): boolean => {
+  // A credential is spent with someone's consent or not at all. An unattended run has nobody to
+  // give it, so the Vault is not merely unapproved there — it is absent, catalogue included.
+  if (VAULT_TOOLS.has(toolName)) return false;
   // A persistent chat connection belongs to its two interactive conversations. It never
   // grants scheduled work, orchestration, or a delegated worker access to either history.
   if (CONVERSATION_TOOLS.has(toolName) || BOT_CHAT_TOOLS.has(toolName)) return false;
@@ -443,6 +461,20 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
   const trusted = isTrustedTool(toolName, effectiveServer);
   const tier = tierOf(toolName, effectiveServer);
 
+  /**
+   * The Vault, before permissions are consulted at all.
+   *
+   * Reading the catalogue is allowed in every mode: it holds no secrets, and a model that cannot
+   * see which credentials exist asks the person for one in chat, which is the outcome this whole
+   * feature exists to avoid. Spending one always asks, in every mode including Read only — a
+   * credential is not a file in the project, so neither the access level nor whether a working
+   * directory was nominated speaks to it.
+   */
+  if (VAULT_TOOLS.has(toolName)) {
+    if (!trusted) return 'deny';
+    return toolName === 'vault_use' ? 'ask' : 'allow';
+  }
+
   // Only the workspace-bound app runtime implements annotation-only review semantics.
   // An external server cannot borrow this permission by advertising a familiar name.
   if (CODE_REVIEW_TOOLS.has(toolName)) return trusted ? 'allow' : 'deny';
@@ -497,6 +529,10 @@ export const denialReason = (
   workspace?: string,
   args?: Record<string, unknown>
 ) => {
+  if (VAULT_TOOLS.has(toolName)) {
+    return 'Refused: Vault tools must come from Antimatter\u2019s own main process, which holds the keyring. ' +
+      'No configured server can serve a credential. Nothing was unsealed.';
+  }
   if (CODE_REVIEW_TOOLS.has(toolName)) {
     return 'Refused: code review tools must come from Antimatter’s workspace-bound Code Review runtime. ' +
       'Review annotations do not edit source or grant final human approval.';

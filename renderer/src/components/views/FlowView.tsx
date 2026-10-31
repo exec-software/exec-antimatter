@@ -9,6 +9,7 @@ import { MessageBody } from '../chat/MessageBody';
 import { PinToggle } from '../chat/PinToggle';
 import { SubagentReportRow, SubagentRow } from '../chat/SubagentRow';
 import { ToolActivityCard } from '../chat/ToolActivityCard';
+import { isVaultActivity, VaultActivityCard } from '../chat/VaultActivityCard';
 
 interface Props {
   messages: Message[];
@@ -103,7 +104,8 @@ export function FlowView({ messages, isStreaming, pinnedMessageIds, onTogglePin 
                 className="min-w-0 rounded-lg border border-line-soft bg-surface p-2">
                 {startsAgent(activity) ? <SubagentRow activity={activity} isActive={active} />
                   : activity.toolName === AGENT_REPORT ? <SubagentReportRow activity={activity} />
-                    : <ToolActivityCard activity={activity} isActive={active} />}
+                    : isVaultActivity(activity) ? <VaultActivityCard activity={activity} isActive={active} />
+                      : <ToolActivityCard activity={activity} isActive={active} />}
                 <p className="mt-1 truncate px-1 text-[10px] text-ink-3" title={activity.serverName}>{activity.serverName}</p>
               </article>) : <p className="px-1 py-5 text-xs leading-relaxed text-ink-3">{empty}</p>}
             </div>

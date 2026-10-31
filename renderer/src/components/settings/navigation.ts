@@ -3,6 +3,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'models', label: 'Models & providers', description: 'Connect inference sources and manage local model infrastructure.' },
   { id: 'voice', label: 'Voice', description: 'Audio input and spoken replies for pair programming.' },
   { id: 'devices', label: 'Remote devices', description: 'Pair a phone with this computer and manage its access.' },
+  { id: 'vault', label: 'Vault', description: 'Credentials a conversation may use with your approval, sealed by the system keyring and never shown in chat.' },
   { id: 'application', label: 'Updates & about', description: 'Application updates, release notes, and build information.' },
   { id: 'experimental', label: 'Experimental', description: 'Optional features that are still being developed. Each starts off until you enable it.' },
 ] as const;

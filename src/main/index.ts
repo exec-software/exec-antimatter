@@ -22,6 +22,9 @@ import { openExternalTerminal } from './externalTerminal';
 import { DesktopAvatar } from './avatar/desktop';
 import { listPullRequests, readPullRequest } from './pullRequests';
 import { withPullRequests } from './pullRequestTools';
+import { withVault } from './vault/tools';
+import * as vaultStore from './vault/store';
+import * as vaultGrants from './vault/grants';
 import { CodeReviewStore } from './codeReview/store';
 import { registerCodeReviewIpc } from './codeReview/ipc';
 import { CODE_REVIEW_INSTRUCTIONS, withCodeReview } from './codeReview/tools';
@@ -369,6 +372,7 @@ snitch.useConfigPath(join(app.getPath('userData'), 'snitch.json'));
 modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json'));
 modelChoice.useConfigPath(join(app.getPath('userData'), 'model.json'));
 developerSettings.useConfigPath(join(app.getPath('userData'), 'developer.json'));
+vaultStore.useStorePath(join(app.getPath('userData'), 'vault.json'));
 // Notes sit with the carbons and transcripts, which are keyed on HOME; their switches are settings.
 memoryStore.useRoot(join(homedir(), '.antimatter'));
 memoryStore.useConfigPath(join(app.getPath('userData'), 'memory.json'));
@@ -1181,6 +1185,45 @@ ipcMain.handle('developer:set', (_event, next: unknown) => {
 });
 
 /**
+ * The Vault: credentials the user holds and a turn may spend with their approval.
+ *
+ * Secrets travel one way across this boundary. `vault:save` carries a value the person just typed
+ * inward, where it is sealed by the OS keyring and forgotten; nothing here ever sends one back
+ * out, so the renderer can show what the Vault holds but never what any of it is. Every handler
+ * is pinned to the main window: a detached window, an about panel or a preview frame has no
+ * business managing credentials.
+ */
+ipcMain.handle('vault:status', (event) => {
+  requireMainFrame(event);
+  return vaultStore.status();
+});
+ipcMain.handle('vault:set-enabled', (event, enabled: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  const status = vaultStore.setEnabled(enabled === true);
+  // Turning the Vault off revokes what is already armed, rather than letting a running turn
+  // finish spending a credential the person has just withdrawn.
+  if (!status.enabled) vaultGrants.releaseAll();
+  return status;
+});
+ipcMain.handle('vault:save', (event, input: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  const entry = (input && typeof input === 'object' ? input : {}) as vaultStore.VaultEntryInput;
+  const status = vaultStore.save(entry);
+  // A replaced secret must not leave the superseded value armed in a turn that is still running.
+  vaultGrants.releaseAll();
+  return status;
+});
+ipcMain.handle('vault:remove', (event, tag: unknown) => {
+  requireMainFrame(event);
+  assertNotCommittingAutomaticRestart();
+  const status = vaultStore.remove(String(tag ?? ''));
+  vaultGrants.releaseAll();
+  return status;
+});
+
+/**
  * Memory: the notes conversations keep, and a project's own instructions (see memory/). The page
  * reads the workspace the tools point at, because that is where the next turn will run.
  *
@@ -1931,7 +1974,17 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     const rememberingExperience = collaboration.runtime && workspaceConfirmed && pensieve.enabled && !hagPreview
       ? withPensieve(collaboration.runtime, provider, { memory: pensieve, workspace, session: carbonKey, runId,
           signal: controller.signal, sdkOptions: nyOptions, curriculumPath: pensievePaths.curriculumPath }) : null;
-    const tools = rememberingExperience?.runtime ?? collaboration.runtime;
+    const withinExperience = rememberingExperience?.runtime ?? collaboration.runtime;
+    /**
+     * The Vault, outermost.
+     *
+     * Two reasons it sits here rather than anywhere further in. Its redaction has to see every
+     * result the turn produces — a granted secret that reached a file comes back through
+     * `read_file`, and one that reached a delegated agent comes back in that agent's report — and
+     * its own tools must stay outside every nested runtime, so an agent this turn starts inherits
+     * tools that cannot spend a credential. Only the conversation a person is watching can.
+     */
+    const tools = withinExperience ? withVault(withinExperience, { runId }) : withinExperience;
     const enabledTools = tools?.enabledTools() ?? [];
     const toolDefinitions = buildToolset(enabledTools).definitions;
     const budget = promptBudget(profile, toolDefinitions);
@@ -2308,6 +2361,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     try { botChat?.release(runId); }
     catch (error) { console.error('[bot-chat] could not release turn mentions:', error); }
     settleApprovalsForRun(runId);
+    // An approved credential lives for the piece of work it was approved for. The grant has its
+    // own expiry so a crashed turn cannot leave one armed, but a turn that ended normally should
+    // not leave the secret in memory for the rest of that window either.
+    vaultGrants.release(runId);
     runningTurns.delete(runId);
     remoteInference.finish(runId);
     // A remote adapter keeps its pre-transcript lease through the final durable assistant update.
