@@ -245,6 +245,14 @@ export function toolActivitySummary(activity: ToolActivity): string {
       const agent = argument(args, 'agent') || 'An agent';
       return compact(`${agent} reported back`);
     }
+    case 'vault_list':
+      return 'List Vault credentials';
+    case 'vault_use': {
+      // The tag, never the purpose: the purpose is a sentence and belongs in the card, while the
+      // summary is the one line shown in a collapsed transcript.
+      const credential = argument(args, 'tag');
+      return compact(credential ? `Use the ${credential} credential` : 'Use a Vault credential');
+    }
     case 'about_user': {
       const name = argument(args, 'name');
       const pronouns = argument(args, 'pronouns');

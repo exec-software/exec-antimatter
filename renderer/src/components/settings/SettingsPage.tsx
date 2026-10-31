@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, AudioLines, Cpu, FlaskConical, Info, KeyRound, Plus, RefreshCw, Settings as SettingsIcon, Smartphone, Sparkles, UserRound, X } from 'lucide-react';
+import { ArrowUpRight, AudioLines, Cpu, FlaskConical, Info, KeyRound, Plus, RefreshCw, Settings as SettingsIcon, Smartphone, Sparkles, UserRound, Vault, X } from 'lucide-react';
 import type { ProviderConfig, SourceKind, SourceStoreInfo } from '../../types';
 import type { VoiceConfiguration } from '../../../../src/api/voice';
 import { AboutYouPanel } from './AboutYouPanel';
@@ -22,6 +22,7 @@ import { SettingsDisclosure } from './SettingsDisclosure';
 import { BotChatSettings } from './BotChatSettings';
 import { HagExperimentalPanel } from './HagExperimentalPanel';
 import { PensieveExperimental } from './PensieveExperimental';
+import { VaultPanel } from './VaultPanel';
 import { matchingSource, SETTINGS_SECTIONS, type SettingsSection, type SettingsTarget } from './navigation';
 
 interface Props {
@@ -37,7 +38,7 @@ interface Props {
   onVoiceConfigurationChanged(config: VoiceConfiguration): void;
 }
 
-const ICONS = { general: UserRound, models: Cpu, voice: AudioLines, devices: Smartphone, application: RefreshCw, experimental: FlaskConical };
+const ICONS = { general: UserRound, models: Cpu, voice: AudioLines, devices: Smartphone, vault: Vault, application: RefreshCw, experimental: FlaskConical };
 const link = 'inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-ink-2 transition hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60';
 
 export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, onClose, onOpenMemory, onOpenModels, onOpenSetup, onOpenBotChat, onVoiceConfigurationChanged }: Props) {
@@ -160,6 +161,12 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
               </div>}</div>
               {/* A hidden QR must not remain a live pairing offer. This category intentionally unmounts. */}
               {section === 'devices' && !showWhatsNew && <><p className="mb-4 text-xs leading-5 text-ink-2">Chats and tools run on this computer. A pairing code closes when you leave this section.</p><RemoteConnectionsPanel /></>}
+              {/*
+                Also unmounted rather than hidden, for the same class of reason: the add form holds
+                a secret the person is part way through typing, and a hidden form keeps it in the
+                window's memory for the rest of the session. Leaving the section discards it.
+              */}
+              {section === 'vault' && !showWhatsNew && <VaultPanel />}
               <div hidden={section !== 'application'}>{shown('application') && <>
                 <UpdatesPanel />
                 <div className="mt-6 divide-y divide-line border-y border-line">

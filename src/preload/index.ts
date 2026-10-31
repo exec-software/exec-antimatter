@@ -17,6 +17,7 @@ import type {
 import type { ProbeResult } from '../main/probe';
 import type { SourceReadiness } from '../main/sourceReadiness';
 import type { DeveloperSettings } from '../main/developerSettings';
+import type { VaultEntryInput, VaultStatus } from '../main/vault/store';
 import type { MemoryPageState, MemoryPageTarget } from '../main/memory/page';
 import type { Person } from '../main/memory/person';
 import type { MemoryNote, MemoryScope, MemorySettings } from '../main/memory/store';
@@ -168,6 +169,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   developer: {
     get: (): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:get'),
     set: (next: DeveloperSettings): Promise<DeveloperSettings> => ipcRenderer.invoke('developer:set', next),
+  },
+  /**
+   * The Vault. `save` is the only call that carries a secret, and it carries it inward: no call
+   * here returns one, so the Settings page can list and manage credentials it cannot read.
+   */
+  vault: {
+    status: (): Promise<VaultStatus> => ipcRenderer.invoke('vault:status'),
+    setEnabled: (enabled: boolean): Promise<VaultStatus> => ipcRenderer.invoke('vault:set-enabled', enabled),
+    save: (entry: VaultEntryInput): Promise<VaultStatus> => ipcRenderer.invoke('vault:save', entry),
+    remove: (tag: string): Promise<VaultStatus> => ipcRenderer.invoke('vault:remove', tag),
   },
   workloads: {
     list: () => ipcRenderer.invoke('workloads:list'),

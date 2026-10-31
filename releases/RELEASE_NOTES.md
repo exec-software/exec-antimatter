@@ -1,4 +1,51 @@
-# Antimatter v13
+# Antimatter v14
+
+Desktop **v14** adds the Vault: credentials you keep on this computer that a conversation may
+*use* without ever being told what they are. The compatibility build is **14.0.0**; Android
+remains **v1**, with upgrade counter **10011**.
+
+- **The Vault, off until you turn it on:** **Settings → Vault**. Store the credentials you would
+  otherwise type by hand — your `sudo` password, a service login — each under a short tag, with a
+  label, an optional account name and a note saying what it is for. Secrets are sealed by the
+  operating system keyring and written to `<userData>/vault.json` at mode 0600. There is no
+  plaintext fallback and no reveal control: on a session with no GNOME Keyring or KWallet the
+  Vault refuses to store anything and says so, and the only way to change a stored value is to
+  type a new one over it.
+- **What a conversation can see:** two tools, and the difference between them is the design.
+  `vault_list` returns tags, labels, account names, notes and the environment variable each
+  credential would arrive under — never a value — and is a read, allowed in every permission mode,
+  because a model that cannot see which credentials exist asks you for one in chat instead.
+  `vault_use` spends one, and **always** stops for your approval first, including under Full
+  access: the question is not whether a turn may change files but whether it may act as you, and
+  no permission level can answer that in advance.
+- **How the secret actually travels:** nowhere near the model. The unsealed value stays in
+  Antimatter's main process — it is not sent to the window, to the bundled tool server, or into a
+  tool argument, which is what the approval prompt quotes, what the transcript stores and what is
+  replayed to the model on every later round of a turn. Antimatter sets it as an environment
+  variable on the shell that runs the next command, not on the command line, because
+  `/proc/<pid>/cmdline` is world readable on Linux and `/proc/<pid>/environ` is not. The model is
+  told the variable's name and how to read it from standard input.
+- **Bounded by the approval, not by the turn:** one approval covers at most ten commands and five
+  minutes, so a privileged step of two or three commands does not become a reflex of repeated
+  prompts. The grant is dropped when the turn ends, when the Vault is switched off, and when the
+  credential is edited — a replaced secret never stays armed in a run already under way.
+- **Accidental leaks are masked:** every tool result that passes the Vault, not only the shell's,
+  is scanned and the granted value replaced with `[vault:<tag> redacted]` before the model or the
+  transcript sees it. That covers `env`, a script that prints its own configuration, a file the
+  secret reached and a delegated agent's report. It does not cover deliberate exfiltration — a
+  model granted a secret runs commands that can encode it — which is why each use is a decision
+  you make with the reason in front of you.
+- **Its own card in the transcript:** a Vault call does not render as an ordinary tool row. It gets
+  a framed card with the vault mark, the credential's tag, the stated purpose in full, and a
+  standing line saying the value is not in the card, was not sent to the model and is not in the
+  transcript. There is no "show value" control because the window was never given one.
+- **Never unattended:** scheduled runs, orchestrated work and delegated sub-agents receive no Vault
+  tools at all, catalogue included. There is nobody there to approve a use, and only the
+  conversation you are watching can spend a credential.
+
+---
+
+# Antimatter v13 — previous release
 
 Desktop **v13** adds persistent per-project memory, a review workspace shared between you and
 the agent, and one Code workspace that holds Ny and Matrix together. The compatibility build is

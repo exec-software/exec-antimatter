@@ -49,6 +49,14 @@ export interface RunCommandOptions {
   runId?: string;
   threadId?: string;
   activityId?: string;
+  /**
+   * Extra environment for this one command, merged over the inherited shell environment.
+   *
+   * This is how a Vault credential reaches a command the model wrote without the model ever
+   * holding it (src/main/vault/grants.ts). It is deliberately the environment and not the command
+   * line: on Linux `/proc/<pid>/cmdline` is world readable, while `/proc/<pid>/environ` is not.
+   */
+  env?: Record<string, string>;
 }
 
 type PtyModule = Pick<typeof import('node-pty'), 'spawn'>;
@@ -174,7 +182,10 @@ export function createTerminalManager(dependencies: TerminalDependencies = {}) {
     const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command];
     let child: IPty;
     try {
-      child = native.spawn(shell, args, { name: 'xterm-256color', cols: 120, rows: 30, cwd: options.cwd, env: shellEnv() });
+      child = native.spawn(shell, args, {
+        name: 'xterm-256color', cols: 120, rows: 30, cwd: options.cwd,
+        env: options.env ? { ...shellEnv(), ...options.env } : shellEnv(),
+      });
     } catch (error) {
       return { ok: false, text: `Could not start the command: ${(error as Error).message}. Nothing ran.`, attempted: false };
     }

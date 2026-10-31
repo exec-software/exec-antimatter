@@ -5,6 +5,7 @@ import type { ToolActivity } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
 import { useConversationUi } from './conversationUi';
 import { InlineImage } from './InlineImage';
+import { useToolApproval } from './toolApproval';
 
 interface Props {
   activity: ToolActivity;
@@ -40,19 +41,15 @@ const compactPreview = (result?: string): string => {
 export function ToolActivityCard({ activity, isActive }: Props) {
   const { openPreview } = useConversationUi();
   const [open, setOpen] = useState(false);
-  const [approvalChoice, setApprovalChoice] = useState<'approved' | 'declined' | null>(null);
-  const [answering, setAnswering] = useState(false);
-  const [approvalError, setApprovalError] = useState('');
-  const [approvalExpired, setApprovalExpired] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
+  const approval = useToolApproval(activity, isActive, () =>
+    requestAnimationFrame(() => toggleRef.current?.focus())
+  );
   const disclosureId = useId();
   const detailsId = `${disclosureId}-details`;
   const labelId = `${disclosureId}-label`;
-  const unfinished =
-    activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running';
-  const interrupted = !isActive && unfinished;
-  const waiting = isActive && activity.awaitingApproval && !approvalChoice && !approvalExpired;
-  const submitted = isActive && activity.awaitingApproval && approvalChoice !== null;
+  const { answering, error: approvalError, expired: approvalExpired, interrupted, waiting, submitted } = approval;
+  const approvalChoice = approval.choice;
   const summary = toolActivitySummary(activity);
   const status = (() => {
     if (approvalExpired) return 'Approval expired';
@@ -67,26 +64,6 @@ export function ToolActivityCard({ activity, isActive }: Props) {
     if (interrupted) return compactPreview(activity.result) || 'Interrupted before this action finished.';
     return activity.status === 'failed' ? compactPreview(activity.result) : '';
   })();
-
-  const answer = async (approved: boolean) => {
-    setAnswering(true);
-    setApprovalError('');
-    setApprovalExpired(false);
-    try {
-      const accepted = await window.electronAPI.tools.approve(activity.approvalId ?? activity.callId, approved);
-      if (!accepted) {
-        setApprovalExpired(true);
-      } else {
-        setApprovalChoice(approved ? 'approved' : 'declined');
-        requestAnimationFrame(() => toggleRef.current?.focus());
-      }
-    } catch (error) {
-      setApprovalError(error instanceof Error ? error.message : 'Could not submit this approval.');
-      console.error(error);
-    } finally {
-      setAnswering(false);
-    }
-  };
 
   const statusIcon = () => {
     if (waiting) return <ShieldAlert size={14} className="shrink-0 text-primary" />;
@@ -200,7 +177,7 @@ export function ToolActivityCard({ activity, isActive }: Props) {
           <div className="mt-2 flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => void answer(true)}
+              onClick={() => void approval.answer(true)}
               disabled={answering}
               className="flex min-h-7 items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-on-primary transition hover:bg-primary-strong disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-strong focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >
@@ -209,7 +186,7 @@ export function ToolActivityCard({ activity, isActive }: Props) {
             </button>
             <button
               type="button"
-              onClick={() => void answer(false)}
+              onClick={() => void approval.answer(false)}
               disabled={answering}
               className="flex min-h-7 items-center gap-1 rounded-md border border-line px-2.5 py-1 text-xs text-ink-2 transition hover:border-danger/60 hover:text-ink disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
             >

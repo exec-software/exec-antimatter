@@ -9,6 +9,7 @@ import { MarkdownContent } from './MarkdownContent';
 import { SubagentReportRow, SubagentRow, WaitingForAgents } from './SubagentRow';
 import { ThinkingTrace } from './ThinkingTrace';
 import { ToolActivityCard } from './ToolActivityCard';
+import { isVaultActivity, VaultActivityCard } from './VaultActivityCard';
 import { WorkedFor } from './WorkedFor';
 
 interface Props {
@@ -89,6 +90,8 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
       const key = `${activity.activityId ?? activity.callId}:${index}`;
       if (startsAgent(activity)) return <SubagentRow key={key} activity={activity} isActive={isActive} />;
       if (activity.toolName === AGENT_REPORT) return <SubagentReportRow key={key} activity={activity} />;
+      // A credential is not a tool call like the others; it gets its own card. See VaultActivityCard.
+      if (isVaultActivity(activity)) return <VaultActivityCard key={key} activity={activity} isActive={isActive} />;
       return <ToolActivityCard key={key} activity={activity} isActive={isActive} />;
     });
 
