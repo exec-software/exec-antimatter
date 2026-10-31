@@ -134,6 +134,17 @@ export class PensieveExperimental {
     if (this.saved.enabled && this.unavailableReason) { this.phase = 'error'; this.error = this.unavailableReason; }
   }
   get enabled(): boolean { return this.saved.enabled; }
+  /**
+   * Whether the bundle this process can actually reach is usable.
+   *
+   * Separate from `enabled` because the two answer different questions, and conflating them made
+   * an experimental feature able to kill an ordinary turn: `vendor/pensieve/` is gitignored apart
+   * from its manifest (the corpus is not distributable), so a fresh checkout has the setting still
+   * switched on from a previous run and no `bridge.py` to honour it. Every turn then failed with
+   * `Pensieve bundle unavailable: ENOENT …` — on every model, since the bundle has nothing to do
+   * with which model is answering. A turn must not depend on an experiment that cannot run.
+   */
+  get available(): boolean { return this.unavailableReason === null; }
   private save(): void { writePrivateFileAtomic(join(this.options.directory, 'settings.json'), JSON.stringify(this.saved, null, 2) + '\n'); }
   private changed(): void { this.options.changed?.(this.state()); }
   state(): PensieveExperimentalState {

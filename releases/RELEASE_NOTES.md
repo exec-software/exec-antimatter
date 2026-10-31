@@ -43,6 +43,17 @@ remains **v1**, with upgrade counter **10011**.
   tools at all, catalogue included. There is nobody there to approve a use, and only the
   conversation you are watching can spend a credential.
 
+Also fixed:
+
+- **An unavailable Pensieve bundle no longer fails the turn it was attached to.** `vendor/pensieve/`
+  is gitignored apart from its manifest, because the corpus is not distributable — so a checkout
+  routinely carries the Pensieve opt-in from an earlier run with no `bridge.py` to honour it. The
+  runtime was attached on the strength of the setting alone, and every turn then died with
+  `Pensieve bundle unavailable: ENOENT …`, on every model, since the bundle has nothing to do with
+  which model answers. Enabling now requires the bundle to be reachable as well as the setting to
+  be on; an unreachable one stands the experiment down and reports itself on the Experimental page,
+  where the reason was already being displayed.
+
 ---
 
 # Antimatter v13 — previous release
