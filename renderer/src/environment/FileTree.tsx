@@ -109,7 +109,7 @@ function Node({ entry, depth, renaming, onRename, onDelete }: NodeProps) {
           {entry.kind === 'directory' ? (
             <FolderOpen size={12} className={`shrink-0 ${open ? 'text-primary' : 'text-ink-3'}`} />
           ) : (
-            entry.name === 'nil.project.json' || /\.(ny|matrix|mat|nil)$/i.test(entry.name) ? <FileCode2 size={12} className={`shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} /> : <File size={12} className={`shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
+            /^nil\.project\.(nildata|json|ya?ml)$/i.test(entry.name) || /\.(ny|matrix|mat|nil)$/i.test(entry.name) ? <FileCode2 size={12} className={`shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} /> : <File size={12} className={`shrink-0 ${isActive ? 'text-primary' : 'text-ink-3'}`} />
           )}
           <span className={`min-w-0 flex-1 truncate ${entry.name.startsWith('.') ? 'opacity-70' : ''}`}>
             {entry.name}

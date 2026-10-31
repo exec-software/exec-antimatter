@@ -78,6 +78,38 @@ test('manifest discovery stops at the workspace boundary and rejects external sy
   assert.throws(() => findNilProject(project.root, 'linked/main.matrix'), /inside the open workspace/);
 });
 
+test('discovery accepts every driver manifest format, nearest directory first and NILData ahead of legacy', t => {
+  const parent = temporary(t);
+  // v2 projects write nil.project.nildata. Finding only the legacy JSON name made them invisible:
+  // no project actions, and Pensieve's automatic compiler feedback went quiet without reporting it.
+  for (const name of ['nil.project.nildata', 'nil.project.json', 'nil.project.yaml', 'nil.project.yml']) {
+    const root = join(parent, `only-${name}`); mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, name), 'schema is "nil.project.v1"\n');
+    writeFileSync(join(root, 'src/main.matrix'), 'book application\n');
+    assert.equal(findNilProject(root), join(root, name), `${name} must be discoverable`);
+    assert.equal(findNilProject(root, 'src/main.matrix'), join(root, name));
+  }
+
+  // Within one directory the driver's documented order decides, so a converted project does not
+  // keep building from the stale JSON its own conversion left behind.
+  const mixed = join(parent, 'converted'); mkdirSync(mixed);
+  for (const name of ['nil.project.yml', 'nil.project.yaml', 'nil.project.json', 'nil.project.nildata']) {
+    writeFileSync(join(mixed, name), 'schema is "nil.project.v1"\n');
+  }
+  assert.equal(findNilProject(mixed), join(mixed, 'nil.project.nildata'), 'NILData outranks the compatibility formats');
+
+  // The nearest directory still wins over format precedence further up.
+  const nested = join(mixed, 'component'); mkdirSync(nested);
+  writeFileSync(join(nested, 'nil.project.json'), '{"schema":"nil.project.v1"}\n');
+  assert.equal(findNilProject(mixed, 'component/main.matrix'), join(nested, 'nil.project.json'),
+    'a nearer legacy manifest outranks a NILData manifest in a parent directory');
+
+  // The size guard names whichever format it actually rejected.
+  const oversize = join(parent, 'oversize'); mkdirSync(oversize);
+  writeFileSync(join(oversize, 'nil.project.nildata'), 'x'.repeat(1024 * 1024 + 1));
+  assert.throws(() => findNilProject(oversize), /nil\.project\.nildata must be a regular UTF-8 file/);
+});
+
 test('nilbuild description owns configuration and project run preserves arguments and analyzer settings', { skip: process.platform === 'win32' }, async t => {
   const parent = temporary(t); const project = createNilProject(parent, 'Project with spaces', 'mixed'); const sdkPath = driver(parent);
   const manifest = JSON.parse(readFileSync(join(project.root, 'nil.project.json'), 'utf8'));

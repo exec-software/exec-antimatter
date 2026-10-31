@@ -27,8 +27,8 @@ const definitions: McpTool[] = [
     description: 'Recall versioned language references and measured project repairs. Ask for a specific construct or diagnostic; Matrix is the default language.',
     inputSchema: { type: 'object', properties: { cue: { type: 'string' }, language: languageSchema }, required: ['cue'] } },
   { name: 'pensieve_check_project', enabled: true,
-    description: 'Compile-check a NIL project without executing it, retain its source and diagnostics, and remember measured corrections. Requires nil.project.json. This verifies compilation only, not application behavior.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'Workspace-relative manifest or source path. Defaults to nil.project.json.' } } } },
+    description: 'Compile-check a NIL project without executing it, retain its source and diagnostics, and remember measured corrections. Requires a NIL project manifest (nil.project.nildata, .json, .yaml or .yml). This verifies compilation only, not application behavior.',
+    inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'Workspace-relative manifest or source path. Defaults to the nearest project manifest.' } } } },
 ];
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -259,7 +259,7 @@ export function withPensieve(runtime: ToolRuntime, provider: StreamingProvider, 
   const checkProject = options.checkProject ?? (async (path: string | undefined, callId: string, signal?: AbortSignal) => {
     if (path !== undefined && (typeof path !== 'string' || path.length > 4096)) throw new Error('Choose a project-relative manifest or source path.');
     let sdkOptions = options.sdkOptions();
-    if (!findNilProject(workspace, path)) throw new Error('Create a nil.project.json manifest before checking the project.');
+    if (!findNilProject(workspace, path)) throw new Error('Create a NIL project manifest (nil.project.nildata, .json, .yaml or .yml) before checking the project.');
     const initialTools = resolveNyToolchain(workspace, sdkOptions);
     const corpus = JSON.parse(readFileSync(options.curriculumPath, 'utf8'));
     if (!initialTools.sdkPath) throw new Error('Select the matching stable SDK before checking.');

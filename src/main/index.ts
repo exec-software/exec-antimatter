@@ -3329,7 +3329,7 @@ ipcMain.handle('nil-project:run', (event, path?: string, target: NilProjectTarge
     const project = await describeNilProject(root, path, options, signal);
     signal.throwIfAborted();
     if (root !== nyRoot()) throw new Error('The workspace changed. Run again in the selected workspace.');
-    if (!project) throw new Error('No nil.project.json was found in this workspace.');
+    if (!project) throw new Error('No NIL project manifest (nil.project.nildata, .json, .yaml or .yml) was found in this workspace.');
     await envDebug.stop();
     signal.throwIfAborted();
     return envExec.start(nilProjectInvocation(project, resolveNyToolchain(root, options), 'run', target));
@@ -3339,7 +3339,7 @@ ipcMain.handle('nil-project:debug', (event, path: string | undefined, breakpoint
   requireMainFrame(event); assertNotCommittingAutomaticRestart();
   if (nyBuildController) throw new Error('Stop the current build before debugging.');
   const root = nyRoot(); const projectFile = findNilProject(root, path);
-  if (!projectFile) throw new Error('No nil.project.json was found in this workspace.');
+  if (!projectFile) throw new Error('No NIL project manifest (nil.project.nildata, .json, .yaml or .yml) was found in this workspace.');
   envExec.stop();
   const options = nyOptions();
   return envDebug.start({ file: projectFile, nilProjectPath: projectFile, root, breakpoints, nySdkPath: resolveNyToolchain(root, options).sdkPath ?? options.sdkPath });

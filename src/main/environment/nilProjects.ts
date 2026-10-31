@@ -9,7 +9,22 @@ import { parseNyDiagnostics } from './nyProjects';
 
 export type { NilProjectDescription, NilProjectLanguage, NilProjectTarget } from '../../api/nilProject';
 export interface NilProjectInvocation { command: string; args: string[]; cwd: string; label: string }
-const manifestName = 'nil.project.json';
+/**
+ * Manifest names in the driver's own precedence order.
+ *
+ * NILData is the current (v2) project format and what `nilbuild init` and `nilbuild convert`
+ * write; JSON and YAML stay readable for projects created before that move. `nilbuild --help`
+ * states the search as "nearest nil.project.nildata, .json, .yaml or .yml", and the driver owns
+ * parsing — Antimatter only has to find the file and hand it over with --project.
+ *
+ * Looking for the JSON name alone made every current-format project invisible to the app: no
+ * project actions, no Pensieve compiler feedback (`probe` returns null and the automatic check
+ * goes quiet without reporting anything), and no application boundary for project notes in
+ * `projectRoot`. Discovery accepts all four; only the starter below still writes JSON.
+ */
+export const NIL_MANIFEST_NAMES = ['nil.project.nildata', 'nil.project.json', 'nil.project.yaml', 'nil.project.yml'] as const;
+/** What `createNilProject` writes. Discovery is format-agnostic; the starter is not. */
+const starterManifestName = 'nil.project.json';
 const sourceExtension = /\.(ny|matrix|mat)$/i;
 
 function inside(root: string, file: string): boolean {
@@ -41,11 +56,13 @@ export function findNilProject(root: string, sourcePath?: string): string | null
   const source = sourcePath ? workspacePath(root, sourcePath, 'Project source') : root;
   let directory = existsSync(source) && statSync(source).isDirectory() ? source : dirname(source);
   while (inside(root, directory)) {
-    const candidate = join(directory, manifestName);
-    if (existsSync(candidate)) {
+    // The nearest directory wins; within one directory the driver's format order decides.
+    for (const name of NIL_MANIFEST_NAMES) {
+      const candidate = join(directory, name);
+      if (!existsSync(candidate)) continue;
       workspacePath(root, candidate, 'Project manifest');
       const stat = statSync(candidate);
-      if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('nil.project.json must be a regular UTF-8 file no larger than 1 MiB.');
+      if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error(`${name} must be a regular UTF-8 file no larger than 1 MiB.`);
       return candidate;
     }
     if (directory === root) break;
@@ -159,7 +176,7 @@ export function nilProjectCompileArgs(project: NilProjectDescription, output: st
 export async function buildNilProject(root: string, sourcePath: string | undefined, mode: 'check' | 'build', options: NyToolchainOptions = {}, signal?: AbortSignal, target: NilProjectTarget = 'vm'): Promise<NyBuildResult> {
   root = realpathSync(root);
   const project = await describeNilProject(root, sourcePath, options, signal);
-  if (!project) throw new Error('No nil.project.json was found in this workspace. Create a NIL Framework project first.');
+  if (!project) throw new Error('No NIL project manifest (nil.project.nildata, .json, .yaml or .yml) was found in this workspace. Create a NIL Framework project first.');
   const invocation = nilProjectInvocation(project, toolsForProject(root, options), mode, target);
   const result = await executeTool(invocation.command, invocation.args, invocation.cwd, signal);
   if (signal?.aborted) throw new Error('NIL project operation cancelled.');
@@ -191,7 +208,7 @@ export function createNilProject(parent: string, name: string, language: NilProj
     mkdirSync(join(root, 'src')); mkdirSync(join(root, 'tests'));
     writeFileSync(join(root, entry), language === 'ny' ? nyMain : language === 'matrix' ? matrixMain : mixedMain, { flag: 'wx' });
     if (language === 'mixed') writeFileSync(join(root, 'src/greeting.ny'), 'module greeting\n\npub fn greeting(name: text) -> text\n    return "Hello from " + name\nend fn\n', { flag: 'wx' });
-    writeFileSync(join(root, manifestName), JSON.stringify({ schema: 'nil.project.v1', name: artifactName, entry, includePaths: ['src'], outputDirectory: 'build', analysis: { disabledRules: [], warningsAsErrors: false } }, null, 2) + '\n', { flag: 'wx' });
+    writeFileSync(join(root, starterManifestName), JSON.stringify({ schema: 'nil.project.v1', name: artifactName, entry, includePaths: ['src'], outputDirectory: 'build', analysis: { disabledRules: [], warningsAsErrors: false } }, null, 2) + '\n', { flag: 'wx' });
     writeFileSync(join(root, 'tests/smoke.ny'), 'fn main() -> i32\n    let value: i32 = 2 + 2\n    if value != 4 then\n        return 1\n    end if\n    println("Smoke test passed")\n    return 0\nend fn\n', { flag: 'wx' });
     writeFileSync(join(root, 'tests/nil.project.json'), JSON.stringify({ schema: 'nil.project.v1', name: `${artifactName}-smoke`, entry: 'smoke.ny', includePaths: ['../src'], outputDirectory: '../build/tests' }, null, 2) + '\n', { flag: 'wx' });
     writeFileSync(join(root, '.gitignore'), 'build/\n.antimatter/build/\n', { flag: 'wx' });
