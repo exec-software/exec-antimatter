@@ -237,6 +237,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   tools: {
     approve: (approvalId: string, approved: boolean): Promise<boolean> =>
       ipcRenderer.invoke('tools:approve', approvalId, approved),
+    /**
+     * Answers a question the model asked mid-turn. Resolves false when nothing is waiting under
+     * that id any more — the turn ended, or another window answered first — which is the card's
+     * cue to say so rather than look as though it worked.
+     */
+    answer: (askId: string, outcome: unknown): Promise<boolean> =>
+      ipcRenderer.invoke('ask:answer', askId, outcome),
   },
 
   // MCP tool servers
@@ -662,6 +669,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** The native page was destroyed before the main window moved into the tray. */
   onPreviewDismissed: (callback: () => void) => subscribe('preview:dismissed', callback),
   onToolApproval: (callback: (request: unknown) => void) => subscribe('tools:approval-request', callback),
+  /**
+   * The model has asked the person something and is waiting.
+   *
+   * Only the nudge. The question itself arrives as ordinary tool activity, which is what draws
+   * the card and what rebuilds it after a reload; this event exists so a notice can appear when
+   * the answer is wanted and the conversation is not what the person is looking at.
+   */
+  onQuestionWaiting: (callback: (question: unknown) => void) => subscribe('ask:waiting', callback),
+  /** That question is no longer waiting — answered, declined, or its turn ended. */
+  onQuestionSettled: (callback: (event: unknown) => void) => subscribe('ask:settled', callback),
 
   // Listen for orchestrator progress. Agent runs are unattended, so these are the only
   // window into what a session is doing while it does it.

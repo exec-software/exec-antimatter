@@ -10,6 +10,7 @@ import { SubagentReportRow, SubagentRow, WaitingForAgents } from './SubagentRow'
 import { ThinkingTrace } from './ThinkingTrace';
 import { ToolActivityCard } from './ToolActivityCard';
 import { isVaultActivity, VaultActivityCard } from './VaultActivityCard';
+import { isAskActivity, AskActivityCard } from './AskActivityCard';
 import { WorkedFor } from './WorkedFor';
 
 interface Props {
@@ -92,6 +93,8 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
       if (activity.toolName === AGENT_REPORT) return <SubagentReportRow key={key} activity={activity} />;
       // A credential is not a tool call like the others; it gets its own card. See VaultActivityCard.
       if (isVaultActivity(activity)) return <VaultActivityCard key={key} activity={activity} isActive={isActive} />;
+      // A question is the one card the person is expected to act on. See AskActivityCard.
+      if (isAskActivity(activity)) return <AskActivityCard key={key} activity={activity} isActive={isActive} />;
       return <ToolActivityCard key={key} activity={activity} isActive={isActive} />;
     });
 

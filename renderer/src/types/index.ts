@@ -1,5 +1,34 @@
 export type Role = 'user' | 'assistant' | 'system';
 export type { VoiceGuidance } from '../../../src/api/voice';
+export type { AskAnswer, AskOption, AskOutcome, AskOutcomeKind, AskQuestion } from '../../../src/api/ask';
+import type { AskOutcome, AskQuestion } from '../../../src/api/ask';
+
+/**
+ * The nudge that a question is waiting, as the window receives it.
+ *
+ * Carries the questions themselves so a notice can say what is being asked without going to find
+ * the conversation it belongs to — the point of the nudge is that the person is somewhere else.
+ */
+export interface QuestionWaiting {
+  askId: string;
+  runId: string;
+  threadId?: string;
+  questions: readonly AskQuestion[];
+}
+
+/** That question has settled, and how. Retires a notice still showing for it. */
+export interface QuestionSettled {
+  askId: string;
+  runId: string;
+  threadId?: string;
+  outcome: AskOutcome['kind'];
+}
+
+/** What the window sends back when someone answers. Validated again in the main process. */
+export type AskOutcomeMessage =
+  | { kind: 'answered'; answers: readonly { chosen: readonly string[]; text: string | null }[] }
+  | { kind: 'discuss'; note: string | null }
+  | { kind: 'dismissed' };
 export type {
   DeviceMemoryCgroup,
   DeviceMemoryClient,
@@ -1348,6 +1377,7 @@ declare global {
       };
       tools: {
         approve(approvalId: string, approved: boolean): Promise<boolean>;
+        answer(askId: string, outcome: AskOutcomeMessage): Promise<boolean>;
       };
       mcp: {
         list(): Promise<McpServerStatus[]>;
@@ -1642,6 +1672,8 @@ declare global {
       onPreviewPage(callback: (state: PreviewPageState) => void): () => void;
       onPreviewDismissed(callback: () => void): () => void;
       onToolApproval(callback: (request: ToolActivity) => void): () => void;
+      onQuestionWaiting(callback: (question: QuestionWaiting) => void): () => void;
+      onQuestionSettled(callback: (event: QuestionSettled) => void): () => void;
       onOrchestratorActivity(callback: (activity: ToolActivity) => void): () => void;
       onOrchestratorContent(callback: (chunk: { runId: string; content: string }) => void): () => void;
       onOrchestratorLog(callback: (entry: OrchestratorLog) => void): () => void;

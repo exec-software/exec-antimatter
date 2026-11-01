@@ -50,6 +50,10 @@ const READ_TOOLS = new Set([
   'pensieve_check_project',
   'read_skill',
   'read_pull_request',
+  // Asking the person a question. It reads nothing and writes nothing; its whole effect is that
+  // someone is shown a card and clicks an answer. Gating it behind an approval would be asking
+  // permission to ask, which is one prompt to answer two questions.
+  'ask_user',
   'list_connected_chats',
   'read_chat',
   'list_bot_chat_channels',
@@ -216,6 +220,7 @@ const expectedServer = (toolName: string): string | null => {
   if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
   if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
   if (VAULT_TOOLS.has(toolName)) return 'antimatter.vault';
+  if (toolName === 'ask_user') return 'antimatter.ask';
   if (toolName === 'pensieve_recall' || toolName === 'pensieve_check_project') return 'antimatter.pensieve';
   if (CONVERSATION_TOOLS.has(toolName)) return 'antimatter.conversations';
   if (BOT_CHAT_TOOLS.has(toolName)) return 'antimatter.bot-chat';
@@ -254,6 +259,10 @@ export const allowedUnattended = (toolName: string, serverId?: string): boolean 
   // A credential is spent with someone's consent or not at all. An unattended run has nobody to
   // give it, so the Vault is not merely unapproved there — it is absent, catalogue included.
   if (VAULT_TOOLS.has(toolName)) return false;
+  // A question needs someone to answer it. An unattended run has nobody, so the tool is absent
+  // there rather than merely unapproved — see `withAsk`, which does not offer it either. Both
+  // checks exist because either alone would be a single point of failure for a wedged run.
+  if (toolName === 'ask_user') return false;
   // A persistent chat connection belongs to its two interactive conversations. It never
   // grants scheduled work, orchestration, or a delegated worker access to either history.
   if (CONVERSATION_TOOLS.has(toolName) || BOT_CHAT_TOOLS.has(toolName)) return false;
