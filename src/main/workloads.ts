@@ -102,6 +102,25 @@ export const WORKLOADS: readonly Workload[] = [
     contextTokens: 131072, maxOutputTokens: 16384, maxToolCallsPerMessage: 16, requiresPeers: false,
   },
   {
+    id: 'laguna-s-21-118b-iq4', name: 'Laguna S 2.1 118B',
+    description: 'poolside’s 118B-A8B agentic coder. The first model on this box to write an end-to-end Matrix application that runs — a language no model has training data for — and it does it at a usable speed.',
+    engine: 'llama.cpp Vulkan b11223',
+    hardware: '53.6 GiB download over three shards; the first is 3.5 MiB of metadata only, which is why the listing looks lopsided. The cache is cheap for the size because only one attention block in four is global: 48 blocks with head_count_kv 8 and k/v length 128, and a head_count array of [48, 72, 72, 72] repeating, so the 12 global blocks grow at 4 KiB/block/token = 48 KiB/token while the 36 sliding-window blocks stay fixed at roughly 72 MiB. 262,144 tokens would cost 12.0 GiB at f16 or 6.0 GiB at q8_0. On the recorded 96 GiB allocation it is served at 131,072 tokens with a q8_0 cache; weights plus headroom exceed what the Vulkan heap reports, so Beholdd places the dense trunk on the GPU and spills the experts to CPU — slower, identical output, and affordable because only 3.9% of experts are active per token.',
+    evidence: 'All three file sizes and all three SHA-256 identities were taken from the downloaded files on this box and independently confirmed against what Hugging Face publishes for this revision; the two agree exactly. The `laguna` architecture is compiled into the pinned b11223 Vulkan runtime this app already ships — `laguna`, `laguna.cpp` and a Laguna-specific attention-gate diagnostic are all present in its symbols — so no engine work or extra backend was needed, and that was verified before the 53.6 GiB was spent. Served on hardware: it produced a working end-to-end Matrix application at roughly 18 tok/s with the expert spill above, in a session of about 456 tool calls. That is one observation on one 96 GiB box, not a benchmark, and poolside’s own published scores are not reproduced here. The quant rung was chosen from the ladder — 37.0 (UD-Q2_K_XL) / 50.3 (UD-Q3_K_M) / 53.6 (UD-IQ4_XS) / 68.4 (UD-Q4_K_XL) GiB — because 68.4 fits the carve-out with nothing left for cache while IQ4_XS leaves roughly 25 GiB clear.',
+    evidenceRefs: ['docs/model-provenance/laguna-s-2.1.md', 'https://huggingface.co/unsloth/Laguna-S-2.1-GGUF/tree/750f92f90cf54159c4d7a610cb7b3e74498e75c6/UD-IQ4_XS'],
+    repoId: 'unsloth/Laguna-S-2.1-GGUF', revision: '750f92f90cf54159c4d7a610cb7b3e74498e75c6',
+    variantKey: 'UD-IQ4_XS/Laguna-S-2.1-UD-IQ4_XS', quantization: 'UD-IQ4_XS',
+    files: [
+      { path: 'UD-IQ4_XS/Laguna-S-2.1-UD-IQ4_XS-00001-of-00003.gguf', size: 3683648, sha256: 'a6378c893a836ee2649fbb24d60e3e9489313bd873fa53c7ffeb814466fe8867' },
+      { path: 'UD-IQ4_XS/Laguna-S-2.1-UD-IQ4_XS-00002-of-00003.gguf', size: 49820135904, sha256: 'd9d8482e132457db41c8407958bc478dbc4f1389c53e55ae8a8fd48a478142c2' },
+      { path: 'UD-IQ4_XS/Laguna-S-2.1-UD-IQ4_XS-00003-of-00003.gguf', size: 7742884768, sha256: '6fde44340ca9be41cddc86661acce1518cbaf08875f0daa6e393b62228b59dbd' },
+    ],
+    // 131,072 is what the recorded box serves and what the preset must therefore budget for. The
+    // checkpoint reaches 262,144 by YaRN factor 32 from an 8,192 original, so a larger window is
+    // available but is not what was measured here.
+    contextTokens: 131072, maxOutputTokens: 16384, maxToolCallsPerMessage: 16, requiresPeers: false,
+  },
+  {
     id: 'mimo-v26-flash-mxfp4', name: 'MiMo V2.6 Flash RL',
     description: 'The large reasoning workload used across multiple machines. Download the exact MXFP4 file set, then connect the GPU peers for your setup.',
     engine: 'llama.cpp Vulkan with matching RPC peers',
