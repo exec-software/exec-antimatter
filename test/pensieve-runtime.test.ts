@@ -414,3 +414,41 @@ if(a.includes('--analyze')) {
       assert.equal(f.calls.filter(call => call.op === 'observe').at(-1)!.outcome.status, 'unknown');
     }
   });
+
+test('a v2 nildata manifest is a project: source edits and manifest edits both reach an automatic check', async t => {
+  // The driver's current format is nil.project.nildata; JSON and YAML are kept
+  // only for compatibility. Every other test here writes nil.project.json, and
+  // that is why a v2 project went unnoticed: automatic feedback did not fail,
+  // it went quiet, so a real session edited Matrix for hours and was never
+  // checked once. Both the candidate patterns and project discovery have to
+  // accept the nildata spelling.
+  const workspace = mkdtempSync(join(tmpdir(), 'pensieve-auto-nildata-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  writeFileSync(join(workspace, 'nil.project.nildata'),
+    'nildata 1\nobject\n  schema is "nil.project.v1"\n  entry is "main.matrix"\nend object\n');
+  writeFileSync(join(workspace, 'main.matrix'), 'book app');
+  let checks = 0;
+  const f = fixture();
+  const bound = withPensieve({ enabledTools: () => [], async callTool(_server, _name, args) {
+    if (args.path === 'main.matrix') writeFileSync(join(workspace, 'main.matrix'), String(args.content));
+    if (args.path === 'nil.project.nildata') writeFileSync(join(workspace, 'nil.project.nildata'), String(args.content));
+    return { ok: true, text: 'written' };
+  } }, { async stream() { return { content: '', toolCalls: [] }; } }, { memory: f.memory, workspace,
+    session: 's', runId: 'nildata', curriculumPath: '/none', sdkOptions: () => ({}),
+    async checkProject() { checks++; return { ok: true, text: 'compiled' }; } });
+
+  const edit = await bound.runtime.callTool('antimatter', 'write_file',
+    { path: 'main.matrix', content: 'book app\n!!! changed' });
+  assert.equal(checks, 1, 'a Matrix edit in a nildata project must be checked');
+  assert.match(edit.text, /Automatic/);
+
+  // Editing the manifest itself was the residual gap: the candidate pattern
+  // named nil.project.json alone, so a v2 manifest edit skipped its check.
+  await bound.runtime.callTool('antimatter', 'write_file', { path: 'nil.project.nildata',
+    content: 'nildata 1\nobject\n  schema is "nil.project.v1"\n  entry is "main.matrix"\n  outputDirectory is "build"\nend object\n' });
+  assert.equal(checks, 2, 'editing a nildata manifest must be checked');
+
+  // An unrelated file is still not a candidate.
+  await bound.runtime.callTool('antimatter', 'write_file', { path: 'notes.md', content: 'hello' });
+  assert.equal(checks, 2, 'an unrelated file must not trigger a check');
+});
