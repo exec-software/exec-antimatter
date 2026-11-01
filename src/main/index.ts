@@ -22,6 +22,8 @@ import { openExternalTerminal } from './externalTerminal';
 import { DesktopAvatar } from './avatar/desktop';
 import { listPullRequests, readPullRequest } from './pullRequests';
 import { withPullRequests } from './pullRequestTools';
+import { withAsk } from './ask/tools';
+import { askIdFor, parseAskOutcome, type AskOutcome, type AskRequest } from '../api/ask';
 import { withVault } from './vault/tools';
 import * as vaultStore from './vault/store';
 import * as vaultGrants from './vault/grants';
@@ -1505,6 +1507,101 @@ function settleApprovalsForRun(runId: string): void {
   }
 }
 
+interface PendingQuestion {
+  runId: string;
+  /** What was asked, kept so an answer can be checked against the options really offered. */
+  request: AskRequest;
+  settle(outcome: AskOutcome): void;
+}
+
+/**
+ * Questions waiting on a person, keyed the way the card derives the key — see `askIdFor`.
+ *
+ * Deliberately a sibling of `pendingApprovals` rather than a reuse of it. The two look alike and
+ * are not: an approval is a yes or no about something the model is about to do, and defaults to
+ * no, because the safe answer when nobody replies is to not do the thing. A question has no safe
+ * default at all — there is no answer that is the cautious one — so an unanswered question
+ * resolves as `interrupted` and the model is told plainly that nothing was decided.
+ */
+const pendingQuestions = new Map<string, PendingQuestion>();
+
+/**
+ * Put a question to the person and wait.
+ *
+ * The question reaches the window twice over, and both matter. It is already in the activity
+ * stream, which is what draws the card in the transcript and what rebuilds it after a reload —
+ * that is the surface the answer comes from. The `ask:waiting` event is the nudge: it is what
+ * lets a toast appear when the answer is wanted and the conversation is not what the person is
+ * looking at. Losing the nudge costs a notification; losing the activity would cost the answer.
+ */
+function askQuestion(
+  context: { runId: string; threadId?: string; askId: string; request: AskRequest },
+  signal?: AbortSignal
+): Promise<AskOutcome> {
+  const { askId, runId, request } = context;
+  return new Promise((resolve) => {
+    let settled = false;
+    const onAbort = () => finish({ kind: 'interrupted', answers: [], note: null });
+    const finish = (outcome: AskOutcome) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      if (pendingQuestions.get(askId)?.settle === finish) pendingQuestions.delete(askId);
+      // Retires the nudge wherever it is showing. The card stops offering buttons because the
+      // activity it is drawn from settles; this is only for the toast, which has no activity.
+      send('ask:settled', { askId, runId, threadId: context.threadId, outcome: outcome.kind });
+      resolve(outcome);
+    };
+
+    pendingQuestions.get(askId)?.settle({ kind: 'interrupted', answers: [], note: null });
+    pendingQuestions.set(askId, { runId, request, settle: finish });
+    if (signal?.aborted) finish({ kind: 'interrupted', answers: [], note: null });
+    else {
+      signal?.addEventListener('abort', onAbort, { once: true });
+      send('ask:waiting', {
+        askId,
+        runId,
+        threadId: context.threadId,
+        // Sent as the parsed, capped questions rather than the model's raw arguments: the toast
+        // shows this text, and it should be the same text the card shows, bounded the same way.
+        questions: request.questions,
+      });
+    }
+  });
+}
+
+function settleQuestionsForRun(runId: string): void {
+  for (const pending of [...pendingQuestions.values()]) {
+    if (pending.runId === runId) pending.settle({ kind: 'interrupted', answers: [], note: null });
+  }
+}
+
+/**
+ * The person's answer, arriving from the window.
+ *
+ * Returns false when there is nothing waiting under that id, which is the card's cue that it is
+ * stale — the turn ended, or it was answered in another window — so it can say so instead of
+ * appearing to have worked.
+ */
+function resolveQuestion(askId: string, outcome: unknown): boolean {
+  const pending = pendingQuestions.get(askId);
+  if (!pending) return false;
+  try {
+    pending.settle(parseAskOutcome(outcome, pending.request));
+  } catch (error) {
+    // A malformed answer must not strand the turn behind a question that can never settle. The
+    // model is told nothing was decided, which is true, rather than a guess at what was meant.
+    console.error('[ask] could not read the answer:', error);
+    pending.settle({ kind: 'interrupted', answers: [], note: null });
+  }
+  return true;
+}
+
+ipcMain.handle('ask:answer', (event, askId: unknown, outcome: unknown) => {
+  requireMainFrame(event);
+  return typeof askId === 'string' && resolveQuestion(askId, outcome);
+});
+
 function resolveToolApproval(approvalId: string, approved: boolean): boolean {
   const pending = pendingApprovals.get(approvalId);
   pending?.settle(approved);
@@ -1978,6 +2075,25 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           signal: controller.signal, sdkOptions: nyOptions, curriculumPath: pensievePaths.curriculumPath }) : null;
     const withinExperience = rememberingExperience?.runtime ?? collaboration.runtime;
     /**
+     * Asking the person something.
+     *
+     * Here, rather than further in, for the same reason the collaboration tools are here: it is
+     * this conversation someone is watching. Wrapped outside the delegated agents so an agent
+     * this turn starts does not inherit it — an agent runs unattended by construction, and one
+     * that could stop and ask would block a run nobody is looking at behind a question nobody
+     * will see. Inside the Vault, which stays outermost so its redaction sees every result.
+     */
+    const asking = withinExperience && (options.owner ?? { kind: 'renderer' }).kind === 'renderer'
+      ? withAsk(withinExperience, {
+          runId,
+          // Re-read per call rather than captured: the window can go while a turn is still
+          // running, and a question is worth asking only while there is someone to answer it.
+          canAsk: () => mainWindow !== null && !mainWindow.isDestroyed(),
+          ask: (question, signal) =>
+            askQuestion({ ...question, threadId: request.threadId }, signal),
+        })
+      : withinExperience;
+    /**
      * The Vault, outermost.
      *
      * Two reasons it sits here rather than anywhere further in. Its redaction has to see every
@@ -1986,7 +2102,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
      * its own tools must stay outside every nested runtime, so an agent this turn starts inherits
      * tools that cannot spend a credential. Only the conversation a person is watching can.
      */
-    const tools = withinExperience ? withVault(withinExperience, { runId }) : withinExperience;
+    const tools = asking ? withVault(asking, { runId }) : asking;
     const enabledTools = tools?.enabledTools() ?? [];
     const toolDefinitions = buildToolset(enabledTools).definitions;
     const budget = promptBudget(profile, toolDefinitions);
@@ -2363,6 +2479,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     try { botChat?.release(runId); }
     catch (error) { console.error('[bot-chat] could not release turn mentions:', error); }
     settleApprovalsForRun(runId);
+    // Same reason, and the more important of the two: a turn that ended while a question was on
+    // screen would otherwise leave a card inviting an answer that nothing is waiting for.
+    settleQuestionsForRun(runId);
     // An approved credential lives for the piece of work it was approved for. The grant has its
     // own expiry so a crashed turn cannot leave one armed, but a turn that ended normally should
     // not leave the secret in memory for the rest of that window either.
@@ -4218,6 +4337,7 @@ function disconnectRemoteDevice(deviceId: string): void {
     // Resolve prompts before aborting so a tool loop cannot remain blocked on a device that no
     // longer has authority to answer. The stream abort remains the final stop signal.
     settleApprovalsForRun(active.runId);
+    settleQuestionsForRun(active.runId);
     cancelTurn(active.runId);
   }
 }

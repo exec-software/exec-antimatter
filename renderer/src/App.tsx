@@ -27,7 +27,7 @@ import { HagWelcomeDialog } from './components/setup/HagWelcomeDialog';
 import { useHagExperimental } from './lib/useHagExperimental';
 import { InferenceDebugOverlay } from './components/developer/InferenceDebugOverlay';
 import { ToastHost } from './components/ToastHost';
-import { onToastAction, showToast } from './toasts';
+import { dismissToast, onToastAction, showToast } from './toasts';
 import { operationalError, isOperationalPlaceholder, separateOperationalError } from '../../src/api/operationalErrors';
 import { ChatDiagnostics } from './components/chat/ChatDiagnostics';
 import { announceFinishedTurn } from './notifications';
@@ -123,6 +123,8 @@ const PROJECTS: Project[] = [
 ];
 
 const VIEW_MODES: ViewMode[] = ['transcript', 'atlas', 'research', 'code', 'flow'];
+/** Opens the conversation holding a question the model is waiting on. */
+const ASK_OPEN_ACTION = 'ask.open';
 const VIEW_MODE_KEY = 'antimatter.viewMode';
 const PANEL_KEY = 'antimatter.conversationPanel';
 /**
@@ -971,6 +973,58 @@ export default function App() {
       stopApproval();
     };
   }, [mergeToolActivity]);
+
+  /**
+   * A question is waiting somewhere the person is not looking.
+   *
+   * The card in the transcript is where a question is answered, and this is only how someone
+   * finds out there is one — so it is raised exactly when the card is not already in front of
+   * them: another conversation, or this one with the window in the background. Raising it while
+   * they are reading the very card it points at would be a notice about something visible.
+   *
+   * Dismissing it costs nothing, which is the rule `src/api/toasts.ts` sets for every toast: the
+   * question is still in the transcript, still waiting, and the turn is still held. This is a
+   * pointer to it, never the thing that has to be answered.
+   */
+  useEffect(() => {
+    // askId -> the notice showing it, and the conversation to open for it.
+    const raised = new Map<string, { toastId: string; threadId?: string }>();
+    const retire = (askId: string) => {
+      const entry = raised.get(askId);
+      if (!entry) return;
+      raised.delete(askId);
+      dismissToast(entry.toastId);
+    };
+    const stopWaiting = window.electronAPI.onQuestionWaiting((question) => {
+      const onScreen = question.threadId === conversationSnapshotRef.current.activeThreadId && document.hasFocus();
+      if (onScreen || !question.questions.length) return;
+      const [first] = question.questions;
+      const toastId = showToast({
+        tone: 'info',
+        title: question.questions.length === 1 ? `Question: ${first.header}` : `${question.questions.length} questions waiting`,
+        body: first.question,
+        // Stays until it is answered or dismissed. A question does not stop waiting because six
+        // seconds passed, and a notice that outlives its own subject is the usual way to miss one.
+        timeoutMs: null,
+        actions: [{ id: ASK_OPEN_ACTION, label: 'Go to it', primary: true }],
+      });
+      if (toastId) raised.set(question.askId, { toastId, threadId: question.threadId });
+    });
+    const stopSettled = window.electronAPI.onQuestionSettled(({ askId }) => retire(askId));
+    const stopAction = onToastAction(ASK_OPEN_ACTION, (toast) => {
+      for (const [askId, entry] of raised) {
+        if (entry.toastId !== toast.id) continue;
+        raised.delete(askId);
+        if (entry.threadId) setActiveThreadId(entry.threadId);
+        return;
+      }
+    });
+    return () => {
+      stopWaiting();
+      stopSettled();
+      stopAction();
+    };
+  }, [setActiveThreadId]);
 
   /** Explicit agent previews use the side panel without covering the conversation. */
   useEffect(
