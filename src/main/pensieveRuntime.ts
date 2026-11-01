@@ -7,7 +7,7 @@ import type { PensieveRequest } from '../api/pensieve';
 import type { McpTool, ToolCallResult } from './mcp';
 import type { StreamingProvider, ToolCallOptions, ToolRuntime } from './toolLoop';
 import type { PensieveExperimental } from './pensieveExperimental';
-import { buildNilProject, describeNilProject, findNilProject, nilProjectInvocation, type NilProjectDescription } from './environment/nilProjects';
+import { buildNilProject, describeNilProject, findNilProject, nilProjectInvocation, NIL_MANIFEST_NAMES, type NilProjectDescription } from './environment/nilProjects';
 import { resolveNyToolchain, type NyToolchainOptions } from './environment/ny';
 import { buildToolset } from './toolPolicy';
 
@@ -42,7 +42,18 @@ const allowedLanguage = (value: unknown): 'matrix' | 'ny' | 'nil' | 'shared' => 
   throw new Error('Choose matrix, ny, nil, or shared for memory recall.');
 };
 
-const relevantSource = /(?:\.(?:matrix|mat|ny)$|(?:^|[/\\])nil\.project\.json$)/i;
+// Derived from the driver's own manifest list rather than spelled out again.
+// These two patterns previously named nil.project.json alone, so a v2 project
+// -- nil.project.nildata, which is what `nilbuild init` now writes -- was not
+// a candidate for an automatic check, and editing the manifest itself passed
+// silently. Keeping one source for the names means the next format the driver
+// adds cannot leave this behind a second time.
+const manifestAlternatives = NIL_MANIFEST_NAMES
+  .map((name) => name.replace(/\./g, '\\.')).join('|');
+const relevantSource = new RegExp(
+  `(?:\\.(?:matrix|mat|ny)$|(?:^|[/\\\\])(?:${manifestAlternatives})$)`, 'i');
+const patchMentionsSource = new RegExp(
+  `\\.(?:matrix|mat|ny)\\b|(?:${manifestAlternatives})`, 'i');
 const buildCommand = /(?:^|[\s/\\'";&|])(?:nilbuild|nilcompiler)(?:\.exe)?(?:[\s'"]|$)/i;
 const sourceTool = /^(?:write_file|edit_file|apply_patch|delete_file|move_file|rename_file|create_file)$/;
 const projectTool = /^(?:(?:nil|ny)_)?(?:check|build|run)_project$/;
@@ -51,7 +62,7 @@ function automaticCandidate(name: string, args: Record<string, unknown>): boolea
   if (!sourceTool.test(name)) return false;
   return Object.entries(args).some(([key, value]) => typeof value === 'string' &&
     (/path|file|destination|source/i.test(key) ? relevantSource.test(value) :
-      /patch/i.test(key) && /\.(?:matrix|mat|ny)\b|nil\.project\.json/i.test(value)));
+      /patch/i.test(key) && patchMentionsSource.test(value)));
 }
 interface SourceProbe {
   manifest: string; task: string; fingerprint: string; entry: string | null;
