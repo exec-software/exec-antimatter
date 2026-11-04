@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ChatRequest, StreamResult } from '../src/api/types';
 import { installHint } from '../mcp/tools/shell';
+import { DEFAULT_MACHINE_WIDE, normalizeMachineWide } from '../src/main/developerSettings';
 import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../src/main/toolLoop';
 import {
   allowedUnattended,
@@ -382,3 +383,77 @@ test('reading and photographing the preview pane never asks, unlike the desktop 
   assert.equal(machineWide('preview_read'), null);
   assert.equal(machineWide('preview_capture'), null);
 })
+
+test('a standing answer from the person runs machine-wide commands under full access', () => {
+  // The switch exists for a box the person expects to be set up: `sudo` wired to a Vault
+  // credential, an afternoon of apt-get, one answer rather than a dozen dialogs.
+  const on = { mode: 'full' as const, machineWideWithoutAsking: true };
+  for (const line of [
+    'sudo apt-get install -y -qq libasound2-dev',
+    'printf \'%s\' "$ANTIMATTER_VAULT_SUDO" | sudo -S -p \'\' mount /dev/sr0 /mnt/dvd',
+    'apt-get install -y ffmpeg',
+    'pip3 install --break-system-packages pillow',
+    'pip install --user pillow',
+    'npm install -g typescript',
+  ]) {
+    assert.equal(decide('run_command', on, command(line)), 'allow', `${line} must run unprompted`);
+  }
+  assert.equal(decide('launch_program', on, command('sudo gparted')), 'allow');
+  assert.equal(decide('coding_run_command', on, command('sudo dnf install git'), ), 'allow');
+
+  // It is a decision, not a claim about the call: the activity still carries why this reaches
+  // past the project, so what was changed is on the record either way.
+  assert.match(machineWide('run_command', command('sudo apt install gh')) ?? '', /sudo runs it as root/);
+});
+
+test('the standing answer for commands is for this machine, and only under full access', () => {
+  const on = { machineWideWithoutAsking: true };
+  // The lower modes are unchanged.
+  assert.equal(decide('run_command', { ...on, mode: 'ask' }, command('sudo apt install gh')), 'ask');
+  assert.equal(decide('run_command', { ...on, mode: 'read' }, command('sudo apt install gh')), 'deny');
+
+  // A change still needs a directory somebody chose, whatever was answered in advance.
+  assert.equal(
+    decide('run_command', { ...on, mode: 'full', workspaceConfirmed: false }, command('sudo apt install gh')),
+    'deny'
+  );
+
+  // The screen is a different question with its own answer, and the command-line capture tools
+  // keep their prompt: it protects the turn from a picker nobody will click, not the machine.
+  assert.equal(decide('screenshot', { ...on, mode: 'full' }, {}), 'ask');
+  assert.equal(decide('run_command', { ...on, mode: 'full' }, command('scrot /tmp/shot.png')), 'ask');
+  assert.equal(decide('run_command', { ...on, mode: 'full' }, command('import -window tiny /tmp/shot.png')), 'ask');
+  assert.equal(decide('run_command', { ...on, mode: 'full' }, command('gnome-screenshot -w -f /tmp/a.png')), 'ask');
+
+  // So is an image leaving the machine: that is a copy going elsewhere, not a change here.
+  assert.equal(
+    decide(
+      'look_at_image',
+      { ...on, mode: 'full' },
+      { path: 'shot.png', vision_destination: { provider: 'openai', model: 'gpt-4o', baseUrl: 'https://api.openai.com/v1' } }
+    ),
+    'ask'
+  );
+
+  // Posting and spending a credential ask every time, as before.
+  assert.equal(decide('vault_use', { ...on, mode: 'full' }, {}), 'ask');
+  assert.equal(decide('discord_post', { ...on, mode: 'full' }, {}), 'ask');
+
+  // And with nothing said, or the switch off, every one of these is still put to the person.
+  assert.equal(decide('run_command', 'full', command('sudo apt install gh')), 'ask');
+  assert.equal(
+    decide('run_command', { mode: 'full', machineWideWithoutAsking: false }, command('sudo apt install gh')),
+    'ask'
+  );
+  // An ordinary command never needed the switch.
+  assert.equal(decide('run_command', 'full', command('npm test')), 'allow');
+});
+
+test('the machine-wide switch is off unless it was stored as exactly true', () => {
+  assert.equal(normalizeMachineWide(undefined).withoutAsking, false);
+  assert.equal(normalizeMachineWide({}).withoutAsking, false);
+  assert.equal(normalizeMachineWide({ withoutAsking: 'yes' }).withoutAsking, false);
+  assert.equal(normalizeMachineWide({ withoutAsking: 1 }).withoutAsking, false);
+  assert.equal(normalizeMachineWide({ withoutAsking: true }).withoutAsking, true);
+  assert.equal(DEFAULT_MACHINE_WIDE.withoutAsking, false);
+});

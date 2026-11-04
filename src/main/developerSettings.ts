@@ -41,9 +41,30 @@ export interface ScreenCaptureSettings {
   withoutAsking: boolean;
 }
 
+/**
+ * Whether a command that reaches past the project is put to the person every time.
+ *
+ * Full access is permission over the project; a command line is the one tool argument that can
+ * step outside it — `sudo`, the system package managers, a `pip --user` or
+ * `--break-system-packages` install that lands in front of every Python program on the machine.
+ * Those are put to the person by default, and the default is not paranoia: a model asked for a
+ * GIMP clone once installed Pillow 12.3 machine-wide to get around a missing ImageTk.
+ *
+ * This is the person answering that question once, in advance, for a machine that is theirs to
+ * change — a development box where `sudo` is wired to a Vault credential and every install is
+ * expected. It applies to the command tools under Full access and to nothing else: Ask first
+ * still asks, Read only still refuses, a screen capture is still the camera's own question, and
+ * sending an image to a non-loopback vision source still asks per call, because that one is not
+ * a change to this machine but a copy leaving it.
+ */
+export interface MachineWideSettings {
+  withoutAsking: boolean;
+}
+
 export interface DeveloperSettings {
   autoContinue: AutoContinueSettings;
   screenCapture: ScreenCaptureSettings;
+  machineWide: MachineWideSettings;
 }
 
 /**
@@ -62,6 +83,20 @@ export function normalizeScreenCapture(value: unknown): ScreenCaptureSettings {
   return { withoutAsking: source.withoutAsking === true };
 }
 
+/**
+ * Off, unlike screen capture.
+ *
+ * The capture switch removes a prompt in front of something that reads; this one removes a prompt
+ * in front of something that writes, outside the project, where no later edit undoes it. A fresh
+ * install should ask. Someone who wants it on knows why.
+ */
+export const DEFAULT_MACHINE_WIDE: MachineWideSettings = { withoutAsking: false };
+
+export function normalizeMachineWide(value: unknown): MachineWideSettings {
+  const source = (value && typeof value === 'object' ? value : {}) as Partial<MachineWideSettings>;
+  return { withoutAsking: source.withoutAsking === true };
+}
+
 interface StoreFile extends DeveloperSettings {
   version: 1;
 }
@@ -69,6 +104,7 @@ interface StoreFile extends DeveloperSettings {
 export const DEFAULT_DEVELOPER_SETTINGS: DeveloperSettings = {
   autoContinue: DEFAULT_AUTO_CONTINUE,
   screenCapture: DEFAULT_SCREEN_CAPTURE,
+  machineWide: DEFAULT_MACHINE_WIDE,
 };
 
 /** Electron owns the real userData path; main sets it once at startup. */
@@ -85,6 +121,7 @@ export function normalize(value: unknown): DeveloperSettings {
   return {
     autoContinue: normalizeAutoContinue(source.autoContinue),
     screenCapture: normalizeScreenCapture(source.screenCapture),
+    machineWide: normalizeMachineWide(source.machineWide),
   };
 }
 

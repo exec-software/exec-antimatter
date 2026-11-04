@@ -461,10 +461,23 @@ export interface PolicyContext {
    * the next turn.
    */
   screenCaptureWithoutAsking?: boolean;
+  /**
+   * Whether the person has already said a command that changes the machine may run without being
+   * asked.
+   *
+   * Like `screenCaptureWithoutAsking`: passed in rather than read here, and asked again at each
+   * call by the loop above, so turning it off stops the next command rather than the next turn.
+   * It covers the commands that change the machine — `sudo`, a system package manager, an install
+   * that lands outside any virtual environment. It does not cover the screen, which has its own
+   * standing answer, and it does not cover the command-line capture tools: the prompt in front of
+   * those protects the run itself, since most open a picker and wait for a click that an
+   * unattended turn will never make.
+   */
+  machineWideWithoutAsking?: boolean;
 }
 
 export function decide(toolName: string, context: AccessMode | PolicyContext, args?: Record<string, unknown>): Decision {
-  const { mode, workspaceConfirmed = true, serverId, screenCaptureWithoutAsking } =
+  const { mode, workspaceConfirmed = true, serverId, screenCaptureWithoutAsking, machineWideWithoutAsking } =
     typeof context === 'string' ? { mode: context } : context;
   const effectiveServer = policyServer(toolName, serverId);
   const trusted = isTrustedTool(toolName, effectiveServer);
@@ -527,8 +540,20 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
    * the machine, and none of those can be agreed to before it is seen.
    */
   const standingCapture = toolName === 'screenshot' && screenCaptureWithoutAsking === true;
-  // Full access is for the project. A change to the machine is still put to the person.
-  if (mode === 'full') return machineWide(toolName, args) && !standingCapture ? 'ask' : 'allow';
+  /**
+   * The same thing for the command line, and only for the part of it that is about this machine.
+   *
+   * A development box where `sudo` is already wired to a Vault credential answers this question
+   * the same way every time, and asking it again on each `apt-get` is twenty dialogs for one
+   * afternoon's work. The command-line capture tools are excluded deliberately: that prompt is
+   * not protecting the machine, it is protecting the turn from stopping dead on a picker nobody
+   * is watching, and the advice after it points at the `screenshot` tool, which cannot hang.
+   */
+  const standingCommand =
+    COMMAND_TOOLS.has(toolName) && machineWideWithoutAsking === true && machineWide(toolName, args) !== SCREEN_CAPTURE_COMMAND;
+  // Full access is for the project. A change to the machine is still put to the person, unless
+  // they have already answered for this machine.
+  if (mode === 'full') return machineWide(toolName, args) && !standingCapture && !standingCommand ? 'ask' : 'allow';
   return 'ask';
 }
 

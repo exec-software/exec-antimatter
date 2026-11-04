@@ -193,9 +193,19 @@ export interface ScreenCaptureSettings {
   withoutAsking: boolean;
 }
 
+/**
+ * Whether Antimatter asks before a command that reaches past the project — `sudo`, a system
+ * package manager, an install that lands outside any virtual environment — or the person has
+ * answered in advance for a machine that is theirs to change.
+ */
+export interface MachineWideSettings {
+  withoutAsking: boolean;
+}
+
 export interface DeveloperSettings {
   autoContinue: AutoContinueSettings;
   screenCapture: ScreenCaptureSettings;
+  machineWide: MachineWideSettings;
 }
 
 /** The main process clamps it too; the page uses it to bound its own control. */

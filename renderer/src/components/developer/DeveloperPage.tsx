@@ -8,6 +8,7 @@ import { ModelTestPromptsPanel } from './ModelTestPromptsPanel';
 const FALLBACK: DeveloperSettings = {
   autoContinue: { enabled: false, maxContinues: 3, onRoundLimit: true },
   screenCapture: { withoutAsking: true },
+  machineWide: { withoutAsking: false },
 };
 
 interface Props {

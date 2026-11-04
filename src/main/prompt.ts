@@ -42,7 +42,7 @@ export function mergeInstructions(...parts: Array<string | null | undefined>): s
  * 48f42447), so the policy now asks before any such command runs, and this says how to avoid it.
  */
 const INSTALLS =
-  'Install what the work needs inside the project — a virtual environment for Python (python3 -m venv .venv, then .venv/bin/pip install, and run with .venv/bin/python), node_modules, a local toolchain — never system-wide. sudo, system package managers and pip\'s --break-system-packages change the whole machine, which is the user\'s decision: Antimatter puts any such command to them before it runs, whatever the permissions. When only the system can provide what is missing, say what it is and why.';
+  'Install what the work needs inside the project — a virtual environment for Python (python3 -m venv .venv, then .venv/bin/pip install, and run with .venv/bin/python), node_modules, a local toolchain — never system-wide. sudo, system package managers and pip\'s --break-system-packages change the whole machine, which is the user\'s decision: Antimatter puts any such command to them before it runs, unless they have said in advance that this machine may be changed. Prefer the project-local way even where it runs unprompted. When only the system can provide what is missing, say what it is and why.';
 
 /**
  * What each permission mode actually means for this turn.
