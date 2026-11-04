@@ -15,16 +15,38 @@ const FALLBACK: MachineWideSettings = { withoutAsking: false };
  * It owns its read and write rather than taking them as props, so Settings does not have to carry
  * developer state through for one checkbox.
  */
+const STALE_BUILD =
+  'This copy of Antimatter is running an older main process, which has no such setting — so there is nothing ' +
+  'here to turn on yet. Restart Antimatter and it will appear.';
+
 export function MachineWideSection() {
   const [value, setValue] = useState<MachineWideSettings | null>(null);
   const [error, setError] = useState('');
+
+  /**
+   * A main process that predates the setting answers without the field.
+   *
+   * It then has no value to show and nothing a click could change, and a checkbox that is merely
+   * greyed out says none of that — it reads as a setting the person is not allowed to have. So the
+   * absent field is distinguished from a slow read and named, because the fix is a restart and
+   * nobody guesses that from a dead control.
+   */
+  const settled = (stored: { machineWide?: MachineWideSettings }): boolean => {
+    if (stored.machineWide) {
+      setValue(stored.machineWide);
+      return true;
+    }
+    setValue(null);
+    setError(STALE_BUILD);
+    return false;
+  };
 
   useEffect(() => {
     let cancelled = false;
     window.electronAPI.developer
       .get()
       .then((stored) => {
-        if (!cancelled) setValue(stored.machineWide);
+        if (!cancelled) settled(stored);
       })
       .catch((cause) => {
         if (cancelled) return;
@@ -44,7 +66,7 @@ export function MachineWideSection() {
     void window.electronAPI.developer
       .get()
       .then((stored) => window.electronAPI.developer.set({ ...stored, machineWide: next }))
-      .then((stored) => setValue(stored.machineWide))
+      .then(settled)
       .catch((cause) => {
         console.error('Could not save the machine-wide command setting:', cause);
         setError('Could not save that. It applies to this session but is not remembered.');
