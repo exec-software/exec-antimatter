@@ -466,6 +466,7 @@ export interface ToolLoopOptions {
    * when nobody has said otherwise.
    */
   screenCaptureWithoutAsking?: () => boolean;
+  machineWideWithoutAsking?: () => boolean;
   /** Rebuilds grounding at inference boundaries without adding synthetic conversation turns. */
   systemPromptForMode?: (mode: AccessMode) => string;
   maxRounds?: number;
@@ -828,6 +829,7 @@ async function runOne(
     workspaceConfirmed: confirmed,
     serverId: target.serverId,
     screenCaptureWithoutAsking: options.screenCaptureWithoutAsking?.() ?? false,
+    machineWideWithoutAsking: options.machineWideWithoutAsking?.() ?? false,
   }, args);
   const maxTokens = options.request.maxTokens;
   // Whatever stops a salvaged write, the model still has to hear that its call was cut off.

@@ -86,6 +86,7 @@ export interface RunOverrides {
    * the reading that asks — and an unwatched run has no one to ask, so it refuses.
    */
   screenCaptureWithoutAsking?: () => boolean;
+  machineWideWithoutAsking?: () => boolean;
   workspaceConfirmed?: boolean;
   /** Aborting it stops the run, as the Stop button does. */
   signal?: AbortSignal;
@@ -373,6 +374,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       currentMode: overrides.currentMode,
       onAccessChange: overrides.onAccessChange,
       screenCaptureWithoutAsking: overrides.screenCaptureWithoutAsking,
+      machineWideWithoutAsking: overrides.machineWideWithoutAsking,
       systemPromptForMode,
       maxRounds: agent.maxRounds,
       signal: controller.signal,

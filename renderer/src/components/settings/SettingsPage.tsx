@@ -17,6 +17,7 @@ import { AvatarPanel } from './AvatarPanel';
 import { AppearancePanel } from './AppearancePanel';
 import { NotificationsPanel } from './NotificationsPanel';
 import { VoicePreferencesPanel } from './VoicePreferencesPanel';
+import { MachineWideSection } from './MachineWideSection';
 import { ScreenCaptureSection } from './ScreenCaptureSection';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { BotChatSettings } from './BotChatSettings';
@@ -121,6 +122,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 </section>
                 <NotificationsPanel />
                 <ScreenCaptureSection />
+                <MachineWideSection />
               </>}</div>
               <div hidden={section !== 'models'}>{shown('models') && <>
                 <div className="mb-4 flex flex-wrap items-center gap-2">

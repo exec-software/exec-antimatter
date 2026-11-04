@@ -60,6 +60,7 @@ export interface DelegationContext {
   onAccessChange?: (listener: () => void) => () => void;
   /** The conversation's standing answer about screen capture; an agent gets no more than it. */
   screenCaptureWithoutAsking?: () => boolean;
+  machineWideWithoutAsking?: () => boolean;
   /** The model of this conversation, not a process-global recently selected model. */
   parentModel?: { providerId: string; model: string };
   /** The conversation's approval prompt, so a subagent's question reaches the person watching. */
@@ -311,6 +312,7 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
           currentMode: () => narrower(agent.access, context.currentMode?.() ?? context.mode),
           onAccessChange: context.onAccessChange,
           screenCaptureWithoutAsking: context.screenCaptureWithoutAsking,
+          machineWideWithoutAsking: context.machineWideWithoutAsking,
           workspaceConfirmed: context.workspaceConfirmed,
           signal: controller.signal,
           requestApproval: (activity, signal) => {
