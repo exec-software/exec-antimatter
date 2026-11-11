@@ -2257,7 +2257,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
               ? 'reached its tool-call ceiling and was given another allowance of rounds'
               : reason === 'ran-out-thinking'
                 ? 'spent a whole reply budget thinking and was cut off before writing anything, and was asked for the step rather than ended on it'
-                : 'stopped on the next step it had announced and was told to carry on'
+                : reason === 'thought-without-answering'
+                  ? 'ended a reply with everything still inside its thinking — no answer and no tool call — and was asked to put the next step outside it'
+                  : 'stopped on the next step it had announced and was told to carry on'
           }. This nudge is Antimatter's, not the user's.`
         );
       },
@@ -2416,7 +2418,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
             : result.reason === 'flooding'
               ? 'kept asking for more tool calls than one reply may carry'
               : result.reason === 'truncated'
-                ? 'ran out of output before answering'
+                ? result.truncation === 'thinking-only'
+                  ? 'ended a reply with everything still inside its thinking, leaving no answer'
+                  : 'ran out of output before answering'
                 : 'hit the round ceiling'
       }.`
     );

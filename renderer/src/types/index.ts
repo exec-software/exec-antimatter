@@ -209,7 +209,7 @@ export interface DeveloperSettings {
 }
 
 /** The main process clamps it too; the page uses it to bound its own control. */
-export const MAX_CONTINUES_CEILING = 10;
+export const MAX_CONTINUES_CEILING = 50;
 
 export type VaultSecretKind = 'password' | 'token' | 'passphrase' | 'key';
 
