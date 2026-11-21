@@ -1,6 +1,11 @@
 # Mistral Small 4: Vulkan expert-operation repair
 
-Investigated and repaired on 2026-10-11 on `exec-kobold`. The local patched runtime
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
+Investigated and repaired on 2026-10-11 on `validation-host-a`. The local patched runtime
 keeps Mistral's F32 expert down-projections on the GPU. This is a short-context
 serving qualification on this Radeon, not a completed long-context qualification
 or a model-quality comparison. The original-runtime investigation follows the
@@ -50,7 +55,7 @@ runs rather than a statistical benchmark. Loading time is separate from response
 latency. The 131,072-token window still needs retrieval and quality qualification.
 
 The local evidence bundle is
-`/home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-gpu-qualification-20261011/`:
+`<private-evidence-directory>`:
 `summary.json`, `runtime.log`, `relevant-runtime.log`, `memory-samples.jsonl`, and
 the numerical/control test logs. The isolated port 18088 service was stopped
 afterward, with `MainPID=0`.
@@ -61,7 +66,7 @@ checks. It is excluded from Electron release packaging until separately qualifie
 and integrated into that release pipeline. Other models retain the original
 verified `vendor/llama-vulkan` runtime. See the build recipe for rebuild and rollback.
 
-On `exec-kobold`, deployment uses
+On `validation-host-a`, deployment uses
 `~/.config/systemd/user/llama-mistral-small-4.service.d/20-vulkan-f32.conf`.
 Only the `ExecStart` executable changes; all original model/context/parallel/thread
 arguments and memory limits remain intact. The installed payload inventory SHA-256
@@ -171,7 +176,7 @@ stopped afterward, with no remaining server process or listener. The normal mode
 services, selected model, memory limits and runtime binaries were not changed.
 
 The local evidence bundle is retained under
-`/home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-diagnostic-20261011/`:
+`<private-evidence-directory>`:
 `summary.json`, `relevant-runtime.log`, and `memory-samples.jsonl`.
 
 Upstream commit `a9d27ac693ff0a1d3cba449c912c2b891904a4c7`, inspected on

@@ -9,8 +9,8 @@
  *
  * Generation requires the clean sibling Beholdd checkout and an already populated Cargo cache.
  * A release worktree without that sibling (or with a newer default sibling) can still run --check:
- * the bundle is self-verified and tied to the exact commit in vendor/beholdd/manifest.json. An
- * explicitly selected source must match that pin; it never silently falls back to the sealed check.
+ * the bundle is self-verified and tied to both the vendor manifest and configured source commit.
+ * An explicitly selected source must match that pin; it never silently falls back to the sealed check.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -307,7 +307,7 @@ const expectedArtifacts = (source, repository, features = []) => {
   ]);
 };
 
-const validateSealedBundle = (output, component, features) => {
+const validateSealedBundle = (output, component, features, configuredCommit) => {
   const manifestPath = path.join(output, MANIFEST_NAME);
   const bundlePath = path.join(output, BUNDLE_NAME);
   const manifest = readJson(manifestPath);
@@ -351,6 +351,11 @@ const validateSealedBundle = (output, component, features) => {
   }
   if (vendor.commit !== manifest.source?.commit) {
     throw new Error(`Beholdd license inventory is for ${manifest.source?.commit}, vendor is ${vendor.commit}`);
+  }
+  if (configuredCommit && manifest.source?.commit !== configuredCommit) {
+    throw new Error(
+      `Beholdd license inventory is for ${manifest.source?.commit}, but the configured source pin for ${component} is ${configuredCommit}; rebuild the dependency and regenerate its licenses`
+    );
   }
   return manifest;
 };
@@ -399,7 +404,7 @@ const main = () => {
   const configured = configuredBeholdd(options.component);
   const source = options.source ?? configured.source;
   if (options.check) {
-    const manifest = validateSealedBundle(options.output, options.component, configured.features);
+    const manifest = validateSealedBundle(options.output, options.component, configured.features, configured.sourceCommit);
     const explicitSource = options.source !== null || configured.explicitSource;
     if (fs.statSync(source, { throwIfNoEntry: false })?.isDirectory()) {
       const sourceCommit = run('git', ['rev-parse', 'HEAD'], source);

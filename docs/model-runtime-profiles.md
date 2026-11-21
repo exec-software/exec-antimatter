@@ -1,5 +1,10 @@
 # Engine profiles on model cards
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 Open **Model Library → Engine profiles** on a model card. Supported local llama.cpp user services expose separate saved configurations for the same model, so copying a profile does not duplicate its weights, source, or model ID.
 
 **Create engine profiles** captures the current service command as a protected **Straight shot** baseline and creates an editable **Orchestration** copy with two slots and up to 32,768 context tokens per slot. Capturing and saving profiles do not change the running engine.
@@ -41,7 +46,7 @@ Runtime profiles currently support direct loopback HTTP endpoints served by user
 
 Profiles and their private service bindings live in `model-runtime-profiles.json` under Electron's user-data directory. The temporary service override is `zz-antimatter-runtime-profile.conf` in that service's user drop-in directory. Other service configuration files remain intact.
 
-## DeepSeek on Beholder
+## DeepSeek on host B
 
 The existing `local-deepseek-v4-flash` source now has these independent profiles:
 

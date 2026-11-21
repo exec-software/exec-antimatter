@@ -9,7 +9,7 @@ test('the preview address bar handles website and local development server addre
   assert.equal(previewAddress(' localhost:5173 '), 'http://localhost:5173/');
   assert.equal(previewAddress('127.0.0.1:3000/hello?test=1'), 'http://127.0.0.1:3000/hello?test=1');
   assert.equal(previewAddress('[::1]:3000'), 'http://[::1]:3000/');
-  assert.equal(previewAddress('192.168.1.2:8080'), 'http://192.168.1.2:8080/');
+  assert.equal(previewAddress('192.0.2.2:8080'), 'http://192.0.2.2:8080/');
   assert.equal(previewAddress('example.com'), 'https://example.com/');
   assert.equal(previewAddress('https://example.com/path'), 'https://example.com/path');
   assert.equal(previewAddress('http://intranet/'), 'http://intranet/');

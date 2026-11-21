@@ -1,5 +1,10 @@
 # Model candidates
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 Status: research note, 2026-10-12; DeepSeek V4.1 Flash and Gufo revisited 2026-10-27. Nothing
 here is a prepared workload; `src/main/workloads.ts` remains the catalog of record.
 
@@ -10,8 +15,8 @@ from a model card's prose.
 ## The fleet is the specification
 
 Three identical boxes — AMD Ryzen AI MAX+ 395, Strix Halo — each carving **96 GiB of VRAM** out of
-128 GB of unified memory and leaving ~32 GB as system RAM. `kobold` (local), `beholder`
-(10.0.0.189), `mimic` (10.0.0.220), RPC on 50052 each.
+128 GB of unified memory and leaving ~32 GB as system RAM. `host-a` (local), `host-b`
+(192.0.2.189), `host-c` (192.0.2.220), RPC on 50052 each.
 
 | | one box | all three |
 | --- | ---: | ---: |
@@ -23,17 +28,17 @@ Two limits that are easy to conflate, and are not the same limit:
 
 - **VRAM decides what can load.** 288 GiB striped, 96 GiB on one box.
 - **One box's free disk decides what can be downloaded,** because the RPC host reads the whole
-  GGUF. The aggregate is irrelevant. As of 2026-10-12: kobold 133 GB, beholder 44 GB, mimic 53 GB.
-  Only kobold can host anything large, and its root filesystem is 93% full.
+  GGUF. The aggregate is irrelevant. As of 2026-10-12: host-a 133 GB, host-b 44 GB, host-c 53 GB.
+  Only host-a can host anything large, and its root filesystem is 93% full.
 
 The second limit is the one that actually binds, and the `stripe-235b.yaml` recipe still carries a
-comment claiming kobold has "1.4T free". That was true on 2026-09-30 and is wrong now.
+comment claiming host-a has "1.4T free". That was true on 2026-09-30 and is wrong now.
 
 ## The Flash tier, which is the single-box ceiling
 
 | Model | Total / active | Low quant | State |
 | --- | --- | ---: | --- |
-| DeepSeek V4 Flash 0731 | 284B / **13B** | 96.8 GB UD-Q2_K_XL | serving on kobold |
+| DeepSeek V4 Flash 0731 | 284B / **13B** | 96.8 GB UD-Q2_K_XL | serving on host-a |
 | MiMo V2.6 Flash RL | 309B / **15B** | 167 GB MXFP4 · 126 GB Q2_K | striped, profiled |
 | GLM-5.3-Flash | 320B / **18B** | ~109 GB UD-Q2_K_XL | not held |
 
@@ -55,9 +60,9 @@ because the active path never grew. That stops being true one tier up.
 
 ### GLM-5.3 — held, striped, and already judged
 
-`/Incubator/Execute/Models/glm-5.3-ud-q2_k_xl/UD-Q2_K_XL/` holds all seven shards,
+`<model-cache>/glm-5.3-ud-q2_k_xl/UD-Q2_K_XL/` holds all seven shards,
 253,878,406,789 bytes (236.4 GiB), no partials. It is **already wired and has already run**:
-`llama-stripe-glm.service` serves it across beholder + mimic + kobold on :8082 with MTP
+`llama-stripe-glm.service` serves it across host-b + host-c + host-a on :8082 with MTP
 self-speculation, and the source entry `local-stripe-glm-5-3` points at it.
 
 The unit carries the measurement: at a 131,072 window, residency was **83.8 + 81.0 + 87.7 =
@@ -96,7 +101,7 @@ fleet anyway.
 the Flash card documents text/image/video/audio with a 681M vision encoder and 308M + 127M audio
 encoders, but ggml-org's Pro repo is tagged `Image-Text-to-Text` and no source found so far
 confirms audio in a Pro GGUF. If the all-in-one stack is the goal, **Flash is the confirmed omni
-model and Pro may be vision-only.** Second, the disk: 220 GiB is ~236 GB, and kobold cannot hold
+model and Pro may be vision-only.** Second, the disk: 220 GiB is ~236 GB, and host-a cannot hold
 both this and GLM-5.3. They are alternatives, not a sequence.
 
 ### Ruled out, with the reason
@@ -108,7 +113,7 @@ both this and GLM-5.3. They are alternatives, not a sequence.
 - **Kimi K3** — ~2.8T. Not close.
 - **GLM-5.3 at Q3_K_XL** — 343 GB. Over.
 - **Mistral Large 4** — 1T / 49B active, weights promised end of October 2026. Worth a look when
-  they land; at 2 bpw it should come in near 250 GB, which fits VRAM and not kobold's disk.
+  they land; at 2 bpw it should come in near 250 GB, which fits VRAM and not host-a's disk.
 
 ### DeepSeek V4.1 Flash — reopened, and still out
 
@@ -155,18 +160,18 @@ and the whole model must land on one box. Two constraints then cross:
 
 | | disk free | can go headless-dedicated? |
 | --- | ---: | :---: |
-| kobold | 140 GB (93% full) | **no** — build box, needs ~12 GB system RAM |
-| beholder | 44 GB | yes (usually powered off) |
-| mimic | 53 GB | yes (usually powered off) |
+| host-a | 140 GB (93% full) | **no** — build box, needs ~12 GB system RAM |
+| host-b | 44 GB | yes (usually powered off) |
+| host-c | 53 GB | yes (usually powered off) |
 
 Needed: **236.2 GB on one box** (120.7 backbone + 110.6 Engram + 4.9 drafter), and that box must
 run with the firmware UMA carve-out at *minimum*, `amdgpu.gttsize=126976 ttm.pages_limit=32505856`,
 booted to `multi-user.target`, leaving **1.75 GiB of host RAM**. The only box with the disk is the
 only box that cannot be dedicated; the two that can be dedicated are each ~190 GB short.
 
-**The unlock, if it is ever wanted, is a disk and not a model.** One ~1 TB NVMe in beholder or mimic
-turns an already-headless, already-powered-off box into the host, costs nothing on kobold, and
-displaces neither GLM-5.3 nor qwen3-vl-235b. Freeing kobold instead means deleting GLM-5.3 (237 GB)
+**The unlock, if it is ever wanted, is a disk and not a model.** One ~1 TB NVMe in host-b or host-c
+turns an already-headless, already-powered-off box into the host, costs nothing on host-a, and
+displaces neither GLM-5.3 nor qwen3-vl-235b. Freeing host-a instead means deleting GLM-5.3 (237 GB)
 and permanently surrendering the box Nathan builds on, which is not a trade.
 
 **The quality rung is the other problem.** The resident rung is IQ1_M, and it is the compromised
@@ -188,7 +193,7 @@ The engine is more interesting than the model it was found through.
 [gufo-org/gufo](https://github.com/gufo-org/gufo) is not a llama.cpp fork but a ground-up engine
 for exactly this hardware — `gfx1151` only, Ryzen AI MAX+ 395, Radeon 8060S — and it reads GGUF.
 It already publishes a **DeepSeek V4 Flash 0731 IQ2XXS** row, which is the checkpoint already held
-at `/Incubator/Execute/Models/deepseek-v4-flash-0731-ud-q2_k_xl` (91 GB on disk).
+at `<model-cache>/deepseek-v4-flash-0731-ud-q2_k_xl` (91 GB on disk).
 
 That makes a zero-download experiment available: serve a model we already have on the engine we
 want to evaluate, and compare against our own llama.cpp numbers.
@@ -203,7 +208,7 @@ want to evaluate, and compare against our own llama.cpp numbers.
   `probe.ts`. Flags differ too: `--model`/`-m`, `--context N` (not `-c`), `--host`, `--port`,
   `--sessions N`, `--cache-disk DIR`, `--speculative dspark|dflash2|mtp`, and **no `-ngl`**.
 - **Two real prerequisites this fleet does not currently meet.** It is HIP/ROCm — qualified at
-  **ROCm 7.2.3 with GCC 15.3** — and kobold has no `/opt/rocm` at all; the whole stack here is
+  **ROCm 7.2.3 with GCC 15.3** — and host-a has no `/opt/rocm` at all; the whole stack here is
   Vulkan (`vendor/llama-vulkan`). The container `ghcr.io/gufo-org/toolboxes/gufo-runtime:latest`
   avoids the host install. And Gufo is built around GTT rather than a dedicated carve-out, so the
   fleet's 96 GiB firmware carve-out is likely the wrong shape even for the cheap experiment —
@@ -297,7 +302,7 @@ one task to 62,060 tokens and wedged the single slot.
 1. Does MiMo V2.6 Pro's GGUF carry audio, or only vision? Decides whether Pro can be the
    all-in-one or whether Flash keeps that job.
 2. Given GLM-5.3 struck Nathan as DeepSeek-class, what would make MiMo V2.6 Pro different?
-   Worth answering before spending 236 GB of kobold's disk, since Pro displaces GLM-5.3 rather
+   Worth answering before spending 236 GB of host-a's disk, since Pro displaces GLM-5.3 rather
    than joining it.
 3. Does a `security`-dedicated model earn its residency, now that OpenMythos makes that testable
    for the first time?

@@ -177,8 +177,7 @@ export class HagExperimental {
       const verify = this.options.verifyModel ?? verifyHagModel;
       const target = join(this.options.directory, 'models', HAG_MODEL_FILE);
       const candidates = [this.saved.modelPath, target,
-        join(this.options.home, '.beholdd', 'models', 'qwen3-0.6b-hag', HAG_MODEL_FILE),
-        '/Incubator/Execute/Models/qwen3-0.6b-draft/' + HAG_MODEL_FILE].filter((p): p is string => !!p);
+        join(this.options.home, '.beholdd', 'models', 'qwen3-0.6b-hag', HAG_MODEL_FILE)].filter((p): p is string => !!p);
       this.error = null; this.phase = 'starting'; this.changed();
       let model: string | null = null;
       for (const candidate of [...new Set(candidates)]) {

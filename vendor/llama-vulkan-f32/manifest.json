@@ -57,14 +57,15 @@
       "llama-bench"
     ],
     "compiler": "c++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
-    "dependencyPrefix": "/home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-build-deps/root/usr",
+    "pathPolicy": "redacted-local-build-paths-v1",
+    "dependencyPrefix": "<DEPENDENCY_PREFIX>",
     "effectiveOptions": {
       "CMAKE_C_FLAGS": "",
       "CMAKE_C_FLAGS_DEBUG": "-g",
       "CMAKE_C_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
       "CMAKE_C_FLAGS_RELEASE": "-O3 -DNDEBUG",
       "CMAKE_C_FLAGS_RELWITHDEBINFO": "-O2 -g -DNDEBUG",
-      "CMAKE_CXX_FLAGS": "-isystem /home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-build-deps/root/usr/include",
+      "CMAKE_CXX_FLAGS": "-isystem <DEPENDENCY_PREFIX>/include",
       "CMAKE_CXX_FLAGS_DEBUG": "-g",
       "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -DNDEBUG",
       "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",

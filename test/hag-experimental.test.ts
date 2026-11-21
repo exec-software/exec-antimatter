@@ -68,11 +68,6 @@ test('explicit enable reuses a verified checkpoint and registers without startin
 
 test('missing checkpoint downloads only after explicit enable and is verified before registration', async (t) => {
   const f = fixture(t, false);
-  // Do not let a developer's real optional checkpoint affect this hardware-free test.
-  f.options.verifyModel = async (path) => {
-    if (path.startsWith('/Incubator/')) throw new Error('not a fixture');
-    f.calls.push('verify'); assert.equal(readFileSync(path, 'utf8'), 'test checkpoint');
-  };
   await f.instance.enable(); assert.deepEqual(f.calls, ['download', 'verify', 'register']);
   assert.equal(f.instance.state().downloadProgress, null);
 });

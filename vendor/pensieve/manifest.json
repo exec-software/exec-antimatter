@@ -6,8 +6,7 @@
   "sdk": {
     "manifest_sha256": "4ccc6ed2854b67b64b013bd7e5b5d561650f8c677f80b296165d73179229e92f",
     "source_revision": "a194bb8ab8785d661c57438853941160669d164a",
-    "compiler_sha256": "e2dc1bda4e37b00c64bbdeacab020ad2a9cd3c307bd57b68309fa47a70c422a1",
-    "path": "/Incubator/Execute/Projects/exec-nil-framework/.sdk.store/versions/4ccc6ed2854b67b64b013bd7e5b5d561650f8c677f80b296165d73179229e92f"
+    "compiler_sha256": "e2dc1bda4e37b00c64bbdeacab020ad2a9cd3c307bd57b68309fa47a70c422a1"
   },
   "python": ">=3.10",
   "defaultEnabled": false,

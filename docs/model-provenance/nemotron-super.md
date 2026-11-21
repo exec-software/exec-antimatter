@@ -1,5 +1,10 @@
 # Nemotron 3 Super provenance and deployment choice
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 This note records why the built-in **Two boxes** orchestration profile names the pinned Q8_0
 checkpoint, while retaining Q4_K_M as a smaller manual alternative. It is evidence for a
 deployment choice, not a claim that native Beholdd can execute the model.
@@ -24,8 +29,8 @@ The three GGUF shards total 86,051,079,584 bytes (80.14 GiB):
 | `NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M-00002-of-00003.gguf` | 39,720,681,760 | `770b505e6fe3b19b422b5b0dd06201b07218d0af99e72e69086208983fe54219` |
 | `NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M-00003-of-00003.gguf` | 7,124,764,416 | `7420107ccfc77230deaf57971ae84a58a18c4e6e035aa99cf0e25fbbc4c7614a` |
 
-The shard sizes and GGUF metadata were checked on Lich at
-`/mnt/weights/lmstudio-community/NVIDIA-Nemotron-3-Super-120B-A12B-GGUF`. The hashes above are the
+The shard sizes and GGUF metadata were checked on the model host at
+`<model-cache>/lmstudio-community/NVIDIA-Nemotron-3-Super-120B-A12B-GGUF`. The hashes above are the
 repository's pinned LFS object hashes; the 80 GiB share was not reread solely to duplicate them.
 The local router path convention was
 `~/.lmstudio/models/lmstudio-community/NVIDIA-Nemotron-3-Super-120B-A12B-GGUF/` followed by the

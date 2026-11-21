@@ -311,7 +311,7 @@ test('live host admits only the exact explicit loopback endpoint shape', () => {
   for (const invalid of [
     'http://127.0.0.1/v1', 'http://127.0.0.1:0/v1', 'http://127.0.0.1:65536/v1',
     'http://localhost:31877/v1', 'http://[::1]:31877/v1', 'http://127.1:31877/v1',
-    'https://127.0.0.1:31877/v1', 'http://10.0.0.189:31877/v1',
+    'https://127.0.0.1:31877/v1', 'http://192.0.2.189:31877/v1',
     'http://user:secret@127.0.0.1:31877/v1', 'http://127.0.0.1:31877/v1/',
     'http://127.0.0.1:31877/v1?extra=1', 'http://127.0.0.1:31877/v1#fragment',
   ]) assert.throws(() => validateLiveBaseUrl(invalid), undefined, invalid);

@@ -48,7 +48,7 @@ class OfflineQrDecoderTest {
     fun `dense real pairing payload decodes inside a landscape camera frame`() {
         val now = System.currentTimeMillis()
         val fields = linkedMapOf(
-            "endpoint" to "https://192.168.100.123:43128",
+            "endpoint" to "https://198.51.100.123:43128",
             "host" to "_A234567890123456789012",
             "offer" to "-B234567890123456789012",
             "secret" to "c".repeat(43),

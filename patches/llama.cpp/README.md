@@ -6,6 +6,12 @@ pin, reviewed patch, build options and patched source hashes are recorded in
 `vulkan-f32.json`. The generated `vendor/llama-vulkan-f32/manifest.json` records the
 actual runtime files, compiler, effective build options and library dependencies.
 
+Informational build metadata uses `redacted-local-build-paths-v1`: source, build,
+dependency-prefix and home paths are replaced with labeled placeholders. This
+normalization does not change source, patch, recipe or runtime-content hashes.
+The existing manifest was sanitized for publication without rebuilding its payload;
+its recorded validation scope and original artifact identities remain unchanged.
+
 The build is qualified only to the extent recorded in
 [the Mistral investigation](../../docs/model-provenance/mistral-small-4.md).
 It is not a cross-platform released payload. Electron packaging explicitly excludes

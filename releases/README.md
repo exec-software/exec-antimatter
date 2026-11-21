@@ -1,10 +1,11 @@
 # Antimatter Linux releases
 
-Current release: **v14** (compatibility package 14.0.0).
+Current release: **v18** (compatibility package 18.0.0).
 
-This is the assembly contract for desktop v12 and Android v1. Publication is confirmed by the
-build server's `antimatter/latest.json` and each build's manifest and checksums; this source guide
-is not a publication receipt. Use the instructions accompanying the published build you download.
+This guide documents the Linux desktop and Android companion assembly contract. Publication is
+confirmed by the selected release's manifest and checksums, not by this source guide. Use the
+instructions accompanying the build you download. Public distribution is subject to the source,
+license, and dependency review; a version label alone does not announce release availability.
 
 These files define the user-local Linux x86_64 release for Antimatter. The target
 platforms are Ubuntu 22.04 or newer and Debian 12 or newer with GNU libc 2.34 or newer. The
@@ -12,56 +13,52 @@ installer refuses root and does not use `sudo`, a package manager, or system dir
 It uses Bash, Python 3, GNU tar/coreutils, and either `curl` or `wget` for the model transfer. The
 GitHub CLI is required only when a release asset is not already beside the installer.
 
-## Install from the managed build share (recommended)
+## Install a published artifact set
 
-Open `smb://executesoftware.com/releases/antimatter` in the file manager while connected to the
-team LAN/VPN. Open the latest build and copy its **entire artifacts folder** to a local directory.
-Read that folder's release notes, then run `chmod +x install.sh` and `./install.sh` from that local
-folder as your normal user. Do not run installers directly from the share. The managed index
-retains the last ten builds; installed copies use the same feed for verified automatic updates.
+Download the complete artifact set from the project's
+[GitHub Releases](https://github.com/exec-software/exec-antimatter/releases) page when available,
+or copy it from a trusted distributor's release feed. The repository does not require access to
+a maintainer's network, VPN, account, or server. Keep the complete artifact set together in a
+local directory rather than running an installer directly from a network mount.
 
-Allow about 30.25 GiB for the default model download, plus the app and temporary files. Use
-`./install.sh --skip-model` if you will configure your own model or API provider instead.
-For GPU inference, select **llama.cpp compatibility (Vulkan)** in the Model Library. The default
-Beholdd source uses the CPU; the bundled Vulkan runtime still needs a working system GPU driver.
-
-## Optional private GitHub distribution
-
-This alternate path is available only after a maintainer runs `release:publish` for the same build.
-Publication on exec-lich does not create a GitHub release; use the managed share unless the GitHub
-release has also been published. Invited testers must authenticate the GitHub CLI before downloading assets; anonymous release URLs
-for this private repository return `404`. Download the installer and all of its required sibling
-inputs locally rather than piping a network response into a shell:
+Read the included release notes and verify `SHA256SUMS` before running the installer as your
+normal desktop user. Never pipe a downloaded installer directly into a shell.
 
 ```bash
-gh auth login
-antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
-gh release download v14.0.0 \
-  --repo exec-software/exec-antimatter \
-  --pattern install.sh \
-  --pattern uninstall.sh \
-  --pattern Antimatter-14.0.0-linux-x86_64.tar.gz \
-  --pattern SHA256SUMS \
-  --pattern beholdd.streaming.yaml \
-  --pattern co.antimatter.app.svg \
-  --dir "$antimatter_release_dir"
-chmod 755 "$antimatter_release_dir/install.sh"
-"$antimatter_release_dir/install.sh"
+chmod 755 ./install.sh
+./install.sh --skip-model
 ```
 
-If `Antimatter-14.0.0-linux-x86_64.tar.gz` and `SHA256SUMS` are beside `install.sh`, those
-local assets are used. Otherwise the installer downloads them from the same GitHub release. The
-tarball is the preferred Linux payload: it contains the unpacked application and does not require
-AppImage/FUSE support. Missing release assets are fetched only through an authenticated `gh`
-session; the installer does not attempt an anonymous GitHub download.
+Omit `--skip-model` to provision the default checkpoint. Allow about 30.25 GiB for its download,
+plus the application and temporary files. For GPU inference, select
+**llama.cpp compatibility (Vulkan)** in Model Library; the standard Beholdd source uses the CPU.
+
+The GitHub CLI can download a complete release into a fresh local directory:
+
+```bash
+antimatter_release_dir=$(mktemp -d /tmp/antimatter-release.XXXXXX)
+gh release download v18.0.0 \
+  --repo exec-software/exec-antimatter \
+  --dir "$antimatter_release_dir"
+chmod 755 "$antimatter_release_dir/install.sh"
+"$antimatter_release_dir/install.sh" --skip-model
+```
+
+Authenticate `gh` if the selected repository/release requires it. Browser downloads of a
+published public release do not require the CLI. If the archive and `SHA256SUMS` are beside
+`install.sh`, the installer uses those local assets. Otherwise its fallback downloader requires
+an authenticated `gh` session; anonymous fallback downloads are not currently implemented.
+
+The tarball is the preferred Linux payload because it contains the unpacked application and
+does not require AppImage/FUSE support.
 
 ## Published assets
 
 | Asset | Purpose |
 | --- | --- |
-| `Antimatter-14.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
-| `Antimatter-14.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
-| `beholdd-14.0.0-linux-x86_64.tar.gz` | Standalone copy of the unchanged bundled CPU inference server |
+| `Antimatter-18.0.0-linux-x86_64.tar.gz` | Preferred FUSE-free application payload used by the installer |
+| `Antimatter-18.0.0-linux-x86_64.AppImage` | Standalone desktop application alternative |
+| `beholdd-18.0.0-linux-x86_64.tar.gz` | Standalone copy of the unchanged bundled CPU inference server |
 | `Antimatter-Android-v1-12.0.0.apk` | Production-signed Android v1, compatibility package 12.0.0 |
 | `ANDROID_README.md`, `android-release.json` | Mobile installation guidance and source/APK/signer provenance |
 | `install.sh`, `uninstall.sh` | User-local lifecycle scripts |
@@ -98,7 +95,7 @@ The release assembler places the installer, archive, and checksums together unde
 Run the sibling installer there, or name an archive explicitly:
 
 ```bash
-./install.sh --package ./Antimatter-14.0.0-linux-x86_64.tar.gz
+./install.sh --package ./Antimatter-18.0.0-linux-x86_64.tar.gz
 ```
 
 The package must have exactly one matching entry in a sibling `SHA256SUMS`. A checksum file in a
@@ -111,7 +108,7 @@ XDG_DATA_HOME="$antimatter_qa_root/data" \
 XDG_CONFIG_HOME="$antimatter_qa_root/config" \
 XDG_STATE_HOME="$antimatter_qa_root/state" \
 XDG_BIN_HOME="$antimatter_qa_root/bin" \
-./install.sh --skip-model --package ./Antimatter-14.0.0-linux-x86_64.tar.gz
+./install.sh --skip-model --package ./Antimatter-18.0.0-linux-x86_64.tar.gz
 ```
 
 The installer validates the archive layout before extracting, rejects all archive links and special
@@ -126,7 +123,7 @@ All paths honor the XDG variables in effect while the installer runs:
 
 | Purpose | Default path |
 | --- | --- |
-| Versioned application | `~/.local/share/antimatter/releases/14.0.0` |
+| Versioned application | `~/.local/share/antimatter/releases/18.0.0` |
 | Active-version link | `~/.local/share/antimatter/current` |
 | Model and resumable part | `~/.local/share/antimatter/models/qwen3-coder-30b/` |
 | Beholdd configuration | `~/.config/antimatter/beholdd/config.yaml` |
@@ -199,7 +196,7 @@ model download and your existing sources, so you can switch back to your usual e
 
 The opt-in downloads only the exact Qwen3 0.6B Q8_0 checkpoint described by `hag-model.json`
 (639,447,744 bytes, about 610 MiB), verifies its size and SHA-256, and runs it separately from
-OpenMythos and the installer's default model. The download is not part of the app archive;
+the other configured engines and the installer's default model. The download is not part of the app archive;
 enabling HAG only registers the source and downloads or verifies its checkpoint. Choosing a
 model does not start or load it. The first prompt sent to that model starts its contained
 service and triggers the model load. Services may start with the computer only when they
@@ -217,12 +214,15 @@ compute device; it is not a GPU inference qualification for every receiving comp
 
 ## Updates
 
-An installed Antimatter keeps itself current from exec-lich's read-only `releases` share, where
-buildd publishes verified releases. Two seconds after it starts, and every four hours after
-that, it reads buildd's `latest.json` from `/mnt/releases/antimatter` — or from the `releases` share
-opened in the file manager, or a folder chosen under Settings → Updates. Existing machines using
-the older `/mnt/builds/managed/antimatter` path or the `builds` share remain supported. When a newer
-version is published it:
+The current updater supports a trusted local or mounted release feed containing buildd-compatible
+`latest.json` metadata. Select the feed folder under **Settings → Updates**. Automatic discovery
+also checks the conventional `/mnt/releases/antimatter` mount, the legacy
+`/mnt/builds/managed/antimatter` mount, and compatible shares opened in the file manager. These
+are optional mount conventions, not required infrastructure. A public HTTPS/GitHub updater is not
+implemented; downloading GitHub release assets is a separate workflow.
+
+Two seconds after startup, and every four hours thereafter, the updater checks the selected feed.
+When a newer version is published it:
 
 1. copies that build's `install.sh`, support files, `SHA256SUMS`, and application archive into
    `~/.cache/antimatter/updates`, checking every file's size and SHA-256 against what buildd
@@ -291,16 +291,29 @@ project's GitHub Releases page and compare release metadata before running them.
 
 ## Maintainer assembly contract
 
-Keep the existing CPU fallback payload pinned to its reviewed `vendor/beholdd/manifest.json`.
-Build the separate HAG payload from the exact clean Beholdd commit selected by
-`scripts/deps.json` with `node scripts/sync-deps.mjs --release beholdd-hag`; its command enables
-`hag-native` and records that feature alongside the source commit. `ANTIMATTER_BEHOLDD_HAG_SOURCE`
-can select a clean checkout at that pin. The build must meet the same glibc 2.34 ceiling as the
-rest of the package. Use a compatible build host/sysroot rather than weakening the verifier.
+Both the CPU and HAG payloads must be rebuilt from the clean public-history Beholdd commit
+selected by `scripts/deps.json`. The checked-in binary manifests and license inventories describe
+historical builds; do not ship them as the new release or relabel their source hashes.
+Set `ANTIMATTER_BEHOLDD_SOURCE` and `ANTIMATTER_BEHOLDD_HAG_SOURCE` to clean checkouts at their
+exact configured pins, then rebuild both payloads:
+
+```bash
+export ANTIMATTER_BEHOLDD_SOURCE=/path/to/clean/exec-beholdd
+export ANTIMATTER_BEHOLDD_HAG_SOURCE=/path/to/clean/exec-beholdd
+node scripts/sync-deps.mjs --release beholdd beholdd-hag
+node scripts/generate-beholdd-licenses.mjs
+node scripts/generate-beholdd-licenses.mjs --component beholdd-hag
+```
+
+The HAG build enables `hag-native` and records that feature alongside the source commit.
+Both builds must meet the same glibc 2.34 ceiling as the rest of the package. Use a compatible
+build host/sysroot rather than weakening the verifier. Review both regenerated attribution
+corpora alongside the new binary manifests before assembly.
 The HAG model descriptor is copied from tracked `releases/hag-model.json` and hash-bound in the
-vendor manifest. To rebuild other internal projects deliberately, use
-`node scripts/sync-deps.mjs --release beholdd displacer`; do not resync the CPU fallback merely
-to package HAG. Import the pinned upstream Vulkan payload with
+vendor manifest. Normal development uses the tracked MIT-licensed Displacer tokens. A full
+Displacer source refresh requires a separately reviewed source checkout; use
+`node scripts/sync-deps.mjs --release displacer` only when that source and its toolchain are
+available. Import the pinned upstream Vulkan payload with
 `npm run deps:llama-vulkan -- --archive /path/to/llama-b11223-bin-ubuntu-vulkan-x64.tar.gz` (or omit
 `--archive` to download it), then run `npm run deps:llama-vulkan:verify`. The importer requires the
 exact 31,348,616-byte archive with SHA-256
@@ -317,7 +330,7 @@ payloads into it, runs a fresh `npm ci`, and publishes the result atomically to 
 `node_modules` remain untouched.
 
 The application archive has one top-level directory named
-`Antimatter-14.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
+`Antimatter-18.0.0-linux-x86_64` containing the unpacked Electron payload and an executable
 named `antimatter`. `SHA256SUMS` covers every published file, while `release-manifest.json` records
 the exact asset allowlist. The tracked inputs in this directory remain separate from generated
 binaries so the release contract is reviewable without committing an application or model
@@ -362,62 +375,57 @@ After reviewing the generated manifest and checksums, tag and push the assembled
 tags/commits, missing or extra assets, and failed checksums. It verifies a draft's uploaded assets
 before publishing a stable GitHub release or an explicitly labeled alpha prerelease.
 
-## Publish an update to exec-lich
+## Publish a release or update feed
 
-The public release follows Execute's rolling `v<N>` convention. Electron, the existing buildd
-feed, and old installed updaters require `N.0.0` compatibility identities; filenames and receipts
-retain that form. These are two names for one build, not separate release lines. The root
-`VERSION` file is authoritative, and `release-manifest.json` includes its `releaseVersion`.
-Every default-branch commit earns the next rolling number, committed together with its changes.
-buildd will not publish a version twice:
+The public release follows Execute's rolling `v<N>` convention. Electron and existing updaters
+retain `N.0.0` compatibility identities in filenames and receipts. These are two names for one
+build, not separate release lines. Root `VERSION` is authoritative. Every default-branch commit
+earns the next rolling number, committed with its changes.
+
+`npm run release:version` mechanically increments `VERSION` and synchronizes package, installer,
+Android, and current-release documentation pins. It refuses drift before writing. Do not
+manually change one version field, skip release numbers, or reuse a published version.
+
+After review, commit and tag the exact source, assemble the release, and complete the Android
+signature/import handoff. Publication is an explicit maintainer action:
 
 ```bash
-npm run release:version   # next rolling release; calls scripts/bump-version.sh
-# describe the release in releases/RELEASE_NOTES.md, then commit
-git tag "$(tr -d '\n' < VERSION)"
-git tag "v$(node -p 'require("./package.json").version')"
 npm run release:linux
-# Complete the protected Android signature/import handoff below.
-npm run release:lich
+# Complete the Android signature/import handoff below.
+npm run release:publish
 ```
 
-`release:version` mechanically increments root `VERSION` and updates `package.json`, `package-lock.json`, the installer's compatibility `VERSION`, the root
-and release-guide versions, the release-notes heading, Android's `versionName` and monotonically
-increasing `versionCode`, and the Android guide. If any copy has drifted, it refuses the whole change
-before writing anything; otherwise it runs `release:verify`. Do not hand-edit or skip release
-numbers. The public and compatibility tags must both point at the assembled commit. New rolling
-releases use the `stable` update channel; legacy alpha releases remain readable. The private
-GitHub release uses the compatibility tag so existing installer downloads keep working, with
-the rolling release name as its title.
+The GitHub publisher verifies the assembled asset allowlist, source commit, both version tags,
+and checksums before publishing. It does not configure repository visibility.
 
-`release:lich` checks `releases/dist` the way `release:publish` does: the exact asset set,
-`SHA256SUMS`, a clean checkout at the manifest's commit, and the tag. It also refuses a version or
-commit that buildd has already published with a different identity. It then copies the release
-atomically into `/mnt/builds/antimatter/.incoming/<version>-<commit>`, never into the managed tree,
-and prints both trust anchors along with the import to run as `nyoung` on exec-lich. Lich's buildd
-is a user-local binary configured by its user-local bootstrap file; it is not the old system-wide
-`/usr/local/bin` and `/etc` installation:
+### Optional buildd feed
+
+A distributor using buildd can stage the same verified artifact set for a local or mounted feed.
+The tool is optional; public GitHub distribution does not require it. Configure the incoming
+directory, its server-side equivalent, and the managed project folder explicitly:
 
 ```bash
-cd /mnt/builds/antimatter/.incoming/<version>-<commit>
-chmod 0755 .
-find . -maxdepth 1 -type f -exec chmod 0644 {} +
-chmod 0755 Antimatter-<version>-linux-x86_64.AppImage install.sh uninstall.sh
-/home/nyoung/.local/bin/buildd --config /home/nyoung/.config/buildd/bootstrap.yaml import \
-  --project antimatter --version <version> --git-ref v<version> --commit <commit> \
-  --manifest-sha256 <printed> --checksums-sha256 <printed> \
-  --source /mnt/builds/antimatter/.incoming/<version>-<commit>
+npm run release:stage -- \
+  --incoming /path/to/mounted/incoming \
+  --server-incoming /srv/releases/incoming \
+  --managed /path/to/mounted/managed/antimatter \
+  --dry-run
 ```
 
-The importer atomically publishes beneath `/mnt/builds/managed/antimatter` and retains the newest
-ten Antimatter builds according to `bootstrap.yaml`. Samba exposes `/mnt/builds/managed` as the
-separate read-only `releases` share, so non-technical testers browse `releases/antimatter` without
-seeing writable incoming files or buildd's private staging area.
+Remove `--dry-run` only when ready to stage. The script verifies the exact assets, hashes, source
+commit, tags, and Android signature state, then copies the files atomically to the incoming
+directory. It never writes directly into the managed feed or runs the server-side import.
+The older `release:lich` command and `--lich-incoming` flag remain compatibility aliases.
 
-Samba sets the modes of files written from another machine. buildd accepts only the installer
-scripts and the AppImage as executable, and wants the snapshot writable by no one else while it
-verifies and copies, so the modes are set on exec-lich first. `--dry-run` checks everything and
-prints the import without copying. Installed copies pick up the build at their next check.
+On the release server, set `BUILDD_CONFIG` to the distributor's bootstrap configuration and
+run the printed `buildd` command using the displayed manifest/checksum trust anchors.
+Use the importer's verify/dry-run facility first. Keep incoming staging private and expose only
+the immutable managed output to readers. Retention and filesystem permissions are distributor
+policy; they are not tied to a named host or account.
+
+Installed applications can select the resulting project folder under Settings → Updates.
+Only choose a trusted feed: checksums protect transfer integrity but do not independently
+authenticate a publisher whose feed metadata has been compromised.
 
 ## Complete the Android production handoff
 
@@ -428,8 +436,8 @@ copies this hidden directory back before removing its worktree. Do not substitut
 later development build.
 
 Follow [the protected signing procedure](ANDROID_SIGNING.md) to align a copy of that exact APK,
-transfer it to a private staging directory on exec-lich, and sign it there. The private key and
-password stay on exec-lich. Download only the signed APK, then run from the clean release checkout:
+transfer it to a protected signing environment, and sign it there. The private key and password
+stay in that environment. Return only the signed APK, then run from the clean release checkout:
 
 ```bash
 node scripts/import-android-release.mjs --apk /absolute/path/app-release-signed.apk
@@ -446,8 +454,8 @@ The importer atomically replaces the assembled release with the signed APK, `AND
 `android-release.json`, an updated manifest/allowlist and complete `SHA256SUMS`. The provenance
 records the source commit, unsigned and signed hashes, production signer fingerprint, public v1
 label, compatibility version and upgrade counter. Staging refuses an absent or pending mobile
-artifact. The final build-server handoff contains 24 files; the hidden unsigned input is excluded.
-Run the printed buildd command with `verify` first, then with `import` to publish.
+artifact. The release manifest defines the exact published asset set; the hidden unsigned input is excluded.
+For a buildd feed, run the printed command with `verify` first, then with `import` to publish.
 
 Existing debug-signed phone installations cannot upgrade in place to the new production signer.
 Preserve their data and pairing until a deliberate migration is arranged. Production releases

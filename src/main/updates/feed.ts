@@ -6,11 +6,11 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseVersion } from './version';
 
 /**
- * Reading what buildd has published for Antimatter on exec-lich's releases share.
+ * Reading immutable Antimatter releases from a local or mounted update feed.
  *
  * buildd is the only writer: it assembles a release under a hidden staging directory, verifies
  * every artifact, renames the finished build folder into `builds/`, and only then rewrites
- * `latest.json` (exec-snitch/buildd/readme.md). A published build folder never changes afterwards,
+ * `latest.json` (see releases/README.md). A published build folder never changes afterwards,
  * so the SHA-256 values in `latest.json` are the identities every copied file is checked against.
  *
  *   /mnt/releases/antimatter/
@@ -24,8 +24,8 @@ export const LATEST_SCHEMA = 'execute.buildd/latest-v2';
 export const PROJECT = 'antimatter';
 
 /**
- * Where exec-lich's read-only `releases` share is mounted on team machines. The share itself maps
- * to buildd's managed root, so the project directory is directly beneath the mount.
+ * Conventional mount for a read-only release feed. Users can select a different
+ * local or mounted feed in Settings → Updates; no particular server is required.
  */
 export const DEFAULT_FEED = '/mnt/releases/antimatter';
 

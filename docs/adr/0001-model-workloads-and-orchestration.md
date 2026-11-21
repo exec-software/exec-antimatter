@@ -1,5 +1,10 @@
 # ADR 0001 — Models own named workloads; orchestration profiles compose them
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 - **Status:** accepted; stages 1–5 implemented. Stage 5 is read-only by design: capacity and
   inventory are published and authenticated; weight transfer and engine control are not — see
   **Stage 5: what was built** below
@@ -28,7 +33,7 @@ and still read as *these belong to the model above*. It was read that way by the
 author, which is the strongest available evidence that the information architecture is wrong
 rather than under-documented.
 
-Confirming evidence: on `exec-kobold` the orchestration profiles were hand-renamed to `Default`
+Confirming evidence: on `validation-host-a` the orchestration profiles were hand-renamed to `Default`
 and `Orchestrated`. Those names describe **how the coder is served** — one wide window versus six
 narrow ones — not which model takes which agent role. The thing the names wanted to be is a
 per-model workload, and there is nowhere to put one.
@@ -439,7 +444,7 @@ Blocking stage 3 or later, safe to defer:
 
 ## Machine state this was designed against
 
-`exec-kobold`, 2026-10-09. Not part of the decision; recorded so a later reader knows what the
+`validation-host-a`, 2026-10-09. Not part of the decision; recorded so a later reader knows what the
 examples refer to. None of it is in the repository.
 
 - `llama-coder.service` — Qwen3-Coder 30B Q8_0, port 8086, mode switched by `~/.local/bin/coder-mode`

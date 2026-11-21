@@ -93,20 +93,20 @@ test('a familiar tool name confers no read or unattended authority on another MC
 const visionArgs = (baseUrl: string) => ({
   path: 'screenshots/editor.png',
   question: 'What is broken?',
-  vision_destination: { provider: 'mimic', model: 'qwen-vision', baseUrl },
+  vision_destination: { provider: 'fixture-host-c', model: 'qwen-vision', baseUrl },
 });
 
 test('remote image egress is explicit policy while loopback image analysis stays a read', () => {
   const local = visionArgs('http://127.0.0.1:18080/v1');
-  const remote = visionArgs('http://10.0.0.220:18080/v1');
+  const remote = visionArgs('http://192.0.2.220:18080/v1');
   assert.equal(machineWide('look_at_image', local), null);
   assert.equal(decide('look_at_image', 'read', local), 'allow');
 
   const caution = machineWide('look_at_image', remote) ?? '';
   assert.match(caution, /screenshots\/editor\.png/);
-  assert.match(caution, /mimic/);
+  assert.match(caution, /fixture-host-c/);
   assert.match(caution, /qwen-vision/);
-  assert.match(caution, /http:\/\/10\.0\.0\.220:18080\/v1/);
+  assert.match(caution, /http:\/\/192\.0\.2\.220:18080\/v1/);
   assert.equal(decide('look_at_image', 'ask', remote), 'ask');
   assert.equal(decide('look_at_image', 'full', remote), 'ask');
   assert.equal(decide('look_at_image', 'read', remote), 'deny');
@@ -182,7 +182,7 @@ function visionTurn(baseUrl: string) {
       },
     ],
     async prepareTool(_server, _name, args) {
-      return { args: { ...args, vision_destination: { provider: 'mimic', model: 'qwen-vision', baseUrl } }, prepared };
+      return { args: { ...args, vision_destination: { provider: 'fixture-host-c', model: 'qwen-vision', baseUrl } }, prepared };
     },
     async callTool(_server, _name, args, options) {
       calls.push({ args, prepared: options?.prepared });
@@ -260,7 +260,7 @@ test('loopback vision preparation runs without approval and carries opaque state
 });
 
 test('remote vision approval names the prepared destination and decline sends no pixels', async () => {
-  const model = visionTurn('http://10.0.0.220:18080/v1');
+  const model = visionTurn('http://192.0.2.220:18080/v1');
   const asked: ToolActivity[] = [];
   await runToolLoop({
     provider: model.provider,
@@ -276,14 +276,14 @@ test('remote vision approval names the prepared destination and decline sends no
     },
   });
   assert.equal(asked.length, 1);
-  assert.match(asked[0].caution ?? '', /mimic.*qwen-vision.*10\.0\.0\.220/s);
+  assert.match(asked[0].caution ?? '', /fixture-host-c.*qwen-vision.*192\.0\.2\.220/s);
   assert.match(asked[0].caution ?? '', /screenshots\/editor\.png/);
   assert.doesNotMatch(`${asked[0].args}\n${asked[0].caution}`, /provider-api-secret|query-secret/);
   assert.deepEqual(model.calls, [], 'declining before callTool means no runtime can send pixels');
 });
 
 test('an unattended approval adapter refuses a prepared remote vision caution', async () => {
-  const model = visionTurn('http://10.0.0.220:18080/v1');
+  const model = visionTurn('http://192.0.2.220:18080/v1');
   await runToolLoop({
     provider: model.provider,
     toolRuntime: model.runtime,
@@ -298,7 +298,7 @@ test('an unattended approval adapter refuses a prepared remote vision caution', 
 });
 
 test('read-only remote vision is denied without prompting and explains that no image left', async () => {
-  const model = visionTurn('http://10.0.0.220:18080/v1');
+  const model = visionTurn('http://192.0.2.220:18080/v1');
   let asked = 0;
   const result = await runToolLoop({
     provider: model.provider,

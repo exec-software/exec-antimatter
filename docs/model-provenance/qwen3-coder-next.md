@@ -1,5 +1,10 @@
 # Qwen3-Coder-Next provenance and the two coder profiles
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 This note records why the `coder-next-straight` and `coder-next-pool` orchestration profiles bind
 Qwen3-Coder-Next 80B, what the architecture does to the slot arithmetic, and what was actually
 measured on this box rather than inferred from the model card.
@@ -46,7 +51,7 @@ The four shards total 48,410,992,032 bytes (45.09 GiB):
 | `Qwen3-Coder-Next-Q4_K_M-00003-of-00004.gguf` | 14,503,294,496 | `23aa634d47dca9b4ca3ea249384e6f01951b24c83cdc076f37f6f43d6c99883f` |
 | `Qwen3-Coder-Next-Q4_K_M-00004-of-00004.gguf` | 3,510,702,144 | `249c768cc5f130dc731567d6edcbdacc48e14dec9e02c5dbe2b2185d2c5bdb2b` |
 
-Held at `/Incubator/Execute/Models/qwen3-coder-next/Qwen3-Coder-Next-Q4_K_M/`. The hashes above
+Held at `<model-cache>/qwen3-coder-next/Qwen3-Coder-Next-Q4_K_M/`. The hashes above
 were verified against the downloaded files on this box, not copied from the card.
 
 ### Why Q4_K_M and not a larger quant
@@ -103,7 +108,7 @@ this being usable and being a curiosity. Nothing had to be built or patched.
 
 ## What was measured
 
-Hardware: `exec-kobold`, 96 GiB Vulkan carveout, 2026-10-09. llama-omni was **not** resident
+Hardware: `validation-host-a`, 96 GiB Vulkan carveout, 2026-10-09. llama-omni was **not** resident
 during these runs, so the `+omni` column is arithmetic on its measured 36.4 GiB, while the
 `coder` column is `rocm-smi` on this box.
 

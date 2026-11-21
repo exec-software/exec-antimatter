@@ -24,7 +24,8 @@ function fixture(run: (value: { root: string; source: string; invoke: (args?: st
     fs.copyFileSync(path.join(repository, 'vendor', component, 'manifest.json'), path.join(root, 'vendor', component, 'manifest.json'));
     fs.copyFileSync(path.join(repository, 'releases/licenses/Apache-2.0.txt'), path.join(root, 'releases/licenses/Apache-2.0.txt'));
     fs.cpSync(path.join(repository, 'releases/licenses', component), path.join(root, 'releases/licenses', component), { recursive: true });
-    fs.writeFileSync(path.join(root, 'scripts/deps.json'), JSON.stringify({ dependencies: [{ name: component, source: '../beholdd', sourceEnv: 'ANTIMATTER_BEHOLDD_SOURCE', repository: 'https://github.com/exec-software/exec-beholdd', build: { cargoFeatures: component === 'beholdd-hag' ? ['hag-native'] : [] } }] }));
+    const componentCommit = JSON.parse(fs.readFileSync(path.join(root, 'vendor', component, 'manifest.json'), 'utf8')).commit as string;
+    fs.writeFileSync(path.join(root, 'scripts/deps.json'), JSON.stringify({ dependencies: [{ name: component, source: '../beholdd', sourceEnv: 'ANTIMATTER_BEHOLDD_SOURCE', sourceCommit: componentCommit, repository: 'https://github.com/exec-software/exec-beholdd', build: { cargoFeatures: component === 'beholdd-hag' ? ['hag-native'] : [] } }] }));
     fs.writeFileSync(path.join(source, 'Cargo.lock'), '# synthetic lock\n');
     fs.writeFileSync(path.join(executables, 'git'), '#!/bin/sh\ncase "$1" in\nrev-parse) printf "%s\\n" "$TEST_LICENSE_HEAD" ;;\nremote) printf "%s\\n" "https://github.com/exec-software/exec-beholdd.git" ;;\nstatus) printf "%s" "$TEST_LICENSE_DIRTY" ;;\n*) exit 88 ;;\nesac\n', { mode: 0o755 });
     fs.writeFileSync(path.join(executables, 'cargo'), '#!/bin/sh\nprintf "%s\\n" "synthetic cargo comparison reached" >&2\nexit 89\n', { mode: 0o755 });
@@ -109,6 +110,29 @@ test('license/vendor pin mismatch cannot bypass verification through sibling dri
   assert.match(String(result.stderr), /license inventory is for/);
   assert.doesNotMatch(String(result.stdout), /skipped default/);
 }));
+
+for (const component of ['beholdd', 'beholdd-hag'] as const) {
+  test(`${component} sealed licenses must match the configured source pin even when vendor and licenses agree`, () => fixture(({ root, source, invoke }) => {
+    fs.rmSync(source, { recursive: true });
+    const matching = invoke();
+    assert.equal(matching.status, 0, String(matching.stderr));
+    assert.match(String(matching.stdout), /verified sealed Beholdd license bundle/);
+
+    const configurationPath = path.join(root, 'scripts/deps.json');
+    const configuration = JSON.parse(fs.readFileSync(configurationPath, 'utf8'));
+    const previousCommit = configuration.dependencies[0].sourceCommit;
+    const nextCommit = previousCommit === 'f'.repeat(40) ? 'e'.repeat(40) : 'f'.repeat(40);
+    configuration.dependencies[0].sourceCommit = nextCommit;
+    fs.writeFileSync(configurationPath, JSON.stringify(configuration));
+
+    const stale = invoke();
+    assert.equal(stale.status, 1);
+    assert.match(String(stale.stderr), /configured source pin/);
+    assert.ok(String(stale.stderr).includes(previousCommit));
+    assert.ok(String(stale.stderr).includes(nextCommit));
+    assert.doesNotMatch(String(stale.stdout), /verified sealed|skipped default/);
+  }, component));
+}
 
 test('experimental HAG licenses are separately pinned to the shipped feature-enabled executable', () => fixture(({ invoke }) => {
   const result = invoke();

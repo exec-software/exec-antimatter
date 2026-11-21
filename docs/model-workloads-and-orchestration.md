@@ -1,5 +1,10 @@
 # Model workloads and orchestration profiles
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 Status: design proposal, 2026-10-09. Not yet implemented.
 
 This replaces the current split between "model profiles" and "agent routing" with one hierarchy:
@@ -136,11 +141,11 @@ A workload's distribution section would show the boxes it can use:
 ```
 Distribution - Qwen3 Coder 30b / Orchestrated
 
-  [x] exec-kobold   this machine    96 GiB free   online
-  [ ] exec-mimic    10.0.0.220      48 GiB free   online
-  [ ] exec-beholder 10.0.0.221      --            offline
+  [x] validation-host-a   this machine    96 GiB free   online
+  [ ] validation-host-c    192.0.2.220      48 GiB free   online
+  [ ] validation-host-b 192.0.2.221      --            offline
 
-  weights: present on exec-kobold - [Send to selected]
+  weights: present on validation-host-a - [Send to selected]
 ```
 
 This needs something to ask. The proposal is a small agent on each box — one per node, polled for

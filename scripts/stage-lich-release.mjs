@@ -1,22 +1,23 @@
 #!/usr/bin/env node
 
 /**
- * Stage an assembled release on exec-lich's builds share, ready for buildd to import.
+ * Stage an assembled release on a configured build share, ready for buildd to import.
  *
- *   npm run release:lich [-- --dry-run]
+ *   npm run release:stage [-- --dry-run]
  *
  * buildd publishes only what it imports itself: it re-verifies the release manifest and SHA256SUMS
  * against two SHA-256 values supplied out of band, copies everything into its own staging, and
- * renames the finished build into /mnt/builds/managed/antimatter. Lich exports that managed root
+ * renames the finished build into its managed project directory. A distributor can export that root
  * separately as the read-only `releases` share used by people and installed applications.
  * This script does the half that belongs to this machine — checks releases/dist the way
  * release:publish does, copies it atomically into the share's .incoming directory, and prints the
- * import to run on exec-lich with those trust anchors filled in. It never touches the managed tree.
+ * import to run on the release server with those trust anchors filled in. It never touches the managed tree.
  *
  * Options:
  *   --dist DIR           assembled release (default releases/dist)
  *   --incoming DIR       .incoming as this machine mounts it (default /mnt/builds/antimatter/.incoming)
- *   --lich-incoming DIR  the same directory as exec-lich sees it (default /mnt/builds/antimatter/.incoming)
+ *   --server-incoming DIR  the same directory as the server sees it (default /mnt/builds/antimatter/.incoming)
+ *   --lich-incoming DIR  compatibility alias for --server-incoming
  *   --managed DIR        buildd's published Antimatter folder, to catch a version already taken
  *                        (default /mnt/builds/managed/antimatter)
  *   --dry-run            check everything and print the import, but copy nothing
@@ -33,7 +34,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SHARE_INCOMING = '/mnt/builds/antimatter/.incoming';
 
 const fail = (message) => {
-  console.error(`release:lich: ${message}`);
+  console.error(`release:stage: ${message}`);
   process.exit(1);
 };
 
@@ -54,13 +55,21 @@ function options(argv) {
     };
     if (flag === '--dist') parsed.dist = value();
     else if (flag === '--incoming') parsed.incoming = value();
-    else if (flag === '--lich-incoming') parsed.lichIncoming = argv[++index] ?? '';
+    else if (flag === '--server-incoming' || flag === '--lich-incoming') parsed.lichIncoming = argv[++index] ?? '';
     else if (flag === '--managed') parsed.managed = value();
     else if (flag === '--dry-run') parsed.dryRun = true;
     else fail(`unknown option ${flag}`);
   }
-  if (!parsed.lichIncoming.startsWith('/')) fail('--lich-incoming must be an absolute path on exec-lich');
+  if (!parsed.lichIncoming.startsWith('/')) fail('--server-incoming must be an absolute path on the release server');
   return parsed;
+}
+
+if (process.argv.includes('--help') || process.argv.includes('-h')) {
+  console.log('Usage: npm run release:stage -- [--dist DIR] [--incoming DIR] [--server-incoming DIR] [--managed DIR] [--dry-run]');
+  console.log('Verify and stage an assembled release; print the buildd import without running it.');
+  console.log('Set BUILDD_CONFIG on the release server before running the printed command.');
+  console.log('release:lich and --lich-incoming remain compatibility aliases.');
+  process.exit(0);
 }
 
 const opts = options(process.argv.slice(2));
@@ -186,7 +195,7 @@ if (opts.dryRun) {
   console.log(`Staged ${assets.length} verified files: ${target}`);
 }
 
-// ── What to run on exec-lich ─────────────────────────────────────────────────────────────────────
+// ── What to run on the release server ─────────────────────────────────────────────────────────────────────
 const source = path.posix.join(opts.lichIncoming, folder);
 const executables = assets.filter((name) => name === 'install.sh' || name === 'uninstall.sh' || name.endsWith('.AppImage'));
 console.log(`
@@ -194,7 +203,7 @@ Trust anchors for ${version} (${commit}):
   release-manifest.json  ${identities.get('release-manifest.json')}
   SHA256SUMS             ${identities.get('SHA256SUMS')}
 
-On exec-lich, logged in as nyoung:
+On the release server, as the account responsible for publishing (set BUILDD_CONFIG first):
 
   cd ${source}
   # Samba decides the modes of files written from other machines. buildd accepts exactly these,
@@ -202,7 +211,7 @@ On exec-lich, logged in as nyoung:
   chmod 0755 .
   find . -maxdepth 1 -type f -exec chmod 0644 {} +
   chmod 0755 ${executables.join(' ')}
-  /home/nyoung/.local/bin/buildd --config /home/nyoung/.config/buildd/bootstrap.yaml import \\
+  buildd --config "$BUILDD_CONFIG" import \\
     --project antimatter \\
     --version ${version} \\
     --git-ref ${tag} \\

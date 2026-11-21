@@ -1,11 +1,16 @@
 # Mistral Small 4: speed investigation
 
-Recorded 2026-10-11 on `exec-kobold`, Radeon 8060S/RADV, after the
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
+Recorded 2026-10-11 on `validation-host-a`, Radeon 8060S/RADV, after the
 [F32 expert-operation repair](mistral-small-4.md). The patched b11223 runtime
 generates approximately **44 tokens/s** with the existing Q4_K_M checkpoint,
 131,072-token context, parallel 1, eight CPU threads and unchanged memory limits.
-An independent Beholder A/B/A experiment shows lower prompt-processing latency
-with the optional settings described below. Kobold's production defaults remain
+An independent host B A/B/A experiment shows lower prompt-processing latency
+with the optional settings described below. host A's production defaults remain
 unchanged pending an uncontended local comparison.
 
 ## Measurements and excluded experiments
@@ -62,9 +67,9 @@ memory-dominated decoding. These estimates are **not DRAM counter measurements
 or proof of hardware-bandwidth saturation**: cache reuse, repeated reads,
 activation traffic and profiling overhead affect the interpretation.
 
-## Beholder sustained-load check
+## host B sustained-load check
 
-Beholder's initial baseline completed all nine requests, but it did not sustain
+host B's initial baseline completed all nine requests, but it did not sustain
 its starting speed. The first two rounds produced roughly 42 tokens/s on the
 short prompts and 41 tokens/s on the context-edit prompt. The last round fell
 to 38.29, 31.52 and 23.12 tokens/s respectively. Recorded GPU temperature rose
@@ -89,7 +94,7 @@ exact whole-request boundary measurement.
 The remote checkpoint is on network storage. Its baseline loaded in 663.5 seconds
 using sequential reads (`--load-mode none`), avoiding whole-file mmap prefaulting.
 That startup time is excluded from prompt/generation timings. Both configurations
-use this loading mode, the same weights, 128K context and parallel 1. Kobold's
+use this loading mode, the same weights, 128K context and parallel 1. host A's
 existing local-storage loading mode remains unchanged.
 
 The candidate combined `GGML_VK_F32_MMID_TILE_CAP=32` with
@@ -110,7 +115,7 @@ tokens/s in its last round, with only 94 microseconds of additional full memory
 pressure and no max-memory/OOM events. All 27 measurements are retained; no hot
 rows were discarded.
 
-**Prefill improvement repeated across these Beholder fixtures.** Candidate
+**Prefill improvement repeated across these host B fixtures.** Candidate
 prompt processing was faster in all nine matched requests against both controls.
 Context-edit median prefill rates were 167.37 / 268.12 / 168.51 tokens/s in A/B/A
 order; the two controls' median prompt times differed by only 0.67%. Candidate
@@ -123,7 +128,7 @@ hashes differ, and three serial rounds are not three independent process trials.
 1.55–3.19% against the initial control and 1.50–1.71% against the return control.
 All three runs slowed markedly over time. Shorter prefill changes the cumulative
 heat exposure before later decoding, so a matched-round advantage does not
-isolate a faster decode kernel. The [interpretation plan](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/beholder-results/interpretation-plan.json>)
+isolate a faster decode kernel. The interpretation plan (`interpretation-plan.json`, private capture)
 was recorded before return-control results arrived.
 
 An auxiliary read-only observer sampled the return control's AMD `gpu_metrics`
@@ -144,22 +149,22 @@ The parser uses the [Linux 6.17 ABI](https://github.com/torvalds/linux/blob/v6.1
 [driver exporter](https://github.com/torvalds/linux/blob/v6.17/drivers/gpu/drm/amd/pm/swsmu/smu14/smu_v14_0_0_ppt.c#L540),
 and [firmware field definitions](https://github.com/torvalds/linux/blob/v6.17/drivers/gpu/drm/amd/pm/swsmu/inc/pmfw_if/smu14_driver_if_v14_0_0.h#L178).
 These are filtered target clocks and raw cumulative counters, not instantaneous
-hardware clock measurements or throttle percentages. Beholder's OEM kernel may
+hardware clock measurements or throttle percentages. host B's OEM kernel may
 contain downstream changes; the header, layout and known values were validated.
 The observer was present only for the return control, and its overhead was not
 separately measured. Its first/last samples omit roughly 0.35/2.45 seconds of the
-request sequence. The [independent telemetry review](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/beholder-results/control-telemetry-independent-review.json>)
+request sequence. The independent telemetry review (`control-telemetry-independent-review.json`, private capture)
 retains all samples, alignment, counter differences and source hashes.
 
-The decision is to retain both options for experiments and leave Kobold production
-defaults unchanged. Beholder uses a different driver/compiler; Kobold still has
+The decision is to retain both options for experiments and leave host A production
+defaults unchanged. host B uses a different driver/compiler; host A still has
 competing GPU activity, so its production workload needs an uncontended local
-comparison before enabling these settings. Beholder's final temporary service
+comparison before enabling these settings. host B's final temporary service
 was stopped and its GPU was idle at 14:21:41 EDT. No further Antimatter work is
 scheduled there. The staged
-checkpoint remains under `/mnt/temp/antimatter-mistral-speed-20261011/models/` for
+checkpoint remains under `<model-cache>/` for
 reproducibility; the native build and test harness remain under
-`/home/nathan/antimatter-mistral-speed-20261011/`.
+`<private-build-directory>/`.
 
 ## Validation and evidence
 
@@ -179,29 +184,29 @@ approvals and imported-image restrictions. Run `node scripts/smoke-message-rende
 to repeat it. These application changes have no measured engine tokens/s claim.
 
 Local evidence is retained in
-[/home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/>):
+the private validation archive (not distributed):
 
-- [Baseline](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/baseline.json>) and
-  [no-MMVQ comparison](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/no-mmvq-analysis.md>).
-- [Profiler analysis](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/profile-analysis.md>) and
-  [weight-bandwidth calculation](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/bandwidth-analysis.md>), with reproducible analysis scripts alongside them.
-- [GPU-contention evidence](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/gpu-contention.json>),
-  [excluded tile32 analysis](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/tile32-analysis.md>) and
-  [incomplete control](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/control-validity.md>).
+- Baseline (`baseline.json`, private capture) and
+  no-MMVQ comparison (`no-mmvq-analysis.md`, private capture).
+- Profiler analysis (`profile-analysis.md`, private capture) and
+  weight-bandwidth calculation (`bandwidth-analysis.md`, private capture), with reproducible analysis scripts alongside them.
+- GPU-contention evidence (`gpu-contention.json`, private capture),
+  excluded tile32 analysis (`tile32-analysis.md`, private capture) and
+  incomplete control (`control-validity.md`, private capture).
 - `tile32-accuracy.log`, `tile64-accuracy.log`, `tile128-accuracy.log`,
   `no-mmvq-accuracy.log`, the workgroup logs, and
   `tile-cap-patch-verification.json` in the same evidence directory.
-- [Beholder comparison](</home/nathan/Documents/Codex/2026-10-03/let-2/work/mistral-speed-20261011/beholder-results/comparison.md>),
+- host B comparison (`comparison.md`, private capture),
   with raw requests, runtime logs, memory snapshots, final idle state, native build
   manifest, GPU telemetry and reproducible analysis script in the same
-  `beholder-results` directory.
+  `host-b-results` directory.
 
-Beholder provided an idle Radeon 8060S for the independent experiment. Its older
-glibc cannot run Kobold's payload, so the exact source/patch was built natively
+host B provided an idle Radeon 8060S for the independent experiment. Its older
+glibc cannot run host A's payload, so the exact source/patch was built natively
 with GCC 13.3. A task-local shaderc 2025.2 enables the same integer-dot/MMVQ
 capability; no system packages or existing services were changed. Each tile cap
 passed all 44 strict GPU cases there, and all 12 ordinary no-MMVQ cases passed.
-These full-model measurements are reported separately from Kobold because
+These full-model measurements are reported separately from host A because
 compiler, driver and host differ. The A/B/A comparison is complete. It establishes
-a repeated prefill observation on the measured Beholder fixtures; it does not
-qualify a Kobold production-default change or a sustained decode speedup.
+a repeated prefill observation on the measured host B fixtures; it does not
+qualify a host A production-default change or a sustained decode speedup.

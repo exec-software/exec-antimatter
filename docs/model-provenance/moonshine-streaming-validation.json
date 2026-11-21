@@ -1,13 +1,13 @@
 {
   "validated_on": "2026-10-03",
-  "host": "exec-kobold",
+  "host": "validation-host-a",
   "backend": "moonshine0.0.62",
   "lemonade_version": "2026.40.0",
   "audio_source": "Kokoro synthetic speech, PCM16 mono 16 kHz; no microphone",
   "recommended_model": "Moonshine-Medium-Streaming",
   "models": [
     {
-      "directory": "/Incubator/Execute/Models/moonshine-small-streaming",
+      "directory": "<model-cache>/moonshine-small-streaming",
       "repo": "UsefulSensors/moonshine-streaming",
       "revision": "da30bae714913eb0057e733bccb4700104afb1b0",
       "variant": "onnx/small",
@@ -78,7 +78,7 @@
       ]
     },
     {
-      "directory": "/Incubator/Execute/Models/moonshine-medium-streaming",
+      "directory": "<model-cache>/moonshine-medium-streaming",
       "repo": "UsefulSensors/moonshine-streaming",
       "revision": "da30bae714913eb0057e733bccb4700104afb1b0",
       "variant": "onnx/medium",

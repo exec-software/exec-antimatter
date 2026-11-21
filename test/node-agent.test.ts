@@ -49,7 +49,7 @@ const readings = {
 
 test('a pairing offer is one-time, and its bearer is never written down', () => {
   const path = join(scratch('node-trust'), 'trust.json');
-  const store = new NodeTrustStore({ path, nodeName: 'exec-kobold', protector });
+  const store = new NodeTrustStore({ path, nodeName: 'fixture-host-a', protector });
 
   const offer = store.createOffer(['inventory']);
   const result = store.exchange({
@@ -80,7 +80,7 @@ test('a wrong secret, an expired offer and a revoked controller are all refused'
   let clock = 1_000;
   const store = new NodeTrustStore({
     path: join(scratch('node-trust-refuse'), 'trust.json'),
-    nodeName: 'exec-kobold',
+    nodeName: 'fixture-host-a',
     protector,
     now: () => clock,
     offerTtlMs: 60_000,
@@ -141,7 +141,7 @@ const agentFor = async (label: string, port: number) => {
     appVersion: '9.0.0',
     protector,
     readings,
-    nodeName: 'exec-kobold',
+    nodeName: 'fixture-host-a',
   });
   await agent.configure({ enabled: true, address: '127.0.0.1', port });
   return agent;
@@ -174,7 +174,7 @@ test('a paired controller is told what the driver said, with an unreadable devic
   assert.equal(answer.status, 200);
   const report = parseReport(answer.body);
   assert.equal(report.protocol, NODE_AGENT_PROTOCOL);
-  assert.equal(report.name, 'exec-kobold');
+  assert.equal(report.name, 'fixture-host-a');
   assert.equal(report.accelerators.length, 2);
   // One card publishes nothing. It must not contribute a zero to either total.
   assert.equal(report.memoryTotal, 96 * 1024 ** 3);
@@ -263,11 +263,11 @@ test('a hostile or broken report is clamped, not believed', () => {
 });
 
 test('a pairing code is parsed strictly, because it is pasted by hand', () => {
-  const good = 'ANTIMATTER-NODE-V1?endpoint=https%3A%2F%2F10.0.0.220%3A43129&node=' +
+  const good = 'ANTIMATTER-NODE-V1?endpoint=https%3A%2F%2F192.0.2.220%3A43129&node=' +
     'A'.repeat(22) + '&offer=' + 'B'.repeat(22) + '&secret=' + 'C'.repeat(43) +
     '&pin=sha256%2F' + 'D'.repeat(43) + '%3D&expires=1760000000000';
   const parsedCode = parseNodePairingCode(good);
-  assert.equal(parsedCode.endpoint, 'https://10.0.0.220:43129');
+  assert.equal(parsedCode.endpoint, 'https://192.0.2.220:43129');
   assert.equal(parsedCode.secret, 'C'.repeat(43));
 
   for (const bad of [
@@ -292,41 +292,41 @@ test('a paired box survives a restart, keeps its bearer out of the view, and re-
   const path = join(scratch('node-peers'), 'peers.json');
   const store = new NodePeerStore({ path, protector });
   const view = store.remember({
-    endpoint: 'https://10.0.0.220:43129',
+    endpoint: 'https://192.0.2.220:43129',
     certificatePin: 'sha256/aaa',
     nodeId: 'node-1',
     name: 'the second box',
     credential: 'controller-1.secret-one',
   });
-  assert.equal(view.key, '10.0.0.220:43129');
+  assert.equal(view.key, '192.0.2.220:43129');
   assert.equal(JSON.stringify(store.list()).includes('secret-one'), false, 'a view never carries a bearer');
-  assert.equal(store.target('10.0.0.220:43129')?.credential, 'controller-1.secret-one');
+  assert.equal(store.target('192.0.2.220:43129')?.credential, 'controller-1.secret-one');
   assert.doesNotMatch(readFileSync(path, 'utf8'), /secret-one/);
 
   // Re-pairing the same box replaces its credential. Two entries for one box would mean polling
   // it twice with one dead bearer.
   store.remember({
-    endpoint: 'https://10.0.0.220:43129',
+    endpoint: 'https://192.0.2.220:43129',
     certificatePin: 'sha256/bbb',
     nodeId: 'node-1',
     name: 'the second box',
     credential: 'controller-2.secret-two',
   });
   assert.equal(store.list().length, 1);
-  assert.equal(store.target('10.0.0.220:43129')?.credential, 'controller-2.secret-two');
+  assert.equal(store.target('192.0.2.220:43129')?.credential, 'controller-2.secret-two');
 
   const reopened = new NodePeerStore({ path, protector });
-  assert.deepEqual(reopened.keys(), ['10.0.0.220:43129']);
-  reopened.fail('10.0.0.220:43129', new Error('That box did not answer in time.'));
+  assert.deepEqual(reopened.keys(), ['192.0.2.220:43129']);
+  reopened.fail('192.0.2.220:43129', new Error('That box did not answer in time.'));
   assert.match(reopened.list()[0].lastError ?? '', /did not answer/);
-  assert.deepEqual(reopened.forget('10.0.0.220:43129'), []);
+  assert.deepEqual(reopened.forget('192.0.2.220:43129'), []);
   assert.deepEqual(new NodePeerStore({ path, protector }).keys(), []);
 });
 
 test('an endpoint that is not a host:port is refused before it can be stored', () => {
   const store = new NodePeerStore({ path: join(scratch('node-peers-bad'), 'peers.json'), protector });
   assert.throws(() => store.remember({
-    endpoint: 'https://10.0.0.220:43129/../elsewhere',
+    endpoint: 'https://192.0.2.220:43129/../elsewhere',
     certificatePin: 'sha256/aaa',
     nodeId: 'n',
     name: 'x',
@@ -357,21 +357,21 @@ const reportFor = (name: string) => ({
 
 test("a paired agent's report attaches to the box's RPC row, by host rather than by port", async () => {
   const nodes = await listNodes({
-    recipes: () => [recipe('mimo', 'MiMo across both boxes', ['mimo-v26-flash'], [peer('the second box', '10.0.0.220', 50052)])],
+    recipes: () => [recipe('mimo', 'MiMo across both boxes', ['mimo-v26-flash'], [peer('the second box', '192.0.2.220', 50052)])],
     probe: async () => true,
-    paired: () => [{ key: '10.0.0.220:43129', name: 'the second box', endpoint: 'https://10.0.0.220:43129' }],
-    report: async () => reportFor('kobold-two'),
+    paired: () => [{ key: '192.0.2.220:43129', name: 'the second box', endpoint: 'https://192.0.2.220:43129' }],
+    report: async () => reportFor('fixture-host-b'),
   });
 
   // One machine, one row: the agent listens on its own port while --rpc listens on another, and
   // memory is a property of the box rather than of either port.
   assert.equal(nodes.length, 2, 'this machine and the one declared box');
   const remote = nodes[1];
-  assert.equal(remote.key, '10.0.0.220:50052', 'the row keeps the address a workload would record');
+  assert.equal(remote.key, '192.0.2.220:50052', 'the row keeps the address a workload would record');
   assert.equal(remote.paired, true);
   assert.equal(remote.memoryTotal, 96 * 1024 ** 3);
   assert.equal(remote.capacityFrom, 'agent');
-  assert.equal(remote.name, 'kobold-two', 'the machine talking about itself beats a recipe label');
+  assert.equal(remote.name, 'fixture-host-b', 'the machine talking about itself beats a recipe label');
   assert.deepEqual(remote.checkpoints.map((held) => held.id), ['mimo']);
   assert.equal(remote.agentError, null);
 });
@@ -380,10 +380,10 @@ test('a paired box no recipe mentions is still in the roster', async () => {
   const nodes = await listNodes({
     recipes: () => [],
     probe: async () => true,
-    paired: () => [{ key: '10.0.0.7:43129', name: 'spare', endpoint: 'https://10.0.0.7:43129' }],
+    paired: () => [{ key: '192.0.2.7:43129', name: 'spare', endpoint: 'https://192.0.2.7:43129' }],
     report: async () => reportFor('the spare box'),
   });
-  assert.deepEqual(nodes.map((node) => node.key), ['local', '10.0.0.7:43129']);
+  assert.deepEqual(nodes.map((node) => node.key), ['local', '192.0.2.7:43129']);
   assert.equal(nodes[1].startable, false, 'nothing knows how to start a box no recipe describes');
   assert.equal(nodes[1].capacityFrom, 'agent');
 });
@@ -392,7 +392,7 @@ test('a report that never arrives says so, and never becomes a capacity figure',
   const nodes = await listNodes({
     recipes: () => [],
     probe: async () => true,
-    paired: () => [{ key: '10.0.0.7:43129', name: 'spare', endpoint: 'https://10.0.0.7:43129' }],
+    paired: () => [{ key: '192.0.2.7:43129', name: 'spare', endpoint: 'https://192.0.2.7:43129' }],
     report: async () => { throw new Error('That box did not answer in time.'); },
   });
   const remote = nodes[1];
@@ -405,7 +405,7 @@ test('a report that never arrives says so, and never becomes a capacity figure',
 
 test('with nothing paired the roster is exactly what stage 4 produced', async () => {
   const nodes = await listNodes({
-    recipes: () => [recipe('r', 'R', ['m'], [peer('mimic', '10.0.0.220', 50052)])],
+    recipes: () => [recipe('r', 'R', ['m'], [peer('fixture-host-c', '192.0.2.220', 50052)])],
     probe: async () => true,
     localMemory: async () => ({ free: 1, total: 2 }),
   });

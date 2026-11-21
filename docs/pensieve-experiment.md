@@ -1,5 +1,10 @@
 # Pensieve experimental memory
 
+Public packages exclude the current derived `vendor/pensieve` bundle while its runtime
+license/provenance and curriculum redistribution rights are reviewed. This does not remove
+Antimatter's ordinary user/project note memory. The optional experiment remains available
+to developers who explicitly configure a reviewed external runtime and curriculum below.
+
 Pensieve is off in a fresh installation. Enable it under **Settings →
 Experimental → Pensieve**. The switch applies to this Antimatter profile and
 does not change the selected model. Disabling it preserves saved experience.
@@ -118,8 +123,9 @@ npm run bundle
 `scripts/build-nil-curriculum.py` in Pensieve prepares the matching corpus from
 the sealed SDK and its exact source revision. Do not regenerate it by recursively
 ingesting an arbitrary checkout. `vendor/pensieve/manifest.json` records the
-copied runtime and curriculum hashes. The existing Electron packaging includes
-that vendor directory; Python must be available on the target host.
+copied runtime and curriculum hashes. The public package excludes that vendor directory
+until its distribution review is complete; Python must be available on hosts where a
+separately configured runtime is used.
 
 Development overrides are app environment variables only:
 `ANTIMATTER_PENSIEVE_RUNTIME`, `ANTIMATTER_PENSIEVE_CURRICULUM`, and

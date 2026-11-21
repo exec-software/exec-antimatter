@@ -86,7 +86,7 @@ test('engineEndpoint accepts loopback llama-server roots and rejects everything 
   assert.equal(engineEndpoint('http://127.0.0.1:8086/'), 'http://127.0.0.1:8086');
   // A remote provider must never be handed to the unit lifecycle.
   assert.equal(engineEndpoint('https://api.anthropic.com/v1'), null);
-  assert.equal(engineEndpoint('http://192.168.1.5:8086/v1'), null);
+  assert.equal(engineEndpoint('http://192.0.2.5:8086/v1'), null);
   assert.equal(engineEndpoint('http://127.0.0.1:8086/v1/chat/completions'), null);
   assert.equal(engineEndpoint('http://user:pass@127.0.0.1:8086/v1'), null);
   assert.equal(engineEndpoint('not a url'), null);

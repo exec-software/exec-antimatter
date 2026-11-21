@@ -305,7 +305,7 @@ test('per-model capabilities win and llama props remains an unknown-only compati
 });
 
 test('vision endpoints are HTTP only, loopback is identified, and transport never follows a redirect', async () => {
-  assert.equal(isVisionEndpoint('http://10.0.0.220:18081/v1'), true);
+  assert.equal(isVisionEndpoint('http://192.0.2.220:18081/v1'), true);
   assert.equal(isVisionEndpoint('https://vision.example/v1'), true);
   assert.equal(isVisionEndpoint('http://user:pass@localhost/v1'), false);
   assert.equal(isVisionEndpoint('file://localhost/tmp/model'), false);
@@ -314,7 +314,7 @@ test('vision endpoints are HTTP only, loopback is identified, and transport neve
   assert.equal(isLoopbackVisionEndpoint('http://[::1]:18081/v1'), true);
   assert.equal(isLoopbackVisionEndpoint('http://user:pass@localhost/v1'), false);
   assert.equal(isLoopbackVisionEndpoint('http://localhost.example/v1'), false);
-  assert.equal(isLoopbackVisionEndpoint('http://10.0.0.220:18081/v1'), false);
+  assert.equal(isLoopbackVisionEndpoint('http://192.0.2.220:18081/v1'), false);
   assert.equal(isLoopbackVisionEndpoint('file://localhost/tmp/model'), false);
 
   let fetched = false;
@@ -401,13 +401,13 @@ test('vision response streams are capped before text or JSON can exhaust the mai
 
 test('vision approval destinations contain identity, never endpoint or provider credentials', () => {
   const destination = publicVisionDestination({
-    provider: 'mimic',
+    provider: 'fixture-host-c',
     model: 'qwen-vision',
     baseUrl: 'https://url-user:url-pass@vision.example:8443/v1/?token=query-secret#fragment',
     apiKey: 'provider-api-secret',
   });
   assert.deepEqual(destination, {
-    provider: 'mimic',
+    provider: 'fixture-host-c',
     model: 'qwen-vision',
     baseUrl: 'https://vision.example:8443/v1',
   });

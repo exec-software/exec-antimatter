@@ -4,7 +4,7 @@ import { parseRemotePairingOffer } from '../renderer/src/components/settings/rem
 
 const offer = () => ({
   id: 'AAAAAAAAAAAAAAAAAAAAAA',
-  endpoint: 'https://10.0.0.57:43128',
+  endpoint: 'https://192.0.2.57:43128',
   expiresAt: 1_789_870_000_000,
   capabilities: ['chat', 'approvals'],
   maxAccess: 'full',

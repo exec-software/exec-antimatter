@@ -1,4 +1,27 @@
-# Antimatter v14
+# Antimatter v18
+
+Desktop source **v18** uses compatibility package **18.0.0**. Android retains its
+public **v1** label, with package **18.0.0** and upgrade counter **10012**.
+
+This source update prepares Antimatter for standalone open-source distribution.
+It adds the MIT license, contributor and security guidance, donation links, and
+source/history audit tooling. Setup and release documentation now describe explicit
+configuration, optional local runtimes, and reproducible checks without assuming a
+maintainer's machine, private network, or installed companion project.
+
+Dependency updates move Electron from 44.3.0 to 44.10.2, Vite from 6.4.3 to 6.4.5,
+and the Model Context Protocol SDK from 1.30.0 to 1.32.2, with transitive lockfile
+updates. Supported build hosts use Node.js 22.20+, 24.12+, or 25+, matching the
+dependency requirements. Production
+packaging still requires its own native-module, backend, installer, Android signing,
+and device verification; this source version does not announce published binaries.
+
+Public release identity, compatibility package versions, installer pins, and Android
+package metadata are synchronized. Existing release history is retained below.
+
+---
+
+# Antimatter v14 — previous release
 
 Desktop **v14** adds the Vault: credentials you keep on this computer that a conversation may
 *use* without ever being told what they are. The compatibility build is **14.0.0**; Android

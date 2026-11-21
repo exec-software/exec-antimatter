@@ -217,7 +217,7 @@ export async function peerInUse(host: string, port: number): Promise<boolean> {
 /**
  * One address out of the kernel's socket table, as dotted quad, or '' for anything else.
  *
- * Each 32-bit word is written little-endian, so the bytes of `DC00000A` read back as 10.0.0.220.
+ * Each 32-bit word is written little-endian, so `DC0200C0` decodes to the example address 192.0.2.220.
  * IPv6 is decoded only in its IPv4-mapped form, which is what a v4 peer reached over a dual-stack
  * socket looks like; a native v6 address returns '' and the caller falls back to the probe.
  */

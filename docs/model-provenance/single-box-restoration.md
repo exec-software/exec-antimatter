@@ -1,17 +1,22 @@
 # Single-box stack restored on 2026-10-03
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 The saved `one-box` profile is DeepSeek V4 Flash 0731 **UD-Q2_K_XL** for
 general, coding, and security work, with **Qwen3-Omni 30B A3B Thinking Q8_0**
 for audio/image input and **Kokoro v1** for speech output.
 
-This restoration was performed on `exec-kobold`, a Strix Halo machine with a
+This restoration was performed on `validation-host-a`, a Strix Halo machine with a
 96 GiB Vulkan allocation and approximately 30 GiB of RAM available to Linux.
-The earlier Beholder-related notes describe the same workload identities;
-they are not evidence that these services are running on Beholder now.
+The earlier host B-related notes describe the same workload identities;
+they are not evidence that these services are running on host B now.
 
 ## Files and serving configuration
 
-All model payloads reside in `/Incubator/Execute/Models`:
+All model payloads reside in `<model-cache>`:
 
 | Directory | Runtime | Endpoint | Context / slots |
 | --- | --- | --- | --- |
@@ -56,7 +61,7 @@ The original unit files are preserved. Both services are enabled at user login.
 
 ## Subagents and routing
 
-The app still selected `two-box`, whose Nemotron and `mimic-coder` bindings
+The app still selected `two-box`, whose Nemotron and `host-c-coder` bindings
 were unavailable in the current source catalog. Selection was restored to
 `one-box`; all ten installed agents now resolve to a configured source and
 model. Automatic delegation and MCP tools were already enabled.
@@ -113,7 +118,7 @@ Exact byte sizes and hashes are in
 [the validation manifest](moonshine-streaming-validation.json), as well as
 each model directory's `provenance.json`.
 
-| Directory under `/Incubator/Execute/Models` | Variant | Downloaded bytes | Selection |
+| Directory under `<model-cache>` | Variant | Downloaded bytes | Selection |
 | --- | --- | ---: | --- |
 | `moonshine-small-streaming` | `onnx/small` | 463,482,214 | comparison retained |
 | `moonshine-medium-streaming` | `onnx/medium` | 1,157,220,214 | live voice input |

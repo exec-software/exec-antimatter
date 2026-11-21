@@ -102,16 +102,16 @@ test('the feed reads buildd latest.json, verifies release notes, and refuses pat
 test('a network mount is probed by its server before its path is touched', async () => {
   const table = [
     '/dev/nvme0n1p2 / ext4 rw,relatime 0 0',
-    '//executesoftware.com/builds /mnt/builds cifs rw,soft,vers=3.1.1,addr=10.0.0.85,file_mode=0755 0 0',
-    'lich:/export /mnt/nfs\\040share nfs4 rw,addr=10.0.0.9 0 0',
+    '//releases.example.invalid/builds /mnt/builds cifs rw,soft,vers=3.1.1,addr=192.0.2.85,file_mode=0755 0 0',
+    'files.example.invalid:/export /mnt/nfs\\040share nfs4 rw,addr=192.0.2.9 0 0',
     'gvfsd-fuse /run/user/1000/gvfs fuse.gvfsd-fuse rw 0 0',
   ].join('\n');
   const mounts = parseMounts(table);
   assert.equal(mounts[2].target, '/mnt/nfs share', 'octal escapes are decoded');
-  assert.deepEqual(networkEndpoint('/mnt/builds/managed/antimatter', mounts), { host: '10.0.0.85', port: 445 });
-  assert.deepEqual(networkEndpoint('/mnt/nfs share/antimatter', mounts), { host: '10.0.0.9', port: 2049 });
-  assert.equal(networkEndpoint('/run/user/1000/gvfs/smb-share:server=lich,share=builds/managed/antimatter', mounts), null);
-  assert.equal(networkEndpoint('/home/nathan/builds', mounts), null);
+  assert.deepEqual(networkEndpoint('/mnt/builds/managed/antimatter', mounts), { host: '192.0.2.85', port: 445 });
+  assert.deepEqual(networkEndpoint('/mnt/nfs share/antimatter', mounts), { host: '192.0.2.9', port: 2049 });
+  assert.equal(networkEndpoint('/run/user/1000/gvfs/smb-share:server=files.example.invalid,share=builds/managed/antimatter', mounts), null);
+  assert.equal(networkEndpoint('/home/example/builds', mounts), null);
   assert.equal(networkEndpoint('/mnt/builds-other', mounts), null, 'a sibling with a shared prefix is not inside the mount');
 
   const probed: string[] = [];
@@ -120,18 +120,18 @@ test('a network mount is probed by its server before its path is touched', async
     return false;
   };
   assert.equal(await feedReachable('/mnt/builds/managed/antimatter', { mounts: table, probe }), false);
-  assert.equal(await feedReachable('/home/nathan/feed', { mounts: table, probe }), true);
-  assert.deepEqual(probed, ['10.0.0.85:445']);
+  assert.equal(await feedReachable('/home/example/feed', { mounts: table, probe }), true);
+  assert.deepEqual(probed, ['192.0.2.85:445']);
 });
 
 test('feed discovery understands the read-only releases share and preserves legacy builds mounts', async (t) => {
   const runtime = scratch(t, 'antimatter-gvfs-');
   const gvfs = join(runtime, 'gvfs');
-  const releases = 'smb-share:server=exec-lich,share=releases';
-  const builds = 'smb-share:server=exec-lich,share=builds';
+  const releases = 'smb-share:server=releases.example.invalid,share=releases';
+  const builds = 'smb-share:server=releases.example.invalid,share=builds';
   mkdirSync(join(gvfs, releases), { recursive: true });
   mkdirSync(join(gvfs, builds), { recursive: true });
-  mkdirSync(join(gvfs, 'smb-share:server=exec-lich,share=weights'), { recursive: true });
+  mkdirSync(join(gvfs, 'smb-share:server=releases.example.invalid,share=weights'), { recursive: true });
 
   const candidates = await feedCandidates({ XDG_RUNTIME_DIR: runtime }, 4242);
   assert.deepEqual(candidates.slice(0, 2), [DEFAULT_FEED, LEGACY_FEED]);

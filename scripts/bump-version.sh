@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Execute rolling scheme: mechanical v<N> -> v<N+1>, committed with the change.
-# Repository-local equivalent of /Execute/Pipeline/Tools/bump-version.sh.
+# Self-contained version helper; no external workspace tooling is required.
 set -euo pipefail
 
 if [[ "${1:-}" == '--help' || "${1:-}" == '-h' ]]; then
