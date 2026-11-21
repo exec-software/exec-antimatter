@@ -100,7 +100,7 @@ function sandbox(t: { after(fn: () => unknown): void }, options: { exitCode?: nu
     'co.antimatter.app.svg': '<svg/>',
     'Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz': archive,
     'Antimatter-0.1.0-alpha.2-linux-x86_64.AppImage': randomBytes(4096),
-    'RELEASE_NOTES.md': '# Antimatter 0.1.0-alpha.2\n\nUpdates from exec-lich.\n',
+    'RELEASE_NOTES.md': '# Antimatter 0.1.0-alpha.2\n\nUpdates from the configured feed.\n',
   };
   files.SHA256SUMS = `${sha(archive)}  Antimatter-0.1.0-alpha.2-linux-x86_64.tar.gz\n`;
   const artifacts = Object.entries(files).map(([name, content]) => {
@@ -179,7 +179,7 @@ test('an installed copy finds the newer build, installs it, and offers one safe 
   assert.deepEqual(seen, ['checking', 'available', 'downloading', 'installing', 'ready']);
   const offered = states.find((entry) => entry.status === 'available')!;
   assert.equal(offered.available?.version, '0.1.0-alpha.2');
-  assert.match(offered.available?.notes ?? '', /Updates from exec-lich/);
+  assert.match(offered.available?.notes ?? '', /Updates from the configured feed/);
 
   const receipt = JSON.parse(readFileSync(box.receipt, 'utf8'));
   assert.equal(receipt.currentVersion, '0.1.0-alpha.2');

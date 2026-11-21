@@ -1,9 +1,13 @@
 # Native Beholdd transition
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 The next Linux-local milestone is to remove Antimatter's app-managed llama.cpp runtime
 and use Beholdd v2 as the native default. MiMo end-to-end speed and memory work follows
-that transition; Anomalous will consume the same server with Antimatter as its editor.
-Anomalous and installed user profiles are not changed by this integration work.
+that transition. Installed user profiles are not changed by this integration work.
 
 ## Boundary and current evidence
 
@@ -90,7 +94,7 @@ installed builds on both hosts. The initial 2,048-position candidate is not a
 claim that normal editor requests fit. No successful qualification manifest is
 included in this source checkpoint.
 
-Validation on Kobold: TypeScript and 180 targeted tests passed. A model-free
+Validation on host A: TypeScript and 180 targeted tests passed. A model-free
 smoke exercised the actual launcher in a dedicated systemd unit, verified its
 private cgroup identity and limits, preserved literal arguments containing shell
 syntax, and confirmed complete process/unit retirement. These checks had no
@@ -153,11 +157,11 @@ with no memory-limit events or swap use.
 An explicit CPU-only development transition can move the default sooner, but must say that
 GPU support has been removed. It is not a completed native-GPU replacement.
 
-## MiMo and Anomalous follow-through
+## MiMo runtime integration
 
 After the default-server gate, move MiMo from its standalone correctness harness into the
 shared runtime, format-neutral weight source, fit accounting, and serving protocol. Measure
 prefill, decode, tool-turn latency, and peak memory separately. Remove duplicate attention
 work and unbounded expanded-expert retention before interpreting a faster operator as a
-faster agent. Keep the embedding entry point usable without Electron or HTTP so Anomalous
-uses the same tested runtime, not a divergent copy.
+faster agent. Keep the embedding entry point usable without Electron or HTTP so other
+clients can use the same tested runtime.

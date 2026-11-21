@@ -120,7 +120,7 @@ assertEqual(
   'Antimatter-${version}-linux-x86_64.${ext}',
   'Linux artifact name'
 );
-assertEqual(packageJson.devDependencies?.electron, '44.3.0', 'pinned Electron version');
+assertEqual(packageJson.devDependencies?.electron, '44.10.2', 'pinned Electron version');
 
 const repository = packageJson.repository?.url?.replace(/\.git$/, '');
 assertEqual(repository, 'https://github.com/exec-software/exec-antimatter', 'release repository');

@@ -69,7 +69,7 @@ remains visible without a retry or backend switch when an estimate was too low.
 The normal editor grounding already exceeds C128. This integration makes the
 budget and refusal accurate; it does not make a full coding conversation fit
 into that capacity. The next runtime integration needs enough qualified context
-for the editor's required instructions and tools. Native Anomalous transport,
+for the editor's required instructions and tools. Alternate native transports,
 model quality and production performance are outside this change.
 
 Regression coverage uses synthetic catalog and completion transport with the

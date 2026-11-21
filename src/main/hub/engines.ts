@@ -18,7 +18,7 @@ import { persistedModel } from '../probe';
  *   architectures (vendor/beholdd/share/serving.md). A supported download is added to a generated
  *   copy of its configuration and the server restarts — once nothing is mid-request on it, since
  *   a restart drops the stream of whoever is using it. Its base configuration is never edited.
- * - An external beholdd v1 (exec-bog, the GPU server) resolves an absolute GGUF path given as the
+ * - An external beholdd v1 (the legacy GPU server) resolves an absolute GGUF path given as the
  *   model id, and loads any architecture its llama.cpp backends know. Registering there is adding
  *   that path to the source's model list: no configuration, no restart, usable immediately.
  */
@@ -125,7 +125,7 @@ export function renderOverlay(config: Record<string, unknown>, basePath: string 
   return `${header}${dump(config, { lineWidth: -1, noRefs: true })}`;
 }
 
-/** exec-bog's beholdd reports its engine on /health; beholdd v2 answers `{"status":"ok"}` and nothing else. */
+/** The legacy beholdd server reports its engine on /health; beholdd v2 answers `{"status":"ok"}` and nothing else. */
 export const acceptsPathModels = (health: unknown): boolean =>
   !!health && typeof health === 'object' && typeof (health as Record<string, unknown>).engine === 'string';
 

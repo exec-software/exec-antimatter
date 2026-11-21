@@ -14,7 +14,7 @@ const recipe = (id: string, name: string, models: string[], peers: ReturnType<ty
 test('two recipes naming one box collapse into a single node keeping both reasons', async () => {
   const recipes = [
     recipe('mimo', 'MiMo across both boxes', ['mimo-v26-flash'], [peer('the second box', '192.0.2.220', 50052, 'ssh ...')]),
-    recipe('glm', 'GLM striped', ['glm-5.3'], [peer('the second box', '192.0.2.220', 50052), peer('kobold', '192.0.2.221', 50052)]),
+    recipe('glm', 'GLM striped', ['glm-5.3'], [peer('the second box', '192.0.2.220', 50052), peer('fixture-host-a', '192.0.2.221', 50052)]),
   ];
   const nodes = await listNodes({
     recipes: () => recipes,
@@ -56,18 +56,18 @@ test('with no recipes the roster is just this machine, with its real capacity', 
     recipes: () => [],
     probe: async () => true,
     localMemory: async () => ({ free: 11 * 1024 ** 3, total: 96 * 1024 ** 3 }),
-    localName: () => 'exec-kobold',
+    localName: () => 'fixture-host-a',
   });
   assert.equal(nodes.length, 1);
   assert.equal(nodes[0].key, 'local');
-  assert.equal(nodes[0].name, 'exec-kobold');
+  assert.equal(nodes[0].name, 'fixture-host-a');
   assert.equal(nodes[0].memoryTotal, 96 * 1024 ** 3);
   assert.equal(nodes[0].memoryFree, 11 * 1024 ** 3);
 });
 
 test('a remote box reports no capacity, because a TCP probe measures none', async () => {
   const nodes = await listNodes({
-    recipes: () => [recipe('r', 'R', ['m'], [peer('mimic', '192.0.2.220', 50052)])],
+    recipes: () => [recipe('r', 'R', ['m'], [peer('fixture-host-c', '192.0.2.220', 50052)])],
     probe: async () => true,
     localMemory: async () => ({ free: 1, total: 2 }),
   });
@@ -88,7 +88,7 @@ test('an unreadable local reading is unknown, never zero free', async () => {
 });
 
 test('a node key is a host:port and nothing that could become a runtime flag', () => {
-  for (const good of ['192.0.2.220:50052', 'mimic:50052', 'exec-kobold.local:8080', '[::1]:50052']) {
+  for (const good of ['192.0.2.220:50052', 'fixture-host-c:50052', 'fixture-host-a.local:8080', '[::1]:50052']) {
     assert.equal(assertNodeKey(good), good);
   }
   for (const bad of [

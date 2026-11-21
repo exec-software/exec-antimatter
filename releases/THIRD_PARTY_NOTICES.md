@@ -4,6 +4,9 @@ Antimatter includes or interoperates with the following third-party software and
 Copyright remains with the respective authors. This notice is informational; the applicable
 license texts control.
 
+Antimatter itself is licensed under MIT. Its full license and Execute Software copyright
+notice are shipped at `resources/ANTIMATTER_LICENSE.txt` in desktop application payloads.
+
 ## Bundled runtime and direct dependencies
 
 | Component | License | Project |
@@ -29,6 +32,15 @@ metadata and license files are retained in the packaged application where suppli
 license and Chromium's generated license inventory are shipped in the top level of the unpacked
 application payload.
 
+## Bundled fonts
+
+The USSR Stencil wordmark font by Anastasia Mihaleva and Jovanny Lemonad is licensed
+under SIL Open Font License 1.1. The C64 Keyboard font reconstruction by Levente
+Szabadkai is offered under CC0 1.0. Both license texts and the source/attribution
+README are shipped under `resources/licenses/fonts/`; they remain independent of
+Antimatter's license. The C64 reconstruction is unofficial and does not grant rights
+to Commodore trademarks or historical keycap designs.
+
 ## Execute components
 
 | Component | License | Project |
@@ -36,6 +48,15 @@ application payload.
 | Beholdd | Apache-2.0 | <https://github.com/exec-software/exec-beholdd> |
 | HAG (statically linked into optional Beholdd HAG executable) | MIT | <https://github.com/exec-software/exec-hag> |
 | Displacer | MIT | Execute Software Displacer design library |
+
+Displacer's `lib/libdisplacer-ts/package.json` declares MIT at the token snapshot's exact
+source revision `bfb2c5ec59718d2795b4c550a7270ee0050a554e`. That historical tree did not
+contain a project-wide license file. The full MIT text and Execute Software copyright
+notice were supplied during public-release preparation and are retained at
+`releases/licenses/displacer/LICENSE` and `vendor/displacer/LICENSE`; this is not a claim
+that the license file existed in that historical tree. The token bytes and their recorded
+source identity are unchanged. Future dependency synchronization copies and verifies this
+license alongside the tokens, and packaged applications retain it under `resources/licenses/displacer/`.
 
 The Beholdd binary and Displacer design tokens are built from the exact revisions recorded in their
 vendored manifests and in the generated release manifest. The canonical Apache License 2.0 text is

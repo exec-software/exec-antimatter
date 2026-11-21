@@ -277,7 +277,7 @@ test('a workload records the boxes it expects, validated as host:port', (t) => {
   // The same rule as a preset's RPC target, so a stored value can never become an injected flag.
   assert.throws(() => assertWorkloadSettings({ nodes: ['host:50052\nrpc = elsewhere:1'] }), /host:port/);
   assert.throws(() => assertWorkloadSettings({ nodes: ['192.0.2.220'] }), /host:port/);
-  assert.throws(() => assertWorkloadSettings({ nodes: 'mimic:50052' }), /must be a list/);
+  assert.throws(() => assertWorkloadSettings({ nodes: 'fixture-host-c:50052' }), /must be a list/);
   assert.throws(() => assertWorkloadSettings({ nodes: Array.from({ length: 17 }, (_, i) => `h:${i + 1}`) }), /16 nodes/);
 
   // Distribution is a workload property, so the same model is local in one and striped in another.

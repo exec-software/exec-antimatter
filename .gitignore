@@ -8,6 +8,17 @@ dist-electron/
 .test-dist-*/
 __pycache__/
 
+# Developer credentials and signing material; examples remain reviewable.
+.env
+.env.*
+!.env.example
+!.env.sample
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
 # Local inference/tooling scratch state. Agent runs may create these inside a project, but they
 # are never release inputs and must not make an otherwise clean release checkout look dirty.
 .venv/
@@ -18,7 +29,7 @@ __pycache__/
 # template is tracked: copy symphony/issues.example.json to start one.
 symphony/issues.json
 
-# Vendored release builds of internal projects (npm run deps:sync).
+# Vendored release builds of companion projects (npm run deps:sync).
 # The manifests are tracked so provenance is reviewable; the binaries are not.
 vendor/**
 !vendor/*/
@@ -27,3 +38,4 @@ vendor/**
 # a fresh Antimatter checkout can typecheck and render without a sibling Displacer checkout.
 !vendor/displacer/tokens/
 !vendor/displacer/tokens/**
+!vendor/displacer/LICENSE

@@ -37,7 +37,7 @@ function StatusLine({ state }: { state: UpdateState }) {
     case 'checking':
       return (
         <span className="flex items-center gap-1.5 text-ink-2">
-          <AtomIndicator phase="thinking" size={13} /> Checking exec-lich…
+          <AtomIndicator phase="thinking" size={13} /> Checking for updates…
         </span>
       );
     case 'current':
@@ -222,7 +222,7 @@ export function UpdatesPanel() {
           </div>
         </div>
         <p className="mt-1.5 text-[11px] text-ink-3">
-          exec-lich's read-only releases share, where buildd publishes verified releases. Without a choice here, Antimatter looks for it at{' '}
+          A trusted local or mounted release feed. Without a choice here, Antimatter looks for it at{' '}
           {state.feed.defaultPath} and among shares opened in the file manager.
         </p>
       </div>

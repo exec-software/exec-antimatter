@@ -49,7 +49,7 @@ const readings = {
 
 test('a pairing offer is one-time, and its bearer is never written down', () => {
   const path = join(scratch('node-trust'), 'trust.json');
-  const store = new NodeTrustStore({ path, nodeName: 'exec-kobold', protector });
+  const store = new NodeTrustStore({ path, nodeName: 'fixture-host-a', protector });
 
   const offer = store.createOffer(['inventory']);
   const result = store.exchange({
@@ -80,7 +80,7 @@ test('a wrong secret, an expired offer and a revoked controller are all refused'
   let clock = 1_000;
   const store = new NodeTrustStore({
     path: join(scratch('node-trust-refuse'), 'trust.json'),
-    nodeName: 'exec-kobold',
+    nodeName: 'fixture-host-a',
     protector,
     now: () => clock,
     offerTtlMs: 60_000,
@@ -141,7 +141,7 @@ const agentFor = async (label: string, port: number) => {
     appVersion: '9.0.0',
     protector,
     readings,
-    nodeName: 'exec-kobold',
+    nodeName: 'fixture-host-a',
   });
   await agent.configure({ enabled: true, address: '127.0.0.1', port });
   return agent;
@@ -174,7 +174,7 @@ test('a paired controller is told what the driver said, with an unreadable devic
   assert.equal(answer.status, 200);
   const report = parseReport(answer.body);
   assert.equal(report.protocol, NODE_AGENT_PROTOCOL);
-  assert.equal(report.name, 'exec-kobold');
+  assert.equal(report.name, 'fixture-host-a');
   assert.equal(report.accelerators.length, 2);
   // One card publishes nothing. It must not contribute a zero to either total.
   assert.equal(report.memoryTotal, 96 * 1024 ** 3);
@@ -360,7 +360,7 @@ test("a paired agent's report attaches to the box's RPC row, by host rather than
     recipes: () => [recipe('mimo', 'MiMo across both boxes', ['mimo-v26-flash'], [peer('the second box', '192.0.2.220', 50052)])],
     probe: async () => true,
     paired: () => [{ key: '192.0.2.220:43129', name: 'the second box', endpoint: 'https://192.0.2.220:43129' }],
-    report: async () => reportFor('kobold-two'),
+    report: async () => reportFor('fixture-host-b'),
   });
 
   // One machine, one row: the agent listens on its own port while --rpc listens on another, and
@@ -371,7 +371,7 @@ test("a paired agent's report attaches to the box's RPC row, by host rather than
   assert.equal(remote.paired, true);
   assert.equal(remote.memoryTotal, 96 * 1024 ** 3);
   assert.equal(remote.capacityFrom, 'agent');
-  assert.equal(remote.name, 'kobold-two', 'the machine talking about itself beats a recipe label');
+  assert.equal(remote.name, 'fixture-host-b', 'the machine talking about itself beats a recipe label');
   assert.deepEqual(remote.checkpoints.map((held) => held.id), ['mimo']);
   assert.equal(remote.agentError, null);
 });
@@ -405,7 +405,7 @@ test('a report that never arrives says so, and never becomes a capacity figure',
 
 test('with nothing paired the roster is exactly what stage 4 produced', async () => {
   const nodes = await listNodes({
-    recipes: () => [recipe('r', 'R', ['m'], [peer('mimic', '192.0.2.220', 50052)])],
+    recipes: () => [recipe('r', 'R', ['m'], [peer('fixture-host-c', '192.0.2.220', 50052)])],
     probe: async () => true,
     localMemory: async () => ({ free: 1, total: 2 }),
   });

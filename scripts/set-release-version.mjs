@@ -166,4 +166,4 @@ Next:
   1. Write what changed into releases/RELEASE_NOTES.md (its heading already says ${rolling ? publicNext : next}).
   2. Commit, then tag the commit: ${rolling ? `git tag ${publicNext} && git tag v${next}` : `git tag v${next}`}
   3. npm run release:linux
-  4. npm run release:lich, and run the buildd import it prints on exec-lich.`);
+  4. npm run release:publish, or release:stage for a configured buildd feed.`);

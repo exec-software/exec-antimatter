@@ -5,15 +5,15 @@ uses the same flat Clay roles as the desktop renderer and treats a paired deskto
 authority for inference, tools, files, credentials, orchestration, and active turns.
 Public Android release: **v1**.
 
-Current release: **v14** (compatibility package 14.0.0).
+Current release: **v18** (compatibility package 18.0.0).
 
-The current Android package version is `14.0.0`, synchronized with the desktop compatibility identity;
+The current Android package version is `18.0.0`, synchronized with the desktop compatibility identity;
 the monotonically increasing versionCode remains separate from the public Android label. The drawer
 shows Android v1, and Settings includes the package build for support. The mobile public label does
 not reset the package identity or Android's upgrade counter.
 
-Production APKs are distributed with the desktop build on exec-lich's read-only
-`releases/antimatter` share. Copy `Antimatter-Android-v1-<package-version>.apk` and the accompanying
+Production APKs accompany the desktop build on the project's release page or a trusted
+distributor's release feed. Copy `Antimatter-Android-v1-<package-version>.apk` and the accompanying
 `SHA256SUMS`/`android-release.json` from the published artifacts folder, verify the APK's SHA-256,
 then open the APK on the Android device to install it. Android may ask you to allow installation
 from the application used to open the file. The provenance records the production signer and

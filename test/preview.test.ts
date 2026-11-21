@@ -401,13 +401,13 @@ test('vision response streams are capped before text or JSON can exhaust the mai
 
 test('vision approval destinations contain identity, never endpoint or provider credentials', () => {
   const destination = publicVisionDestination({
-    provider: 'mimic',
+    provider: 'fixture-host-c',
     model: 'qwen-vision',
     baseUrl: 'https://url-user:url-pass@vision.example:8443/v1/?token=query-secret#fragment',
     apiKey: 'provider-api-secret',
   });
   assert.deepEqual(destination, {
-    provider: 'mimic',
+    provider: 'fixture-host-c',
     model: 'qwen-vision',
     baseUrl: 'https://vision.example:8443/v1',
   });

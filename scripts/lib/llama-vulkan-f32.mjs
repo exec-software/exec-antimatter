@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 export const SOURCE_COMMIT = '4da6337767f973e2b4d0797e5b323d77d8565e4a';
@@ -70,6 +71,26 @@ export function validateBuild(build, source, recipe) {
   if (cache.CMAKE_GENERATOR !== 'Ninja') fail('the reproducible build recipe requires Ninja');
   return cache;
 }
+
+/** Informational CMake provenance, with explicitly labeled local-path redaction. */
+export function publicBuildOptions(cache, { source, build, home = homedir() }) {
+  const prefixes = String(cache.CMAKE_PREFIX_PATH ?? '').split(';').filter(Boolean);
+  const replacements = [
+    ...prefixes.map((prefix, index) => [prefix, prefixes.length === 1 ? '<DEPENDENCY_PREFIX>' : `<DEPENDENCY_PREFIX_${index + 1}>`]),
+    [source, '<SOURCE>'], [build, '<BUILD>'], [home, '<USER_HOME>'],
+  ].filter(([value]) => typeof value === 'string' && value.length > 1)
+    .sort(([left], [right]) => right.length - left.length);
+  const redact = (value) => replacements.reduce((text, [from, to]) => text.replaceAll(from, to), String(value));
+  return {
+    pathPolicy: 'redacted-local-build-paths-v1',
+    dependencyPrefix: redact(cache.CMAKE_PREFIX_PATH ?? ''),
+    effectiveOptions: Object.fromEntries(Object.entries(cache)
+      .filter(([key]) => /^(GGML_|LLAMA_|CMAKE_(?:C|CXX)_FLAGS)/.test(key) && !key.endsWith('-ADVANCED'))
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, value]) => [key, redact(value)])),
+  };
+}
+
 export function materializeRuntime(source, build, destination) {
   fs.mkdirSync(destination);
   const bin = fs.realpathSync(path.join(build, 'bin'));

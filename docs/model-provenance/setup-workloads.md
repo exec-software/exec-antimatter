@@ -1,5 +1,10 @@
 # Setup workload catalog
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 The catalog in `src/main/workloads.ts` freezes four GGUF downloads and records the scope of
 the evidence behind their settings. The term **prepared workload** does not mean certified
 on every supported machine. This implementation pass did not download weights or run inference.
@@ -60,15 +65,14 @@ agentic coding result and was not adopted as a coder.
 
 The three [Unsloth GGUF shards](https://huggingface.co/unsloth/DeepSeek-V4-Flash-0731-GGUF/tree/fbbb5b93fb787c21338159b0af3318bb3f4d9768/UD-Q2_K_XL)
 have the same pinned revision and SHA-256 identities as the local download metadata under
-`/Incubator/Execute/Models/deepseek-v4-flash-0731-ud-q2_k_xl/.cache/huggingface/download`.
+`<model-cache>/deepseek-v4-flash-0731-ud-q2_k_xl/.cache/huggingface/download`.
 Only metadata was read, not the weight files. The existing `llama-deepseek.service` uses
 131,072 context tokens, one slot, and full GPU offload. Its documented hardware is a 96 GiB
 GPU allocation. `src/main/agents/profiles.ts` independently records this exact quantization
 as the one-box generalist. The setup preset preserves those values.
 
-The older DeepSeek notebooks in `Notebooks/exec-bog` describe the custom DS4 engine and a
-different checkpoint format. They establish related research history, not a new benchmark
-for this GGUF deployment. Native bundled Beholdd is not advertised as a DeepSeek server.
+Historical experiments using a different engine or checkpoint format do not establish a
+benchmark for this GGUF deployment. Native bundled Beholdd is not advertised as a DeepSeek server.
 
 ## MiMo
 

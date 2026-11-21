@@ -9,7 +9,7 @@ import { copyVerified } from './stage';
 import { isNewer } from './version';
 
 /**
- * Keeping an installed Antimatter current from exec-lich's releases share.
+ * Keeping an installed Antimatter current from a configured release feed.
  *
  * It checks a little after startup and every few hours, and when the share has something newer it
  * copies it down and installs it in the background. The desktop owner is told when an automatic
@@ -329,17 +329,17 @@ export class UpdateService {
     let build: FeedBuild;
     try {
       if (!feed.path) {
-        throw Object.assign(new Error(`No Antimatter builds were found at ${DEFAULT_FEED}; is exec-lich's releases share mounted?`), { offline: true });
+        throw Object.assign(new Error(`No Antimatter builds were found at ${DEFAULT_FEED}; choose a trusted release folder in Settings → Updates.`), { offline: true });
       }
       if (!feed.reachable) {
-        throw Object.assign(new Error(`exec-lich is not reachable from this network, so ${feed.path} cannot be read.`), { offline: true });
+        throw Object.assign(new Error(`The release server is not reachable from this network, so ${feed.path} cannot be read.`), { offline: true });
       }
       build = await withTimeout(readLatest(feed.path), READ_TIMEOUT_MS, `Reading ${feed.path} took longer than ${READ_TIMEOUT_MS / 1000}s.`);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       const offline =
         (error as { offline?: boolean }).offline || ['ENOENT', 'EHOSTDOWN', 'EHOSTUNREACH', 'ETIMEDOUT', 'EIO'].includes(code ?? '');
-      this.error = offline && code === 'ENOENT' ? `No update feed at ${feed.path}; is exec-lich's releases share mounted?` : (error as Error).message;
+      this.error = offline && code === 'ENOENT' ? `No update feed at ${feed.path}; choose a trusted release folder in Settings → Updates.` : (error as Error).message;
       // An installed update still only needs a restart, whatever the share is doing.
       this.status = this.readyVersion ? 'ready' : offline ? 'offline' : 'failed';
       this.emit();

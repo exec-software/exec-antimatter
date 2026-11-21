@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { NAME, inspectRuntime, materializeRuntime, readRecipe, run, sha256, validateBuild, validateSource, verifyPayload } from './lib/llama-vulkan-f32.mjs';
+import { NAME, inspectRuntime, materializeRuntime, publicBuildOptions, readRecipe, run, sha256, validateBuild, validateSource, verifyPayload } from './lib/llama-vulkan-f32.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -86,8 +86,8 @@ try {
     description: 'Local llama.cpp Vulkan F32 expert-input build; independent of the upstream release payload',
     source: recipe.source, patches: recipe.patches, patchedFiles: recipe.files,
     platform: { os: 'linux', architecture: 'x86_64', accelerator: 'Vulkan', cpuRequirement: 'AVX2/FMA/F16C' },
-    build: { options: recipe.cmake, targets: recipe.targets, compiler, dependencyPrefix: cache.CMAKE_PREFIX_PATH ?? '',
-      effectiveOptions: Object.fromEntries(Object.entries(cache).filter(([key]) => /^(GGML_|LLAMA_|CMAKE_(?:C|CXX)_FLAGS)/.test(key) && !key.endsWith('-ADVANCED')).sort(([a], [b]) => a.localeCompare(b))), cmake: run('cmake', ['--version']).split('\n')[0], ninja: run('ninja', ['--version']), ...smoke },
+    build: { options: recipe.cmake, targets: recipe.targets, compiler, ...publicBuildOptions(cache, { source, build }),
+      cmake: run('cmake', ['--version']).split('\n')[0], ninja: run('ninja', ['--version']), ...smoke },
     runtime: { path: 'runtime', hashPolicy: 'antimatter-file-inventory-json-v1', sha256: sha256(JSON.stringify(files)), files: files.length, bytes: files.reduce((sum, file) => sum + file.bytes, 0) },
     files,
     qualification: 'Payload integrity and version smoke only; backend numerical and full-model validation are separate.',

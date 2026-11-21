@@ -16,6 +16,12 @@
       "type": "directory",
       "bytes": 20684,
       "sha256": "3df6648f730078061e09b0021593722e86fdb523aa950aa307771b0529959ec4"
+    },
+    {
+      "path": "LICENSE",
+      "type": "file",
+      "bytes": 1103,
+      "sha256": "5591fd9c008676f41952e914200711f20167159fc3b4e18c9c8aba1590c03b53"
     }
   ]
 }

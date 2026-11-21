@@ -4,7 +4,25 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { NAME, inspectRuntime, inventory, materializeRuntime, sha256, validateBuild, validateSource, verifyPayload, readRecipe } from '../scripts/lib/llama-vulkan-f32.mjs';
+import { NAME, inspectRuntime, inventory, materializeRuntime, publicBuildOptions, sha256, validateBuild, validateSource, verifyPayload, readRecipe } from '../scripts/lib/llama-vulkan-f32.mjs';
+
+test('public build provenance labels path redactions without changing build flags or input cache', () => {
+  const cache = { CMAKE_PREFIX_PATH: '/private/builder/deps', GGML_VULKAN: 'ON',
+    CMAKE_CXX_FLAGS: '-isystem /private/builder/deps/include -I/private/builder/source/include',
+    GGML_BACKEND_DIR: '/private/builder/build/bin', LLAMA_METADATA: '/private/builder/cache',
+    CMAKE_CXX_FLAGS_RELEASE: '-O3 -DNDEBUG' };
+  const before = JSON.stringify(cache);
+  const published = publicBuildOptions(cache, { source: '/private/builder/source', build: '/private/builder/build', home: '/private/builder' });
+  assert.equal(published.pathPolicy, 'redacted-local-build-paths-v1');
+  assert.equal(published.dependencyPrefix, '<DEPENDENCY_PREFIX>');
+  assert.equal(published.effectiveOptions.CMAKE_CXX_FLAGS, '-isystem <DEPENDENCY_PREFIX>/include -I<SOURCE>/include');
+  assert.equal(published.effectiveOptions.GGML_BACKEND_DIR, '<BUILD>/bin');
+  assert.equal(published.effectiveOptions.LLAMA_METADATA, '<USER_HOME>/cache');
+  assert.equal(published.effectiveOptions.CMAKE_CXX_FLAGS_RELEASE, '-O3 -DNDEBUG');
+  assert.equal(published.effectiveOptions.GGML_VULKAN, 'ON');
+  assert.doesNotMatch(JSON.stringify(published), /private\/builder/);
+  assert.equal(JSON.stringify(cache), before);
+});
 
 function fixture(t: { after(fn: () => void): void }) {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-f32-'));

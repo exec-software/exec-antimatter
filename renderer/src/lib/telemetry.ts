@@ -16,7 +16,7 @@ export const formatSeconds = (seconds: number) =>
 export const formatClock = (timestamp: number) =>
   new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
-// Function words as the Liz Observatory's research view counts them; fn% is their share of all words.
+// Function words counted by the research view; fn% is their share of all words.
 const FUNCTION_WORDS = new Set(
   (
     'the and of to a in is it that i you he she was for on are with as at be this have but not or by we ' +

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Cuts release builds of the internal projects Antimatter ships and copies their artifacts
+// Cuts release builds of the companion projects Antimatter ships and copies their artifacts
 // into vendor/<name>/, together with canonical, reproducible provenance. Nothing under vendor is
 // replaced until every selected dependency has built, copied, and verified in staging.
 //

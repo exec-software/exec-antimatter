@@ -1,7 +1,9 @@
 {
   "name": "antimatter",
-  "version": "17.0.0",
-  "releaseVersion": "v14",
+  "license": "MIT",
+  "funding": "https://www.buymeacoffee.com/execsoftware",
+  "version": "18.0.0",
+  "releaseVersion": "v18",
   "description": "Multi-model AI coding assistant with local tools and orchestration",
   "desktopName": "Antimatter",
   "author": "Execute",
@@ -29,6 +31,7 @@
     "release:linux": "node scripts/release-linux.mjs",
     "release:publish": "node scripts/publish-release.mjs",
     "release:version": "node scripts/set-release-version.mjs",
+    "release:stage": "node scripts/stage-lich-release.mjs",
     "release:lich": "node scripts/stage-lich-release.mjs",
     "licenses:beholdd": "node scripts/generate-beholdd-licenses.mjs",
     "licenses:beholdd:check": "node scripts/generate-beholdd-licenses.mjs --check",
@@ -57,7 +60,7 @@
     "@codemirror/lint": "^6.9.7",
     "@codemirror/state": "^6.7.4",
     "@codemirror/view": "^6.43.11",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
     "codemirror": "^6.0.2",
@@ -70,7 +73,6 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "selfsigned": "^5.5.0",
-    "vscode": "^1.1.37",
     "ws": "^8.21.3"
   },
   "devDependencies": {
@@ -81,13 +83,13 @@
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.3.1",
     "autoprefixer": "^10.4.19",
-    "electron": "44.3.0",
+    "electron": "44.10.2",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.2",
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.4",
     "typescript": "^5.5.2",
-    "vite": "^6.4.3",
+    "vite": "6.4.5",
     "vite-plugin-electron": "^0.28.7",
     "vite-plugin-electron-renderer": "^0.14.6"
   },
@@ -107,6 +109,10 @@
     ],
     "extraResources": [
       {
+        "from": "LICENSE",
+        "to": "ANTIMATTER_LICENSE.txt"
+      },
+      {
         "from": "releases/defaults/WORKFLOW.md",
         "to": "WORKFLOW.md"
       },
@@ -122,11 +128,21 @@
         ]
       },
       {
+        "from": "renderer/src/assets/fonts",
+        "to": "licenses/fonts",
+        "filter": [
+          "README.md",
+          "OFL.txt",
+          "CC0-1.0.txt"
+        ]
+      },
+      {
         "from": "vendor",
         "to": "vendor",
         "filter": [
           "**/*",
-          "!llama-vulkan-f32/**"
+          "!llama-vulkan-f32/**",
+          "!pensieve/**"
         ]
       }
     ],

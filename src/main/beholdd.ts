@@ -9,7 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { abortableRead, LocalInferenceQueue } from './localInferenceQueue';
 
-/** beholdd v2's default listener. The legacy exec-bog service keeps 6767. */
+/** beholdd v2's default listener. Legacy external servers commonly use 6767. */
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 6768;
 

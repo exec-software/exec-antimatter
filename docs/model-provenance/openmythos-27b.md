@@ -1,5 +1,10 @@
 # OpenMythos 27B provenance, and what a dense model costs here
 
+> Publication note: host labels and local storage paths are anonymized. Raw workstation
+> captures are not distributed with this note; historical measurements retain their original
+> scope and are not a fresh qualification of another machine.
+
+
 This note records why the `openmythos` orchestration profile gives one 27B model every text role
 on this box, and why it serves Q4_K rather than the Q6_K that was downloaded first. It is evidence
 for a deployment choice. It is not a claim that this model is a better coder than the ones it sits
@@ -22,7 +27,7 @@ someone's machines (`src/main/recipes.ts` says so). The measurements are not, an
 - Parameters: 26,895,998,464. Architecture `qwen35`, 851 tensors, 64 blocks
 - Context in the checkpoint: 262,144 (`qwen35.context_length`)
 
-Held at `/Incubator/Execute/Models/openmythos-27b`. Hashes are of the downloaded files on this
+Held at `<model-cache>/openmythos-27b`. Hashes are of the downloaded files on this
 box, not values copied from the card:
 
 | File | Bytes | SHA-256 |
