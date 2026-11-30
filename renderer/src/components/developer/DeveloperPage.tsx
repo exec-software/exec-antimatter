@@ -28,6 +28,18 @@ const FALLBACK: DeveloperSettings = {
   fileHistory: { enabled: false },
   // Off: unfinished rather than dangerous, but it adds a page and a per-chat document.
   whiteboard: { enabled: false },
+  // Off, and off in three places: the heartbeat, queueing work, and interrupting the person are
+  // separate grants, and none of them is implied by a stored file that predates them.
+  impulse: {
+    enabled: false,
+    tickSeconds: 60,
+    gateProvider: null,
+    gateModel: null,
+    budget: { deliberationsPerHour: 20, actsPerHour: 4, speechPerHour: 2 },
+    mayAct: false,
+    maySpeak: false,
+    actAgentId: null,
+  },
 };
 
 interface Props {

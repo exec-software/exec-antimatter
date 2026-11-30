@@ -8,6 +8,7 @@ import {
   type AutoContinueSettings,
 } from './autoContinue';
 import { DEFAULT_GUARDRAILS, normalizeGuardrails, type GuardrailSettings } from './guardrails';
+import { DEFAULT_IMPULSE, normalizeImpulse, type ImpulseSettings } from '../api/impulse';
 
 /**
  * Developer settings: the switches that change how a turn is run.
@@ -147,6 +148,14 @@ export interface DeveloperSettings {
   hardwareAcceleration: HardwareAccelerationSettings;
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
+  /**
+   * Experimental: a heartbeat that lets a model begin a turn itself.
+   *
+   * `enabled` only starts the heartbeat. It cannot queue work or say anything to anyone until
+   * `mayAct` and `maySpeak` are turned on separately, because those are three different decisions
+   * and only the first one is cheap to undo. See `src/api/impulse.ts`.
+   */
+  impulse: ImpulseSettings;
 }
 
 /**
@@ -191,6 +200,7 @@ export const DEFAULT_DEVELOPER_SETTINGS: DeveloperSettings = {
   hardwareAcceleration: DEFAULT_HARDWARE_ACCELERATION,
   fileHistory: DEFAULT_FILE_HISTORY,
   whiteboard: DEFAULT_WHITEBOARD,
+  impulse: DEFAULT_IMPULSE,
 };
 
 /** Electron owns the real userData path; main sets it once at startup. */
@@ -212,6 +222,7 @@ export function normalize(value: unknown): DeveloperSettings {
     hardwareAcceleration: normalizeHardwareAcceleration(source.hardwareAcceleration),
     fileHistory: normalizeFileHistory(source.fileHistory),
     whiteboard: normalizeWhiteboard(source.whiteboard),
+    impulse: normalizeImpulse(source.impulse),
   };
 }
 

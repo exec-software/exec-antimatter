@@ -2036,6 +2036,10 @@ export default function App() {
                  */
                 <UniversePage
                   onLeave={() => setPage('chat')}
+                  // Code is a universe served by a page it already had. The switcher goes there
+                  // rather than assembling a worse copy of the Code tab out of generic panels.
+                  onOpenPage={(target) => navigatePage(target as AppPage)}
+                  onManageConnections={() => openSettings({ section: 'models', detail: 'sources' })}
                   atoma={(control) => (
                     <AtomaDock
                       messages={activeThread?.messages ?? []}

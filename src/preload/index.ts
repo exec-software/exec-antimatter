@@ -253,6 +253,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   reportError: (report: unknown) => ipcRenderer.send('renderer:error', report),
 
   // Experimental: one planning surface per conversation. Refused by main when the flag is off.
+  /**
+   * The impulse loop. Read-only but for the three verbs, and none of them starts a turn.
+   *
+   * `publish` is the same door the API uses: it offers an impulse and the gate still decides.
+   * `tick` runs one beat now, for someone watching the panel. `forget` discards what it carries.
+   */
+  impulse: {
+    state: () => ipcRenderer.invoke('impulse:state'),
+    journal: (limit?: number) => ipcRenderer.invoke('impulse:journal', limit),
+    counters: () => ipcRenderer.invoke('impulse:counters'),
+    tick: () => ipcRenderer.invoke('impulse:tick'),
+    publish: (input: unknown) => ipcRenderer.invoke('impulse:publish', input),
+    forget: () => ipcRenderer.invoke('impulse:forget'),
+  },
   whiteboard: {
     get: (threadId: string) => ipcRenderer.invoke('whiteboard:get', threadId),
     edit: (threadId: string, edits: unknown[]) => ipcRenderer.invoke('whiteboard:edit', threadId, edits),
@@ -269,6 +283,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
     generators: () => ipcRenderer.invoke('universes:generators'),
     bindGenerator: (generatorId: string, patch: unknown) =>
       ipcRenderer.invoke('universes:bindGenerator', generatorId, patch),
+
+    // The persistent render queue; local submissions run one at a time.
+    jobs: () => ipcRenderer.invoke('generators:jobs'),
+    queue: (order: unknown) => ipcRenderer.invoke('generators:queue', order),
+    cancel: (jobId: string) => ipcRenderer.invoke('generators:cancel', jobId),
+    clearFinished: () => ipcRenderer.invoke('generators:clearFinished'),
+    removeOneOff: (takeId: string) => ipcRenderer.invoke('generators:removeOneOff', takeId),
+    adoptOneOff: (takeId: string, productionId: string) => ipcRenderer.invoke('generators:adoptOneOff', takeId, productionId),
+    /** The queue changed: a job started, progressed, finished or failed. */
+    onQueueChanged: (callback: (state: unknown) => void) => subscribe('generators:changed', callback),
   },
 
   // The Movie universe's own documents. Refused by main when Movie is not entitled.
@@ -287,6 +311,60 @@ contextBridge.exposeInMainWorld('electronAPI', {
      */
     onChanged: (callback: (event: { productionId: string | null }) => void) =>
       subscribe('movie:changed', callback),
+  },
+
+  imageEditor: {
+    list: () => ipcRenderer.invoke('image-editor:list'),
+    create: (options: unknown) => ipcRenderer.invoke('image-editor:create', options),
+    read: (id: string) => ipcRenderer.invoke('image-editor:read', id),
+    edit: (id: string, revision: number, edits: unknown) => ipcRenderer.invoke('image-editor:edit', id, revision, edits),
+    undo: (id: string, revision: number) => ipcRenderer.invoke('image-editor:undo', id, revision),
+    redo: (id: string, revision: number) => ipcRenderer.invoke('image-editor:redo', id, revision),
+    remove: (id: string) => ipcRenderer.invoke('image-editor:remove', id),
+    importRaster: (id: string, revision: number, image: unknown) => ipcRenderer.invoke('image-editor:importRaster', id, revision, image),
+    readAsset: (id: string, assetId: string) => ipcRenderer.invoke('image-editor:readAsset', id, assetId),
+    importDocument: (json: string) => ipcRenderer.invoke('image-editor:importDocument', json),
+    exportDocument: (id: string) => ipcRenderer.invoke('image-editor:exportDocument', id),
+    chooseRaster: (id: string, revision: number) => ipcRenderer.invoke('image-editor:chooseRaster', id, revision),
+    importProject: () => ipcRenderer.invoke('image-editor:importProject'),
+    exportProject: (id: string) => ipcRenderer.invoke('image-editor:exportProject', id),
+    exportPng: (name: string, dataUrl: string) => ipcRenderer.invoke('image-editor:exportPng', name, dataUrl),
+    onChanged: (callback: (event: { documentId: string | null }) => void) => subscribe('image-editor:changed', callback),
+  },
+
+  imageGeneration: {
+    state: () => ipcRenderer.invoke('image-generation:state'),
+    configure: (profile: unknown) => ipcRenderer.invoke('image-generation:configure', profile),
+    start: (request: unknown) => ipcRenderer.invoke('image-generation:start', request),
+    cancel: (id: string) => ipcRenderer.invoke('image-generation:cancel', id),
+    onChanged: (callback: (state: unknown) => void) => subscribe('image-generation:changed', callback),
+  },
+
+  audioEditor: {
+    list: () => ipcRenderer.invoke('audio-editor:list'),
+    create: (options: unknown) => ipcRenderer.invoke('audio-editor:create', options),
+    read: (id: string) => ipcRenderer.invoke('audio-editor:read', id),
+    edit: (id: string, revision: number, edits: unknown) => ipcRenderer.invoke('audio-editor:edit', id, revision, edits),
+    undo: (id: string, revision: number) => ipcRenderer.invoke('audio-editor:undo', id, revision),
+    redo: (id: string, revision: number) => ipcRenderer.invoke('audio-editor:redo', id, revision),
+    remove: (id: string) => ipcRenderer.invoke('audio-editor:remove', id),
+    importAudio: (id: string, revision: number, audio: unknown) => ipcRenderer.invoke('audio-editor:importAudio', id, revision, audio),
+    readAsset: (id: string, assetId: string) => ipcRenderer.invoke('audio-editor:readAsset', id, assetId),
+    importDocument: (json: string) => ipcRenderer.invoke('audio-editor:importDocument', json),
+    exportDocument: (id: string) => ipcRenderer.invoke('audio-editor:exportDocument', id),
+    chooseAudio: (id: string, revision: number, trackId?: string, start?: number) => ipcRenderer.invoke('audio-editor:chooseAudio', id, revision, trackId, start),
+    importProject: () => ipcRenderer.invoke('audio-editor:importProject'),
+    exportProject: (id: string) => ipcRenderer.invoke('audio-editor:exportProject', id),
+    exportWav: (name: string, dataUrl: string) => ipcRenderer.invoke('audio-editor:exportWav', name, dataUrl),
+    activity: (state: { playing: boolean; exporting: boolean }) => ipcRenderer.invoke('audio-editor:activity', state),
+    onChanged: (callback: (event: { documentId: string | null }) => void) => subscribe('audio-editor:changed', callback),
+  },
+  audioGeneration: {
+    state: () => ipcRenderer.invoke('audio-generation:state'),
+    configure: (profile: unknown) => ipcRenderer.invoke('audio-generation:configure', profile),
+    start: (request: unknown) => ipcRenderer.invoke('audio-generation:start', request),
+    cancel: (id: string) => ipcRenderer.invoke('audio-generation:cancel', id),
+    onChanged: (callback: (state: unknown) => void) => subscribe('audio-generation:changed', callback),
   },
 
   // The model chat opens on
@@ -558,6 +636,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     route: (text: string, workspace?: string | null) => ipcRenderer.invoke('agents:route', text, workspace),
     cancelTask: (taskId: string) => ipcRenderer.invoke('agents:cancelTask', taskId),
     setSchedulePaused: (taskId: string, paused: boolean) => ipcRenderer.invoke('agents:setSchedulePaused', taskId, paused),
+    reschedule: (taskId: string, change: unknown) => ipcRenderer.invoke('agents:reschedule', taskId, change),
+    runTranscript: (carbonId: string) => ipcRenderer.invoke('agents:runTranscript', carbonId),
     sendMessage: (taskId: string, message: string, interrupt?: boolean) => ipcRenderer.invoke('agents:sendMessage', taskId, message, interrupt),
     removeTask: (taskId: string) => ipcRenderer.invoke('agents:removeTask', taskId),
     /** The carbon behind a run, which is how you open a session after the fact. */
@@ -657,6 +737,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ADR 0001: the per-model half of the old `profiles:` prefix. `resolve` and
   // `setDefaultSettings` act on the default workload, which is what a single override was.
   modelWorkloads: {
+    activate: (providerId: string, modelId: string, workloadId?: string) =>
+      ipcRenderer.invoke('model-workloads:activate', providerId, modelId, workloadId),
     resolve: (providerId: string, modelId: string) => ipcRenderer.invoke('model-workloads:resolve', providerId, modelId),
     setDefaultSettings: (providerId: string, modelId: string, patch: unknown) =>
       ipcRenderer.invoke('model-workloads:setDefaultSettings', providerId, modelId, patch),
@@ -883,6 +965,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveProfile: (input: unknown) => ipcRenderer.invoke('orchestration:save', input),
   removeProfile: (id: string) => ipcRenderer.invoke('orchestration:remove', id),
   onAgentsChanged: (callback: (change: { at: number }) => void) => subscribe('agents:changed', callback),
+  onAgentNotable: (callback: (event: unknown) => void) => subscribe('agents:notable', callback),
+  onAgentActivate: (callback: (event: { taskId: string }) => void) => subscribe('agents:activate', callback),
   onAgentActivity: (callback: (activity: unknown) => void) => subscribe('agents:activity', callback),
   onAgentContent: (callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void) =>
     subscribe('agents:content', callback),

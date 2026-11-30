@@ -21,17 +21,20 @@ to the model you choose when it answers a conversation.
 
 ## Model Library
 
-The three filters apply to both model cards and agent-routing profiles:
+Each model appears once in the library tree, with its profiles beneath it. The library starts
+with all deployments visible. The filters and profile pills identify:
 
 - **Local:** a model running on one computer, including a self-hosted source reached over a LAN.
 - **Distributed:** a model using configured peers or explicitly assigned to this category.
-- **Provider:** hosted/BYOK sources.
+- **Hosted:** hosted/BYOK sources.
 
-Use **Rename** directly on a card. **Edit settings** includes the card's category, model
-metadata, instructions, context/output limits, tool-batch limit, compaction, and supported
-thinking levels. The model's API identifier stays unchanged. **Hide** removes a card from the
-ordinary view; enable **Show hidden models** to restore it. Server refreshes preserve these
-choices. Removing an explicitly declared model removes its catalog entry, not its weight files.
+Use **Rename** on the model's tree row. Select a child profile to edit its instructions,
+context/output limits, tool-batch limit, compaction, supported thinking levels, and optional
+engine configuration. **Connection and distribution → Model information** includes category,
+model metadata, **Hide/Restore**, and removal of explicitly declared models. The model's API
+identifier stays unchanged. Enable **Show hidden models** to restore hidden entries. Server
+refreshes preserve these choices. Removing a declaration removes its catalog entry, not its
+weight files. Selecting a tree row only opens its editor; **Use in this chat** activates it.
 
 Thinking controls appear only for recognized source/model combinations. **Default** leaves
 the server's behavior unchanged. Other levels use the relevant protocol's effort or token-budget

@@ -1,17 +1,19 @@
-# Engine profiles on model cards
+# Model profiles and engine configurations
 
 > Publication note: host labels and local storage paths are anonymized. Raw workstation
 > captures are not distributed with this note; historical measurements retain their original
 > scope and are not a fresh qualification of another machine.
 
 
-Open **Model Library → Engine profiles** on a model card. Supported local llama.cpp user services expose separate saved configurations for the same model, so copying a profile does not duplicate its weights, source, or model ID.
+Open **Models → Library**, expand a model, and select a profile. Its **Runtime** section holds the saved engine configuration alongside its prompt, request limits, and connection. Supported local llama.cpp user services expose separate saved configurations for the same model, so copying a profile does not duplicate its weights, source, or model ID.
 
-**Create engine profiles** captures the current service command as a protected **Straight shot** baseline and creates an editable **Orchestration** copy with two slots and up to 32,768 context tokens per slot. Capturing and saving profiles do not change the running engine.
+Enable **Keep an engine configuration with this profile** and save to capture the current service command if it has not been captured before. Capture preserves a protected **Straight shot** baseline and creates an editable **Orchestration** copy with two slots and up to 32,768 context tokens per slot. The profile receives its own saved copy. Capturing and saving do not change the running engine.
 
-Select a saved profile to edit its name, **Context per slot**, and **Parallel slots**. Use **Make a copy** to preserve a configuration before changing it. The original baseline and the active profile are protected; inactive copies can be edited or deleted.
+Select a profile to edit its name, **Context per slot**, **Parallel slots**, and available quantization. Use **Copy profile** to preserve a configuration before changing it. The original baseline and the active engine configuration are protected. Runtime edits are staged in a copy before the prompt profile is linked to them, so a failed save preserves the previous allocation.
 
-Choose **Apply profile** to reload the engine with the saved configuration. The card shows verified per-slot context, slot count, and the total context allocation. Applying Straight shot restores the original service command and removes only Antimatter's own runtime override. Existing model assignments and agent routing bindings stay the same.
+Choose **Use in this chat** to apply the saved engine configuration and then select its prompt profile. Selection changes only after the engine verifies the allocation. Applying Straight shot restores the original service command and removes only Antimatter's own runtime override. Agent routing bindings stay the same. **Refresh** retries a failed status read or checks whether a busy engine is now idle without discarding unsaved profile edits.
+
+The **Connection and distribution** section retains the exact source/model identity, discovered-node selection with reachability and measured memory, manual peer addresses, and model metadata. Peer selection records the expected hosts; the engine's RPC configuration still needs to match. **Model information** also contains Hide/Restore and removal of explicitly declared models. Neither removes weight files.
 
 Context is per slot: 32,768 tokens × 2 slots allocates a 65,536-token pool. More slots allow concurrent inference requests, including subagents; additional requests queue at the engine. They do not create agents automatically. The prompt budget used by chats, delegated agents, and orchestrated runs is capped to the active engine's context, even if an older prompt override was larger. A reduced allocation also caps the reply reservation to one quarter of that context so project instructions and tool results still fit. Switching back restores the original capacity and reply budget without rewriting saved preferences.
 

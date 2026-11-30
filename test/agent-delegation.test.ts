@@ -228,7 +228,13 @@ test('the conversation is offered start_agent and wait_for_agents, listing the a
   const { agents } = conversation(setup, 'full');
   const offered = agents.runtime.enabledTools();
   const names = offered.map((candidate) => candidate.tool.name);
-  assert.deepEqual(names, ['read_file', 'write_file', 'start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent']);
+  assert.deepEqual(names, [
+    'read_file', 'write_file',
+    'start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent',
+    // The scheduling tools ride on the same install, so they are offered and withheld by the
+    // same rule: the conversation gets them and no agent ever does.
+    'schedule_task', 'list_schedules', 'update_schedule', 'cancel_schedule',
+  ]);
 
   const entry = offered.find((candidate) => candidate.tool.name === 'start_agent')!;
   assert.equal(entry.serverId, delegation.SERVER_ID);

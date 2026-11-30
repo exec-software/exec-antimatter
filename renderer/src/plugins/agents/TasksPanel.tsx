@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
-import { CircleStop, Clock, ListTodo, Pause, Play, Send, Sparkles, Trash2, Wand2 } from 'lucide-react';
-import type { AgentTask } from '../../types';
+import { Bell, CircleStop, Clock, ListTodo, Pause, Pencil, Play, Send, Sparkles, Trash2, Wand2, X } from 'lucide-react';
+import type { AgentNotifyPolicy, AgentTask } from '../../types';
 import { useShell } from '../shell';
 import { actions, useAgents } from './store';
 import { relativeTime, STATES } from './presentation';
+import { RunHistory, RunStrip } from './RunHistory';
+import { NotifyPicker, SchedulePicker } from './SchedulePicker';
+import { INITIAL, fromSpec, toSpec, type FormState } from './scheduleForm';
 import { SubagentSheet } from '../../components/chat/SubagentSheet';
 
 /**
@@ -34,21 +37,34 @@ function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduled
   const { workspace, sources } = useShell();
   const [text, setText] = useState('');
   const [agentId, setAgentId] = useState('');
-  const [everyMinutes, setEvery] = useState(scheduledOnly ? '60' : '');
+  /** Off for one-off work in the queue; always on in the Schedules panel. */
+  const [repeating, setRepeating] = useState(scheduledOnly);
+  const [form, setForm] = useState<FormState>(INITIAL);
+  const [notify, setNotify] = useState<AgentNotifyPolicy>('notable');
   const selected = state.agents.find((agent) => agent.id === agentId);
 
   const submit = async () => {
     const prompt = text.trim();
     if (!prompt || state.working) return;
-    const minutes = everyMinutes.trim() ? Number(everyMinutes) : null;
-    if ((scheduledOnly && minutes === null) || (minutes !== null && (!Number.isSafeInteger(minutes) || minutes < 1 || !agentId))) {
-      actions.reportError('Choose an agent and a repeat interval of at least one minute for scheduled work.');
-      return;
+
+    let spec = null;
+    if (repeating) {
+      if (!agentId) {
+        actions.reportError('Choose an agent for scheduled work: the router picks one for a single request, not for a standing job.');
+        return;
+      }
+      const built = toSpec(form);
+      if ('error' in built) {
+        actions.reportError(built.error);
+        return;
+      }
+      spec = built.spec;
+      if (!workspace) {
+        actions.reportError('Open a project workspace before scheduling unattended work.');
+        return;
+      }
     }
-    if (minutes && !workspace) {
-      actions.reportError('Open a project workspace before scheduling unattended work.');
-      return;
-    }
+
     // An agent that pins no model should answer on whatever you are talking to.
     try {
       await window.electronAPI.agents.useSource(sources.activeProviderId, sources.activeModelId);
@@ -63,9 +79,10 @@ function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduled
         // The first clause is a better label than a truncation of the whole brief.
         title: prompt.split(/[.\n]/)[0]?.slice(0, 58) || 'Untitled task',
         prompt,
-        source: minutes ? 'schedule' : 'manual',
+        source: spec ? 'schedule' : 'manual',
         workspace,
-        everyMinutes: minutes,
+        spec,
+        notify: spec ? notify : undefined,
       });
       if (!task) return;
     } else {
@@ -73,7 +90,7 @@ function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduled
       if (!await actions.route(prompt, workspace)) return;
     }
     setText('');
-    setEvery('');
+    setForm(INITIAL);
     onDone();
   };
 
@@ -93,28 +110,29 @@ function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduled
           className={`${field} resize-y font-sans`}
         />
       </div>
-      <div className="grid min-w-0 grid-cols-2 gap-2">
-        <div className="min-w-0">
-          <label className={label}>Agent</label>
-          <select value={agentId} onChange={(event) => setAgentId(event.target.value)} className={field}>
-            <option value="">{scheduledOnly ? 'Choose an agent' : 'Let the router choose'}</option>
-            {state.agents.map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="min-w-0">
-          <label className={label}>Repeat (minutes)</label>
-          <input
-            value={everyMinutes}
-            onChange={(event) => setEvery(event.target.value.replace(/[^0-9]/g, ''))}
-            placeholder="once"
-            className={field}
-          />
-        </div>
+      <div className="min-w-0">
+        <label className={label}>Agent</label>
+        <select value={agentId} onChange={(event) => setAgentId(event.target.value)} className={field}>
+          <option value="">{repeating ? 'Choose an agent' : 'Let the router choose'}</option>
+          {state.agents.map((agent) => (
+            <option key={agent.id} value={agent.id}>
+              {agent.name}
+            </option>
+          ))}
+        </select>
       </div>
+      {!scheduledOnly && (
+        <label className="flex items-center gap-1.5 text-[11px] text-ink-2">
+          <input type="checkbox" checked={repeating} onChange={(event) => setRepeating(event.target.checked)} />
+          <span>Run this again on a schedule</span>
+        </label>
+      )}
+      {repeating && (
+        <div className="space-y-2 rounded-md border border-line-soft bg-surface-3/40 p-2">
+          <SchedulePicker form={form} onChange={setForm} />
+          <NotifyPicker value={notify} onChange={setNotify} />
+        </div>
+      )}
       <p className="truncate text-[10px] text-ink-3" title={workspace ?? undefined}>
         {workspace ? `Runs in ${workspace}` : 'Runs in the current workspace'}
       </p>
@@ -129,8 +147,8 @@ function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduled
           onClick={() => void submit()}
           className="flex items-center gap-1.5 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:opacity-40"
         >
-          {agentId ? <Send size={12} /> : <Wand2 size={12} />}
-          {minutesLabel(everyMinutes, agentId)}
+          {repeating ? <Clock size={12} /> : agentId ? <Send size={12} /> : <Wand2 size={12} />}
+          {repeating ? 'Create schedule' : agentId ? 'Dispatch' : 'Route it'}
         </button>
         <button type="button" onClick={onDone} className={button}>
           Cancel
@@ -141,15 +159,57 @@ function Composer({ onDone, scheduledOnly = false }: { onDone(): void; scheduled
   );
 }
 
-const minutesLabel = (minutes: string, agentId: string): string => minutes.trim() ? 'Create schedule' : agentId ? 'Dispatch' : 'Route it';
-
 function Session({ task, onBack }: { task: AgentTask; onBack(): void }) {
   return <SubagentSheet width="100%" taskId={task.id} subagent={null} turnIsActive={task.state === 'running'} onClose={onBack} />;
+}
+
+const NOTIFY_LABEL: Record<AgentNotifyPolicy, string> = {
+  notable: 'when a run finds something worth knowing, and whenever one fails',
+  always: 'after every run',
+  never: 'never — results stay in the history below',
+};
+
+/** Changing a live schedule in place, rather than deleting it and building it again. */
+function Editor({ task, onDone }: { task: AgentTask; onDone(): void }) {
+  const state = useAgents();
+  const [form, setForm] = useState<FormState>(() => fromSpec(task.spec));
+  const [notify, setNotify] = useState<AgentNotifyPolicy>(task.notify ?? 'notable');
+
+  const save = async () => {
+    const built = toSpec(form);
+    if ('error' in built) {
+      actions.reportError(built.error);
+      return;
+    }
+    const updated = await actions.reschedule(task.id, { spec: built.spec, notify });
+    if (updated) onDone();
+  };
+
+  return (
+    <div className="space-y-2 border-t border-line-soft bg-surface-3/40 p-2">
+      <SchedulePicker form={form} onChange={setForm} />
+      <NotifyPicker value={notify} onChange={setNotify} />
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={state.working}
+          onClick={() => void save()}
+          className="rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-on-primary transition hover:bg-primary-strong disabled:opacity-40"
+        >
+          Save schedule
+        </button>
+        <button type="button" onClick={onDone} className={button}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function Row({ task }: { task: AgentTask }) {
   const state = useAgents();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editing, setEditing] = useState(false);
   useTicker(task.state === 'running');
 
   const look = STATES[task.state];
@@ -158,7 +218,8 @@ function Row({ task }: { task: AgentTask }) {
   const when = task.state === 'queued' && task.dueAt ? relativeTime(task.dueAt) : relativeTime(task.finishedAt ?? task.startedAt ?? task.createdAt);
 
   return (
-    <div className="group flex min-w-0 items-start gap-1.5 border-b border-line-soft px-2.5 py-2">
+    <div className="min-w-0 border-b border-line-soft">
+    <div className="group flex min-w-0 items-start gap-1.5 px-2.5 py-2">
       <button
         type="button"
         onClick={() => void actions.openSession(task.id)}
@@ -177,16 +238,23 @@ function Row({ task }: { task: AgentTask }) {
           {task.error ? ` · ${task.error}` : ''}
         </span>
         {task.schedule && <span className="mt-1 block space-y-1 text-[11px] text-ink-3">
-          <span className="block">{task.schedule} · {task.paused ? 'Future runs paused' : task.dueAt ? `Next: ${new Date(task.dueAt).toLocaleString()}` : 'Ready'}</span>
+          <span className="flex items-center gap-1.5">
+            <span>{task.schedule} · {task.paused ? 'Future runs paused' : task.dueAt ? `Next: ${new Date(task.dueAt).toLocaleString()}` : 'Ready'}</span>
+            <RunStrip runs={task.runs ?? []} />
+          </span>
           <span className="block truncate" title={task.workspace ?? undefined}>Workspace: {task.workspace ?? 'App workspace at run time'}</span>
           <span className="block">Model: {agent?.model ? `${agent.provider || 'Matching source'} / ${agent.model}` : 'Agent profile or app default at run time'} · {agent?.access === 'full' ? 'Full access' : 'Read-only unattended'}</span>
-          <span className="block">Last result: {task.finishedAt ? `${new Date(task.finishedAt).toLocaleString()} — ${task.error || task.summary || 'Finished'}` : 'Not run yet'}</span>
+          <span className="block">Tells you: {NOTIFY_LABEL[task.notify ?? 'notable']}</span>
         </span>}
       </button>
       {task.schedule ? <div className="flex shrink-0 flex-col gap-1">
         <button type="button" disabled={state.working} onClick={() => void actions.setSchedulePaused(task.id, !task.paused)}
           className={button} title="A running task can finish; pausing prevents its next run.">
           {task.paused ? <Play size={12} /> : <Pause size={12} />}{task.paused ? 'Resume' : 'Pause'}
+        </button>
+        <button type="button" disabled={state.working} onClick={() => setEditing(!editing)}
+          className={button} title="Change when this runs and when it speaks.">
+          {editing ? <X size={12} /> : <Pencil size={12} />}{editing ? 'Close' : 'Edit'}
         </button>
         <button type="button" disabled={task.state === 'running' || state.working}
           onClick={() => { if (confirmDelete) void actions.removeTask(task.id); else setConfirmDelete(true); }}
@@ -202,6 +270,15 @@ function Row({ task }: { task: AgentTask }) {
       >
         {task.state === 'running' || task.state === 'queued' ? <CircleStop size={12} /> : <Trash2 size={12} />}
       </button>}
+    </div>
+    {editing && <Editor task={task} onDone={() => setEditing(false)} />}
+    {/* A schedule's whole point is the sequence, so the sequence is on the row rather than
+        behind a click: what it has been finding is the thing you came to the panel to read. */}
+    {task.schedule && !editing && (task.runs?.length ?? 0) > 0 && (
+      <div className="px-2.5 pb-2">
+        <RunHistory runs={task.runs ?? []} />
+      </div>
+    )}
     </div>
   );
 }
@@ -231,8 +308,10 @@ export function TasksPanel({ scheduledOnly = false }: { scheduledOnly?: boolean 
         )}
       </div>
       {scheduledOnly && <p className="border-b border-line-soft px-3 py-2 text-xs leading-relaxed text-ink-3">
-        Schedules run on this computer while Antimatter is open, including in the tray. Keep it awake and its inference source available.
-        The first run starts when created; subsequent runs wait the chosen interval after completion. Pausing lets a current run finish.
+        Schedules run on this computer while Antimatter is open, including in the tray. Keep it awake and its inference
+        source available. Each run gets its own transcript and is told what the previous run reported, so a monitor can
+        say what has changed. Pausing lets a current run finish. Atoma can set these up from a conversation, and they
+        appear here.
       </p>}
 
       {state.error && (
@@ -243,6 +322,52 @@ export function TasksPanel({ scheduledOnly = false }: { scheduledOnly?: boolean 
         >
           {state.error}
         </button>
+      )}
+
+      {/* What the schedules found while nobody was looking. The desktop notification is gone by
+          now and the carbon is a file; this is the part that is still here when you come back. */}
+      {state.notable.length > 0 && (
+        <div className="min-w-0 shrink-0 border-b border-accent/40 bg-accent/10">
+          <div className="flex items-center gap-1.5 px-2.5 pt-1.5">
+            <Bell size={11} className="shrink-0 text-accent" />
+            <span className="min-w-0 flex-1 truncate text-[10px] font-medium uppercase tracking-wide text-accent">
+              {state.notable.length} result{state.notable.length === 1 ? '' : 's'} worth reading
+            </span>
+            <button
+              type="button"
+              onClick={() => actions.acknowledge()}
+              className="shrink-0 text-[10px] text-ink-3 transition hover:text-ink-2"
+            >
+              Clear all
+            </button>
+          </div>
+          <ul className="space-y-1 px-2.5 pb-2 pt-1">
+            {state.notable.slice(0, 5).map((entry) => (
+              <li key={`${entry.taskId}-${entry.at}`} className="flex min-w-0 items-start gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void actions.openSession(entry.taskId)}
+                  className="min-w-0 flex-1 text-left"
+                  title="Open this task"
+                >
+                  <span className={`block text-[11px] font-medium ${entry.failed ? 'text-danger' : 'text-ink'}`}>
+                    {entry.title}
+                  </span>
+                  <span className="block text-[11px] leading-snug text-ink-2">{entry.note}</span>
+                  <span className="block text-[10px] text-ink-3">{relativeTime(entry.at)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => actions.acknowledge(entry.taskId)}
+                  className="mt-0.5 shrink-0 rounded p-0.5 text-ink-3 transition hover:text-ink"
+                  title="Dismiss"
+                >
+                  <X size={11} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       {composing && <Composer scheduledOnly={scheduledOnly} onDone={() => setComposing(false)} />}
@@ -262,8 +387,9 @@ export function TasksPanel({ scheduledOnly = false }: { scheduledOnly?: boolean 
               {scheduledOnly ? 'No scheduled work yet.' : 'Nothing queued.'}
             </p>
             <p className="mt-1.5">
-              Dispatch an agent, or describe the work and let the main model pick one. Give it a repeat
-              interval and it becomes a scheduled task.
+              Dispatch an agent, or describe the work and let the main model pick one. Tick
+              &ldquo;run this again on a schedule&rdquo; and it becomes a scheduled task — or just ask Atoma to keep an
+              eye on something, and it will set one up.
             </p>
           </div>
         ) : (

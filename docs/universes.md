@@ -3,7 +3,7 @@
 A universe is the workbench Antimatter is wearing.
 
 Antimatter began as a coding tool with a chat down one side. That is one universe — **Code** — and
-it is only the default because it was first. Someone cutting a film, mixing a record or grading
+it opens the existing Code editor. The Universes page also opens Movie, Image, and Audio. Someone cutting a film, mixing a record or grading
 photographs needs a different surface, different tools and a different vocabulary, but the same
 conversation, the same models, the same workspace and the same machine underneath. A universe is
 that surface: a declared workbench the application assembles, not a second application you
@@ -33,8 +33,10 @@ so "is this licensed" is never a question each panel answers for itself.
 | --- | --- | --- |
 | Code | built-in | The workspace, file tree, language tools and terminal Antimatter started as. |
 | Movie | included | A hybrid film workbench. The first expansion. |
+| Image | included | A layered canvas for painting, composition, and generated images. |
+| Audio | included | A multitrack workstation for arranging recordings, music, sound effects, and speech. |
 
-Both are declared in `src/api/universeCatalog.ts`. Code is `built-in`, which means it can never be
+These are declared in `src/api/universeCatalog.ts`. Code is `built-in`, which means it can never be
 closed by a licence check — see *Licensing* below.
 
 ## The parts
@@ -42,12 +44,16 @@ closed by a licence check — see *Licensing* below.
 | File | What it holds |
 | --- | --- |
 | `src/api/universes.ts` | Manifests, panels, layouts, and the parser both built-ins and expansions go through. |
-| `src/api/universeCatalog.ts` | The Code and Movie manifests, and the generator specs. Data only. |
+| `src/api/universeCatalog.ts` | The built-in universe manifests and generator specs. Data only. |
 | `src/api/universeLicences.ts` | Grants, entitlement, and the canonical payload a signature covers. Pure. |
 | `src/api/generators.ts` | The generator contract: adapters, capabilities, requests, jobs. |
 | `src/api/movie.ts` | The production document and its edits. |
 | `src/main/universes.ts` | The registry: manifests, layouts, grants, bindings. The one enforcement point. |
 | `src/main/movie.ts` | Production documents and their assets, one directory each. |
+| `src/main/generatorQueue.ts` | Persistent render jobs and backend adapters. |
+| `src/api/audioEditor.ts`, `src/main/audioDocuments.ts` | Audio sessions, non-destructive edits, WAV assets, and portable projects. |
+| `src/api/audioGeneration.ts`, `src/main/audioGeneration.ts` | Music, effects, and speech profiles and persisted generation jobs. |
+| Beholdd `runtimes/media/` | Server-owned Wan model worker; Antimatter connects through Beholdd's video API. |
 | `src/main/movieTools.ts` | The Movie tools, answered here because the store is here. |
 | `mcp/tools/movie.ts` | The same tools as the model reads them. |
 | `renderer/src/components/universes/` | The workbench, the Movie panels, and Atoma. |
@@ -59,10 +65,16 @@ universes/
   layouts/<id>.json      how the person arranged that workbench
   licences/<id>.json     the grant, if any
   expansions/<id>/       an installed expansion's own manifest and files
-  generators.json        endpoints and units, per machine
+  generators.json        local model/runtime folders and external backend settings
+  queue.json             render history and one-off library metadata
+  audio-generation.json  audio profiles and generation history
+  audio/                 audio sessions, WAV assets, and edit history
+  image-generation.json  image profile and generation history
+  image/                 layered image documents, assets, and edit history
   movie/
     productions/<id>.json
     assets/<id>/         every take for that production
+    one-offs/            generated clips with no production
 ```
 
 Layouts are not inside the expansion's directory, so an expansion update cannot disturb how
@@ -83,6 +95,90 @@ installed build degrades instead of blanking.
 **Stages** name the shape of the work and bring panels forward. They are not a wizard: entering a
 stage opens what it asks for and closes nothing. Someone who keeps the render queue open through
 every stage keeps it. A workbench that forbade going backwards would be wrong about the work.
+
+## Audio
+
+Choose **Audio** from the universe switcher and create a session or open an `.antaudio` project.
+The arrangement, inspector, generation controls, and floating Atoma conversation share one session.
+
+- Import mono or stereo WAV files and arrange their waveforms on up to 32 tracks.
+- Move and trim clips without changing their source samples; split, duplicate, and remove clips.
+- Adjust clip gain and fades, track gain and pan, mute/solo, and master gain.
+- Play, pause, seek, loop a selected time range, and snap edits to beats or bars. Tempo controls the
+  grid; changing it does not time-stretch existing audio.
+- Undo and redo edits, including agent edits. Completed transactions save automatically.
+- Export an editable `.antaudio` project with embedded sources, or a stereo PCM16 WAV mix at
+  48 kHz. Mix exports are limited to ten minutes; reduce gain if the export reports clipping.
+
+The **Generate audio** tab offers all three capabilities. Each has a saved Beholdd connection and
+model profile, also available under its model's Default profile in **Models**:
+
+| Capability | Initial checkpoint | Controls |
+| --- | --- | --- |
+| Music | `ACE-Step/acestep-v15-xl-turbo-diffusers` | Prompt, optional lyrics and session tempo, length, steps, optional seed. |
+| Sound effects | `OpenMOSS-Team/MOSS-SoundEffect-v2.0` | Prompt, length, steps, optional seed. |
+| Speech | `hexgrad/Kokoro-82M` | Script and voice. |
+
+Generation inserts a new clip on the selected track at the captured playhead position. Changing
+the open session while a job runs does not redirect its result. Deleting the destination prevents
+attachment. Existing clips remain editable, and adding a generated clip is undoable. Beholdd owns
+the runtimes and checkpoints; configure them using its audio runtime documentation. Antimatter
+uses `/v1/audio/models` and `/v1/audio/generations`, and keeps source credentials in the main process.
+
+Jobs persist across launches; interrupted jobs are marked failed rather than submitted again.
+Cancellation targets the particular backend job. Automatic application restarts wait for audio
+generation, playback, and export. Closing the client does not shut down the shared Beholdd service.
+
+Atoma can inspect the open arrangement, edit tracks and clips, undo/redo, and generate audio.
+Mutations require the open document ID and, for edits, its revision. Normal conversation access
+permissions apply, and these editing tools are unavailable to unattended background tasks.
+
+Sessions live in `userData/universes/audio`. Undo history retains up to 50 transactions and 16 MiB
+of document metadata. A session permits 1,024 clips, 128 source assets, and a two-hour timeline;
+source data has separate byte and decoded-sample limits. Portable projects are capped at 192 MiB.
+Imports accept validated PCM16/24/32 or float32 mono/stereo WAV, including supported extensible
+WAV headers. MP3/FLAC import, microphone recording, MIDI, instruments, plugins, automation lanes,
+time stretching, and mastering effects are future work.
+
+## Image
+
+Choose **Image** from the universe switcher and create a canvas or open an `.antimage` project.
+The editor uses the application's appearance settings and the same floating Atoma conversation.
+
+- Paint and erase on paint layers; add editable rectangles, ellipses, and text.
+- Import PNG or JPEG as a raster layer. WebP, SVG, and animated imports are not supported in this release.
+- Move, scale, rotate, reorder, duplicate, hide, or lock layers. Adjust opacity and blend mode.
+- Use a rectangular selection to crop, or resize the canvas with or without scaling its contents.
+- Zoom, fit, and pan the canvas. Tool shortcuts are shown in their tooltips; Ctrl/Cmd+Z undoes
+  a transaction, and Ctrl/Cmd+Shift+Z redoes it.
+- Export a flattened PNG or an editable `.antimage` file with its raster assets embedded.
+
+Documents save after each completed edit in `userData/universes/image`. Undo and redo survive
+reopening a document, bounded to 50 transactions and 16 MiB of history. Canvas size is limited
+to 16 megapixels, with up to 128 layers and a separate aggregate raster allocation limit.
+Portable projects preserve layers and assets; they start a new document and undo history when imported.
+This release does not import PSD files or implement adjustment layers, masks, or color-managed print workflows.
+
+The **Generate** tab uses the saved image model profile. Select a Beholdd connection serving
+`Tongyi-MAI/Z-Image-Turbo`, or configure an OpenAI-compatible image endpoint that returns
+base64 image data. Beholdd image jobs use `/v1/images` and are separate from chat and video jobs.
+Credentials remain in the main process. A result becomes a new raster layer in the document that
+requested it, even if another document is now open. Failed or cancelled requests do not replace
+existing layers. Explicit application exit cancels the owned request; closing the window to the
+tray keeps it running.
+
+Z-Image-Turbo is text-to-image. The generation prompt does not send the current canvas as an
+image reference or perform instruction-based inpainting. The current Beholdd implementation
+runs the official Diffusers pipeline in its managed ROCm worker; it does not claim native HAG execution.
+
+Atoma can inspect the open document with `image_editor_read`, apply atomic `image_editor_edit`
+transactions, and undo/redo with `image_editor_history`. The current revision is required for
+edits so a stale agent response cannot overwrite newer work. Editing, history, and generation
+also require `expectedDocumentId` from the preceding read. This checks that the same image is
+still open; it does not select another document. `image_editor_generate`,
+`image_editor_generation_status`, and `image_editor_cancel_generation` operate on the same
+image generation profile and document. These interactive tools do not grant an unattended agent
+access to whichever image a person happens to have open.
 
 ## Movie, and why it is not Lightroom
 
@@ -112,62 +208,137 @@ Two consequences worth stating:
 - **The cut is meaningful before any pixels exist.** Lay out a five-minute film in slugs, feel its
   rhythm, and only then spend GPU-hours on the shots that survived.
 
-A take records the prompt and seed it was *actually* made from, not the shot's current ones. The
-shot's prompt moves on; the take's did not, and without that a take cannot be reproduced — which
-is the whole reason for keeping takes.
+A take retains its submitted prompt, generator, dimensions, and any seed the adapter supports.
+These records stay with the take when the shot changes. Hosted video APIs do not necessarily
+accept or report a seed; those takes make no promise of reproducibility.
 
-The stages are Premise → Boards → Shots → Cut → Finish. That is the order work usually starts in,
+The stages are Quick → Premise → Boards → Shots → Cut → Finish. That is the order work usually starts in,
 not an order it has to proceed in.
 
 ## Generators
 
-Antimatter's existing sources answer with tokens. Nothing in that stack can make a frame of video:
-llama.cpp runs transformers, and a video model is a diffusion pipeline with a sampler, a VAE and a
-scheduler that has no business inside a chat completion. So rather than bend the source
-abstraction until it fits, a universe declares **generators** — a much smaller contract whose only
-job is "take a prompt and some references, come back with a file".
+Video generation uses a separate media-job contract: submit a prompt, follow a job, and save its
+result. It does not depend on the model selected for the chat. Generators are optional; a production
+can be written, boarded, and arranged before a backend is configured.
 
-Adapters, not one protocol, because there is no standard here and pretending otherwise would mean
-a compatibility layer that is wrong for every backend:
+### Configure a backend
 
-| Adapter | What it talks to |
+Open **Universes → Movie → Generators**, enable **Wan 2.2**, choose an existing **Beholdd
+connection**, and select **Save generator**. **Manage connections** opens Settings → Models →
+Sources. The selector offers saved Beholdd connections and keeps the chosen connection identity;
+it never switches to another server when the selected connection disappears. Connection updates
+are reflected without reopening the Movie workbench. Configuration drafts survive closing the panel.
+
+The server address is displayed read-only. Movie uses the saved connection and its credential in
+the main process; it does not ask for a separate endpoint, key, model directory, runtime directory,
+or service. **Advanced** contains only generation steps and guidance. Wan defaults to 50 steps and
+guidance 5. More steps take longer, and guidance above 1 increases memory use. Explicitly saved
+sampling settings are preserved when defaults change.
+
+A **configured** badge confirms the saved settings, not server health or GPU readiness. Before
+submitting a render, Antimatter checks the selected server's `GET /v1/videos/models` capability
+route. A missing model, older server without video support, or connection error is reported on
+the job before video submission. Worker imports and GPU initialization happen in Beholdd when
+it loads the model; runtime failures also appear on the render job.
+
+| Integration | Required setup |
 | --- | --- |
-| `comfy` | A ComfyUI instance on this machine or the LAN — the one most people already run. |
-| `openai-video` | Any OpenAI-shaped video endpoint, hosted or your own. |
-| `unit` | A user systemd unit Antimatter probes and starts on demand, the same arrangement local inference engines already use. The path a packaged expansion takes. |
+| Wan 2.2 | A saved Beholdd connection with its Wan video backend configured. |
+| Wan 2.2 (ComfyUI) | An existing ComfyUI URL and an absolute path to a working API-format workflow JSON on the desktop host. |
+| Video endpoint | An OpenAI-compatible video API base URL, a model name if required, and a credential environment-variable name if authenticated. |
 
-A generator is **never required**. Every universe has to be useful with none configured — you can
-cut, arrange and annotate footage you shot yourself — because the alternative is an expansion that
-is a brochure for a GPU you may not have.
+For an authenticated endpoint, **Credential reference** is the name of an environment variable,
+for example `OPENAI_API_KEY`. Its value must be available to the Antimatter desktop process; the
+settings file stores only the name. A missing referenced variable prevents submission. Do not put
+a key in the endpoint URL or the model field.
 
-Capabilities are carried per generator so the workbench offers what the backend can deliver rather
-than what the marketing said. `fitRequest` trims a request to fit and *returns what it changed*:
-someone who asked for 2K from a 768p model wants the render, and wants to be told it came out at
-768p. Refusing outright would be correct and useless.
+ComfyUI requires an **API-format** export, not the editor's nodes-and-links JSON. The workflow must
+load checkpoints and nodes that exist on that server and save video output. Put `%prompt%` in the positive-prompt node's actual input; a placeholder
+in a label or metadata does not count. An export with only a baked-in prompt is refused before
+submission. Antimatter substitutes
+`%prompt%`, `%negative%`, `%width%`, `%height%`, `%frames%`, `%fps%`, `%seconds%`, `%seed%`, and `%model%`
+in the graph. A placeholder that fills an entire value preserves its numeric type. Only a seed
+substituted into a node input is recorded as a supplied seed. Unbound size, timing, or negative
+prompt controls are noted on the job; the workflow keeps its own values for those inputs.
+For Wan 2.2, `%frames%` is aligned to the model's `4n + 1` frame count (121 frames for a
+five-second request at 24 fps), following [its generation contract](https://github.com/Wan-Video/Wan2.2/blob/main/generate.py).
+The adapter
+uses ComfyUI's [prompt, history, and media routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
+and selects video output rather than an intermediate still preview.
 
-### The packaged model
+The endpoint adapter submits JSON to `POST /videos`, polls `GET /videos/{id}`, and fetches
+`GET /videos/{id}/content`. It follows the [OpenAI video API](https://developers.openai.com/api/reference/resources/videos/methods/create).
+For `api.openai.com`, requests are fitted to supported duration/resolution choices. Compatible
+third-party services can have different limits. Seed and negative-prompt fields are omitted for
+this adapter, with a note on the job; they are supported through ComfyUI placeholders. Failed
+submissions are not automatically retried, to avoid creating duplicate paid jobs.
 
-**Wan 2.2 (`Wan-AI/Wan2.2-TI2V-5B`), Apache-2.0.**
+### Wan through Beholdd
 
-Chosen on licence grounds as much as technical ones. Apache-2.0 means weights that can be
-redistributed inside a paid expansion without negotiating terms, and of the current open video
-models it is the only one where that is true. The alternatives are better on paper and worse on
-paper's terms:
+The Movie test model is [Wan2.2-TI2V-5B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B-Diffusers).
+Its catalogue metadata carries the pinned revision, Apache-2.0 licence, and expected download size.
+Selecting it does not download weights. The existing checkpoint can stay in its downloaded folder.
 
-- **MiniMax H3 / Hailuo 3.0** does 15-second 2K clips with native stereo audio, which is the
-  closest thing to what we actually want. But only H3-Base is open — reported as 33B and capping
-  out near 768p locally, with Context-IR and 2K regenerate staying API-side — and reports of its
-  weights licence describe both a revenue cap on commercial use and territory exclusions covering
-  the US, EU, UK and KR. Not something we can ship. Perfectly usable through `openai-video` by
-  someone who has accepted those terms themselves.
-- **LTX-2.x** is the fastest, has audio, and LTX-2.3 is credited with 4K. VRAM claims across
-  sources range from 8 GB to 32 GB, and it is a community licence with conditions.
-- **HunyuanVideo 1.5** is strong per unit of hardware (~14 GB with offloading) under a custom
-  community licence.
+Beholdd owns model loading, GPU execution, progress, cancellation, and generated media. Its initial
+Wan backend runs Diffusers/PyTorch in a supervised worker under `runtimes/media`. The current
+validated dependency profile targets Linux x86_64, Python 3.12, and ROCm gfx1151. Other accelerator
+profiles need their own dependency qualification. From the **Beholdd** checkout:
 
-Because the catalogue is data, changing the packaged default is an edit to `GENERATOR_SPECS` and
-nothing else. A test asserts that any spec which ships weights ships them under a
-redistributable licence.
+```bash
+python3 tools/install-media-runtime.py \
+  --runtime-dir /absolute/path/to/beholdd-media-runtime \
+  --profile rocm-gfx1151
+```
+
+The installer uses pinned, hash-checked dependencies. To adopt compatible packages already on the
+machine, add `--adopt-env /absolute/path/to/existing/python3.12/venv`. This copies supported
+third-party packages into an independent environment and omits project code, editable startup
+hooks, and entrypoints. The runtime directory contains `venv/bin/python`, `lib`, and `runtime.json`.
+Configure that interpreter, the shipped worker, checkpoint folder, and output directory in
+Beholdd's video configuration; its runtime README documents the process contract and installation.
+The installer does not download weights. Antimatter connects through the ordinary saved Beholdd
+source and does not spawn a model worker or require the proof-of-concept project.
+
+Wan uses the checkpoint's supported sizes: 1280×704 landscape or 704×1280 portrait, with landscape
+selected by default. Smaller draft dimensions are not offered for this checkpoint. The server retains its loaded model between renders; the first load
+can take several minutes. Queue phases distinguish loading, generation, and video output. Saved
+takes use actual output dimensions, frame count, duration, and seed. Reference-image upload is not
+connected in this version. Closing the desktop client does not stop Beholdd.
+
+The Image universe uses media generation and agent integration with its own
+layered image documents and editing tools. Those editing operations are not part of Movie's
+shot/take/cut document model.
+
+### Render a clip or a shot
+
+**Quick generate** accepts a prompt without a production. Choose a configured generator, select
+the landscape or portrait resolution for Wan, and render;
+the result appears in the one-off library with a playable preview. Use **Show more** to reach
+older clips. **Make a shot** copies the clip
+into the open production, preserves its generation details, selects that take, and appends the shot
+to the cut. Deleting the original library clip does not break the production.
+
+For a production, select a shot, choose the render resolution, and use **Render** in its inspector.
+The resolution selector appears for generators with fixed supported sizes. Buffered prompt and lookbook
+edits are saved before the render request is assembled. The result becomes a new take on that
+shot, and the cut keeps its shot references. If the shot or production was deleted while the job
+was waiting, the queue refuses to attach media or recreate the deleted document.
+
+The queue runs one job at a time. Jobs report progress when the backend supplies it, or an
+indeterminate state otherwise. Cancellation stops Antimatter's polling and prevents the result
+from being attached. For Wan on Beholdd, it also requests cancellation of that specific server job. Generic adapters
+do **not** promise to stop a remote job or refund it; the adapter does not
+send ComfyUI's global interrupt, which could stop someone else's work on a shared server.
+
+Queue and library metadata persist across launches. After a restart, unfinished jobs are marked
+interrupted rather than resubmitted. Automatic application updates wait for active renders. A
+corrupt queue file is preserved and blocks new submissions until repaired or moved aside.
+
+Limits are 200 active jobs, 200 retained finished jobs, and 500 one-off clips. A full library
+rejects another one-off rather than silently discarding an older clip. Wan jobs have a two-hour timeout; other adapters have a 30-minute timeout; workflow/API JSON is limited to 1 MiB and downloaded media to 512 MiB. Media is published
+atomically, and failed attachment removes the new file. Capability adjustments are recorded on
+the job; Beholdd Wan output uses measured dimensions and duration. Generic adapters retain
+the submitted dimensions and duration because they do not probe the video.
 
 ## Licensing
 
@@ -244,7 +415,8 @@ antimatter-media://movie/<productionId>/<path>
 ```
 
 Registered with `stream` privileges so a long take can be seeked rather than re-downloaded on
-every timeline drag. It resolves only inside one production's assets directory, after
+every timeline drag. It resolves inside the named production's assets directory, or the one-off library for
+`antimatter-media://movie/one-offs/<path>`, after
 `realpathSync`, so a symbolic link planted there cannot reach out of it. Failures return a uniform
 404 for both "not there" and "not allowed", so the scheme cannot be used to discover what exists
 elsewhere on the disk.
@@ -274,16 +446,36 @@ and never intercepted reaches a stub that throws "route your turn through the ap
 a bug in the app rather than a missing registration; a tool intercepted and never declared is
 simply invisible to every model. Neither shows up in a test of the handler alone.
 
-## Not built yet
+## Central model configuration
 
-- **The render queue.** Generators are declared, configured, capability-checked and persisted, and
-  the workbench reports which are ready. Nothing submits a job yet: `GeneratorJob` is defined and
-  the adapters are not implemented. The Render control in the shot inspector is disabled and says
-  so rather than failing on press.
-- **Ingesting your own footage.** A take can be added to a production by a tool or by the store,
-  but there is no drag-and-drop import, no probe for duration and dimensions, and no poster
-  extraction.
-- **Export.** The cut can be laid out but not rendered to a file.
-- **Audio, photo and other universes.** The framework takes them; nothing declares them.
-- **Expansions as installable packages.** `expansions/<id>/universe.json` is read if it is there,
-  but nothing installs, verifies or removes one.
+The Model Library includes one Wan 2.2 entry with a Video capability pill and a direct Default
+profile child. Its Beholdd connection, enable switch, steps and guidance edit the same generator
+binding as Movie → Generators. There is no second media configuration store. This release has
+one current generation profile for Wan; named media profile creation is not implemented.
+Video models are excluded from chat model assignment and cannot be activated as chat models.
+Render requests still originate in Movie.
+
+A conversation model can carry several deployment tags when its saved profiles use different
+arrangements. The Distributed filter includes a local model with a distributed child profile;
+its matching profiles appear beneath the same model root.
+
+## Verification and remaining work
+
+`test/generator-queue.test.ts` exercises adapter requests, persistence, progress, cancellation,
+queue capacity, malformed data, transfer limits, and output handling using local fixtures.
+`test/movie-generation.test.ts` covers adopting clips and refusing missing or corrupt destinations.
+`scripts/smoke-movie-renderer.mjs` runs an isolated Electron workbench against a fixture bridge to
+check configuration, delayed replies, quick generation, adoption, shot rendering, and Code
+navigation. These checks do not establish GPU performance or real-model output quality.
+
+Still to build:
+
+- **Ingesting footage.** Takes can be added by tools or the store, but drag-and-drop import,
+  media probing, and poster extraction are not implemented.
+- **Export.** The cut can be laid out but not rendered to a finished movie file.
+- **Model/runtime installation and image references.** Backend installation is external and the
+  current render controls are text-to-video.
+- **Expanded audio and image workflows.** The initial workbenches ship; advanced DAW and image
+  editing features are listed in their respective sections above.
+- **Expansion installation.** `expansions/<id>/universe.json` is read when present, but there is
+  no package installation or removal flow.

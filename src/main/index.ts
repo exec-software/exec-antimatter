@@ -1,4 +1,4 @@
-import { LocalInferenceCoordinator } from './localInferenceCoordinator';
+import { LocalInferenceCoordinator, activeInferenceSourceMatches } from './localInferenceCoordinator';
 import { DetachedWindowManager } from './detachedWindows';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
@@ -158,6 +158,7 @@ import { readResidency, reportsResidency, unloadModel, type SourceResidency } fr
 import * as modelChoice from './modelChoice';
 import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
+import { createModelProfileActivator } from './modelProfileActivation';
 import { ModelRuntimeProfileStore } from './modelRuntimeProfiles';
 import { LocalRuntimeServiceManager } from './localRuntimeService';
 import { engineEndpoint, LocalEngineLifecycle } from './localEngineLifecycle';
@@ -202,6 +203,9 @@ import { runToolLoop, type ToolActivity, type ToolRuntime } from './toolLoop';
 import { explicitlyRequiredTool } from './toolIntent';
 import { buildToolset, needsLocalInput } from './toolPolicy';
 import { rememberInteractiveTurn, resolveRunnerModel, resolveRunnerSource } from './runnerSource';
+import * as impulseJournal from './impulse/journal';
+import { createImpulseLoop } from './impulse/runtime';
+import type { ImpulseLoop } from './impulse/loop';
 import { readConfig, validateForDispatch } from './orchestrator/config';
 import { Orchestrator, type WorkflowSnapshot } from './orchestrator/orchestrator';
 import {
@@ -218,6 +222,15 @@ import * as libraryOrder from './libraryOrder';
 import * as whiteboard from './whiteboard';
 import * as universes from './universes';
 import * as movie from './movie';
+import * as imageDocuments from './imageDocuments';
+import { registerImageEditorIpc } from './imageEditorIpc';
+import { ImageGenerationService } from './imageGeneration';
+import { IMAGE_EDITOR_TOOL_NAMES, imageEditorToolHandler } from './imageEditorTools';
+import * as audioDocuments from './audioDocuments';
+import { registerAudioEditorIpc } from './audioEditorIpc';
+import { AudioGenerationService } from './audioGeneration';
+import { AUDIO_EDITOR_TOOL_NAMES, audioEditorToolHandler } from './audioEditorTools';
+import { GeneratorQueue } from './generatorQueue';
 import { WHITEBOARD_TOOL_NAMES, whiteboardToolHandler } from './whiteboardTools';
 import { MOVIE_TOOL_NAMES, movieToolHandler } from './movieTools';
 import { persistedModel, probeSource } from './probe';
@@ -314,6 +327,29 @@ let remotePowerBlocker: number | null = null;
 // safeStorage is unavailable while Electron is still importing the main module. Populate this
 // registry inside app.whenReady(), before the renderer can ask for its source list.
 const providerManager = new ProviderManager();
+// Queue construction happens below the engines. Keep this lookup inert until it exists; the
+// queue captures the endpoint before preparation and holds it through cancellation cleanup.
+let activeVideoSource: () => { sourceId: string; endpoint: string } | null = () => null;
+let activeImageSource: () => { sourceId: string; endpoint: string } | null = () => null;
+let activeAudioSource: () => { sourceId: string; endpoint: string } | null = () => null;
+let audioActivity = { playing: false, exporting: false };
+let audioActivityOwner: Electron.WebContents | null = null;
+let clearAudioActivityListeners: (() => void) | null = null;
+const videoSourceBusy = (sourceId: string): boolean => {
+  const native = sourceId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID ? beholdd.status() : null;
+  const nativeEndpoint = native?.ownership === 'app' && native.host && native.port
+    ? `http://${native.host.includes(':') && !native.host.startsWith('[') ? `[${native.host}]` : native.host}:${native.port}`
+    : null;
+  return [activeVideoSource(), activeImageSource(), activeAudioSource()].some((active) => activeInferenceSourceMatches(active, sourceId, [
+    providerManager.getConfig(sourceId)?.baseUrl, nativeEndpoint,
+  ]));
+};
+const inferenceSourceBusy = (sourceId: string): boolean => providerManager.busy(sourceId) || videoSourceBusy(sourceId);
+const assertNativeVideoIdle = () => {
+  if (videoSourceBusy(llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID)) {
+    throw new Error('Beholdd is generating media. Cancel the generation or wait for it to finish before stopping or restarting the server.');
+  }
+};
 
 /**
  * The configured loopback llama.cpp servers — the user systemd units behind sources like
@@ -322,7 +358,7 @@ const providerManager = new ProviderManager();
  * released when it closes. See localEngineLifecycle.ts for why each of those is the rule.
  */
 const localEngines = new LocalEngineLifecycle({
-  busy: (sourceId) => providerManager.busy(sourceId),
+  busy: inferenceSourceBusy,
   // An engine profile switch restarts a unit on purpose; supervision must not race it.
   applying: () => runtimeProfiles?.isApplying() ?? false,
   log: (line) => console.log(line),
@@ -339,7 +375,7 @@ const hag: HagExperimental = new HagExperimental({
   directory: hagDirectory,
   vendorRoot: app.isPackaged ? join(process.resourcesPath, 'vendor', 'beholdd-hag') : join(app.getAppPath(), 'vendor', 'beholdd-hag'),
   home: homedir(),
-  busy: () => providerManager.busy(HAG_SOURCE_ID),
+  busy: () => inferenceSourceBusy(HAG_SOURCE_ID),
   register: (source) => {
     const existing = sourceStore.find(HAG_SOURCE_ID);
     if (existing && !isOwnedHagSource(existing)) throw new Error('The HAG source identifier is already used by a different configuration. Rename that source before enabling HAG.');
@@ -373,17 +409,25 @@ const hag: HagExperimental = new HagExperimental({
 const localInference: LocalInferenceCoordinator = new LocalInferenceCoordinator({
   nativeSourceId: llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID,
   previewSourceId: HAG_SOURCE_ID,
-  busy: (id) => providerManager.busy(id),
+  busy: inferenceSourceBusy,
   native: { inspect: () => beholdd.inspectStatus(), stop: () => beholdd.stop() },
   router: { status: () => llamaVulkan.status(), sourceId: () => llamaVulkan.managedSourceId(), stop: () => llamaVulkan.stop() },
   direct: { states: () => localEngines.states(), inspect: () => localEngines.inspectStates(), stop: (id) => localEngines.stopSource(id) },
   preview: { enabled: () => hag.state().enabled, stop: () => hag.stop() },
 });
-const startNative = (options: { configPath?: string; host?: string; port?: number }, restart = false) =>
+const startNative = (options: { configPath?: string; host?: string; port?: number }, restart = false, allowActiveVideo = false) =>
   localInference.run(async () => {
+    // The server controls have their own explicit force confirmation. Hub/legacy controls do
+    // not, and must not silently discard a video that uses the same native process.
+    if (restart && !allowActiveVideo) assertNativeVideoIdle();
     await localInference.retireFor({ kind: 'native' });
+    if (restart && !allowActiveVideo) assertNativeVideoIdle();
     return restart ? beholdd.restart(options) : beholdd.start(options);
   });
+const stopNative = (allowActiveVideo = false) => localInference.run(async () => {
+  if (!allowActiveVideo) assertNativeVideoIdle();
+  return beholdd.stop();
+});
 const startRouter = (selection?: Parameters<typeof llamaVulkan.start>[0]) => localInference.run(async () => {
   await localInference.retireFor({ kind: 'router', sourceId: selection?.sourceId ?? llamaVulkan.SOURCE_ID });
   return llamaVulkan.start(selection);
@@ -420,7 +464,7 @@ providerManager.usePrepareProvider((providerId, modelId, signal) => localInferen
   if (hag.state().enabled) await hag.stop();
   signal?.throwIfAborted();
   const activeSource = llamaVulkan.managedSourceId();
-  if (activeSource && providerManager.busy(activeSource)) throw new Error('The current local workload is serving a request. Wait for it to finish before switching sources.');
+  if (activeSource && inferenceSourceBusy(activeSource)) throw new Error('The current local workload is serving a request. Wait for it to finish before switching sources.');
   if (llamaVulkan.status().ownership === 'app') await llamaVulkan.stop();
 }, signal));
 
@@ -431,10 +475,97 @@ modelProfiles.useConfigPath(join(app.getPath('userData'), 'model-profiles.json')
 modelChoice.useConfigPath(join(app.getPath('userData'), 'model.json'));
 developerSettings.useConfigPath(join(app.getPath('userData'), 'developer.json'));
 libraryOrder.useConfigPath(join(app.getPath('userData'), 'library-order.json'));
+impulseJournal.useConfigPath(join(app.getPath('userData'), 'impulse.json'));
 whiteboard.useRoot(join(app.getPath('userData'), 'boards'));
 // Universes: workbenches, their layouts, their licences, and the documents they own. One root,
 // so an expansion's whole footprint is one directory the person can see and delete.
 universes.useRoot(join(app.getPath('userData'), 'universes'));
+imageDocuments.useRoot(join(app.getPath('userData'), 'universes', 'image'));
+audioDocuments.useRoot(join(app.getPath('userData'), 'universes', 'audio'));
+imageDocuments.configureRasterValidator((bytes, _mediaType, dimensions) => {
+  const decoded = nativeImage.createFromBuffer(bytes);
+  const size = decoded.getSize();
+  if (decoded.isEmpty() || size.width !== dimensions.width || size.height !== dimensions.height) {
+    throw new Error('The image file could not be decoded at its declared dimensions.');
+  }
+});
+/**
+ * The render queue.
+ *
+ * Constructed here because it needs somewhere to put bytes, a way to resolve a generator's
+ * binding, and a way to record a finished take — all of which live in this process. It knows
+ * nothing about productions beyond those callbacks, which is what will let a second universe's
+ * generators share it rather than copy it.
+ */
+const generatorViews = () => universes.generators().map((entry) => {
+  if (entry.spec.adapter !== 'beholdd-video' || entry.problem) return entry;
+  const source = entry.binding.sourceId ? providerManager.getConfig(entry.binding.sourceId) : undefined;
+  return { ...entry, problem: !source || source.kind !== 'beholdd' ? 'Choose an available saved Beholdd connection.' : null };
+});
+const renderQueue = new GeneratorQueue(join(app.getPath('userData'), 'universes', 'queue.json'), {
+  assetsDir: (productionId) => movie.assetsDir(productionId),
+  oneOffDir: () => movie.oneOffDir(),
+  validateDestination: (productionId, shotId) => movie.validateRenderDestination(productionId, shotId),
+  resolve: (generatorId) => {
+    const view = generatorViews().find((entry) => entry.spec.id === generatorId);
+    if (!view) throw new Error('That generator is not one this release knows about.');
+    // The same refusal the workbench shows, rather than a second opinion about readiness.
+    if (view.problem) throw new Error(view.problem);
+    if (view.spec.adapter === 'beholdd-video') {
+      const source = providerManager.getConfig(view.binding.sourceId!);
+      if (!source || source.kind !== 'beholdd') throw new Error('The selected Beholdd connection is unavailable.');
+      return { spec: view.spec, binding: { ...view.binding, endpoint: source.baseUrl, model: view.spec.weights!.repoId, credentialRef: '' } };
+    }
+    return { spec: view.spec, binding: view.binding };
+  },
+  addTake: (productionId, shotId, take) => {
+    const next = movie.attachGeneratedTake(productionId, shotId, take);
+    // The workbench is very likely open on this production while a render finishes.
+    send('movie:changed', { productionId: next.id });
+  },
+  notify: (state) => send('generators:changed', state),
+  sourceCredential: (sourceId) => providerManager.getConfig(sourceId)?.apiKey ?? '',
+  prepareBeholdd: async (binding, signal) => {
+    if (binding.sourceId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID) {
+      await localInference.prepare({ kind: 'native' }, async () => {
+        const state = await beholdd.start({}, signal);
+        if (!state.ready) throw new Error('Beholdd did not become ready for video generation.');
+      }, signal);
+    }
+  },
+});
+const imageGeneration = new ImageGenerationService(join(app.getPath('userData'), 'universes', 'image-generation.json'), {
+  source: (id) => providerManager.getConfig(id),
+  assertDocument: (id) => { imageDocuments.read(id); },
+  attach: (id, name, dataUrl) => {
+    const current = imageDocuments.read(id);
+    const next = imageDocuments.importRaster(id, current.document.revision, { name, dataUrl });
+    send('image-editor:changed', { documentId: id });
+    return next.document.layers[next.document.layers.length - 1].id;
+  },
+  notify: (state) => send('image-generation:changed', state),
+});
+activeVideoSource = () => renderQueue.activeBeholddSource();
+activeImageSource = () => imageGeneration.activeSource();
+const audioGeneration = new AudioGenerationService(join(app.getPath('userData'), 'universes', 'audio-generation.json'), {
+  source: (id) => providerManager.getConfig(id),
+  assertDestination: (request) => {
+    const current = audioDocuments.read(request.documentId);
+    if (!current.document.tracks.some((track) => track.id === request.trackId)) {
+      throw new Error('The destination audio track no longer exists. Choose a track before generating.');
+    }
+  },
+  attach: (request, name, dataUrl) => {
+    const current = audioDocuments.read(request.documentId);
+    const next = audioDocuments.importAudio(request.documentId, current.document.revision,
+      { name, dataUrl, trackId: request.trackId, start: request.start });
+    send('audio-editor:changed', { documentId: request.documentId });
+    return next.document.clips[next.document.clips.length - 1].id;
+  },
+  notify: (state) => send('audio-generation:changed', state),
+});
+activeAudioSource = () => audioGeneration.activeSource();
+
 /**
  * Media from a universe's own assets, over a scheme of its own.
  *
@@ -472,7 +603,9 @@ function resolveMediaPath(rawUrl: string): string {
   const segments = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const [productionId, ...rest] = segments;
   if (!productionId || !rest.length) throw new Error('Incomplete media path.');
-  const base = realpathSync(movie.assetsDir(productionId));
+  // `one-offs` is not a production id — it cannot be, since ids are generated with a `prod-`
+  // prefix — so it names the library of renders that belong to no film.
+  const base = realpathSync(productionId === 'one-offs' ? movie.oneOffDir() : movie.assetsDir(productionId));
   const target = realpathSync(join(base, ...rest));
   if (target !== base && !target.startsWith(`${base}${sep}`)) throw new Error('That file is outside the production.');
   return target;
@@ -508,6 +641,40 @@ function resolveMediaPath(rawUrl: string): string {
   for (const name of MOVIE_TOOL_NAMES) mcp.registerBuiltinTool(name, (tool, args, _options, turn) => handler(tool, args, turn));
 }
 // Prompt Studio's saved prompts: the person's own writing, so it outlives any one conversation.
+{
+  const changed = (view: ReturnType<typeof audioDocuments.read>) => {
+    send('audio-editor:changed', { documentId: view.document.id });
+    return view;
+  };
+  const handler = audioEditorToolHandler({
+    assertOpen: () => { universes.assertOpen('audio'); assertNotCommittingAutomaticRestart(); },
+    openDocumentId: () => universes.readLayout('audio').documentId,
+    read: audioDocuments.read,
+    edit: (id, revision, edits) => changed(audioDocuments.edit(id, revision, edits)),
+    undo: (id, revision) => changed(audioDocuments.undo(id, revision)),
+    redo: (id, revision) => changed(audioDocuments.redo(id, revision)),
+    generation: audioGeneration,
+  });
+  for (const name of AUDIO_EDITOR_TOOL_NAMES) mcp.registerBuiltinTool(name, (tool, args) => handler(tool, args));
+}
+
+{
+  const changed = (view: ReturnType<typeof imageDocuments.read>) => {
+    send('image-editor:changed', { documentId: view.document.id });
+    return view;
+  };
+  const handler = imageEditorToolHandler({
+    assertOpen: () => { universes.assertOpen('image'); assertNotCommittingAutomaticRestart(); },
+    openDocumentId: () => universes.readLayout('image').documentId,
+    read: imageDocuments.read,
+    edit: (id, revision, edits) => changed(imageDocuments.edit(id, revision, edits)),
+    undo: (id, revision) => changed(imageDocuments.undo(id, revision)),
+    redo: (id, revision) => changed(imageDocuments.redo(id, revision)),
+    generation: imageGeneration,
+  });
+  for (const name of IMAGE_EDITOR_TOOL_NAMES) mcp.registerBuiltinTool(name, (tool, args) => handler(tool, args));
+}
+
 promptLibrary.useConfigPath(join(app.getPath('userData'), 'prompt-library.json'));
 vaultStore.useStorePath(join(app.getPath('userData'), 'vault.json'));
 // Notes sit with the carbons and transcripts, which are keyed on HOME; their switches are settings.
@@ -606,7 +773,7 @@ const hub = new HubService({
   saveSource: (source) => {
     providerManager.addConfig(sourceStore.save(source));
   },
-  sourceBusy: (id) => providerManager.busy(id),
+  sourceBusy: inferenceSourceBusy,
   probe: (baseUrl, apiKey) => probeSource(baseUrl, apiKey),
   beholdd: {
     basePath: () => beholdd.resolveDefaultConfig(),
@@ -628,8 +795,8 @@ const inferenceServers = new InferenceServers({
   beholdd: {
     inspectStatus: () => beholdd.inspectStatus(),
     start: (options) => startNative(options),
-    stop: () => beholdd.stop(),
-    restart: (options) => startNative(options, true),
+    stop: (force) => stopNative(force),
+    restart: (options, force) => startNative(options, true, force),
   },
   router: {
     status: () => llamaVulkan.status(),
@@ -650,7 +817,7 @@ const inferenceServers = new InferenceServers({
     states: () => localEngines.states(),
     stopSource: (sourceId) => localEngines.stopSource(sourceId),
   },
-  busy: (sourceId) => providerManager.busy(sourceId),
+  busy: inferenceSourceBusy,
   sourceName: (sourceId) => sourceStore.find(sourceId)?.name ?? null,
 });
 
@@ -704,7 +871,11 @@ function updateRestartBlockers(): string[] {
     debuggerActive: envDebug.state().phase !== 'stopped',
     editBusy: editLock.busy(),
   }), ...(voiceSession.snapshot().active ? ['A live voice session is active.'] : []),
-  ...(security.busy() ? ['A security scan is running.'] : []), ...(connections.busy() ? ['A connection request is active.'] : [])];
+  ...(security.busy() ? ['A security scan is running.'] : []), ...(connections.busy() ? ['A connection request is active.'] : []),
+  ...(renderQueue.busy() ? ['Video renders are queued or running.'] : []),
+  ...(imageGeneration.busy() ? ['Image generation is running.'] : []),
+  ...(audioGeneration.busy() ? ['Audio generation is running.'] : []),
+  ...(audioActivity.playing || audioActivity.exporting ? ['The Audio workbench is playing or exporting.'] : [])];
 }
 
 interface PendingRestartPreparation {
@@ -1280,6 +1451,18 @@ ipcMain.handle('providers:readiness', async (_event, id: string): Promise<Source
  * scheduled run before the first chat turn still uses what the window opened on.
  */
 const lastUsed = createLastUsedModel(modelChoice.read());
+const activateModelProfile = createModelProfileActivator({
+  source: (id) => providerManager.getConfig(id),
+  workloads: modelProfiles.listWorkloads,
+  runtime: {
+    state: (sourceId, modelId) => requireRuntimeProfiles().state(sourceId, modelId),
+    apply: (sourceId, modelId, id) => requireRuntimeProfiles().apply(sourceId, modelId, id),
+  },
+  current: modelChoice.read,
+  save: modelChoice.save,
+  selected: (saved) => { lastUsed.select(saved.providerId, saved.modelId); },
+});
+
 
 // The model chat opens on, remembered once per install rather than once per renderer origin.
 ipcMain.handle('model:get', () => modelChoice.read());
@@ -1353,52 +1536,179 @@ ipcMain.handle('whiteboard:edit', (_event, threadId: string, edits: unknown) => 
  * That is the single enforcement point for entitlement — see main/universes.ts — and it is why
  * no panel has to decide for itself whether it is allowed to draw.
  */
-ipcMain.handle('universes:list', () =>
-  universes.manifests().map((manifest) => ({
+registerAudioEditorIpc({
+  authorize: (event, writing) => {
+    requireTrustedMain(event);
+    universes.assertOpen('audio');
+    if (writing) { assertNotCommittingAutomaticRestart(); }
+  },
+  window: () => mainWindow,
+  changed: (documentId) => send('audio-editor:changed', { documentId }),
+  beforeRemove: (id) => audioGeneration.cancelDocument(id),
+  activity: (event, state) => {
+    if (state.playing || state.exporting) { assertNotCommittingAutomaticRestart(); }
+    if (audioActivityOwner !== event.sender) {
+      clearAudioActivityListeners?.();
+      const owner = event.sender;
+      audioActivityOwner = owner;
+      const reset = () => {
+        if (audioActivityOwner === owner) {
+          audioActivity = { playing: false, exporting: false };
+          audioActivityOwner = null;
+          clearAudioActivityListeners?.();
+          clearAudioActivityListeners = null;
+        }
+      };
+      const navigation = (_event: Electron.Event, _url: string, inPlace: boolean, mainFrame: boolean) => {
+        if (mainFrame && !inPlace) { reset(); }
+      };
+      owner.once('destroyed', reset);
+      owner.once('render-process-gone', reset);
+      owner.on('did-start-navigation', navigation);
+      clearAudioActivityListeners = () => {
+        owner.removeListener('destroyed', reset);
+        owner.removeListener('render-process-gone', reset);
+        owner.removeListener('did-start-navigation', navigation);
+      };
+    }
+    audioActivity = state;
+  },
+});
+ipcMain.handle('audio-generation:state', (event) => { requireTrustedMain(event); universes.assertOpen('audio'); return audioGeneration.state(); });
+ipcMain.handle('audio-generation:configure', (event, profile: unknown) => {
+  requireTrustedMain(event); universes.assertOpen('audio'); assertNotCommittingAutomaticRestart(); return audioGeneration.configure(profile);
+});
+ipcMain.handle('audio-generation:start', (event, request: unknown) => {
+  requireTrustedMain(event); universes.assertOpen('audio'); assertNotCommittingAutomaticRestart(); return audioGeneration.start(request);
+});
+ipcMain.handle('audio-generation:cancel', (event, id: string) => { requireTrustedMain(event); universes.assertOpen('audio'); return audioGeneration.cancel(id); });
+
+registerImageEditorIpc({
+  authorize: (event, writing) => {
+    requireTrustedMain(event);
+    universes.assertOpen('image');
+    if (writing) { assertNotCommittingAutomaticRestart(); }
+  },
+  window: () => mainWindow,
+  changed: (documentId) => send('image-editor:changed', { documentId }),
+  beforeRemove: (id) => imageGeneration.cancelDocument(id),
+});
+
+ipcMain.handle('image-generation:state', (event) => { requireTrustedMain(event); universes.assertOpen('image'); return imageGeneration.state(); });
+ipcMain.handle('image-generation:configure', (event, profile: unknown) => {
+  requireTrustedMain(event); universes.assertOpen('image'); assertNotCommittingAutomaticRestart();
+  return imageGeneration.configure(profile);
+});
+ipcMain.handle('image-generation:start', (event, request: import('../api/imageGeneration').ImageGenerationRequest) => {
+  requireTrustedMain(event); universes.assertOpen('image'); assertNotCommittingAutomaticRestart();
+  return imageGeneration.start(request);
+});
+ipcMain.handle('image-generation:cancel', (event, id: string) => {
+  requireTrustedMain(event); universes.assertOpen('image'); return imageGeneration.cancel(id);
+});
+
+ipcMain.handle('universes:list', (event) => {
+  requireTrustedMain(event);
+  return universes.manifests().map((manifest) => ({
     manifest,
     layout: universes.readLayout(manifest.id),
     entitlement: universes.entitlementFor(manifest),
     root: universes.expansionRoot(manifest.id),
-  }))
-);
-ipcMain.handle('universes:layout', (_event, universeId: string, patch: unknown) =>
-  universes.patchLayout(universeId, patch)
-);
-ipcMain.handle('universes:entitlements', () => universes.entitlements());
-ipcMain.handle('universes:installLicence', (_event, text: unknown) => universes.installGrant(text));
-ipcMain.handle('universes:removeLicence', (_event, universeId: string) => universes.removeGrant(universeId));
-ipcMain.handle('universes:generators', () => universes.generators());
-ipcMain.handle('universes:bindGenerator', (_event, generatorId: unknown, patch: unknown) =>
-  universes.bindGenerator(generatorId, patch)
-);
+  }));
+});
+ipcMain.handle('universes:layout', (event, universeId: string, patch: unknown) => {
+  requireTrustedMain(event);
+  return universes.patchLayout(universeId, patch);
+});
+ipcMain.handle('universes:entitlements', (event) => { requireTrustedMain(event); return universes.entitlements(); });
+ipcMain.handle('universes:installLicence', (event, text: unknown) => { requireTrustedMain(event); return universes.installGrant(text); });
+ipcMain.handle('universes:removeLicence', (event, universeId: string) => { requireTrustedMain(event); return universes.removeGrant(universeId); });
+ipcMain.handle('universes:generators', (event) => { requireTrustedMain(event); return generatorViews(); });
+ipcMain.handle('universes:bindGenerator', (event, generatorId: unknown, patch: unknown) => {
+  requireTrustedMain(event);
+  universes.bindGenerator(generatorId, patch);
+  return generatorViews();
+});
+
+/**
+ * The render queue. Gated on Movie being open for the same reason its documents are: a render is
+ * a universe's work, and entitlement is checked in one place.
+ */
+ipcMain.handle('generators:jobs', (event) => {
+  requireTrustedMain(event);
+  universes.assertOpen('movie');
+  return renderQueue.state();
+});
+ipcMain.handle('generators:queue', (event, order: unknown) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
+  universes.assertOpen('movie');
+  renderQueue.enqueue(order);
+  return renderQueue.state();
+});
+ipcMain.handle('generators:cancel', (event, jobId: unknown) => {
+  requireTrustedMain(event);
+  universes.assertOpen('movie');
+  return renderQueue.cancel(jobId);
+});
+ipcMain.handle('generators:clearFinished', (event) => {
+  requireTrustedMain(event);
+  universes.assertOpen('movie');
+  return renderQueue.clearFinished();
+});
+ipcMain.handle('generators:removeOneOff', (event, takeId: unknown) => {
+  requireTrustedMain(event);
+  universes.assertOpen('movie');
+  return renderQueue.removeOneOff(takeId);
+});
+ipcMain.handle('generators:adoptOneOff', (event, takeId: unknown, productionId: string) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
+  universes.assertOpen('movie');
+  const take = renderQueue.getOneOff(takeId);
+  if (!take) { throw new Error('This generated clip is no longer in the library.'); }
+  const next = movie.adoptOneOff(productionId, take);
+  send('movie:changed', { productionId: next.id });
+  return next;
+});
 
 // The Movie universe's documents. Gated on the universe being open, not on a developer flag:
 // Movie is a shipped expansion, and its gate is its entitlement.
 const movieOpen = (): void => {
   universes.assertOpen('movie');
 };
-ipcMain.handle('movie:list', () => {
+ipcMain.handle('movie:list', (event) => {
+  requireTrustedMain(event);
   movieOpen();
   return movie.list();
 });
-ipcMain.handle('movie:create', (_event, title: unknown) => {
+ipcMain.handle('movie:create', (event, title: unknown) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
   movieOpen();
   const created = movie.create(title);
   send('movie:changed', { productionId: created.id });
   return created;
 });
-ipcMain.handle('movie:read', (_event, productionId: string) => {
+ipcMain.handle('movie:read', (event, productionId: string) => {
+  requireTrustedMain(event);
   movieOpen();
   return movie.read(productionId);
 });
-ipcMain.handle('movie:edit', (_event, productionId: string, edits: unknown) => {
+ipcMain.handle('movie:edit', (event, productionId: string, edits: unknown) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
   movieOpen();
   const next = movie.edit(productionId, Array.isArray(edits) ? edits : []);
   send('movie:changed', { productionId: next.id });
   return next;
 });
-ipcMain.handle('movie:remove', (_event, productionId: string) => {
+ipcMain.handle('movie:remove', (event, productionId: string) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
   movieOpen();
+  movie.assertProductionId(productionId);
+  renderQueue.cancelProduction(productionId);
   movie.remove(productionId);
   send('movie:changed', { productionId: null });
   return movie.list();
@@ -1429,7 +1739,11 @@ ipcMain.handle('library:order-set', (_event, next: unknown) => libraryOrder.save
 ipcMain.handle('developer:get', () => developerSettings.read());
 ipcMain.handle('developer:set', (_event, next: unknown) => {
   assertNotCommittingAutomaticRestart();
-  return developerSettings.save(next);
+  const saved = developerSettings.save(next);
+  // On, off, or a new period — without a restart, because a heartbeat you have to relaunch the
+  // application to stop is not a heartbeat anyone will risk switching on.
+  impulse?.reconcile();
+  return saved;
 });
 
 // Prompt Studio's library. Writes are the person pressing Save in the editor, never a turn: no
@@ -1684,6 +1998,11 @@ ipcMain.handle('nodes:list', (event) => {
   });
 });
 ipcMain.handle('nodes:storeInfo', (event) => { requireMainFrame(event); return { path: recipes.location() }; });
+ipcMain.handle('model-workloads:activate', (event, providerId: string, modelId: string, workloadId?: unknown) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
+  return activateModelProfile(providerId, modelId, workloadId);
+});
 ipcMain.handle('model-workloads:list', (event, providerId: string, modelId: string) => {
   requireMainFrame(event);
   return modelProfiles.listWorkloads(providerId, modelId);
@@ -1908,11 +2227,21 @@ ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) 
 const runningTurns = new Map<string, AbortController>();
 const remoteInference = new RemoteInferenceState();
 const activeThreads = new ActiveTurns();
+
+/**
+ * The impulse loop, once it exists.
+ *
+ * Declared here rather than where it is built because it needs the vitals sampler, which is set
+ * up much later in this file, while the one place that has to tell it the person has spoken is
+ * `streamChat`, much earlier. Null until the application has finished starting, and null forever
+ * on an install that never turns the feature on.
+ */
+let impulse: ImpulseLoop | null = null;
 const remoteDesktopTurns = new RemoteDesktopTurns((snapshot) => send('chat:remote-turns-changed', snapshot));
 ipcMain.handle('chat:remote-turns-get', () => remoteDesktopTurns.snapshot());
 const remoteLiveTranscript = new RemoteLiveTranscript();
 const runtimeProfileBusy = (): boolean | string => {
-  if (runningTurns.size || activeThreads.list().length || modelUse.inUse().length || providerManager.anyBusy() ||
+  if (runningTurns.size || activeThreads.list().length || modelUse.inUse().length || providerManager.anyBusy() || activeVideoSource() || activeImageSource() || activeAudioSource() ||
       taskQueue.counts().running || orchestrator.snapshot().running.length) {
     return 'Wait for active chats, agents, and inference requests to finish before switching runtime profiles.';
   }
@@ -2206,6 +2535,11 @@ interface StreamChatOptions {
 
 async function streamChat(request: ChatRequest, options: StreamChatOptions = {}): Promise<void> {
   assertNotCommittingAutomaticRestart();
+  // Somebody is here. This is the only drive the loop cannot satisfy by itself, and this is the
+  // one place every interactive turn passes through — a window, a paired device, a voice session.
+  // Hooking the three `rememberInteractiveTurn` call sites instead would leave whichever surface
+  // is added next quietly uncounted, and the loop would grow lonely while being talked to.
+  impulse?.noteContact();
   await idleCompaction.cancelAndWait();
   assertNotCommittingAutomaticRestart();
   const provider = providerManager.getProvider(request.providerId);
@@ -3273,6 +3607,53 @@ const agentProvider = (providerName: string | null, model: string | null, worklo
  * to whoever thinks to open the carbon. The renderer routes stream text by message id and ignores
  * an id it cannot find, so a thread deleted while the agent worked costs nothing.
  */
+/**
+ * A scheduled run with something to say.
+ *
+ * Unlike `deliverTaskResult` nothing is waiting: the turn that asked for this schedule ended
+ * hours or days ago, so there is no open assistant row to append to and no turn whose end can
+ * carry the news. The run's judgement therefore arrives three ways, none of which needs the
+ * conversation to be open — the desktop, the thread's own record, and an event the Tasks panel
+ * turns into an unread mark.
+ *
+ * It deliberately does not write a message into the conversation. Doing that from a background
+ * run means taking a revision on a thread the person may be typing into, and a monitor that can
+ * lose somebody's draft to report that a build is still green is not a trade worth making.
+ */
+const deliverNotable = (task: Task, note: string, result: agentRunner.TaskResult): void => {
+  const headline = `${result.agentName} — ${task.title}`;
+  const body = note.trim() || result.ending || 'The run reported nothing.';
+
+  if (task.notifyTo) {
+    carbon.note(task.notifyTo.threadId, `Scheduled task "${task.title}": ${body}`);
+  }
+  send('agents:notable', {
+    taskId: task.id,
+    title: task.title,
+    note: body,
+    carbonId: task.carbonId,
+    threadId: task.notifyTo?.threadId ?? null,
+    failed: !!result.ending,
+    at: Date.now(),
+  });
+
+  if (Notification.isSupported()) {
+    const notification = new Notification({ title: headline, body, silent: true, urgency: 'normal' });
+    const retire = () => liveNotifications.delete(notification);
+    notification.on('close', retire);
+    notification.on('failed', retire);
+    notification.on('click', () => {
+      retire();
+      showMainWindow();
+      if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+        mainWindow.webContents.send('agents:activate', { taskId: task.id });
+      }
+    });
+    liveNotifications.add(notification);
+    notification.show();
+  }
+};
+
 const deliverTaskResult = (task: Task, result: agentRunner.TaskResult): void => {
   if (!task.reply) return;
   const headline = result.ending
@@ -3315,6 +3696,7 @@ agentRunner.configure({
     send('agents:content', { taskId, content, sessionId, revision, contentOffset }),
   onChange: () => send('agents:changed', { at: Date.now() }),
   onResult: deliverTaskResult,
+  onNotable: deliverNotable,
 });
 
 /** Scheduled work needs someone to notice it is due; a minute is fine for a minute-granular spec. */
@@ -3454,6 +3836,13 @@ ipcMain.handle('agents:route', async (_event, text: string, workspace?: string |
   return { routed, task };
 });
 
+ipcMain.handle('agents:reschedule', (_event, taskId: string, change: unknown) => {
+  assertNotCommittingAutomaticRestart();
+  const task = taskQueue.reschedule(taskId, (change ?? {}) as Parameters<typeof taskQueue.reschedule>[1]);
+  agentRunner.tick();
+  return task;
+});
+
 ipcMain.handle('agents:cancelTask', (_event, taskId: string) => {
   agentRunner.stop(taskId);
   return taskQueue.list();
@@ -3577,6 +3966,20 @@ ipcMain.handle('preview:page:reload', (event) => {
 ipcMain.handle('preview:page:close', (event) => {
   previewHost(event.sender);
   pane.close();
+});
+
+/**
+ * One past run's transcript, by its own carbon id.
+ *
+ * `agents:session` resolves the carbon through the task, which holds only the latest run's.
+ * Every run of a schedule writes its own carbon -- "two runs of a scheduled task are two
+ * sessions" -- so reading the history needs the id of the run being read, not of the task.
+ */
+ipcMain.handle('agents:runTranscript', (_event, carbonId: string) => {
+  if (typeof carbonId !== 'string' || !carbonId) return null;
+  const path = carbon.pathFor(carbonId);
+  const markdown = carbon.contents(carbonId) ?? (path ? carbon.read(path) : null);
+  return markdown === null && path === null ? null : { carbonId, path, markdown };
 });
 
 ipcMain.handle('agents:session', (_event, taskId: string) => {
@@ -5223,6 +5626,72 @@ const sampler = new Sampler(() =>
 ipcMain.handle('vitals:sample', () => sampler.sample());
 
 /**
+ * The impulse loop.
+ *
+ * Built here because this is where the vitals sampler is: the loop's drives are readings of this
+ * machine, and the sampler is the thing that takes them. Nothing starts until the switch in
+ * Settings is on, and with it on the loop can still only write in its own journal until the
+ * separate `mayAct` and `maySpeak` permissions are granted too.
+ */
+impulse = createImpulseLoop({
+  settings: () => developerSettings.read().impulse,
+  // The same resolution an agent gets, so the gate model is configured the usual way — and so a
+  // small model on its own port, which is what this wants, is a Settings choice rather than code.
+  resolveProvider: (providerName, model) => agentProvider(providerName, model),
+  vitals: () => sampler.sample().catch(() => null),
+  tasks: () => taskQueue.list(),
+  agentExists: (agentId) => agents.ensureSeeded().some((agent) => agent.id === agentId),
+  queueTask: ({ agentId, title, prompt }) => {
+    const task = taskQueue.add({ agentId, title, prompt, source: 'impulse' });
+    agentRunner.tick();
+    return { id: task.id };
+  },
+  speak: async (message) => {
+    // A desktop notification rather than a message in a conversation. The loop is allowed to get
+    // someone's attention; it is not allowed to put words in a transcript nobody asked it to join,
+    // which would make a conversation's history something the person did not write or request.
+    if (Notification.isSupported()) {
+      new Notification({ title: 'Antimatter', body: message, silent: true, urgency: 'low' }).show();
+    }
+    send('impulse:spoke', { at: Date.now(), message });
+  },
+  onChange: (state) => send('impulse:changed', state),
+});
+
+ipcMain.handle('impulse:state', () => impulse?.state() ?? null);
+ipcMain.handle('impulse:journal', (_event, limit: unknown) =>
+  impulseJournal.journal(Number.isSafeInteger(Number(limit)) ? Number(limit) : 50)
+);
+ipcMain.handle('impulse:counters', () => impulse?.counters() ?? null);
+/** Runs a beat now, for someone watching the panel who does not want to wait for the heartbeat. */
+ipcMain.handle('impulse:tick', () => impulse?.tick() ?? null);
+/**
+ * The door for everything outside: "start X when Y finishes" is a caller publishing an impulse.
+ *
+ * It does not start a turn and it cannot force one — the gate still decides, under the same
+ * budgets as every other impulse. A refusal returning false is the refractory period working.
+ */
+ipcMain.handle('impulse:publish', (_event, input: unknown) => {
+  if (!impulse) return false;
+  const source = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  return impulse.publish({
+    kind: 'external',
+    key: String(source.key ?? ''),
+    summary: String(source.summary ?? ''),
+    weight: Number(source.weight ?? 0.6),
+    ...(source.detail && typeof source.detail === 'object' ? { detail: source.detail as Record<string, never> } : {}),
+  });
+});
+/** Discards everything the loop carries. For someone turning it off and meaning it. */
+ipcMain.handle('impulse:forget', () => {
+  impulseJournal.forget();
+  impulse?.stop();
+  impulse?.reconcile();
+  return impulse?.state() ?? null;
+});
+impulse.start();
+
+/**
  * Where a loaded checkpoint is resident, for the inference debug overlay. Polled while that
  * overlay is open and not otherwise, for the same reason vitals is.
  *
@@ -5357,7 +5826,7 @@ ipcMain.handle('beholdd:start', async (_event, options: { configPath?: string; h
 ipcMain.handle('beholdd:restart', async (_event, options: { configPath?: string; host?: string; port?: number }) => {
   return startNative(options ?? {}, true);
 });
-ipcMain.handle('beholdd:stop', () => beholdd.stop());
+ipcMain.handle('beholdd:stop', () => stopNative());
 
 // The app-owned inference servers, as one list with stop/restart. `force` is the renderer's
 // explicit choice to abandon an in-flight turn, never a default.
@@ -6135,8 +6604,26 @@ let waitForRemoteHeld = false;
 let waitForLocalEnginesHeld = false;
 let waitForHagHeld = false;
 let waitForNativeHeld = false;
+let waitForVideoHeld = false;
+let videoQuitDrained = false;
 
 app.on('will-quit', (event) => {
+  // Closing a window keeps its renders alive in the tray. Explicit quit cancels only this
+  // queue's active job and waits for its DELETE before shutting down our own server or exiting.
+  // A second quit while the drain is pending must not skip this hold.
+  if (!videoQuitDrained) {
+    event.preventDefault();
+    if (!waitForVideoHeld) {
+      waitForVideoHeld = true;
+      void Promise.all([renderQueue.stopAndDrain(), imageGeneration.stopAndDrain(), audioGeneration.stopAndDrain()]).then(([drained]) => {
+        if (!drained) console.warn('[generators] quit continued after the video cancellation deadline.');
+      }).catch((error) => console.error('[generators] shutdown failed:', error)).finally(() => {
+        videoQuitDrained = true;
+        app.quit();
+      });
+    }
+    return;
+  }
   if (!waitForNativeHeld) {
     event.preventDefault(); waitForNativeHeld = true;
     void beholdd.stopOnQuit().then(() => app.quit()).catch((error) => {

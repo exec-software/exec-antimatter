@@ -39,8 +39,9 @@ export interface InferenceServerDeps {
   beholdd: {
     inspectStatus(): Promise<EngineStatus & { configPath: string | null }>;
     start(options: Record<string, never>): Promise<unknown>;
-    stop(): Promise<unknown>;
-    restart(options: Record<string, never>): Promise<unknown>;
+    /** Preserve the user's override when a queued mutation rechecks active work. */
+    stop(force: boolean): Promise<unknown>;
+    restart(options: Record<string, never>, force: boolean): Promise<unknown>;
   };
   router: {
     status(): EngineStatus & { modelPath: string | null };
@@ -263,7 +264,7 @@ export class InferenceServers {
     const current = (await this.list()).find((state) => state.id === id);
     if (!current) throw new Error('That inference server is not available.');
     this.assertActionable(current, 'stopped', force);
-    if (id === 'bundled-beholdd') await this.deps.beholdd.stop();
+    if (id === 'bundled-beholdd') await this.deps.beholdd.stop(force);
     else await this.deps.router.stop();
     return this.list();
   }
@@ -288,7 +289,7 @@ export class InferenceServers {
     if (!current) throw new Error('That inference server is not available.');
     this.assertActionable(current, 'restarted', force);
     if (id === 'bundled-beholdd') {
-      await this.deps.beholdd.restart({});
+      await this.deps.beholdd.restart({}, force);
       return this.list();
     }
     const sourceId = current.sourceId;

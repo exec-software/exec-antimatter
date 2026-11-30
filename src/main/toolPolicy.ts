@@ -11,6 +11,10 @@ import { isLoopbackVisionEndpoint, publicVisionEndpoint } from './preview/vision
 const READ_TOOLS = new Set([
   // Antimatter's own server (mcp/tools/*).
   'workspace_info',
+  'image_editor_read',
+  'image_editor_generation_status',
+  'audio_editor_read',
+  'audio_editor_generation_status',
   'read_file',
   'list_directory',
   'find_files',
@@ -199,7 +203,24 @@ const OWN_TOOLS = new Set([
   'goetic_restore_card',
 ]);
 const PREVIEW_TOOLS = new Set(['preview_image', 'preview_url', 'look_at_image', 'screenshot', 'preview_read', 'preview_capture']);
+const IMAGE_EDITOR_TOOLS = new Set(['image_editor_read', 'image_editor_edit', 'image_editor_history',
+  'image_editor_generate', 'image_editor_generation_status', 'image_editor_cancel_generation']);
+const AUDIO_EDITOR_TOOLS = new Set(['audio_editor_read', 'audio_editor_edit', 'audio_editor_history',
+  'audio_editor_generate', 'audio_editor_generation_status', 'audio_editor_cancel_generation']);
+const isUniverseEditorTool = (name: string): boolean => IMAGE_EDITOR_TOOLS.has(name) || AUDIO_EDITOR_TOOLS.has(name);
 const AGENT_TOOLS = new Set(['start_agent', 'wait_for_agents', 'send_agent_message', 'stop_agent']);
+/** The conversation's scheduling tools. Never offered to an agent; see `agents/scheduling.ts`. */
+const SCHEDULING_TOOLS = new Set(['schedule_task', 'list_schedules', 'update_schedule', 'cancel_schedule']);
+/**
+ * A scheduled run's one channel back to the person.
+ *
+ * Unattended-safe by nature rather than by permission: it reads nothing, writes nothing outside
+ * the task's own record, and runs no command. It is the run answering the question its schedule
+ * exists to ask, so a run must not be unable to call it — a monitor whose report was refused for
+ * want of approval is a monitor that has gone silent, which is the failure this whole mechanism
+ * is meant to prevent.
+ */
+const PROGRESS_TOOLS = new Set(['report_progress']);
 const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
 /**
  * The Vault. Served by the app's own main process, which is where the keyring and the unsealed
@@ -251,9 +272,12 @@ const OTHER_BEHOLDER_TOOLS = new Set([
 
 /** The one app-owned/configured server identity allowed to confer meaning on each known name. */
 const expectedServer = (toolName: string): string | null => {
+  if (isUniverseEditorTool(toolName)) return BUILTIN_SERVER_ID;
   if (OWN_TOOLS.has(toolName)) return BUILTIN_SERVER_ID;
   if (PREVIEW_TOOLS.has(toolName)) return 'antimatter.preview';
   if (AGENT_TOOLS.has(toolName)) return 'antimatter.agents';
+  if (SCHEDULING_TOOLS.has(toolName)) return 'antimatter.scheduling';
+  if (PROGRESS_TOOLS.has(toolName)) return 'antimatter.progress';
   if (MEMORY_TOOLS.has(toolName)) return 'antimatter.memory';
   if (VAULT_TOOLS.has(toolName)) return 'antimatter.vault';
   if (toolName === 'ask_user') return 'antimatter.ask';
@@ -283,7 +307,15 @@ const policyServer = (toolName: string, serverId?: string): string =>
 
 export const tierOf = (toolName: string, serverId?: string): ToolTier => {
   if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return 'danger';
+  // Reporting costs nothing and reaches nothing: the least privilege there is. Left to fall
+  // through to 'danger' it would need an approval no unattended run can be given, and the
+  // report would be refused in exactly the circumstances it matters most.
+  if (PROGRESS_TOOLS.has(toolName)) return 'read';
+  // Scheduling is a write: it creates work that will run unattended, repeatedly, after this
+  // conversation is over. That deserves the same standing as changing a file.
+  if (SCHEDULING_TOOLS.has(toolName)) return 'write';
   if (READ_TOOLS.has(toolName) || CODE_REVIEW_TOOLS.has(toolName)) return 'read';
+  if (isUniverseEditorTool(toolName)) return 'write';
   if (toolName === 'send_chat_message' || toolName === 'post_bot_chat_message') return 'write';
   return WRITE_TOOLS.has(toolName) || MEMORY_WRITE_TOOLS.has(toolName) ? 'write' : 'danger';
 };
@@ -294,6 +326,8 @@ export const tierOf = (toolName: string, serverId?: string): ToolTier => {
  * effects yet.
  */
 export const allowedUnattended = (toolName: string, serverId?: string): boolean => {
+  // Open universe documents are interactive user state, outside an unattended run's nominated workspace.
+  if (isUniverseEditorTool(toolName)) return false;
   // A credential is spent with someone's consent or not at all. An unattended run has nobody to
   // give it, so the Vault is not merely unapproved there — it is absent, catalogue included.
   if (VAULT_TOOLS.has(toolName)) return false;
@@ -307,6 +341,7 @@ export const allowedUnattended = (toolName: string, serverId?: string): boolean 
   if (CONVERSATION_TOOLS.has(toolName) || BOT_CHAT_TOOLS.has(toolName)) return false;
   if (!isTrustedTool(toolName, policyServer(toolName, serverId))) return false;
   return (
+    PROGRESS_TOOLS.has(toolName) ||
     READ_TOOLS.has(toolName) ||
     CODE_REVIEW_TOOLS.has(toolName) ||
     WRITE_TOOLS.has(toolName) ||
@@ -539,6 +574,11 @@ export function decide(toolName: string, context: AccessMode | PolicyContext, ar
   // Only the workspace-bound app runtime implements annotation-only review semantics.
   // An external server cannot borrow this permission by advertising a familiar name.
   if (CODE_REVIEW_TOOLS.has(toolName)) return trusted ? 'allow' : 'deny';
+  if (isUniverseEditorTool(toolName)) {
+    if (!trusted) return 'deny';
+    if (tier === 'read') return 'allow';
+    return mode === 'read' ? 'deny' : mode === 'full' ? 'allow' : 'ask';
+  }
 
   // Only the app-owned, source-bound runtime can validate a person's exact chat connection.
   // A third-party server advertising the same name must not gain even per-call authority.
@@ -606,6 +646,10 @@ export const denialReason = (
   workspace?: string,
   args?: Record<string, unknown>
 ) => {
+  if (isUniverseEditorTool(toolName)) {
+    return 'Refused: Universe editing tools require Antimatter’s own interactive workbench. Changes to the open document ' +
+      'follow the chat’s access setting and are unavailable in read-only or unattended runs.';
+  }
   if (VAULT_TOOLS.has(toolName)) {
     return 'Refused: Vault tools must come from Antimatter\u2019s own main process, which holds the keyring. ' +
       'No configured server can serve a credential. Nothing was unsealed.';

@@ -16,6 +16,7 @@ test('agent store subscribes before loading and reconciles snapshots with newer 
   const counts = { queued: 0, running: 1, done: 0, failed: 0, cancelled: 0 };
   const task = { id: 'task', state: 'running', carbonId: 'session' } as AgentTask;
   let contentListener: (event: { taskId: string; content: string; sessionId: string; revision: number; contentOffset: number }) => void;
+  let notableListener: (event: unknown) => void;
   let activityListener: (event: unknown) => void;
   let resolveTasks: (tasks: AgentTask[]) => void;
   const tasks = new Promise<AgentTask[]>((resolve) => { resolveTasks = resolve; });
@@ -28,6 +29,8 @@ test('agent store subscribes before loading and reconciles snapshots with newer 
     agents: { list: async () => [], tasks: () => tasks, activity: async () => ({ active: [], busy: true, counts }),
       session: () => { sessionCalls++; return session; }, cancelTask: async () => { throw new Error('Cannot stop this task.'); } },
     onAgentsChanged: () => () => {},
+    onAgentNotable: (callback: typeof notableListener) => { notableListener = callback; return () => {}; },
+    onAgentActivate: () => () => {},
     onAgentContent: (callback: typeof contentListener) => { contentListener = callback; return () => {}; },
     onAgentActivity: (callback: typeof activityListener) => { activityListener = callback; return () => {}; },
   };

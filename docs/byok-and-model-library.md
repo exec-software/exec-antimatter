@@ -14,18 +14,37 @@ exactly one configured source; zero or multiple matches are errors.
 
 **Models** is the central page for inference configuration:
 
-- **Library** selects the exact model for the current conversation and owns its standing
-  instructions, context ceiling, reply ceiling, and compaction policy.
+- **Library** lists each model once, with its saved profiles beneath it. Selecting a profile
+  opens one editor for its prompt, request limits, runtime, and connection. **Use in this chat**
+  explicitly activates that profile; browsing never starts or reconfigures an engine.
 - **Discover** and **Downloads** retain the verified Hugging Face workflow.
 - **Connections** shows the backends contributing models to the library. Secret entry and source
   lifecycle controls remain in Settings while the connection UI is consolidated.
 - **Agent routing** is separate from the chat model. A routing profile is global background-agent
   policy; selecting it must never change or obscure the model shown in the composer.
-- An individual agent's model control opens this same card library in assignment mode. Choosing a
-  card returns the exact source/model to the agent draft; clearing it restores chat-model
+- An individual agent's model control opens the same library in assignment mode. Assignment
+  returns the exact source/model and uses that model's default profile; it does not apply the
+  named profile being inspected or change the foreground chat. Clearing it restores chat-model
   inheritance.
 
-The library renders a bounded page of cards even when a gateway advertises thousands of models.
+Matching checkpoint IDs and their recognized quantization suffixes share a model root across
+connections. Display names alone never merge different checkpoints, and generic aliases such as
+`default` stay scoped to their connection. Profile rows retain the exact source and model ID used
+for inference. **Local**, **Hosted**, and **Distributed** pills describe each profile; all three
+appear together by default, with optional filters.
+
+Saved prompt profiles retain their existing workload IDs. A profile can also reference a saved
+engine configuration on that same connection/model. Existing unlinked engine configurations
+remain accessible as profile children until explicitly saved or used; opening the library does
+not migrate or delete them. Global orchestration policies remain on the **Agent routing** tab.
+
+Media models also have model roots with a **Default** profile: Wan 2.2 for Movie, and
+Z-Image-Turbo (or the configured image model) for Image. These profiles use the same settings
+as their universe's generation controls, including connection, model, dimensions, and sampling
+steps. They are excluded from chat and agent assignment pickers. Image generation can use
+Beholdd or a compatible hosted image API; the model needs that modality on the selected server.
+See [Universes](universes.md) for the editing workflow and current format limits.
+
 A conversation's saved source/model pair is a trust boundary: if either disappears, sending is
 blocked until the user explicitly chooses a replacement. Antimatter never moves an existing
 transcript to another BYOK provider as a fallback.

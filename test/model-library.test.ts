@@ -69,7 +69,7 @@ test('model cards expose rename, settings, and reversible visibility management'
   assert.match(card(true), />Restore</);
 });
 
-test('library category applies before selected-model ranking and lists only matching models', () => {
+test('library starts with all models and groups deployment as tags', () => {
   const markup = renderToStaticMarkup(createElement(ModelLibrary, {
     providers: [local, provider], providerId: 'byok', modelId: 'gpt-model',
     onUseModel: () => undefined, onOpenSettings: () => undefined,
@@ -78,9 +78,10 @@ test('library category applies before selected-model ranking and lists only matc
   // cards: a card only exists once a node is selected, and nothing is selected on first paint.
   assert.match(markup, /role="tree"/);
   assert.match(markup, /title="gpt-model"/);
-  // The local source's models are the ones that must be absent under the Provider category.
-  assert.doesNotMatch(markup, /title="solo"/);
-  assert.doesNotMatch(markup, /title="sharded"/);
+  assert.match(markup, /title="solo"/);
+  assert.match(markup, /title="sharded"/);
+  assert.match(markup, />Hosted</);
+  assert.match(markup, />Distributed</);
   assert.doesNotMatch(markup, /title="hidden"/);
   // The chat's own model is still findable without opening anything.
   assert.match(markup, /in this chat/);
@@ -94,7 +95,7 @@ test('the library is three peer tabs, not one column that implies containment', 
     onUseModel: () => undefined, onOpenSettings: () => undefined,
   }));
   assert.match(markup, /role="tablist"/);
-  for (const label of ['>Models<', '>Sources<', '>Orchestration<']) assert.match(markup, new RegExp(label));
+  for (const label of ['>Models<', '>Connections<', '>Agent routing<']) assert.match(markup, new RegExp(label));
   // Models is the landing tab, and only its panel is mounted.
   assert.match(markup, /id="library-panel-models"/);
   assert.doesNotMatch(markup, /id="library-panel-sources"/);

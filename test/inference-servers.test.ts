@@ -28,6 +28,7 @@ const SELECTION: RouterSelection = {
 
 interface Harness {
   servers: InferenceServers;
+  deps: InferenceServerDeps;
   calls: string[];
   state: {
     beholddRunning: boolean;
@@ -98,7 +99,7 @@ function harness(overrides: Partial<Harness['state']> = {}): Harness {
     busy: (sourceId) => state.busy.has(sourceId),
     sourceName: (sourceId) => (sourceId === 'bundled-beholdd' ? 'Bundled CPU' : 'DeepSeek V4 Flash 0731'),
   };
-  return { servers: new InferenceServers(deps), calls, state };
+  return { servers: new InferenceServers(deps), deps, calls, state };
 }
 
 test('ids and force options reject anything the renderer did not come by honestly', () => {
@@ -186,6 +187,37 @@ test('a server managed outside Antimatter is never stopped from here', async () 
   await assert.rejects(() => servers.stop('bundled-beholdd', true), /managed outside Antimatter/);
   assert.deepEqual(calls, []);
 });
+
+for (const action of ['stop', 'restart'] as const) {
+  test(`native ${action} carries explicit force to the queued lifecycle recheck`, async () => {
+    const f = harness({ beholddRunning: true });
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    let videoStarted = false;
+    const forces: boolean[] = [];
+    const mutate = async (force: boolean) => {
+      forces.push(force);
+      await barrier;
+      if (videoStarted && !force) throw new Error('A video started while the transition was queued.');
+      f.calls.push(`native-${action}`);
+    };
+    f.deps.beholdd.stop = mutate;
+    f.deps.beholdd.restart = (_options, force) => mutate(force);
+    const pending = f.servers[action]('bundled-beholdd');
+    const rejected = assert.rejects(pending, /video started/);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    videoStarted = true;
+    release(); await rejected;
+    assert.deepEqual(f.calls, [], 'an earlier idle snapshot does not authorize stopping a later video');
+    assert.deepEqual(forces, [false]);
+    f.state.busy.add('bundled-beholdd');
+    await assert.rejects(f.servers[action]('bundled-beholdd'), /serving a request/);
+    assert.deepEqual(forces, [false], 'busy work still requires explicit confirmation');
+    await f.servers[action]('bundled-beholdd', true);
+    assert.deepEqual(forces, [false, true]);
+    assert.deepEqual(f.calls, [`native-${action}`]);
+  });
+}
 
 test('a stopped router with nothing to load does not offer a start it cannot honour', async () => {
   const stuck = harness({ routerRunning: false, routerSource: null, packaged: false });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LocalInferenceCoordinator, type LocalInferenceCoordinatorDeps } from '../src/main/localInferenceCoordinator';
+import { LocalInferenceCoordinator, activeInferenceSourceMatches, type LocalInferenceCoordinatorDeps } from '../src/main/localInferenceCoordinator';
 
 function harness() {
   const calls: string[] = [];
@@ -120,4 +120,69 @@ test('cancellation during retirement waits for the stop then prevents a replacem
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(settled, false); assert.deepEqual(f.calls, ['retiring']);
   release(); await rejected; assert.deepEqual(f.calls, ['retiring', 'native-stop']);
+});
+
+test('an owned movie start retires idle GPU siblings while retaining its own video reservation', async () => {
+  const f = harness();
+  f.state.preview = true;
+  f.state.router = { running: true, ownership: 'app' };
+  f.state.direct = [{ sourceId: 'direct', running: true, ownership: 'app' }];
+  const active = { sourceId: 'native', endpoint: 'http://127.0.0.1:6768/v1' };
+  f.deps.busy = (id) => activeInferenceSourceMatches(active, id);
+  await f.coordinator.prepare({ kind: 'native' }, async () => { f.calls.push('movie-start'); });
+  assert.deepEqual(f.calls, ['preview-stop', 'router-stop', 'direct-stop:direct', 'movie-start']);
+});
+
+test('movie preparation refuses a busy HAG source before stopping any sibling', async () => {
+  const f = harness();
+  f.state.preview = true;
+  f.state.busy.add('preview');
+  f.state.router = { running: true, ownership: 'app' };
+  await assert.rejects(f.coordinator.prepare({ kind: 'native' }, async () => { f.calls.push('movie-start'); }), /serving a request/);
+  assert.deepEqual(f.calls, []);
+});
+
+for (const target of [{ kind: 'router', sourceId: 'router' }, { kind: 'preview' }, { kind: 'direct', sourceId: 'other' }] as const) {
+  test(`an active video protects owned Beholdd from a ${target.kind} switch until cleanup completes`, async () => {
+    const f = harness();
+    f.state.native = { running: true, ownership: 'app' };
+    let active: { sourceId: string; endpoint: string } | null = { sourceId: 'video-alias', endpoint: 'http://localhost:6768/v1' };
+    f.deps.busy = (id) => activeInferenceSourceMatches(active, id,
+      id === 'native' ? ['http://127.0.0.1:6768'] : []);
+    const start = () => f.coordinator.prepare(target, async () => { f.calls.push('replacement-start'); });
+    await assert.rejects(start(), /serving a request/);
+    assert.deepEqual(f.calls, []);
+    // GeneratorQueue retains the captured source through its job-specific DELETE cleanup.
+    await assert.rejects(start(), /serving a request/);
+    active = null;
+    await start();
+    assert.deepEqual(f.calls, ['native-stop', 'replacement-start']);
+  });
+}
+
+test('video ownership matches captured local endpoints and source identities without claiming external hosts', () => {
+  const active = { sourceId: 'video', endpoint: 'http://localhost:6780/v1/' };
+  assert.equal(activeInferenceSourceMatches(active, 'video', ['http://new-host:8080/v1']), true, 'editing a source must not release its reservation');
+  assert.equal(activeInferenceSourceMatches(active, 'native', ['http://127.0.0.1:6768/v1', 'http://127.0.0.1:6780']), true, 'actual owned endpoint protects aliases after saved settings change');
+  assert.equal(activeInferenceSourceMatches(active, 'native', ['http://127.0.0.1:6768']), false);
+  assert.equal(activeInferenceSourceMatches(active, 'remote', ['http://example.com:6780/v1']), false);
+  assert.equal(activeInferenceSourceMatches({ sourceId: 'remote', endpoint: 'https://example.com/v1' }, 'native', ['https://example.com/v1']), false);
+  assert.equal(activeInferenceSourceMatches(null, 'native', ['http://127.0.0.1:6780']), false);
+});
+
+test('queued movie preparation shares manual transitions and cancels before any engine mutation', async () => {
+  const f = harness();
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => { release = resolve; });
+  const manual = f.coordinator.run(async () => { f.calls.push('manual-begin'); await barrier; f.calls.push('manual-end'); });
+  const controller = new AbortController();
+  const movie = f.coordinator.prepare({ kind: 'native' }, async () => { f.calls.push('movie-start'); }, controller.signal);
+  const rejected = assert.rejects(movie, /cancel movie/);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.calls, ['manual-begin']);
+  controller.abort(new Error('cancel movie'));
+  await rejected;
+  release(); await manual;
+  await f.coordinator.run(async () => { f.calls.push('next-start'); });
+  assert.deepEqual(f.calls, ['manual-begin', 'manual-end', 'next-start']);
 });

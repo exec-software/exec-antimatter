@@ -59,10 +59,20 @@ test('every built-in manifest survives the parser an expansion goes through', ()
   }
 });
 
-test('the default universe exists and is built in, so it can never be unlicensed', () => {
+test('the universe the workbench opens in actually has a workbench', () => {
   const fallback = BUILT_IN_UNIVERSES.find((entry) => entry.id === DEFAULT_UNIVERSE_ID);
   assert.ok(fallback, 'the default universe is not in the catalogue');
-  assert.equal(fallback.entitlement, 'built-in');
+  // A page-backed universe here would make the Universe tab unreachable: opening it would
+  // immediately navigate somewhere else.
+  assert.equal(fallback.page, null, 'the default universe must not redirect');
+  assert.notEqual(fallback.entitlement, 'licensed', 'the default universe must open without a licence');
+});
+
+test('Code is served by its own page rather than by panels assembled here', () => {
+  const code = BUILT_IN_UNIVERSES.find((entry) => entry.id === 'code');
+  assert.ok(code);
+  assert.equal(code.page, 'environment');
+  assert.equal(code.entitlement, 'built-in', 'the page-backed universe can never be unlicensed');
 });
 
 test('every generator a universe names actually exists', () => {
@@ -384,10 +394,10 @@ test('the built-ins are listed, and an expansion cannot shadow one', (t) => {
 
 test('an expansion whose manifest claims a different id than its directory is refused', (t) => {
   const directory = root(t);
-  mkdirSync(join(directory, 'expansions', 'audio'), { recursive: true });
-  writeFileSync(join(directory, 'expansions', 'audio', 'universe.json'), JSON.stringify(manifest({ id: 'photo' })));
+  mkdirSync(join(directory, 'expansions', 'licensed-example'), { recursive: true });
+  writeFileSync(join(directory, 'expansions', 'licensed-example', 'universe.json'), JSON.stringify(manifest({ id: 'photo' })));
   assert.equal(universes.manifests().some((entry) => entry.id === 'photo'), false);
-  assert.equal(universes.manifests().some((entry) => entry.id === 'audio'), false);
+  assert.equal(universes.manifests().some((entry) => entry.id === 'licensed-example'), false);
 });
 
 test('one broken expansion does not cost the others, or the built-ins', (t) => {
@@ -409,22 +419,22 @@ test('an installed licence opens a licensed expansion, and removing it closes it
   const directory = root(t);
   const keys = keypair();
   universes.useSigningKeys({ [KEY_ID]: keys.publicBase64 });
-  mkdirSync(join(directory, 'expansions', 'audio'), { recursive: true });
+  mkdirSync(join(directory, 'expansions', 'licensed-example'), { recursive: true });
   writeFileSync(
-    join(directory, 'expansions', 'audio', 'universe.json'),
-    JSON.stringify(manifest({ id: 'audio', name: 'Audio', entitlement: 'licensed', release: '1' }))
+    join(directory, 'expansions', 'licensed-example', 'universe.json'),
+    JSON.stringify(manifest({ id: 'licensed-example', name: 'Licensed example', entitlement: 'licensed', release: '1' }))
   );
 
-  assert.equal(universes.entitlementFor(universes.manifest('audio')!).state, 'absent');
-  assert.throws(() => universes.assertOpen('audio'), /No licence/);
+  assert.equal(universes.entitlementFor(universes.manifest('licensed-example')!).state, 'absent');
+  assert.throws(() => universes.assertOpen('licensed-example'), /No licence/);
 
-  const installed = universes.installGrant(JSON.stringify(grant(keys.private, { universeId: 'audio' })));
+  const installed = universes.installGrant(JSON.stringify(grant(keys.private, { universeId: 'licensed-example' })));
   assert.equal(installed.state, 'granted');
-  assert.equal(universes.assertOpen('audio').id, 'audio');
+  assert.equal(universes.assertOpen('licensed-example').id, 'licensed-example');
 
-  const removed = universes.removeGrant('audio');
+  const removed = universes.removeGrant('licensed-example');
   assert.equal(removed.state, 'absent');
-  assert.throws(() => universes.assertOpen('audio'), /No licence/);
+  assert.throws(() => universes.assertOpen('licensed-example'), /No licence/);
 });
 
 test('an unsigned or wrongly signed licence is refused rather than stored', (t) => {
@@ -432,17 +442,17 @@ test('an unsigned or wrongly signed licence is refused rather than stored', (t) 
   const keys = keypair();
   const other = keypair();
   universes.useSigningKeys({ [KEY_ID]: keys.publicBase64 });
-  mkdirSync(join(directory, 'expansions', 'audio'), { recursive: true });
+  mkdirSync(join(directory, 'expansions', 'licensed-example'), { recursive: true });
   writeFileSync(
-    join(directory, 'expansions', 'audio', 'universe.json'),
-    JSON.stringify(manifest({ id: 'audio', entitlement: 'licensed' }))
+    join(directory, 'expansions', 'licensed-example', 'universe.json'),
+    JSON.stringify(manifest({ id: 'licensed-example', entitlement: 'licensed' }))
   );
 
   assert.throws(() => universes.installGrant('not json'), /does not look like a licence/);
-  assert.throws(() => universes.installGrant(JSON.stringify({ universeId: 'audio' })), /missing fields/);
-  assert.throws(() => universes.installGrant(JSON.stringify(grant(other.private, { universeId: 'audio' }))), /could not be verified/);
+  assert.throws(() => universes.installGrant(JSON.stringify({ universeId: 'licensed-example' })), /missing fields/);
+  assert.throws(() => universes.installGrant(JSON.stringify(grant(other.private, { universeId: 'licensed-example' }))), /could not be verified/);
   // Nothing was written, so the universe is still "no licence" rather than "invalid licence".
-  assert.equal(universes.entitlementFor(universes.manifest('audio')!).state, 'absent');
+  assert.equal(universes.entitlementFor(universes.manifest('licensed-example')!).state, 'absent');
 });
 
 test('an unknown signing key fails closed', (t) => {
@@ -482,6 +492,17 @@ test('a generator binding persists, and only known generators can be bound', (t)
   // Read back through a fresh call, so this is the stored state and not the returned value.
   assert.equal(universes.binding('video-endpoint')?.enabled, true);
 
+  const wan = universes.bindGenerator('wan-2-2-beholdd', {
+    enabled: true, sourceId: 'saved-beholdd',
+    capabilities: { resolutions: [{ width: Infinity, height: -1 }] },
+    defaults: { steps: 9999, guidance: Infinity },
+  });
+  const serialized = JSON.parse(JSON.stringify(wan)).find((entry: { spec: { id: string } }) => entry.spec.id === 'wan-2-2-beholdd');
+  assert.deepEqual(serialized.spec.capabilities.resolutions, [{ width: 1280, height: 704 }, { width: 704, height: 1280 }]);
+  assert.deepEqual(serialized.spec.defaults, { width: 1280, height: 704, seconds: 4, steps: 50, guidance: 5 });
+  assert.equal('capabilities' in universes.binding('wan-2-2-beholdd')!, false, 'bindings cannot replace trusted catalog presets');
+  assert.equal('defaults' in universes.binding('wan-2-2-beholdd')!, false);
+
   assert.throws(() => universes.bindGenerator('made-up', { enabled: true }), /not one this release knows/);
 });
 
@@ -496,9 +517,19 @@ test('a generator says why it cannot be used, in one place', () => {
   assert.match(bindingProblem(spec, { ...emptyBinding(spec.id), enabled: true, endpoint: 'not a url' }) ?? '', /not a valid address/);
   assert.equal(bindingProblem(spec, { ...emptyBinding(spec.id), enabled: true, endpoint: 'http://127.0.0.1:9000' }), null);
 
-  const unit = generatorSpec('wan-2-2-unit')!;
-  assert.match(bindingProblem(unit, { ...emptyBinding(unit.id), enabled: true }) ?? '', /no service/);
-  assert.equal(bindingProblem(unit, { ...emptyBinding(unit.id), enabled: true, unit: 'wan.service' }), null);
+  // Beholdd uses one saved connection; URL and credentials are resolved only in main.
+  const local = generatorSpec('wan-2-2-beholdd')!;
+  assert.equal(generatorSpec('wan-2-2-unit'), undefined, 'the POC connection is no longer a built-in generator');
+  const localBinding = { ...emptyBinding(local.id), enabled: true };
+  assert.match(bindingProblem(local, localBinding) ?? '', /saved Beholdd connection/);
+  assert.equal(bindingProblem(local, { ...localBinding, sourceId: 'my-beholdd' }), null);
+
+  // ComfyUI needs the person's own exported graph. Antimatter ships none on purpose, so this
+  // refusal has to explain itself rather than read as a missing file.
+  const comfy = generatorSpec('wan-2-2-comfy')!;
+  const configured = { ...emptyBinding(comfy.id), enabled: true, endpoint: 'http://127.0.0.1:8188' };
+  assert.match(bindingProblem(comfy, configured) ?? '', /API format/);
+  assert.equal(bindingProblem(comfy, { ...configured, workflow: '/home/someone/wan.json' }), null);
 });
 
 test('a request is bounded, and its dimensions land on the stride every pipeline has', () => {
@@ -511,6 +542,8 @@ test('a request is bounded, and its dimensions land on the stride every pipeline
   assert.equal(request.seconds, 120, 'an absurd duration is clamped rather than refused');
   assert.equal(request.fps, 1);
   assert.equal(request.seed, 7, 'a seed is a non-negative integer or it is not reproducible');
+  assert.equal(normalizeRequest({ generatorId: 'x', prompt: 'a lighthouse', seed: 4_000_000_000 })?.seed,
+    4_000_000_000, 'recorded unsigned 32-bit seeds must reproduce without wrapping at 2^31');
 });
 
 test('a request is fitted to what the backend can do, and says what it changed', () => {
@@ -522,13 +555,14 @@ test('a request is fitted to what the backend can do, and says what it changed',
   assert.ok(Math.abs(request.width / request.height - 2560 / 1440) < 0.05);
   assert.equal(request.seconds, spec.capabilities.maxSeconds);
   assert.equal(request.fps, spec.capabilities.fps);
-  assert.equal(request.firstFrame, 'ref.png', 'this generator can start from a still');
-  assert.equal(notes.length, 3);
+  assert.equal(request.firstFrame, undefined, 'the current integration has no image-reference upload');
+  assert.equal(notes.length, 4);
   assert.ok(notes.some((note) => /tops out/.test(note)));
+  assert.ok(notes.some((note) => /cannot start from a still/.test(note)));
 
-  const silent = fitRequest(asked, { ...spec.capabilities, imageToVideo: false });
-  assert.equal(silent.request.firstFrame, undefined);
-  assert.ok(silent.notes.some((note) => /cannot start from a still/.test(note)));
+  const imageCapable = fitRequest(asked, { ...spec.capabilities, imageToVideo: true });
+  assert.equal(imageCapable.request.firstFrame, 'ref.png');
+  assert.equal(imageCapable.notes.length, 3);
 });
 
 test('a fitted request within the limits is left alone and reports nothing', () => {
@@ -537,6 +571,24 @@ test('a fitted request within the limits is left alone and reports nothing', () 
   const { request, notes } = fitRequest(asked, spec.capabilities);
   assert.deepEqual(request, asked);
   assert.deepEqual(notes, []);
+});
+
+test('native Wan fits only supported landscape and portrait presets without shrinking portrait', () => {
+  const spec = generatorSpec('wan-2-2-beholdd')!;
+  assert.deepEqual(spec.defaults, { width: 1280, height: 704, seconds: 4, steps: 50, guidance: 5 });
+  for (const [width, height, expectedWidth, expectedHeight] of [
+    [1280, 704, 1280, 704], [704, 1280, 704, 1280],
+    [832, 480, 1280, 704], [640, 384, 1280, 704], [384, 640, 704, 1280],
+    [4096, 2048, 1280, 704], [2048, 4096, 704, 1280], [1024, 1024, 1280, 704],
+  ]) {
+    const asked = normalizeRequest({ generatorId: spec.id, prompt: 'A coast', width, height, seconds: 4, fps: 24 })!;
+    const { request, notes } = fitRequest(asked, spec.capabilities);
+    assert.deepEqual([request.width, request.height], [expectedWidth, expectedHeight], `fit ${width}×${height}`);
+    assert.equal(notes.length, width === expectedWidth && height === expectedHeight ? 0 : 1);
+    if (notes.length) assert.match(notes[0], /fixed resolution presets/);
+    assert.deepEqual([asked.width, asked.height], [width, height], 'fitting does not mutate the original request');
+  }
+  assert.equal(generatorSpec('wan-2-2-comfy')!.capabilities.resolutions, undefined, 'a user-owned Comfy workflow keeps its own sizing');
 });
 
 test('the default region sizes and the floating chat have usable defaults', () => {

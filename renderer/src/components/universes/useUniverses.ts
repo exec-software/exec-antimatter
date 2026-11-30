@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { UniverseLayoutPatch, UniverseView } from '../../../../src/api/universes';
 import type { Production, ProductionEdit, ProductionSummary } from '../../../../src/api/movie';
+import type { GeneratorOrder, GeneratorQueueState } from '../../../../src/api/generators';
 
 /**
  * The universe registry, as the renderer sees it.
@@ -17,10 +18,16 @@ export function useUniverses() {
   const [error, setError] = useState('');
   /** Set once the first load has answered, so an empty list reads as empty rather than loading. */
   const [ready, setReady] = useState(false);
+  const writes = useRef(new Map<string, number>());
+  const reads = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const api = window.electronAPI?.universes;
 
   const refresh = useCallback(async () => {
+    const request = ++reads.current;
+    const layoutVersions = new Map(writes.current);
     if (!api) {
       // A main process older than this page answers without the namespace. That is not an
       // error the person can act on, so it reads as "no universes" rather than a red banner.
@@ -28,12 +35,18 @@ export function useUniverses() {
       return;
     }
     try {
-      setUniverses(await api.list());
+      const incoming = await api.list();
+      if (!mounted.current || request !== reads.current) { return; }
+      setUniverses((current) => incoming.map((entry) => {
+        const previous = current?.find((candidate) => candidate.manifest.id === entry.manifest.id);
+        return previous && writes.current.get(entry.manifest.id) !== layoutVersions.get(entry.manifest.id)
+          ? { ...entry, layout: previous.layout } : entry;
+      }));
       setError('');
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'The universe list could not be read.');
+      if (mounted.current && request === reads.current) { setError(cause instanceof Error ? cause.message : 'The universe list could not be read.'); }
     } finally {
-      setReady(true);
+      if (mounted.current && request === reads.current) { setReady(true); }
     }
   }, [api]);
 
@@ -50,6 +63,8 @@ export function useUniverses() {
    */
   const patchLayout = useCallback(
     async (universeId: string, patch: UniverseLayoutPatch) => {
+      const request = (writes.current.get(universeId) ?? 0) + 1;
+      writes.current.set(universeId, request);
       setUniverses((current) =>
         current?.map((entry) =>
           entry.manifest.id !== universeId
@@ -62,6 +77,7 @@ export function useUniverses() {
                   open: patch.open ? { ...entry.layout.open, ...patch.open } : entry.layout.open,
                   sizes: patch.sizes ? { ...entry.layout.sizes, ...patch.sizes } : entry.layout.sizes,
                   stageId: patch.stageId !== undefined ? patch.stageId : entry.layout.stageId,
+                  documentId: patch.documentId !== undefined ? patch.documentId : entry.layout.documentId,
                   atoma: patch.atoma !== undefined ? patch.atoma : entry.layout.atoma,
                 },
               }
@@ -70,11 +86,14 @@ export function useUniverses() {
       if (!api) return;
       try {
         const settled = await api.layout(universeId, patch);
+        // Main merges these small patches in IPC order. Replies can arrive after newer replies,
+        // and replacing the entire layout with an older snapshot would reopen a closed document.
+        if (!mounted.current || writes.current.get(universeId) !== request) { return; }
         setUniverses((current) =>
           current?.map((entry) => (entry.manifest.id === universeId ? { ...entry, layout: settled } : entry)) ?? current
         );
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : 'That layout change could not be saved.');
+        if (mounted.current) { setError(cause instanceof Error ? cause.message : 'That layout change could not be saved.'); }
       }
     },
     [api]
@@ -155,21 +174,23 @@ export function useProduction(productionId: string | null) {
 
   const edit = useCallback(
     async (edits: ProductionEdit[]) => {
-      if (!productionId || !api || !edits.length) return;
+      if (!productionId || !api || !edits.length) return null;
       try {
         const next = await api.edit(productionId, edits);
         // Only applied when it is still the open production: a reply for one the person has
         // navigated away from would put the wrong film on screen.
         if (wanted.current === productionId) setProduction(next);
         setError('');
+        return next;
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : 'That change could not be saved.');
+        return null;
       }
     },
     [productionId, api]
   );
 
-  return { production, busy, error, setError, edit };
+  return { production: production?.id === productionId ? production : null, busy, error, setError, edit };
 }
 
 /** The list of productions, for the universe's own document switcher. */
@@ -210,3 +231,56 @@ export const useTimecode = () =>
     },
     []
   );
+
+/**
+ * The render queue, as the renderer sees it.
+ *
+ * Fetched once and then kept current by the event, rather than polled. A render is minutes long
+ * and reports progress as it goes, so polling would either be too slow to show a moving bar or
+ * frequent enough to be a steady IPC drip for the whole time the window is open.
+ */
+export function useRenderQueue(enabled: boolean) {
+  const [queue, setQueue] = useState<GeneratorQueueState>({ revision: -1, jobs: [], oneOffs: [] });
+  const [error, setError] = useState('');
+  const api = window.electronAPI?.universes;
+
+  const accept = useCallback((next: GeneratorQueueState) => {
+    setQueue((current) => next.revision >= current.revision ? next : current);
+  }, []);
+
+  useEffect(() => {
+    if (!api?.jobs || !enabled) return;
+    let cancelled = false;
+    api
+      .jobs()
+      .then((state) => { if (!cancelled) accept(state); })
+      .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : 'The render queue could not be read.'); });
+    const stop = api.onQueueChanged?.((state) => { if (!cancelled) accept(state); });
+    return () => { cancelled = true; stop?.(); };
+  }, [api, enabled, accept]);
+
+  /** Every call answers with the settled queue, so the list never lags the action that changed it. */
+  const act = useCallback(
+    async (run: () => Promise<GeneratorQueueState>) => {
+      try {
+        accept(await run());
+        setError('');
+        return true;
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : 'That render could not be queued.');
+        return false;
+      }
+    },
+    [accept]
+  );
+
+  return {
+    queue,
+    error,
+    setError,
+    queueRender: useCallback((order: GeneratorOrder) => act(() => api!.queue(order)), [act, api]),
+    cancelJob: useCallback((jobId: string) => void act(() => api!.cancel(jobId)), [act, api]),
+    clearFinished: useCallback(() => void act(() => api!.clearFinished()), [act, api]),
+    removeOneOff: useCallback((takeId: string) => void act(() => api!.removeOneOff(takeId)), [act, api]),
+  };
+}

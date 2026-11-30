@@ -1,8 +1,12 @@
 {
   "compilerOptions": {
-    "target": "ES2020",
+    "target": "ES2022",
     "useDefineForClassFields": true,
-    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    // ES2022 to match tsconfig.node.json. The two projects disagreeing is itself the bug: the
+    // renderer runs in the same Electron that the main process targets, so `String.replaceAll`
+    // (ES2021) and `Array.prototype.at` (ES2022) are available to it at runtime and were only
+    // rejected by the checker. Code using them compiled in `src/` and failed in `renderer/`.
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
     "moduleResolution": "bundler",

@@ -12,6 +12,8 @@ import type { ThinkingLevel } from './types';
  * more specific is chosen.
  */
 export interface WorkloadSettings {
+  /** Saved engine allocation used when this profile is explicitly activated. Same source/model. */
+  runtimeProfileId?: string;
   thinkingLevel?: ThinkingLevel;
   instructions?: string;
   contextTokens?: number;
@@ -81,7 +83,15 @@ export const assertWorkloadDescription = (value: unknown): string =>
   text(value ?? '', WORKLOAD_DESCRIPTION_LIMIT, 'description');
 
 const NUMERIC = ['contextTokens', 'maxOutputTokens', 'maxToolCallsPerMessage'] as const;
-const KEYS = ['thinkingLevel', 'instructions', ...NUMERIC, 'compaction', 'nodes'] as const;
+const KEYS = ['runtimeProfileId', 'thinkingLevel', 'instructions', ...NUMERIC, 'compaction', 'nodes'] as const;
+
+/** A reference to a saved runtime configuration, never a path or a service name. */
+export function assertRuntimeProfileId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value)) {
+    throw new Error('Choose a saved engine profile with a valid id.');
+  }
+  return value;
+}
 
 /**
  * Settings are validated here rather than at the store so the same rules apply to a renderer
@@ -96,6 +106,7 @@ export function assertWorkloadSettings(value: unknown): WorkloadSettings {
     if (!(KEYS as readonly string[]).includes(found)) throw new Error(`Unknown workload setting "${found}".`);
   }
   const settings: WorkloadSettings = {};
+  if (Object.hasOwn(input, 'runtimeProfileId')) settings.runtimeProfileId = assertRuntimeProfileId(input.runtimeProfileId);
   if (Object.hasOwn(input, 'thinkingLevel')) {
     if (!isThinkingLevel(input.thinkingLevel)) throw new Error('Unknown thinking level.');
     settings.thinkingLevel = input.thinkingLevel;
@@ -132,6 +143,8 @@ export function assertWorkloadSettings(value: unknown): WorkloadSettings {
 }
 
 export interface ModelWorkloadsAPI {
+  /** Apply the linked engine allocation, if any, then select this profile for inference. */
+  activate(providerId: string, modelId: string, workloadId?: string): Promise<{ providerId: string; modelId: string; workloadId?: string }>;
   list(providerId: string, modelId: string): Promise<ModelWorkloadsView>;
   create(providerId: string, modelId: string, input: { name: string; description?: string; settings?: WorkloadSettings }): Promise<ModelWorkloadsView>;
   update(providerId: string, modelId: string, id: string, patch: { name?: string; description?: string; settings?: WorkloadSettings }): Promise<ModelWorkloadsView>;

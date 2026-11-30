@@ -1,18 +1,20 @@
 import { modelDeployment, type ModelDeployment } from '../../../../src/api/modelDeployment';
 import type { Model, OrchestrationProfileInfo, ProviderConfig } from '../../types';
+import { catalogEntryDeployments, entryKey, type CatalogRecord } from './modelCatalog';
 
 export interface LibraryEntry { source: ProviderConfig; model: Model }
 
 /** Filtering happens before ranking or pagination, including the selected and resident cards. */
 export function filterLibraryEntries(
   providers: readonly ProviderConfig[],
-  category: ModelDeployment,
+  category: ModelDeployment | 'all',
   query = '',
-  showHidden = false
+  showHidden = false,
+  records: Record<string, CatalogRecord> = {},
 ): LibraryEntry[] {
   const needle = query.trim().toLowerCase();
   return providers.flatMap((source) => source.models
-    .filter((model) => modelDeployment(source, model) === category && (showHidden || !model.hidden))
+    .filter((model) => (category === 'all' || catalogEntryDeployments({ source, model }, records[entryKey({ source, model })]).includes(category)) && (showHidden || !model.hidden))
     .filter((model) => !needle ||
       `${source.name} ${source.kind ?? ''} ${model.name} ${model.id} ${model.architecture ?? ''} ${model.quantization ?? ''}`
         .toLowerCase().includes(needle))

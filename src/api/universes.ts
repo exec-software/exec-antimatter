@@ -60,10 +60,12 @@ export type UniversePanelKind =
   /** The brief, in prose, that the rest of the universe is an attempt at. */
   | 'brief'
   /** Free notes that belong to the production rather than to any one chat. */
-  | 'notes';
+  | 'notes'
+  /** Ask for one thing, with no script behind it. */
+  | 'generate';
 
 export const UNIVERSE_PANEL_KINDS: readonly UniversePanelKind[] = Object.freeze([
-  'library', 'viewer', 'boards', 'shots', 'timeline', 'inspector', 'queue', 'brief', 'notes',
+  'library', 'viewer', 'boards', 'shots', 'timeline', 'inspector', 'queue', 'brief', 'notes', 'generate',
 ]);
 
 /** Where a panel can be docked. `main` is the one region that is always filled. */
@@ -124,6 +126,16 @@ export interface UniverseManifest {
   icon: string;
   /** What the document in this universe is called: a "production", a "session", a "roll". */
   documentNoun: string;
+  /**
+   * An existing page that *is* this universe's workbench, rather than panels assembled here.
+   *
+   * Code is the case this exists for. It was always a universe conceptually, but it already has
+   * a whole workbench of its own — the file tree, the editor, the terminal — and re-declaring
+   * that as panels would mean either a second, worse copy of it or an empty frame with its name
+   * on. So the switcher lists it and selecting it goes there. The concept stays honest without
+   * the application growing a hollow duplicate of the thing it started as.
+   */
+  page: string | null;
   stages: UniverseStage[];
   panels: UniversePanel[];
   /** Generator ids this universe offers. Defined in `generators.ts`; named here. */
@@ -295,6 +307,7 @@ export function normalizeManifest(value: unknown): UniverseManifest | null {
     entitlement,
     icon: str(source.icon, 32) || 'Atom',
     documentNoun: str(source.documentNoun, 32) || 'project',
+    page: isMemberId(str(source.page, UNIVERSE_ID_LIMIT)) ? str(source.page, UNIVERSE_ID_LIMIT) : null,
     stages,
     panels,
     generators: [...new Set(generators)],
@@ -441,6 +454,17 @@ export interface UniversesAPI {
   generators(): Promise<UniverseGeneratorView[]>;
   bindGenerator(generatorId: string, patch: Partial<import('./generators').GeneratorBinding>):
     Promise<UniverseGeneratorView[]>;
+
+  /** The persistent render queue; local submissions run one at a time. */
+  jobs(): Promise<import('./generators').GeneratorQueueState>;
+  queue(order: import('./generators').GeneratorOrder): Promise<import('./generators').GeneratorQueueState>;
+  cancel(jobId: string): Promise<import('./generators').GeneratorQueueState>;
+  clearFinished(): Promise<import('./generators').GeneratorQueueState>;
+  removeOneOff(takeId: string): Promise<import('./generators').GeneratorQueueState>;
+  /** Copy a library clip and its provenance into a production as a selected take and cut shot. */
+  adoptOneOff(takeId: string, productionId: string): Promise<import('./movie').Production>;
+  /** A job started, progressed, finished or failed. Returns an unsubscribe. */
+  onQueueChanged(callback: (state: import('./generators').GeneratorQueueState) => void): () => void;
 }
 
 /** The Movie universe's own surface. Separate because a universe's documents are its own. */

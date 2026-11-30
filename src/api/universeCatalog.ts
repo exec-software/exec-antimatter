@@ -17,10 +17,12 @@ import type { UniverseManifest } from './universes';
 /**
  * Code: the universe Antimatter has always been.
  *
- * Declared rather than special-cased so the switcher has something to switch away *from*, and so
- * that the day Code's workbench gains a panel, it gains it the same way Movie would. Its panels
- * are currently drawn by the existing pages — the manifest describes the universe, and the Code
- * universe's workbench is the chat and environment that were already there.
+ * Declared rather than special-cased so the switcher has something to switch away *from* — but
+ * it carries `page` rather than panels, because Code already *has* a workbench: the file tree,
+ * the editor, the terminal, the whole Code tab. Assembling a second one here out of generic
+ * panels would be a worse copy of it, and an empty frame with its name on would be worse still.
+ * Selecting Code in the switcher goes to that tab. The concept stays honest and the application
+ * does not grow a hollow duplicate of the thing it started as.
  */
 const CODE: UniverseManifest = {
   version: 1,
@@ -35,7 +37,10 @@ const CODE: UniverseManifest = {
   entitlement: 'built-in',
   icon: 'Code2',
   documentNoun: 'project',
+  page: 'environment',
   stages: [],
+  // One panel because a manifest must declare at least one to parse; it is never drawn, because
+  // `page` takes precedence over assembling anything.
   panels: [{ id: 'workspace', kind: 'library', title: 'Workspace', region: 'main', open: true }],
   generators: [],
 };
@@ -43,7 +48,7 @@ const CODE: UniverseManifest = {
 /**
  * Movie: the first expansion.
  *
- * Five stages, and they are not a pipeline — see `movie.ts`. The order they are listed in is the
+ * Six stages, and they are not a pipeline — see `movie.ts`. The order they are listed in is the
  * order most work starts in, but the panels of any stage stay reachable from any other, because
  * the actual loop is cut-then-generate-then-cut and a workbench that forbids going backwards
  * would be wrong about the work.
@@ -64,7 +69,14 @@ const MOVIE: UniverseManifest = {
   entitlement: 'included',
   icon: 'Clapperboard',
   documentNoun: 'production',
+  page: null,
   stages: [
+    {
+      id: 'quick',
+      name: 'Quick',
+      intent: 'Ask for one thing. No script, no shot list — just a prompt and a result.',
+      panels: ['generate', 'queue'],
+    },
     {
       id: 'premise',
       name: 'Premise',
@@ -97,6 +109,9 @@ const MOVIE: UniverseManifest = {
     },
   ],
   panels: [
+    // Open by default, and the first stage, because "I want one clip" is the commonest thing
+    // anyone asks a video model for and should not be something you have to go and find.
+    { id: 'generate', kind: 'generate', title: 'Quick generate', region: 'right', open: true },
     { id: 'brief', kind: 'brief', title: 'Brief', region: 'left', open: true },
     { id: 'boards', kind: 'boards', title: 'Storyboard', region: 'left', open: false },
     { id: 'shots', kind: 'shots', title: 'Shots', region: 'left', open: true },
@@ -106,28 +121,59 @@ const MOVIE: UniverseManifest = {
     { id: 'notes', kind: 'notes', title: 'Notes', region: 'right', open: false },
     { id: 'timeline', kind: 'timeline', title: 'Timeline', region: 'bottom', open: true },
   ],
-  generators: ['wan-2-2-comfy', 'video-endpoint', 'wan-2-2-unit'],
+  generators: ['wan-2-2-beholdd', 'wan-2-2-comfy', 'video-endpoint'],
 };
 
-export const BUILT_IN_UNIVERSES: readonly UniverseManifest[] = Object.freeze([CODE, MOVIE]);
+const IMAGE: UniverseManifest = {
+  version: 1,
+  id: 'image',
+  name: 'Image',
+  tagline: 'Paint, compose, and generate on an editable canvas.',
+  description: 'A layered image workbench with painting, shapes, text, imported images, and generation. ' +
+    'The assistant edits the same document, and each change can be undone.',
+  publisher: 'Execute',
+  release: '1',
+  entitlement: 'included',
+  icon: 'Image',
+  documentNoun: 'image',
+  page: null,
+  stages: [],
+  panels: [{ id: 'canvas', kind: 'viewer', title: 'Canvas', region: 'main', open: true }],
+  generators: [],
+};
 
-/** The universe Antimatter opens in, and the one that can never be unlicensed. */
-export const DEFAULT_UNIVERSE_ID = 'code';
+const AUDIO: UniverseManifest = {
+  version: 1,
+  id: 'audio',
+  name: 'Audio',
+  tagline: 'Arrange, mix, and generate on a multitrack timeline.',
+  description: 'An audio workstation for music, sound effects, and narration. Import recordings, ' +
+    'arrange editable clips, mix tracks, and generate directly into the session with the assistant.',
+  publisher: 'Execute',
+  release: '1',
+  entitlement: 'included',
+  icon: 'AudioLines',
+  documentNoun: 'session',
+  page: null,
+  stages: [],
+  panels: [{ id: 'arrangement', kind: 'timeline', title: 'Arrangement', region: 'main', open: true }],
+  generators: [],
+};
+
+export const BUILT_IN_UNIVERSES: readonly UniverseManifest[] = Object.freeze([CODE, MOVIE, IMAGE, AUDIO]);
 
 /**
- * The generators Movie knows how to talk to.
+ * The universe the workbench opens in.
  *
- * Wan 2.2 is the default on licence grounds as much as technical ones. It is Apache-2.0, which
- * means weights that can be redistributed inside a paid expansion without negotiating terms —
- * and of the current open video models it is the only one where that is true. The alternatives
- * are better on paper and worse on paper's terms: MiniMax H3 does 2K with native audio but only
- * its base model is open, reportedly with territory and revenue restrictions, and LTX's licence
- * carries conditions of its own. Both are perfectly usable through the endpoint adapter by
- * someone who has accepted those terms themselves; neither is something we can ship.
- *
- * Capability numbers are conservative. The cost of understating them is a control that is
- * enabled when it could have been better; the cost of overstating them is a twenty-minute render
- * that returns mush.
+ * Movie rather than Code, because Code is served by its own page: opening the Universe tab onto
+ * a universe that immediately redirects somewhere else would make the tab unreachable.
+ */
+export const DEFAULT_UNIVERSE_ID = 'movie';
+
+/**
+ * Generator integrations available to Movie. These entries describe capabilities and model
+ * metadata; they do not install weights or a runtime. Bindings point at user-configured services.
+ * Image-reference upload is not wired yet, even for models that support image-to-video.
  */
 export const GENERATOR_SPECS: readonly GeneratorSpec[] = Object.freeze([
   {
@@ -142,7 +188,7 @@ export const GENERATOR_SPECS: readonly GeneratorSpec[] = Object.freeze([
       maxSeconds: 5,
       fps: 24,
       audio: false,
-      imageToVideo: true,
+      imageToVideo: false,
       vramGibEstimate: 16,
     },
     weights: {
@@ -150,56 +196,50 @@ export const GENERATOR_SPECS: readonly GeneratorSpec[] = Object.freeze([
       revision: 'main',
       licence: 'Apache-2.0',
       licenceNote:
-        'Apache-2.0: use, modify and redistribute commercially, including inside a paid expansion, ' +
-        'keeping the notice.',
+        'Apache-2.0. Review the upstream licence and notices before redistributing weights.',
       sizeBytes: 11_000_000_000,
     },
   },
   {
-    id: 'wan-2-2-unit',
-    name: 'Wan 2.2 (packaged)',
+    id: 'wan-2-2-beholdd',
+    name: 'Wan 2.2',
     kind: 'video',
-    adapter: 'unit',
-    note: 'The packaged runtime, started on demand and stopped when the queue drains.',
+    adapter: 'beholdd-video',
+    note: 'Generate with Wan 2.2 on your Beholdd server. Beholdd manages the model and GPU; Movie keeps the renders and edits. Choose landscape or portrait at the model’s supported resolution.',
     capabilities: {
       maxWidth: 1280,
-      maxHeight: 720,
+      maxHeight: 1280,
+      resolutions: [{ width: 1280, height: 704 }, { width: 704, height: 1280 }],
       maxSeconds: 5,
       fps: 24,
       audio: false,
-      imageToVideo: true,
-      vramGibEstimate: 16,
+      imageToVideo: false,
+      vramGibEstimate: 24,
     },
+    defaults: { width: 1280, height: 704, seconds: 4, steps: 50, guidance: 5 },
     weights: {
-      repoId: 'Wan-AI/Wan2.2-TI2V-5B',
-      revision: 'main',
+      repoId: 'Wan-AI/Wan2.2-TI2V-5B-Diffusers',
+      revision: 'b8fff7315c768468a5333511427288870b2e9635',
       licence: 'Apache-2.0',
       licenceNote:
-        'Apache-2.0: use, modify and redistribute commercially, including inside a paid expansion, ' +
-        'keeping the notice.',
-      sizeBytes: 11_000_000_000,
+        'Apache-2.0. Review the upstream licence and notices before redistributing weights.',
+      sizeBytes: 34_201_418_400,
     },
   },
   {
-    /**
-     * The escape hatch, and deliberately unbranded.
-     *
-     * Anything speaking the OpenAI video shape goes here: a hosted service, someone's own server,
-     * a model whose licence we cannot ship but they can accept. Its capabilities are edited by
-     * whoever configures it, because we have no way to know what is on the other end.
-     */
+    // Conservative defaults, not a capability probe: compatible servers may impose other limits.
     id: 'video-endpoint',
     name: 'Video endpoint',
     kind: 'video',
     adapter: 'openai-video',
-    note: 'Any OpenAI-shaped video endpoint — hosted or your own. You accept its terms, not us.',
+    note: 'A hosted or local service implementing the OpenAI video API. Configure its URL, model, and credential reference.',
     capabilities: {
       maxWidth: 2048,
       maxHeight: 1152,
       maxSeconds: 15,
       fps: 25,
       audio: true,
-      imageToVideo: true,
+      imageToVideo: false,
       vramGibEstimate: 0,
     },
   },

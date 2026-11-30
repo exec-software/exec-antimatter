@@ -4,6 +4,7 @@ import type { BackgroundReport, BackgroundWork, IdleOutcome, ToolActivity, ToolC
 import * as registry from './registry';
 import { catalogue } from './router';
 import * as runner from './runner';
+import * as scheduling from './scheduling';
 import * as tasks from './tasks';
 import type { AgentDefinition, Task } from './types';
 
@@ -466,13 +467,29 @@ export function withAgents(runtime: ToolRuntime, context: DelegationContext): De
           { serverId: SERVER_ID, serverName: SERVER_NAME, tool: waitDefinition() },
           { serverId: SERVER_ID, serverName: SERVER_NAME, tool: controlDefinition(false) },
           { serverId: SERVER_ID, serverName: SERVER_NAME, tool: controlDefinition(true) },
+          // Scheduling rides on the same server id, so it is offered and withheld by exactly the
+          // same rule: the conversation's model gets it, and no agent ever does.
+          ...scheduling
+            .definitions(agents)
+            .map((tool) => ({ serverId: scheduling.SERVER_ID, serverName: scheduling.SERVER_NAME, tool })),
         ];
       },
       prepareTool: async (serverId, toolName, args, options) => {
-        if (serverId === SERVER_ID || !runtime.prepareTool) return { args };
+        if (serverId === SERVER_ID || serverId === scheduling.SERVER_ID || !runtime.prepareTool) return { args };
         return runtime.prepareTool(serverId, toolName, args, options);
       },
       callTool: (serverId, toolName, args, options) => {
+        if (serverId === scheduling.SERVER_ID) {
+          return Promise.resolve(
+            scheduling.handle(toolName, args, {
+              threadId: context.threadId,
+              messageId: context.messageId,
+              workspace: context.workspace,
+              workspaceConfirmed: context.workspaceConfirmed,
+              changed: () => runner.tick(),
+            })
+          );
+        }
         if (serverId !== SERVER_ID) return runtime.callTool(serverId, toolName, args, options);
         if (toolName === START_AGENT) return start(args, options);
         if (toolName === WAIT_FOR_AGENTS) return wait(args, options);

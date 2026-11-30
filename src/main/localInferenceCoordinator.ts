@@ -1,4 +1,17 @@
 import { LocalInferenceQueue } from './localInferenceQueue';
+import { engineEndpoint } from './localEngineLifecycle';
+
+/** A request also reserves local aliases of its captured endpoint, even if settings change. */
+export function activeInferenceSourceMatches(
+  active: { sourceId: string; endpoint: string } | null,
+  sourceId: string,
+  endpoints: Array<string | null | undefined> = [],
+): boolean {
+  if (!active) return false;
+  if (active.sourceId === sourceId) return true;
+  const endpoint = engineEndpoint(active.endpoint);
+  return endpoint !== null && endpoints.some((value) => value && engineEndpoint(value) === endpoint);
+}
 
 /** Serializes first-request and manual engine transitions. Status/selection never enter this queue. */
 export type LocalInferenceTarget =
@@ -25,6 +38,14 @@ export class LocalInferenceCoordinator {
 
   run<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     return this.queue.run(operation, signal);
+  }
+
+  /** Movies and text use the same retirement barrier before starting an owned engine. */
+  prepare<T>(target: LocalInferenceTarget, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.run(async () => {
+      await this.retireFor(target, signal);
+      return operation();
+    }, signal);
   }
 
   /** Must be called inside run(); inspect every sibling before stopping any of them. */

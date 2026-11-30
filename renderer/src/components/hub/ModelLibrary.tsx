@@ -30,7 +30,19 @@ import { DEPLOYMENT_LABELS, MODEL_DEPLOYMENTS, modelDeployment, type ModelDeploy
 import { filterLibraryEntries, profileDeployment } from './libraryFilters';
 import { applyLibraryOrder, reorderLibrary } from '../../../../src/api/libraryOrder';
 import { ModelTree, type TreeSelection } from './ModelTree';
-import { WorkloadPanel } from './WorkloadPanel';
+import { ModelProfileEditor } from './ModelProfileEditor';
+import { entryKey, groupModels, modelProfiles as catalogProfiles, catalogProfileDeployment, deploymentLabel } from './modelCatalog';
+import { useModelCatalog } from './useModelCatalog';
+import { useMediaModelCatalog } from './useMediaModelCatalog';
+import { mediaCatalogEntries } from './mediaModelCatalog';
+import { ImageModelRow, imageModelEntry } from './ImageModelRow';
+import { ImageProfileEditor } from '../universes/image/ImageProfileEditor';
+import { useImageGeneration } from '../universes/image/useImageGeneration';
+import { AudioModelRows, audioModelEntries } from './AudioModelRows';
+import { AudioProfileEditor } from '../universes/audio/AudioProfileEditor';
+import { useAudioGeneration } from '../universes/audio/useAudioGeneration';
+import { AUDIO_GENERATION_LABELS, type AudioGenerationKind } from '../../../../src/api/audioGeneration';
+import { GeneratorEditor } from '../universes/GeneratorEditor';
 import { OrchestrationEditor } from './OrchestrationEditor';
 import { ThinkingLevelField } from '../settings/ThinkingLevelField';
 import type { ThinkingLevel } from '../../../../src/api/types';
@@ -46,6 +58,7 @@ interface Props {
   description?: string;
   actionLabel?: string;
   selectedLabel?: string;
+  assignmentOnly?: boolean;
 }
 
 const button =
@@ -690,8 +703,8 @@ export function ModelCard({
  */
 const LIBRARY_TABS = [
   { id: 'models', label: 'Models' },
-  { id: 'sources', label: 'Sources' },
-  { id: 'orchestration', label: 'Orchestration' },
+  { id: 'sources', label: 'Connections' },
+  { id: 'orchestration', label: 'Agent routing' },
 ] as const;
 
 type LibraryTab = (typeof LIBRARY_TABS)[number]['id'];
@@ -703,9 +716,10 @@ export function ModelLibrary({
   onUseModel,
   onOpenSettings,
   title = 'Model Library',
-  description = 'One catalog for local and remote inference. Choose the model used by this conversation, then keep its prompt and runtime limits beside it.',
+  description = 'Choose a model, then a profile. Each profile keeps its prompt, runtime settings and connection together.',
   actionLabel = 'Use in this chat',
   selectedLabel = 'In this chat',
+  assignmentOnly = false,
 }: Props) {
   const [tab, setTab] = useState<LibraryTab>('models');
   /** The arrangement someone dragged their models into; empty until main answers. */
@@ -719,6 +733,18 @@ export function ModelLibrary({
    */
   const canReorder = typeof window !== 'undefined' && typeof window.electronAPI?.providers?.orderSet === 'function';
   const [query, setQuery] = useState('');
+  const catalog = useModelCatalog();
+  const mediaCatalog = useMediaModelCatalog(!assignmentOnly);
+  const imageCatalog = useImageGeneration(!assignmentOnly);
+  const audioCatalog = useAudioGeneration(!assignmentOnly);
+  const [inspectingAudioKind, setInspectingAudioKind] = useState<AudioGenerationKind | null>(null);
+  const [inspectingImage, setInspectingImage] = useState(false);
+  const [inspectingMediaId, setInspectingMediaId] = useState<string | null>(null);
+  const [catalogError, setCatalogError] = useState('');
+  const [newProfile, setNewProfile] = useState(false);
+  const [profileSource, setProfileSource] = useState('');
+  const [profileName, setProfileName] = useState('');
+  const [creatingProfile, setCreatingProfile] = useState(false);
   /**
    * Which model the workload panel is showing. Separate from the chat selection: looking at a
    * model's workloads must not change which model answers the next message.
@@ -731,18 +757,16 @@ export function ModelLibrary({
   // The chat selection owns which workload is live, so read it rather than inferring one.
   useEffect(() => {
     let cancelled = false;
-    const sync = () => void window.electronAPI.model.get()
+    const read = typeof window === 'undefined' ? undefined : window.electronAPI?.model?.get;
+    if (!read) return;
+    const sync = () => void read()
       .then((choice) => { if (!cancelled) setActiveWorkloadId(choice?.workloadId); })
       .catch(() => { if (!cancelled) setActiveWorkloadId(undefined); });
     sync();
     return () => { cancelled = true; };
   }, [providerId, modelId]);
   const { profiles, profileId, error: profileError, selectProfile, refreshProfiles, renameProfile, setProfileMode } = useOrchestrationProfiles();
-  const [category, setCategory] = useState<ModelDeployment>(() => {
-    const source = providers.find((entry) => entry.id === providerId);
-    const model = source?.models.find((entry) => entry.id === modelId);
-    return source && model ? modelDeployment(source, model) : 'local';
-  });
+  const [category, setCategory] = useState<ModelDeployment | 'all'>('all');
   const [showHidden, setShowHidden] = useState(false);
   const [renamingProfile, setRenamingProfile] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -798,7 +822,7 @@ export function ModelLibrary({
   );
 
   const entries = useMemo(() => {
-    const matches = filterLibraryEntries(providers, category, query, showHidden);
+    const matches = filterLibraryEntries(providers, category, query, showHidden, catalog.records);
     // Keep the current assignment visible when a gateway contributes more than one page, and
     // put whatever is actually in memory next: on a source with forty entries, the two that are
     // loaded are the ones someone came to this page to do something about.
@@ -813,20 +837,37 @@ export function ModelLibrary({
       (entry) => `${entry.source.id}:${entry.model.id}`,
       order
     );
-  }, [providers, category, query, showHidden, providerId, modelId, residentKeys, order]);
+  }, [providers, category, query, showHidden, providerId, modelId, residentKeys, order, catalog.records]);
+
+  // Distribution can belong to a saved profile on an otherwise local model. Read profiles
+  // before treating an unmatched root as absent; browsing never starts an inference engine.
+  const categoryCandidates = useMemo(() => filterLibraryEntries(providers, 'all', query, showHidden), [providers, query, showHidden]);
+  useEffect(() => {
+    if (category !== 'all') for (const entry of categoryCandidates) {
+      if (!catalog.records[entryKey(entry)]) void catalog.load(entry);
+    }
+  }, [category, categoryCandidates, catalog.records, catalog.load]);
+  const categoriesLoading = category !== 'all' && categoryCandidates.some((entry) => !catalog.records[entryKey(entry)] || catalog.records[entryKey(entry)].state === 'loading');
+  const mediaEntries = mediaCatalogEntries(mediaCatalog.generators, providers, category, query);
+  const inspectingMedia = mediaEntries.find((entry) => entry.id === inspectingMediaId);
+  const imageEntry = imageModelEntry(imageCatalog.state?.profile, providers, category, query);
+  const showingImage = inspectingImage && !!imageEntry;
+  const audioEntries = audioModelEntries(audioCatalog.state?.profiles, providers, category, query);
+  const audioGroup = audioEntries.find((entry) => entry.profiles.some(({ profile }) => profile.kind === inspectingAudioKind));
+  const audioProfile = audioGroup?.profiles.find(({ profile }) => profile.kind === inspectingAudioKind)?.profile;
 
 
   const categoryResidency = useMemo(() => {
     const sources = residency.sources.flatMap((state) => {
       const source = providers.find((entry) => entry.id === state.sourceId);
       if (!source) return [];
-      const matching = source.models.filter((model) => modelDeployment(source, model) === category && (showHidden || !model.hidden));
+      const matching = source.models.filter((model) => (category === 'all' || modelDeployment(source, model) === category) && (showHidden || !model.hidden));
       if (!matching.length) return [];
       return [{ ...state, models: state.models.filter((model) => matching.some((entry) => entry.id === model.id)) }];
     });
     return { ...residency, sources, resident: sources.flatMap((source) => source.models.map((model) => ({ ...model, sourceId: source.sourceId }))) };
   }, [providers, category, showHidden, residency]);
-  const visibleProfiles = profiles.filter((profile) => profileDeployment(profile, providers) === category);
+  const visibleProfiles = profiles.filter((profile) => category === 'all' || profileDeployment(profile, providers) === category);
   const unclassifiedProfiles = profiles.filter((profile) => profileDeployment(profile, providers) === null);
 
   useEffect(() => {
@@ -851,7 +892,9 @@ export function ModelLibrary({
    * so the row lands where it was dropped rather than after a round trip.
    */
   const moveModel = (key: string, before: string | null) => {
-    const next = reorderLibrary(entries.map((entry) => `${entry.source.id}:${entry.model.id}`), key, before);
+    const groups = groupModels(entries);
+    const groupedOrder = reorderLibrary(groups.map((group) => entryKey(group.entries[0])), key, before);
+    const next = groupedOrder.flatMap((id) => groups.find((group) => entryKey(group.entries[0]) === id)!.entries.map(entryKey));
     setOrder(next);
     const write = typeof window === 'undefined' ? undefined : window.electronAPI?.providers?.orderSet;
     if (typeof write !== 'function') return; // Older preload: the drag still shows, it just is not kept.
@@ -867,9 +910,9 @@ export function ModelLibrary({
    * source refresh instead of being replaced by whatever the server calls it.
    */
   const renameModel = (sourceId: string, modelId: string, name: string) => {
-    void window.electronAPI.providers.updateModel(sourceId, modelId, { name }).catch((cause) => {
-      console.error('Could not rename the model:', cause);
-    });
+    const group = groupModels(entries).find((group) => group.entries.some((entry) => entry.source.id === sourceId && entry.model.id === modelId));
+    void Promise.all((group?.entries ?? []).map((entry) => window.electronAPI.providers.updateModel(entry.source.id, entry.model.id, { name })))
+      .catch((cause) => setCatalogError(cause instanceof Error ? cause.message : 'Could not rename the model.'));
   };
 
   // A card can vanish under the panel — a source removed, a model hidden — so resolve it from
@@ -877,6 +920,33 @@ export function ModelLibrary({
   const inspectingEntry = inspecting
     ? entries.find((entry) => entry.source.id === inspecting.sourceId && entry.model.id === inspecting.modelId) ?? null
     : null;
+  const inspectingGroup = inspectingEntry ? groupModels(entries).find((group) => group.entries.some((entry) => entryKey(entry) === entryKey(inspectingEntry))) : undefined;
+  const record = inspectingEntry ? catalog.records[entryKey(inspectingEntry)] : undefined;
+  const availableProfiles = inspectingEntry && record?.state === 'ready' ? catalogProfiles(inspectingEntry, record.value)
+    .filter((profile) => category === 'all' || catalogProfileDeployment(profile) === category) : [];
+  const inspectingProfile = availableProfiles.find((profile) => profile.id === inspecting?.profileId || !!inspecting?.workloadId && profile.workload?.id === inspecting.workloadId)
+    ?? availableProfiles.find((profile) => profile.isDefault) ?? availableProfiles[0];
+  useEffect(() => {
+    if (inspectingEntry && !catalog.records[entryKey(inspectingEntry)]) void catalog.load(inspectingEntry);
+  }, [inspectingEntry, catalog.records, catalog.load]);
+  const chooseProfile = (selection: TreeSelection) => { setInspecting(selection); setInspectingMediaId(null); setInspectingImage(false); setInspectingAudioKind(null); setCatalogError(''); setNewProfile(false); };
+  const refreshInspected = async () => { if (inspectingEntry) await catalog.load(inspectingEntry, true); };
+  const createProfile = async () => {
+    const entry = inspectingGroup?.entries.find((entry) => entryKey(entry) === profileSource) ?? inspectingEntry;
+    if (!entry || !profileName.trim() || creatingProfile) return;
+    setCreatingProfile(true); setCatalogError('');
+    try {
+      const current = await window.electronAPI.modelWorkloads.list(entry.source.id, entry.model.id);
+      const previous = new Set(current.workloads.map((profile) => profile.id));
+      const next = await window.electronAPI.modelWorkloads.create(entry.source.id, entry.model.id, { name: profileName.trim() });
+      const added = next.workloads.find((profile) => !previous.has(profile.id));
+      if (!added) throw new Error('The new profile could not be located. Refresh the model.');
+      await catalog.load(entry, true);
+      chooseProfile({ sourceId: entry.source.id, modelId: entry.model.id, profileId: `workload:${added.id}` });
+      setProfileName('');
+    } catch (cause) { setCatalogError(cause instanceof Error ? cause.message : 'Could not create the profile.'); }
+    finally { setCreatingProfile(false); }
+  };
   /**
    * Loading a profile applies its role table *and* adopts its `default` slot as the chat model —
    * Q4 in ADR 0001, decided as all-in-one. A slot naming a model no source serves still selects
@@ -935,9 +1005,9 @@ export function ModelLibrary({
         {tab === 'models' && <div role="tabpanel" id="library-panel-models" aria-labelledby="library-tab-models">
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <div role="group" aria-label="Filter model library" className="flex gap-1 rounded-lg border border-line bg-surface-2 p-1">
-            {MODEL_DEPLOYMENTS.map((value) => <button key={value} type="button" onClick={() => setCategory(value)} aria-pressed={category === value}
+            {(['all', ...MODEL_DEPLOYMENTS] as const).map((value) => <button key={value} type="button" onClick={() => setCategory(value)} aria-pressed={category === value}
               className={`rounded-md px-3 py-1.5 text-xs transition ${category === value ? 'bg-accent/15 text-accent' : 'text-ink-3 hover:text-ink'}`}>
-              {DEPLOYMENT_LABELS[value]}
+              {value === 'all' ? 'All models' : deploymentLabel(value)}
             </button>)}
           </div>
           <label className="ml-auto flex items-center gap-2 text-[11px] text-ink-3">
@@ -964,17 +1034,30 @@ export function ModelLibrary({
             middle level read as belonging to nothing. */}
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(240px,320px)_1fr]">
           <div className="min-w-0 lg:max-h-[calc(100vh-20rem)] lg:overflow-y-auto lg:pr-1">
-            {providers.length ? (
+            {categoriesLoading && <p role="status" className="mb-2 px-2 text-[11px] text-ink-3">Reading profile categories…</p>}
+            {mediaCatalog.error && <p role="alert" className="mb-2 px-2 text-xs text-danger">{mediaCatalog.error}</p>}
+            {imageCatalog.error && <p role="alert" className="mb-2 px-2 text-xs text-danger">{imageCatalog.error}</p>}
+            {audioCatalog.error && <p role="alert" className="mb-2 px-2 text-xs text-danger">{audioCatalog.error}</p>}
+            {providers.length || mediaEntries.length || imageEntry || audioEntries.length ? <>
+              {(entries.length || mediaEntries.length || (!imageEntry && !audioEntries.length)) ? (
               <ModelTree
                 entries={entries}
                 selection={inspecting}
-                onSelect={setInspecting}
-                current={{ providerId, modelId }}
+                onSelect={chooseProfile}
+                records={catalog.records}
+                onLoad={(entry, refresh) => void catalog.load(entry, refresh)}
+                current={{ providerId, modelId, workloadId: assignmentOnly ? undefined : activeWorkloadId }}
                 resident={residentKeys}
+                category={category}
+                media={mediaEntries}
+                selectedMediaId={inspectingMediaId}
+                onSelectMedia={(id) => { setInspectingMediaId(id); setInspectingImage(false); setInspectingAudioKind(null); setInspecting(null); setNewProfile(false); setCatalogError(''); }}
                 onRename={renameModel}
                 {...(canReorder ? { onReorder: moveModel } : {})}
-              />
-            ) : (
+              />) : null}
+              {imageEntry && <ImageModelRow entry={imageEntry} selected={showingImage} onSelect={() => { setInspectingImage(true); setInspectingAudioKind(null); setInspectingMediaId(null); setInspecting(null); setNewProfile(false); setCatalogError(''); }} />}
+              <AudioModelRows entries={audioEntries} selectedKind={inspectingAudioKind} onSelect={(kind) => { setInspectingAudioKind(kind); setInspectingImage(false); setInspectingMediaId(null); setInspecting(null); setNewProfile(false); setCatalogError(''); }} />
+            </> : (
               <div className="rounded-xl border border-dashed border-line px-5 py-10 text-center">
                 <Cpu size={22} className="mx-auto text-ink-3" />
                 <p className="mt-2 text-xs text-ink-2">No models are connected yet.</p>
@@ -985,43 +1068,50 @@ export function ModelLibrary({
             )}
           </div>
 
-          <div className="min-w-0">
-            {inspectingEntry ? (
-              inspecting?.workloadId ? (
-                <WorkloadPanel
-                  source={inspectingEntry.source}
-                  model={{ id: inspectingEntry.model.id, name: inspectingEntry.model.name || inspectingEntry.model.id }}
-                  activeWorkloadId={activeWorkloadId}
-                  isChatModel={inspectingEntry.source.id === providerId && inspectingEntry.model.id === modelId}
-                  onLaunch={(workloadId) => {
-                    setActiveWorkloadId(workloadId);
-                    onUseModel(inspectingEntry.source.id, inspectingEntry.model.id, workloadId);
-                  }}
-                />
-              ) : (
-                <ModelCard
-                  source={inspectingEntry.source}
-                  model={inspectingEntry.model}
-                  selected={inspectingEntry.source.id === providerId && inspectingEntry.model.id === modelId}
-                  onUse={() => onUseModel(inspectingEntry.source.id, inspectingEntry.model.id)}
-                  inspecting
-                  onInspect={() => setInspecting(null)}
-                  actionLabel={actionLabel}
-                  selectedLabel={selectedLabel}
-                  resident={residency.find(inspectingEntry.source.id, inspectingEntry.model.id)}
-                  unloadDisabledReason={unloadUnavailableReason(residency.sources.find((entry) => entry.sourceId === inspectingEntry.source.id))}
-                  onUnload={requestUnload}
-                />
-              )
-            ) : (
-              <div className="rounded-xl border border-dashed border-line px-5 py-10 text-center">
-                <p className="text-xs text-ink-3">
-                  {entries.length
-                    ? 'Pick a model to see its settings, or open one to choose a workload.'
-                    : `No ${DEPLOYMENT_LABELS[category].toLowerCase()} models match these filters.`}
-                </p>
+          <div className="min-w-0 border-t border-line pt-4 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
+            {audioGroup && audioProfile && <section aria-label={`${AUDIO_GENERATION_LABELS[audioProfile.kind]} generation profile for ${audioGroup.name}`} data-audio-profile={audioProfile.kind}>
+              <div className="mb-4 border-b border-line pb-4"><p className="text-xs text-ink-3">{audioGroup.name} / Profiles</p>
+                <div className="mt-2 flex items-center gap-2"><h3 className="flex-1 text-base font-medium text-ink">Default</h3><span className="rounded-full bg-accent/10 px-2 py-1 text-[10px] text-accent">{AUDIO_GENERATION_LABELS[audioProfile.kind]}</span></div>
+                <p className="mt-2 text-[11px] text-ink-3">This profile is shared with the Audio universe. Generate directly onto the selected track there.</p>
               </div>
-            )}
+              <AudioProfileEditor key={audioProfile.kind} profile={audioProfile} providers={providers} save={audioCatalog.configure} onManageConnections={onOpenSettings} />
+            </section>}
+            {showingImage && imageEntry && <section aria-label={`Image generation profile for ${imageEntry.name}`} data-image-profile={imageEntry.profile.model}>
+              <div className="mb-4 border-b border-line pb-4"><p className="text-xs text-ink-3">{imageEntry.name} / Profiles</p>
+                <div className="mt-2 flex items-center gap-2"><h3 className="flex-1 text-base font-medium text-ink">Default</h3><span className="rounded-full bg-accent/10 px-2 py-1 text-[10px] text-accent">Image</span></div>
+                <p className="mt-2 text-[11px] text-ink-3">This profile is shared with the Image universe. Generated images are added as editable layers there.</p>
+              </div>
+              <ImageProfileEditor profile={imageEntry.profile} providers={providers} save={imageCatalog.configure} onManageConnections={onOpenSettings} />
+            </section>}
+            {inspectingMedia && <section aria-label={`Generation profile for ${inspectingMedia.view.spec.name}`} data-media-profile={inspectingMedia.view.spec.id}>
+              <div className="mb-4 border-b border-line pb-4"><p className="text-xs text-ink-3">{inspectingMedia.view.spec.name} / Profiles</p>
+                <div className="mt-2 flex items-center gap-2"><h3 className="flex-1 text-base font-medium text-ink">Default</h3><span className="rounded-full bg-accent/10 px-2 py-1 text-[10px] text-accent">Video</span></div>
+                <p className="mt-2 text-[11px] text-ink-3">This generation profile is shared with Movie. Render videos from the Movie workspace.</p>
+              </div>
+              <GeneratorEditor key={inspectingMedia.view.spec.id} entry={inspectingMedia.view} save={mediaCatalog.save} providers={providers} onManageConnections={onOpenSettings} presentation="profile" />
+            </section>}
+            {inspectingEntry && <div className="mb-4 flex flex-wrap items-center gap-2">
+              <p className="min-w-0 flex-1 truncate text-xs text-ink-3">{inspectingGroup?.name ?? inspectingEntry.model.name} / Profiles</p>
+              <button type="button" className={button} onClick={() => { setNewProfile((open) => !open); setProfileSource(entryKey(inspectingEntry)); }}><Plus size={12} />New profile</button>
+            </div>}
+            {newProfile && inspectingEntry && <form className="mb-4 space-y-3 border-b border-line pb-4" onSubmit={(event) => { event.preventDefault(); void createProfile(); }}>
+              <label className="block text-[11px] text-ink-2">Profile name<input aria-label="New profile name" autoFocus maxLength={60} className={`${field} mt-1 w-full`} value={profileName} disabled={creatingProfile} onChange={(event) => setProfileName(event.target.value)} /></label>
+              <label className="block text-[11px] text-ink-2">Connection<select aria-label="New profile connection" className={`${field} mt-1 w-full`} value={profileSource} disabled={creatingProfile} onChange={(event) => setProfileSource(event.target.value)}>{inspectingGroup?.entries.map((entry) => <option key={entryKey(entry)} value={entryKey(entry)}>{entry.source.name} · {deploymentLabel(modelDeployment(entry.source, entry.model))}{entry.model.quantization ? ` · ${entry.model.quantization}` : ''}</option>)}</select></label>
+              <div className="flex gap-2"><button type="submit" disabled={!profileName.trim() || creatingProfile} className={button}>{creatingProfile ? 'Creating…' : 'Create profile'}</button><button type="button" disabled={creatingProfile} className={button} onClick={() => setNewProfile(false)}>Cancel</button></div>
+            </form>}
+            {catalogError && <p role="alert" className="mb-3 text-xs text-danger">{catalogError}</p>}
+            {inspectingEntry && record?.state === 'error' ? <div className="py-6 text-xs text-danger">{record.error}<button type="button" className={`${button} mt-3`} onClick={() => void refreshInspected()}>Retry profiles</button></div>
+              : inspectingEntry && (!record || record.state === 'loading') ? <p role="status" className="py-6 text-xs text-ink-3">Reading profiles…</p>
+              : inspectingProfile && record?.state === 'ready' ? <ModelProfileEditor
+                  key={`${entryKey(inspectingProfile.entry)}:${inspectingProfile.id}`}
+                  profile={inspectingProfile} snapshot={record.value}
+                  active={inspectingProfile.entry.source.id === providerId && inspectingProfile.entry.model.id === modelId && (!assignmentOnly && activeWorkloadId ? inspectingProfile.workload?.id === activeWorkloadId : inspectingProfile.isDefault)}
+                  onRefresh={refreshInspected}
+                  onSelected={(profileId) => setInspecting({ sourceId: inspectingProfile.entry.source.id, modelId: inspectingProfile.entry.model.id, ...(profileId ? { profileId } : {}) })}
+                  onUse={(workloadId) => { setActiveWorkloadId(workloadId); onUseModel(inspectingProfile.entry.source.id, inspectingProfile.entry.model.id, workloadId); }}
+                  onError={setCatalogError} onManageConnections={onOpenSettings}
+                  actionLabel={actionLabel} selectedLabel={selectedLabel} assignmentOnly={assignmentOnly}
+                /> : !inspectingMedia && !showingImage && !audioProfile && <div className="px-5 py-10 text-center"><p className="text-xs text-ink-3">{entries.length || mediaEntries.length || imageEntry || audioEntries.length ? 'Choose a model and a profile from the tree.' : 'No models match these filters.'}</p></div>}
           </div>
         </div>
 
@@ -1114,7 +1204,7 @@ export function ModelLibrary({
               </article>
             ))}
           </div>
-          {!visibleProfiles.length && <p className="mt-3 text-[11px] text-ink-3">No {DEPLOYMENT_LABELS[category].toLowerCase()} routing profiles.</p>}
+          {!visibleProfiles.length && <p className="mt-3 text-[11px] text-ink-3">No {category === 'all' ? '' : deploymentLabel(category).toLowerCase()} routing configurations.</p>}
           {!!unclassifiedProfiles.length && <details className="mt-4 text-[11px] text-ink-3">
             <summary className="cursor-pointer">Assign categories to {unclassifiedProfiles.length} unclassified profiles</summary>
             <div className="mt-2 grid gap-2">

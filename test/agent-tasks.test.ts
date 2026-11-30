@@ -97,11 +97,16 @@ test('pausing a schedule persists without losing its next run or history', (t) =
   tasks.setSchedulePaused(task.id, true);
   tasks.useConfigPath(path);
   assert.equal(tasks.find(task.id)?.paused, true);
-  assert.equal(tasks.find(task.id)?.schedule, 'every 60m');
+  // The label is now rendered from the stored spec rather than being the stored form itself.
+  assert.equal(tasks.find(task.id)?.schedule, 'every 1 hour');
+  assert.deepEqual(tasks.find(task.id)?.spec, { kind: 'interval', minutes: 60, anchor: 'completion' });
   assert.equal(tasks.claim(), null);
   assert.deepEqual(tasks.activity(new Map()), []);
+  // Resuming asks the schedule when the task is next due. This one has never run, so it is due
+  // now -- where resuming used to add a full interval to the clock, making a task you paused
+  // for a minute wait an hour, and a never-run task wait an hour before its first run.
   const resumed = tasks.setSchedulePaused(task.id, false);
-  assert.ok(resumed.dueAt! > Date.now() + 59 * 60_000);
+  assert.ok(resumed.dueAt! <= Date.now(), 'a never-run task is due at once, not an interval away');
   tasks.update(task.id, { dueAt: 0 });
   assert.equal(tasks.claim()?.id, task.id);
   tasks.setSchedulePaused(task.id, true);

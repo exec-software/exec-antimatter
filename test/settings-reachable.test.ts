@@ -5,6 +5,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DEFAULT_DEVELOPER_SETTINGS } from '../src/main/developerSettings';
 import { WhiteboardPanel } from '../renderer/src/components/developer/WhiteboardPanel';
+import { ImpulsePanel } from '../renderer/src/components/developer/ImpulsePanel';
+import { DEFAULT_IMPULSE } from '../src/api/impulse';
 import { GuardrailsPanel } from '../renderer/src/components/developer/GuardrailsPanel';
 import { DEFAULT_GUARDRAILS } from '../src/main/guardrails';
 
@@ -18,7 +20,7 @@ import { DEFAULT_GUARDRAILS } from '../src/main/guardrails';
  */
 
 /** Flags that gate something a person can see, and must therefore be switchable in Settings. */
-const SETTINGS_FLAGS = ['hardwareAcceleration', 'fileHistory', 'whiteboard', 'guardrails'] as const;
+const SETTINGS_FLAGS = ['hardwareAcceleration', 'fileHistory', 'whiteboard', 'guardrails', 'impulse'] as const;
 
 /** `autoContinue` is deliberately absent: it is turn behaviour and lives on the Developer page. */
 const DEVELOPER_PAGE_FLAGS = ['autoContinue', 'screenCapture', 'machineWide'] as const;
@@ -39,6 +41,7 @@ test('each Settings flag has a section mounted on the page', () => {
     fileHistory: 'FileHistorySection',
     whiteboard: 'WhiteboardSection',
     guardrails: 'GuardrailsSection',
+    impulse: 'ImpulseSection',
   };
   for (const flag of SETTINGS_FLAGS) {
     const section = sections[flag];
@@ -89,4 +92,48 @@ test('turning every stop condition off says plainly what is left', () => {
   }));
   // A page that lets someone remove every guard has to say so where they removed it.
   assert.match(markup, /nothing here will end a looping turn/);
+});
+
+test('the impulse panel offers its three permissions separately', () => {
+  const markup = renderToStaticMarkup(createElement(ImpulsePanel, {
+    value: DEFAULT_IMPULSE, onChange: () => {}, disabled: false,
+  }));
+
+  // Three switches, not one. Running, queueing work and interrupting the person are three
+  // different decisions, and a single toggle would grant all three at once.
+  assert.match(markup, /Run the impulse loop/);
+  assert.match(markup, /May queue work/);
+  assert.match(markup, /May interrupt me/);
+
+  // What the first switch alone actually permits, said where it is switched on.
+  assert.match(markup, /can only write in its journal/);
+  // With no agent nominated, the panel says so rather than offering a switch that silently
+  // refuses every verdict it is given.
+  assert.match(markup, /Nominate an agent/);
+});
+
+test('every impulse control but the master switch is dead while the loop is off', () => {
+  const markup = renderToStaticMarkup(createElement(ImpulsePanel, {
+    value: DEFAULT_IMPULSE, onChange: () => {}, disabled: false,
+  }));
+
+  assert.equal(markup.match(/type="checkbox"/g)?.length, 3);
+  // The two consequential permissions and the three fields beside them: granting the loop
+  // permission to interrupt someone before it has ever run is not a decision anyone can make
+  // well, so the only live control is the one that starts the heartbeat.
+  assert.equal(markup.match(/disabled=""/g)?.length, 5);
+  // And with the heartbeat off there is nothing to report, so no drives or journal are shown.
+  assert.doesNotMatch(markup, /Decisions/);
+  assert.doesNotMatch(markup, /Vigilance/);
+});
+
+test('the impulse panel shows the loop was thinking without being asked', () => {
+  const on = { ...DEFAULT_IMPULSE, enabled: true, mayAct: true, maySpeak: true, actAgentId: 'maintainer' };
+  const markup = renderToStaticMarkup(createElement(ImpulsePanel, {
+    value: on, onChange: () => {}, disabled: false,
+  }));
+  assert.match(markup, /maintainer/, 'the nominated agent is named where the permission is granted');
+  assert.doesNotMatch(markup, /Nominate an agent/);
+  // Every checkbox is live once the heartbeat is on.
+  assert.equal(markup.match(/disabled=""/g)?.length ?? 0, 0);
 });

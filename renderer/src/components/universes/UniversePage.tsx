@@ -1,9 +1,19 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { GeneratorBinding } from '../../../../src/api/generators';
+import type { ProviderConfig } from '../../types';
+import { GeneratorEditor } from './GeneratorEditor';
+import { ImageWorkbench } from './image/ImageWorkbench';
+import { ImageGenerationPanel } from './image/ImageGenerationPanel';
+import { AudioWorkbench } from './audio/AudioWorkbench';
+import { AudioGenerationPanel } from './audio/AudioGenerationPanel';
 import {
+  ArrowUpRight,
   Atom,
+  AudioLines,
   ChevronDown,
   Clapperboard,
   Code2,
+  Image,
   KeyRound,
   Layers,
   Lock,
@@ -26,8 +36,9 @@ import {
   type UniverseView,
 } from '../../../../src/api/universes';
 import { isOpen } from '../../../../src/api/universeLicences';
+import { DEFAULT_UNIVERSE_ID } from '../../../../src/api/universeCatalog';
 import { MoviePanel, Pane } from './MoviePanels';
-import { useProduction, useProductions, useUniverses } from './useUniverses';
+import { useProduction, useProductions, useRenderQueue, useUniverses } from './useUniverses';
 import { beginDrag } from '../../plugins/drag';
 
 /**
@@ -59,6 +70,15 @@ export interface AtomaControl {
 interface Props {
   onLeave: () => void;
   /**
+   * Go to one of the application's own pages.
+   *
+   * Code uses this: it is a universe, but it already has a workbench — the file tree, the
+   * editor, the terminal — so the switcher takes you there rather than assembling a worse copy
+   * of it out of generic panels. See `page` on the manifest.
+   */
+  onOpenPage: (page: string) => void;
+  onManageConnections?: () => void;
+  /**
    * The floating assistant, supplied as a render callback rather than an element.
    *
    * App.tsx owns the conversation and this page owns where the panel sits, and neither can own
@@ -69,7 +89,7 @@ interface Props {
 }
 
 /** Manifest icon names resolved against the few we actually draw. */
-const ICONS: Record<string, LucideIcon> = { Code2, Clapperboard, Layers, Atom };
+const ICONS: Record<string, LucideIcon> = { Code2, Clapperboard, Layers, Atom, Image, AudioLines };
 
 const icon = (name: string): LucideIcon => ICONS[name] ?? Atom;
 
@@ -214,96 +234,55 @@ function LicencePanel({
   );
 }
 
-/** Generator setup: where an endpoint, a unit or a model id is entered. */
-function GeneratorPanel({
-  generators,
-  onChanged,
-}: {
+
+function GeneratorPanel({ generators, onChanged, providers, connectionError, onManageConnections }: {
   generators: UniverseGeneratorView[];
   onChanged: (next: UniverseGeneratorView[]) => void;
+  providers: ProviderConfig[];
+  connectionError: string;
+  onManageConnections(): void;
 }) {
-  const [error, setError] = useState('');
-  const bind = async (id: string, patch: Record<string, unknown>) => {
-    try {
-      onChanged(await window.electronAPI.universes.bindGenerator(id, patch));
-      setError('');
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'That generator could not be saved.');
-    }
+  const save = async (id: string, binding: GeneratorBinding) => {
+    onChanged(await window.electronAPI.universes.bindGenerator(id, binding));
   };
-
-  const field =
-    'w-full rounded border border-line bg-surface-3 px-2 py-1 text-[11px] text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none';
-
-  return (
-    <Pane title="Generators">
-      <div className="space-y-3 p-3">
-        {generators.map(({ spec, binding, problem }) => (
-          <div key={spec.id} className="rounded border border-line p-2">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={binding.enabled}
-                onChange={(event) => void bind(spec.id, { enabled: event.target.checked })}
-              />
-              <span className="text-xs text-ink">{spec.name}</span>
-              {!problem && <span className="ml-auto rounded bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary">ready</span>}
-            </label>
-            <p className="mt-1 text-[10px] leading-relaxed text-ink-3">{spec.note}</p>
-            {binding.enabled && (
-              <div className="mt-2 space-y-1.5">
-                {spec.adapter === 'unit' ? (
-                  <input
-                    className={field}
-                    placeholder="systemd --user unit, e.g. wan-video.service"
-                    value={binding.unit}
-                    onChange={(event) => void bind(spec.id, { unit: event.target.value })}
-                  />
-                ) : (
-                  <input
-                    className={field}
-                    placeholder={spec.adapter === 'comfy' ? 'http://127.0.0.1:8188' : 'https://…/v1'}
-                    value={binding.endpoint}
-                    onChange={(event) => void bind(spec.id, { endpoint: event.target.value })}
-                  />
-                )}
-                <input
-                  className={field}
-                  placeholder="model id (blank uses the endpoint's own default)"
-                  value={binding.model}
-                  onChange={(event) => void bind(spec.id, { model: event.target.value })}
-                />
-                {spec.adapter === 'openai-video' && (
-                  <input
-                    className={field}
-                    placeholder="credential name — never the key itself"
-                    value={binding.credentialRef}
-                    onChange={(event) => void bind(spec.id, { credentialRef: event.target.value })}
-                  />
-                )}
-                {problem && <p className="text-[10px] text-warning">{problem}</p>}
-              </div>
-            )}
-            {spec.weights && (
-              <p className="mt-1.5 rounded bg-surface-3/60 p-1.5 text-[10px] leading-relaxed text-ink-3">
-                {spec.weights.repoId} · {spec.weights.licence} — {spec.weights.licenceNote}
-              </p>
-            )}
-          </div>
-        ))}
-        {error && <p className="text-[10px] text-danger">{error}</p>}
-      </div>
-    </Pane>
-  );
+  return <Pane title="Generators"><div className="space-y-3 p-3">
+    {connectionError && <p role="alert" className="text-xs text-warning">{connectionError}</p>}
+    {generators.map((entry) => <GeneratorEditor key={entry.spec.id} entry={entry} save={save} providers={providers} onManageConnections={onManageConnections} />)}
+  </div></Pane>;
 }
 
-export function UniversePage({ onLeave, atoma }: Props) {
+export function UniversePage({ onLeave, onOpenPage, onManageConnections, atoma }: Props) {
   const { universes, ready, error, patchLayout, refresh } = useUniverses();
-  const [activeId, setActiveId] = useState<string>('movie');
+  const [activeId, setActiveId] = useState<string>(DEFAULT_UNIVERSE_ID);
+  const [imageContext, setImageContext] = useState('Image workbench');
+  const [audioContext, setAudioContext] = useState('Audio workbench');
+
+  /**
+   * Choose a universe, or leave for the page that serves it.
+   *
+   * A page-backed universe is never made active here. If it were, this page would render an
+   * empty workbench for the frame before the navigation landed, and coming back would land on
+   * a universe that immediately redirects away again.
+   */
+  const chooseUniverse = useCallback(
+    (entry: UniverseView) => {
+      setSwitcherOpen(false);
+      if (entry.manifest.page) onOpenPage(entry.manifest.page);
+      else setActiveId(entry.manifest.id);
+    },
+    [onOpenPage]
+  );
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [generators, setGenerators] = useState<UniverseGeneratorView[]>([]);
+  const generatorReadVersion = useRef(0);
+  const acceptGenerators = useCallback((views: UniverseGeneratorView[]) => {
+    generatorReadVersion.current++;
+    setGenerators(views);
+  }, []);
+  const [providers, setProviders] = useState<ProviderConfig[]>([]);
+  const [connectionError, setConnectionError] = useState('');
 
   const active = useMemo(() => universes?.find((entry) => entry.manifest.id === activeId) ?? null, [universes, activeId]);
 
@@ -329,21 +308,46 @@ export function UniversePage({ onLeave, atoma }: Props) {
 
   const { productions, refresh: refreshProductions } = useProductions(activeId === 'movie' && !!opened);
   const { production, edit, error: productionError } = useProduction(activeId === 'movie' ? productionId : null);
+  const { queue, error: queueError, setError: setQueueError, queueRender, cancelJob, clearFinished, removeOneOff } = useRenderQueue(
+    activeId === 'movie' && !!opened
+  );
+
+  const adoptOneOff = async (takeId: string, targetId: string) => {
+    try {
+      const next = await window.electronAPI.universes.adoptOneOff(takeId, targetId);
+      setQueueError('');
+      await refreshProductions();
+      return next;
+    } catch (cause) {
+      setQueueError(cause instanceof Error ? cause.message : 'That render could not be added to the production.');
+      return null;
+    }
+  };
 
   useEffect(() => {
-    window.electronAPI?.universes
-      ?.generators()
-      .then(setGenerators)
-      .catch(() => {
-        /* A main process without the namespace simply has no generators to report. */
-      });
+    let mounted = true;
+    let sourceVersion = 0;
+    const refreshConnections = async () => {
+      const request = ++generatorReadVersion.current;
+      const sourceRequest = ++sourceVersion;
+      try {
+        const api = window.electronAPI;
+        const [sources, views] = await Promise.all([api.providers.list(), api.universes.generators()]);
+        if (!mounted || sourceRequest !== sourceVersion) return;
+        setProviders(sources.filter((source) => source.kind === 'beholdd'));
+        if (request === generatorReadVersion.current) setGenerators(views);
+        setConnectionError('');
+      } catch (cause) {
+        if (mounted && sourceRequest === sourceVersion) setConnectionError(cause instanceof Error ? cause.message : 'Could not refresh generator connections.');
+      }
+    };
+    void refreshConnections();
+    const unsubscribe = window.electronAPI?.onProvidersChanged?.(() => { void refreshConnections(); });
+    return () => { mounted = false; unsubscribe?.(); };
   }, []);
 
-  // Open the most recent production rather than an empty workbench: the list is sorted by when
-  // it was last worked on, so the first entry is almost always what someone came back for.
-  useEffect(() => {
-    if (activeId === 'movie' && !productionId && productions.length) setProductionId(productions[0].id);
-  }, [activeId, productionId, productions]);
+  // A remembered document reopens through the layout. An explicit null stays closed so Quick
+  // generate can be used on its own even after the first production has been created.
 
   // A shot selected in one production must not stay selected into the next.
   useEffect(() => {
@@ -359,12 +363,14 @@ export function UniversePage({ onLeave, atoma }: Props) {
    * shot is up — so the conversation knows where it is standing.
    */
   const atomaContext = useMemo(() => {
+    if (activeId === 'image') return imageContext;
+    if (activeId === 'audio') return audioContext;
     if (activeId !== 'movie' || !production) return `Universe: ${active?.manifest.name ?? 'none'}`;
     const shot = production.shots.find((entry) => entry.id === selectedShotId);
     const parts = [production.title, `${production.cut.length} shot${production.cut.length === 1 ? '' : 's'} in the cut`];
     if (shot) parts.push(`selected: ${shot.slug}`);
     return parts.join(' · ');
-  }, [activeId, production, selectedShotId, active?.manifest.name]);
+  }, [activeId, production, selectedShotId, active?.manifest.name, imageContext, audioContext]);
 
   const atomaPlacement = active?.layout.atoma ?? null;
   const atomaOpen = atomaPlacement?.open === true;
@@ -452,14 +458,18 @@ export function UniversePage({ onLeave, atoma }: Props) {
     [active, patchLayout]
   );
 
-  /** One panel, with the production state it needs. */
+  /**
+   * One panel.
+   *
+   * A null production is passed through rather than short-circuited here: Quick generate and the
+   * render queue are useful with no film open, and only the panel itself knows that. The ones
+   * that do need a production say so in their own words.
+   */
   const renderPanel = (panel: UniversePanel) => {
-    if (activeId !== 'movie' || !production) {
+    if (activeId !== 'movie') {
       return (
         <Pane key={panel.id} title={panel.title}>
-          <p className="p-3 text-xs text-ink-3">
-            {activeId === 'movie' ? 'Open or create a production to work in.' : 'This universe has no workbench of its own yet.'}
-          </p>
+          <p className="p-3 text-xs text-ink-3">This universe has no workbench of its own yet.</p>
         </Pane>
       );
     }
@@ -468,11 +478,18 @@ export function UniversePage({ onLeave, atoma }: Props) {
         key={panel.id}
         kind={panel.kind}
         production={production}
-        edit={(edits) => void edit(edits)}
+        productionId={productionId}
+        edit={edit}
         selectedShotId={selectedShotId}
         onSelectShot={setSelectedShotId}
         generators={generators}
         onConfigureGenerators={() => setSettingsOpen(true)}
+        queue={queue}
+        onQueue={queueRender}
+        onAdoptOneOff={adoptOneOff}
+        onCancelJob={cancelJob}
+        onClearFinished={clearFinished}
+        onRemoveOneOff={removeOneOff}
       />
     );
   };
@@ -544,10 +561,7 @@ export function UniversePage({ onLeave, atoma }: Props) {
                     <button
                       key={entry.manifest.id}
                       type="button"
-                      onClick={() => {
-                        setActiveId(entry.manifest.id);
-                        setSwitcherOpen(false);
-                      }}
+                      onClick={() => chooseUniverse(entry)}
                       className={`flex w-full items-start gap-2 px-3 py-2 text-left transition hover:bg-surface-3 ${
                         entry.manifest.id === activeId ? 'bg-surface-3' : ''
                       }`}
@@ -557,6 +571,8 @@ export function UniversePage({ onLeave, atoma }: Props) {
                         <span className="flex items-center gap-1.5">
                           <span className="truncate text-xs text-ink">{entry.manifest.name}</span>
                           {!entryOpen && <Lock size={10} className="text-ink-3" />}
+                          {/* Says it leaves, so picking it is not a surprise. */}
+                          {entry.manifest.page && <ArrowUpRight size={10} className="text-ink-3" />}
                         </span>
                         <span className="mt-0.5 block text-[10px] leading-relaxed text-ink-3">{entry.manifest.tagline}</span>
                       </span>
@@ -570,11 +586,12 @@ export function UniversePage({ onLeave, atoma }: Props) {
           {/* The production switcher. A universe's documents are its own, so this is beside the
               universe rather than in the application's sidebar. */}
           {activeId === 'movie' && opened && (
-            <div className="flex items-center gap-1">
+            <div className="flex min-w-0 items-center gap-1">
               <select
+                aria-label="Production"
                 value={productionId ?? ''}
                 onChange={(event) => setProductionId(event.target.value || null)}
-                className="rounded-md border border-line bg-surface-3 px-2 py-1.5 text-xs text-ink focus:border-primary/60 focus:outline-none"
+                className="min-w-0 max-w-[40vw] truncate rounded-md border border-line bg-surface-3 px-2 py-1.5 text-xs text-ink focus:border-primary/60 focus:outline-none"
               >
                 <option value="">No production open</option>
                 {productions.map((entry) => (
@@ -618,7 +635,7 @@ export function UniversePage({ onLeave, atoma }: Props) {
             </div>
           )}
 
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             {atoma && (
               <button
                 type="button"
@@ -634,8 +651,8 @@ export function UniversePage({ onLeave, atoma }: Props) {
             )}
             <button
               type="button"
-              onClick={() => setSettingsOpen((open) => !open)}
-              title="Panels, generators and licences"
+              onClick={() => ['image', 'audio'].includes(activeId) ? (onManageConnections ?? (() => onOpenPage('settings')))() : setSettingsOpen((open) => !open)}
+              title={['image', 'audio'].includes(activeId) ? 'Manage connections' : 'Panels, generators and licences'}
               className={`rounded p-1.5 transition ${settingsOpen ? 'bg-surface-3 text-ink' : 'text-ink-3 hover:bg-surface-3 hover:text-ink'}`}
             >
               <Settings2 size={14} />
@@ -687,12 +704,18 @@ export function UniversePage({ onLeave, atoma }: Props) {
             Open the licence manager
           </button>
         </div>
+      ) : activeId === 'image' ? (
+        <ImageWorkbench documentId={productionId} onDocumentChange={setProductionId} onContextChange={setImageContext}
+          renderGeneration={(view) => <ImageGenerationPanel view={view} onManageConnections={onManageConnections ?? (() => onOpenPage('settings'))} />} />
+      ) : activeId === 'audio' ? (
+        <AudioWorkbench documentId={productionId} onDocumentChange={setProductionId} onContextChange={setAudioContext}
+          renderGeneration={(view, _accept, placement) => <AudioGenerationPanel view={view} placement={placement} onManageConnections={onManageConnections ?? (() => onOpenPage('settings'))} />} />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1">
             {panelsInRegion(panels, 'left').length > 0 && (
               <>
-                <div style={{ width: sizeOf('left') }} className="min-h-0 shrink-0 border-r border-line bg-surface-2">
+                <div style={{ width: sizeOf('left') }} className="min-h-0 shrink-0 overflow-y-auto border-r border-line bg-surface-2">
                   {column('left')}
                 </div>
                 <RegionHandle orientation="vertical" onDrag={(event) => resize('left', event, 1)} onNudge={(delta) => nudge('left', delta)} />
@@ -708,7 +731,8 @@ export function UniversePage({ onLeave, atoma }: Props) {
                   {settingsOpen ? (
                     <div className="divide-y divide-line">
                       <WorkbenchPanel panels={panels} onToggle={togglePanel} onMove={movePanel} />
-                      <GeneratorPanel generators={generators} onChanged={setGenerators} />
+                      <GeneratorPanel generators={generators} onChanged={acceptGenerators} providers={providers} connectionError={connectionError}
+                        onManageConnections={onManageConnections ?? (() => onOpenPage('settings'))} />
                       <LicencePanel universes={universes} onChanged={refresh} />
                     </div>
                   ) : (
@@ -722,7 +746,7 @@ export function UniversePage({ onLeave, atoma }: Props) {
           {panelsInRegion(panels, 'bottom').length > 0 && (
             <>
               <RegionHandle orientation="horizontal" onDrag={(event) => resize('bottom', event, -1)} onNudge={(delta) => nudge('bottom', -delta)} />
-              <div style={{ height: sizeOf('bottom') }} className="min-h-0 shrink-0 border-t border-line bg-surface-2">
+              <div style={{ height: sizeOf('bottom') }} className="min-h-0 shrink-0 overflow-y-auto border-t border-line bg-surface-2">
                 {column('bottom')}
               </div>
             </>
@@ -730,8 +754,10 @@ export function UniversePage({ onLeave, atoma }: Props) {
         </div>
       )}
 
-      {productionError && (
-        <p className="shrink-0 border-t border-line bg-danger/10 px-3 py-1.5 text-[11px] text-danger">{productionError}</p>
+      {(productionError || queueError) && (
+        <p className="shrink-0 border-t border-line bg-danger/10 px-3 py-1.5 text-[11px] text-danger">
+          {productionError || queueError}
+        </p>
       )}
 
       {/* Over the workbench rather than inside a region: the conversation is not a panel, and

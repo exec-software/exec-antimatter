@@ -231,6 +231,79 @@ export interface WhiteboardSettings {
   enabled: boolean;
 }
 
+/** Per-hour ceilings on what the impulse loop may spend. Mirrors `src/api/impulse.ts`. */
+export interface ImpulseBudget {
+  deliberationsPerHour: number;
+  actsPerHour: number;
+  speechPerHour: number;
+}
+
+/**
+ * Experimental: a heartbeat that lets a model begin a turn itself.
+ *
+ * Three permissions rather than one. `enabled` starts the heartbeat, which can only write in its
+ * own journal; `mayAct` lets it queue agent work; `maySpeak` lets it interrupt you. The main
+ * process owns the defaults and the clamping — see `src/api/impulse.ts`.
+ */
+export interface ImpulseSettings {
+  enabled: boolean;
+  tickSeconds: number;
+  gateProvider: string | null;
+  gateModel: string | null;
+  budget: ImpulseBudget;
+  mayAct: boolean;
+  maySpeak: boolean;
+  actAgentId: string | null;
+}
+
+/** One drive's current level, 0..1. */
+export interface DriveReading {
+  id: 'vigilance' | 'curiosity' | 'diligence' | 'company' | 'rest';
+  level: number;
+  updatedAt: number;
+}
+
+export type ImpulseAction = 'sleep' | 'note' | 'act' | 'speak';
+
+/** One decision the loop took, including the decision to do nothing. */
+export interface ImpulseJournalEntry {
+  id: string;
+  at: number;
+  impulses: { key: string; summary: string; weight: number }[];
+  drives: DriveReading[];
+  deliberated: boolean;
+  action: ImpulseAction;
+  intended?: ImpulseAction;
+  reason: string;
+  taskId?: string;
+  tokens?: number;
+  memory?: { store: string; ref: string } | null;
+}
+
+export interface ImpulseConcern {
+  id: string;
+  text: string;
+  weight: number;
+  createdAt: number;
+  updatedAt: number;
+  visits: number;
+  origin: string;
+}
+
+export interface ImpulseLoopState {
+  enabled: boolean;
+  running: boolean;
+  lastTickAt: number | null;
+  lastDeliberationAt: number | null;
+  nextTickAt: number | null;
+  drives: DriveReading[];
+  pending: { key: string; summary: string; weight: number }[];
+  workingSet: ImpulseConcern[];
+  spend: { deliberations: number; acts: number; speech: number };
+  lastGate: string | null;
+  error: string | null;
+}
+
 /** A tool-loop rail that counts, and whether it is watched at all. */
 export interface GuardrailLimit {
   enabled: boolean;
@@ -265,6 +338,7 @@ export interface DeveloperSettings {
   hardwareAcceleration: HardwareAccelerationSettings;
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
+  impulse: ImpulseSettings;
 }
 
 /** The main process clamps it too; the page uses it to bound its own number inputs. */
@@ -903,6 +977,29 @@ export type TaskState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 /** `chat` is work the conversation's own model handed to an agent, with the turn waiting on it. */
 export type TaskSource = 'manual' | 'schedule' | 'router' | 'chat';
 
+/** How this task repeats, as the main process stores it. */
+export type AgentScheduleSpec =
+  | { kind: 'interval'; minutes: number; anchor: 'completion' | 'clock' }
+  | { kind: 'cron'; expression: string }
+  | { kind: 'once'; at: number };
+
+/** When a scheduled run should interrupt the person. */
+export type AgentNotifyPolicy = 'always' | 'notable' | 'never';
+
+/** One run of a task. A schedule's history is a list of these, newest first. */
+export interface AgentTaskRun {
+  startedAt: number;
+  finishedAt: number;
+  ok: boolean;
+  summary: string | null;
+  error: string | null;
+  carbonId: string | null;
+  /** The run judged this result worth interrupting for. */
+  notable: boolean;
+  /** What it wanted to say, when it said anything. */
+  note: string | null;
+}
+
 export interface AgentTask {
   id: string;
   agentId: string;
@@ -918,11 +1015,28 @@ export interface AgentTask {
   finishedAt: number | null;
   /** The carbon for this run: how a finished session is opened and read. */
   carbonId: string | null;
+  /** A short label for the schedule. Derived from `spec`; display only. */
   schedule: string | null;
+  /** The authority for how this task repeats. Absent on rows from older builds. */
+  spec?: AgentScheduleSpec | null;
   paused?: boolean;
   dueAt: number | null;
   error: string | null;
   summary: string | null;
+  /** This task's runs, newest first and bounded. */
+  runs?: AgentTaskRun[];
+  notify?: AgentNotifyPolicy;
+}
+
+/** A scheduled run that decided the person should hear about it now. */
+export interface AgentNotable {
+  taskId: string;
+  title: string;
+  note: string;
+  carbonId: string | null;
+  threadId: string | null;
+  failed: boolean;
+  at: number;
 }
 
 export interface NewAgentTask {
@@ -931,8 +1045,11 @@ export interface NewAgentTask {
   prompt: string;
   source?: TaskSource;
   workspace?: string | null;
-  /** Minutes between runs. Absent or null for one-shot work. */
+  /** Minutes between runs. Absent or null for one-shot work. Superseded by `spec`. */
   everyMinutes?: number | null;
+  /** How this task repeats. Takes precedence over `everyMinutes`. */
+  spec?: AgentScheduleSpec | null;
+  notify?: AgentNotifyPolicy;
 }
 
 export interface AgentActivity {
@@ -1511,6 +1628,20 @@ declare global {
       };
       /** Reports a renderer failure to the log. Fire-and-forget. */
       reportError?(report: unknown): void;
+      /**
+       * Experimental: the impulse loop. Null from a main process that predates it.
+       *
+       * Nothing here starts a turn. `publish` offers an impulse — the gate still decides, under
+       * the same budgets — and returns false when that key is in its refractory period.
+       */
+      impulse: {
+        state(): Promise<ImpulseLoopState | null>;
+        journal(limit?: number): Promise<ImpulseJournalEntry[]>;
+        counters(): Promise<{ quietTicks: number; overflowed: number } | null>;
+        tick(): Promise<ImpulseJournalEntry | null>;
+        publish(input: { key: string; summary: string; weight?: number; detail?: Record<string, unknown> }): Promise<boolean>;
+        forget(): Promise<ImpulseLoopState | null>;
+      };
       /** Experimental: one planning surface per conversation. Refused by main when off. */
       whiteboard: {
         get(threadId: string): Promise<import('../../../src/api/whiteboard').Board>;
@@ -1521,6 +1652,10 @@ declare global {
       universes: import('../../../src/api/universes').UniversesAPI;
       /** The Movie expansion's documents. Refused by main when Movie is not entitled. */
       movie: import('../../../src/api/universes').MovieAPI;
+      imageEditor: import('../../../src/api/imageEditor').ImageEditorAPI;
+      imageGeneration: import('../../../src/api/imageGeneration').ImageGenerationAPI;
+      audioEditor: import('../../../src/api/audioEditor').AudioEditorAPI;
+      audioGeneration: import('../../../src/api/audioGeneration').AudioGenerationAPI;
       model: {
         get(): Promise<ModelChoice | null>;
         set(providerId: string, modelId: string, workloadId?: string): Promise<ModelChoice>;
@@ -1711,6 +1846,18 @@ declare global {
         route(text: string, workspace?: string | null): Promise<{ routed: RoutedTask | null; task: AgentTask | null }>;
         cancelTask(taskId: string): Promise<AgentTask[]>;
         setSchedulePaused(taskId: string, paused: boolean): Promise<AgentTask>;
+        /** One past run's transcript, by its own carbon id. */
+        runTranscript(carbonId: string): Promise<{ carbonId: string; path: string | null; markdown: string | null } | null>;
+        reschedule(
+          taskId: string,
+          change: {
+            spec?: AgentScheduleSpec | null;
+            scheduleText?: string | null;
+            notify?: AgentNotifyPolicy;
+            prompt?: string;
+            title?: string;
+          }
+        ): Promise<AgentTask>;
         sendMessage(taskId: string, message: string, interrupt?: boolean): Promise<void>;
         removeTask(taskId: string): Promise<AgentTask[]>;
         session(taskId: string): Promise<{ task: AgentTask; path: string | null; markdown: string | null;
@@ -1761,6 +1908,7 @@ declare global {
       nodes: import('../../../src/api/nodes').NodesAPI;
       nodeAgent: import('../../../src/api/nodeAgent').NodeAgentAPI;
       modelWorkloads: {
+        activate(providerId: string, modelId: string, workloadId?: string): Promise<{ providerId: string; modelId: string; workloadId?: string }>;
         resolve(providerId: string, modelId: string): Promise<ModelProfile>;
         setDefaultSettings(providerId: string, modelId: string, patch: ProfileOverride | null): Promise<ModelProfile>;
         storeInfo(): Promise<{ path: string }>;
@@ -1921,6 +2069,10 @@ declare global {
       }): Promise<OrchestrationProfileInfo>;
       removeProfile(id: string): Promise<OrchestrationProfileInfo[]>;
       onAgentsChanged(callback: (change: { at: number }) => void): () => void;
+      /** A scheduled run decided the person should hear about it now. */
+      onAgentNotable(callback: (event: AgentNotable) => void): () => void;
+      /** Someone clicked a notable run's desktop notification; open that task. */
+      onAgentActivate(callback: (event: { taskId: string }) => void): () => void;
       onEnvironmentOutput(callback: (chunk: { id?: string; data: string; source: 'run' | 'debug' }) => void): () => void;
       onEnvironmentExit(callback: (exit: { id?: string; code: number; signal?: number; source: 'run' | 'debug' }) => void): () => void;
       onDebugState(callback: (state: DebugState) => void): () => void;

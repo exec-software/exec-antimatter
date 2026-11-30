@@ -4,6 +4,7 @@ import { appendAgentContent } from './transcript';
 import type {
   AgentActivity,
   AgentDefinition,
+  AgentNotable,
   AgentTask,
   NewAgentTask,
   RoutedTask,
@@ -37,6 +38,14 @@ export interface AgentsState {
   runSessions: Record<string, string>;
   records: Record<string, { path: string | null; markdown: string | null }>;
   lastRoute: RoutedTask | null;
+  /**
+   * Notable results nobody has looked at yet, newest first.
+   *
+   * A schedule's whole value is that it runs while you are elsewhere, so its findings have to
+   * survive not being watched. The desktop notification is transient and the carbon is a file;
+   * this is the part that is still there when you next open the panel.
+   */
+  notable: AgentNotable[];
   working: boolean;
   error: string;
 }
@@ -54,6 +63,7 @@ const EMPTY: AgentsState = {
   runSessions: {},
   records: {},
   lastRoute: null,
+  notable: [],
   working: false,
   error: '',
 };
@@ -187,6 +197,21 @@ export const actions = {
     window.electronAPI.onAgentContent((event) => {
       receive({ ...event, kind: 'content' });
     });
+    // A run that decided the person should hear about it. Kept until they acknowledge it.
+    //
+    // Guarded because the renderer can outlive the preload it was built against -- a reload
+    // during development leaves the old bridge in place -- and the queue is worth more than the
+    // banner. Losing the notification is a degradation; failing to start the store would take
+    // the whole panel with it.
+    window.electronAPI.onAgentNotable?.((raw) => {
+      const event = raw as AgentNotable;
+      if (!event?.taskId) return;
+      set({ notable: [event, ...state.notable.filter((entry) => entry.taskId !== event.taskId)].slice(0, 50) });
+      void reload();
+    });
+    window.electronAPI.onAgentActivate?.((event) => {
+      if (event?.taskId) void actions.openSession(event.taskId);
+    });
     window.electronAPI.onAgentActivity((raw) => {
       const event = raw as Omit<ToolActivity, 'requestId'> & { runId?: string; sessionId?: string; revision?: number };
       const taskId = event.runId;
@@ -215,6 +240,12 @@ export const actions = {
 
   cancelTask: (taskId: string) => act(() => api().cancelTask(taskId)),
   setSchedulePaused: (taskId: string, paused: boolean) => act(() => api().setSchedulePaused(taskId, paused)),
+  reschedule: (taskId: string, change: Record<string, unknown>) => act(() => api().reschedule(taskId, change)),
+
+  /** Clears one notable result, or every one of them. */
+  acknowledge(taskId?: string): void {
+    set({ notable: taskId ? state.notable.filter((entry) => entry.taskId !== taskId) : [] });
+  },
   removeTask: (taskId: string) => act(() => api().removeTask(taskId)),
   saveAgent: (definition: AgentDefinition) => act(() => api().save(definition)),
   removeAgent: (id: string) => act(() => api().remove(id)),

@@ -314,6 +314,7 @@ export function HubPage({ providers, providerId, modelId, onClose, onOpenSetting
           description={selection?.description}
           actionLabel={selection?.actionLabel}
           selectedLabel={selection?.selectedLabel}
+          assignmentOnly={!!selection}
         />
       ) : tab === 'workloads' ? (
         <div className="flex-1 overflow-y-auto px-4 py-4">

@@ -31,6 +31,7 @@ import { HardwareAccelerationSection } from './HardwareAccelerationSection';
 import { FileHistorySection } from './FileHistorySection';
 import { GuardrailsSection } from './GuardrailsSection';
 import { WhiteboardSection } from './WhiteboardSection';
+import { ImpulseSection } from './ImpulseSection';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { BotChatSettings } from './BotChatSettings';
 import { HagExperimentalPanel } from './HagExperimentalPanel';
@@ -157,6 +158,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 <HardwareAccelerationSection />
                 <FileHistorySection />
                 <WhiteboardSection />
+                <ImpulseSection />
               </>}</div>
               <div hidden={section !== 'models'}>{shown('models') && <>
                 {section === 'models' && content?.models ? <section aria-label="Model library" className="mb-6">{content.models}</section> : <div className="mb-4 flex flex-wrap items-center gap-2">

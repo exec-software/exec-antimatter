@@ -9,6 +9,7 @@ import { mergeInstructions, withSituation } from '../prompt';
 import { runToolLoop, type StreamingProvider, type ToolActivity, type ToolRuntime } from '../toolLoop';
 import { allowedUnattended, isTrustedTool } from '../toolPolicy';
 import * as profiles from './profiles';
+import * as progress from './progress';
 import * as registry from './registry';
 import * as tasks from './tasks';
 import * as transcripts from './transcripts';
@@ -52,6 +53,8 @@ export interface ProviderChoice {
  */
 export interface TaskResult {
   agentName: string;
+  /** What a scheduled run reported about itself, when it was offered the chance to. */
+  progress?: progress.Progress;
   /** Everything the agent wrote. Empty when it failed before writing anything. */
   content: string;
   /**
@@ -123,6 +126,11 @@ export interface RunnerDeps {
    * name" as reliably as it hears an answer, or it waits for one that is never coming.
    */
   onResult(task: Task, result: TaskResult): void;
+  /**
+   * A scheduled run has something to say. Called only when the task's notify policy and the
+   * run's own judgement agree that it should reach the person.
+   */
+  onNotable?(task: Task, note: string, result: TaskResult): void;
   /** Where a run gets its tools. Tests supply their own; the app uses the MCP servers. */
   createRuntime?(workspace: string, signal: AbortSignal): Promise<RunRuntime>;
   /** App-owned progressive skill reader, without broadening this agent's permissions. */
@@ -196,7 +204,33 @@ function compose(agent: AgentDefinition, task: Task, workspace: string): string 
     `## Task: ${task.title}`,
     '',
     task.prompt.trim(),
+    ...carryForward(task),
   ].join('\n');
+}
+
+/**
+ * What the last run of this task found.
+ *
+ * A repeating task used to start every run with no memory of the one before it, so a monitor
+ * re-read the same log from the top and either told the person the same thing again or guessed
+ * at what was new. Two runs is all it takes to make "has this changed?" answerable, and the
+ * history already holds them.
+ */
+function carryForward(task: Task): string[] {
+  const previous = task.runs[0];
+  if (!previous || !task.spec) return [];
+  const when = new Date(previous.finishedAt).toLocaleString();
+  const lines = [
+    '',
+    '## Where this task stood at its last run',
+    '',
+    `Run ${task.runs.length} of this schedule; the last ended ${when}.`,
+  ];
+  if (previous.note) lines.push(`It reported: "${previous.note}"${previous.notable ? ' (sent to the user)' : ' (routine, not sent)'}`);
+  if (previous.error) lines.push(`It ended badly: ${previous.error}`);
+  if (!previous.note && !previous.error) lines.push('It reported nothing.');
+  lines.push('', 'Report what has changed since then rather than describing the state from scratch.');
+  return lines;
 }
 
 async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskResult> {
@@ -317,19 +351,29 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
   let written = 0;
   const offsets = new Map<string, number>();
   const allowed = new Set(agent.tools);
+  // An agent's allowlist narrows what it may touch, and `report_progress` is not something it
+  // touches: it is how the run answers. An allowlist written for a reader would otherwise
+  // silence every scheduled run that agent performs, and the silence would look like health.
+  const reportsProgress = (name: string, serverId: string) =>
+    serverId === progress.SERVER_ID && name === progress.REPORT_PROGRESS;
   const toolFilter = allowed.size
-    ? (name: string, serverId: string) => allowed.has(name) && isTrustedTool(name, serverId)
-    : allowedUnattended;
+    ? (name: string, serverId: string) =>
+        reportsProgress(name, serverId) || (allowed.has(name) && isTrustedTool(name, serverId))
+    : (name: string, serverId?: string) => reportsProgress(name, serverId ?? '') || allowedUnattended(name, serverId);
   let runtime: RunRuntime | null = null;
 
   try {
     runtime = await (deps.createRuntime ?? mcp.createWorkspaceRuntime)(workspace, controller.signal);
-    const tooling = deps.augmentRuntime?.(runtime, workspace, {
+    const augmented = deps.augmentRuntime?.(runtime, workspace, {
       interactive: !!overrides.requestApproval,
       threadId: task.parent?.threadId ?? task.reply?.threadId,
       taskId: task.id,
       agentName: agent.name,
     }) ?? runtime;
+    // Outermost, so nothing this run delegates to can file its report for it. Offered only to a
+    // scheduled run that has somewhere to send it.
+    const reporting = progress.wants(task) ? progress.withProgress(augmented, task.runs[0] ?? null) : null;
+    const tooling = reporting?.runtime ?? augmented;
     const offeredToolNames = tooling
       .enabledTools()
       .filter((entry) => toolFilter(entry.tool.name, entry.serverId))
@@ -453,18 +497,31 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     keep({ kind: 'assistant', body: result.content });
     note(`${result.rounds} round(s), ${result.toolCalls} tool call(s)${ending ? `; ended because ${ending}` : ''}.`);
     const summary = `${result.rounds} round(s), ${result.toolCalls} tool call(s)`;
+    const reported = reporting?.progress() ?? { notable: false, note: '', reported: false };
+    // A scheduled run that was asked to report and did not is itself worth knowing about: the
+    // brief told it to call the tool once, and a run that skipped it has not answered the
+    // question the schedule exists to ask. Treating that as success would make a monitor that
+    // quietly stopped reporting indistinguishable from one with nothing to report.
+    const silent = reporting !== null && !reported.reported;
+    if (silent) note('it did not report progress.');
+    const ok = result.reason === 'finished' && !silent;
+    const failure = ending ?? (silent ? 'it finished without reporting progress' : null);
+    const judgement = progress.shouldNotify(task.notify, { ok, error: failure }, reported);
     tasks.settle(task.id, {
-      ok: result.reason === 'finished',
+      ok,
       carbonId: record.id,
       summary,
       error: ending ?? undefined,
+      notable: judgement.notify,
+      note: judgement.note || null,
     });
     // The loop records the round that ended the run as the transcript's last message: an answer,
     // the report of a run it stopped, or a note that no answer came.
     const last = result.transcript[result.transcript.length - 1];
     const answer = last?.role === 'assistant' && !last.toolCalls?.length ? (last.content ?? '').trim() : '';
-    const outcome = { agentName: agent.name, content: result.content, answer, ending, summary, carbonId: record.id };
+    const outcome = { agentName: agent.name, content: result.content, answer, ending, summary, carbonId: record.id, progress: reported };
     deps!.onResult(task, outcome);
+    if (judgement.notify) deps!.onNotable?.(tasks.find(task.id) ?? task, judgement.note, outcome);
     return outcome;
   } catch (error) {
     const message = (error as Error).message || String(error);
@@ -473,9 +530,13 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     // agent's. Only the caller's signal counts — a shutdown aborts runs too, and those go back
     // to the queue.
     if (overrides.signal?.aborted) tasks.cancel(task.id);
-    tasks.settle(task.id, { ok: false, carbonId: record.id, error: message });
+    const judgement = progress.shouldNotify(task.notify, { ok: false, error: message }, { notable: false, note: '', reported: false });
+    tasks.settle(task.id, { ok: false, carbonId: record.id, error: message, notable: judgement.notify, note: judgement.note || null });
     const outcome = { agentName: agent.name, content: '', answer: '', ending: message, summary: null, carbonId: record.id };
     deps!.onResult(task, outcome);
+    // A monitor whose own run broke has stopped monitoring, which is the state most worth
+    // hearing about and the one that used to be silent.
+    if (judgement.notify && task.spec) deps!.onNotable?.(tasks.find(task.id) ?? task, judgement.note, outcome);
     return outcome;
   } finally {
     transcripts.persist(task.id);

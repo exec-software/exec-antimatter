@@ -4,6 +4,8 @@ import { fileTools } from './files';
 import { gitTools } from './git';
 import { goeticTools } from './goetic';
 import { imageTools } from './images';
+import { imageEditorTools } from './imageEditor';
+import { audioEditorTools } from './audioEditor';
 import { movieTools } from './movie';
 import { recoveryTools } from './recovery';
 import { securityTools } from './security';
@@ -20,6 +22,8 @@ export const ALL_TOOLS: ToolDef[] = [
   ...shellTools,
   ...desktopTools,
   ...imageTools,
+  ...imageEditorTools,
+  ...audioEditorTools,
   ...webTools,
   ...recoveryTools,
   ...whiteboardTools,
