@@ -82,6 +82,7 @@ function planningPatch(args: Record<string, any>): Record<string, unknown> {
 export const goeticTools: ToolDef[] = [
   {
     name: 'goetic_status',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       'Report how Antimatter is connected to Goetic and what this agent identity may do: the server URL, ' +
       'the agent it authenticates as, and its live per-board scopes. Call this first; a 403 from any other ' +
@@ -104,6 +105,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_universes',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       'List the Goetic Universes this agent identity may read, each with its readable boards. A Universe is ' +
       'the project container; a board inside it holds the work cards.',
@@ -115,6 +117,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_board',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       "Read one board and its whole lifecycle: every phase in order, and for each phase what it expects on " +
       'entry, what it expects before leaving, what evidence it wants, and who hands the work to whom. Read ' +
@@ -130,6 +133,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_cards',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       'List work cards on a board. Filters apply before the total, so `total` describes the whole filtered ' +
       'set while `items` is one page of it. Archived cards are excluded unless asked for.',
@@ -168,6 +172,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_card',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description: 'Read one work card: its current revision, phase, planning fields, evidence and handoff notes.',
     inputSchema: {
       type: 'object',
@@ -184,6 +189,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_card_history',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       'Read every revision of a work card, with the actor and timestamp of each change. This is how to see ' +
       'what a previous phase actually recorded, and who recorded it, rather than inferring it.',
@@ -202,6 +208,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_create_card',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       "Create a work card in the board's first phase. The card is attributed to this agent identity and " +
       'appears in the human board immediately. Retrying with the same arguments replays the first result ' +
@@ -222,6 +229,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_update_card',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     description:
       "Change a work card's planning fields without moving it between phases. Fields you leave out keep " +
       'their current value. Requires the revision you last read.',
@@ -241,6 +249,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_move_card',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     description:
       'Move a work card one phase forward, or back to any earlier phase. A handoff note is required, because ' +
       "a move is a handoff: say who is picking this up and what they need. The phase's own gates still apply " +
@@ -276,6 +285,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_archive_card',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     description:
       'Archive a work card. This is what deleting a card means in Goetic: the card leaves the default board ' +
       'view, its history is preserved in full, and it can be restored. Requires the revision you last read.',
@@ -296,6 +306,7 @@ export const goeticTools: ToolDef[] = [
 
   {
     name: 'goetic_restore_card',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description:
       'Restore an archived work card to the phase it was archived in. Refused if that phase is a ' +
       'work-in-progress phase and the board is already at its limit.',

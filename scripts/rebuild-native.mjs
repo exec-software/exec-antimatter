@@ -15,8 +15,8 @@ import { rebuildNativeForRelease } from './lib/native-release.mjs';
  * The Electron version is read from the installed package rather than written here, so bumping
  * Electron cannot silently leave a module compiled for the previous one.
  *
- * A failure is a warning, not an error: everything except the terminal works without it, and
- * `npm install` refusing to finish on a machine with no compiler would be a worse trade.
+ * Development setup can continue with a warning if the native compiler or headers
+ * are unavailable. The terminal needs a successful rebuild.
  */
 const require = createRequire(import.meta.url);
 

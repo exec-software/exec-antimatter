@@ -19,6 +19,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema,
+    annotations: tool.annotations,
   })),
 }));
 

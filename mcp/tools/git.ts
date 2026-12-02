@@ -27,6 +27,8 @@ async function git(workspace: string, args: string[]): Promise<string> {
 export const gitTools: ToolDef[] = [
   {
     name: 'git_status',
+    // Git can refresh the index and invoke configured fsmonitor or clean filters.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Show the working tree status: branch, staged, unstaged, and untracked files.',
     inputSchema: { type: 'object', properties: {} },
     async run(_args, { workspace }) {
@@ -38,6 +40,8 @@ export const gitTools: ToolDef[] = [
 
   {
     name: 'git_log',
+    // Git configuration can enable signature verification through an external program.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Show recent commits, most recent first.',
     inputSchema: {
       type: 'object',
@@ -56,6 +60,8 @@ export const gitTools: ToolDef[] = [
 
   {
     name: 'git_diff',
+    // Git can invoke configured external diff drivers and text converters.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Show changes in the working tree, or for a specific path.',
     inputSchema: {
       type: 'object',

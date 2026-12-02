@@ -107,11 +107,16 @@ See [Updates](releases/README.md#updates).
 Use Node.js 22.20+, 24.12+, or 25+, matching the repository's packaging requirements.
 
 ```bash
-npm ci
+npm ci --ignore-scripts
 npm run typecheck
 npm test
+npm run setup:desktop
 npm run dev
 ```
+
+Run `npm run setup:desktop` after installing or updating dependencies to prepare
+the Electron runtime, native terminal module, and Vite watch builds. Typechecking
+and unit tests can run directly after the lifecycle-free install.
 
 The tracked Displacer token snapshot is sufficient for typechecking and renderer development.
 The desktop can use a separately configured inference source. Preparing redistributable local

@@ -38,6 +38,8 @@ export function openDetached(path: string): Promise<void> {
 export const desktopTools: ToolDef[] = [
   {
     name: 'open_path',
+    // The system file handler runs outside Antimatter and can have side effects.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description:
       'Open an existing workspace file or directory in the system default desktop app. Use this for GUI editors and file browsers; it returns immediately and must not be replaced with nano or vim through run_command. ' +
       "Not for web pages: the system default for one is a browser, so the page lands outside the app where you cannot see it. Use preview_url to show a page beside the conversation.",

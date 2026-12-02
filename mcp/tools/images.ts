@@ -226,6 +226,7 @@ function writeInto(path: unknown, bytes: Buffer | string, extension: string): st
 export const imageTools: ToolDef[] = [
   {
     name: 'image_from_pixels',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Write a PNG from pixel values you supply. You provide the grid; this tool does the PNG ' +
       'encoding, so you never have to produce compressed bytes. Three spellings of the grid: ' +
@@ -271,6 +272,7 @@ export const imageTools: ToolDef[] = [
 
   {
     name: 'image_from_svg',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Write an SVG file from markup you supply. Use this for shapes, charts and diagrams, where ' +
       'describing the drawing is far fewer tokens than enumerating pixels. Saved as-is, not rasterised.',

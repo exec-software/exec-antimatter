@@ -14,6 +14,7 @@ import type { ToolDef } from '../types';
 export const recoveryTools: ToolDef[] = [
   {
     name: 'recovery_status',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Report the state of the app's recovery shell: whether it is shown, what engaged it, " +
       'whether a turn is running, the model and workspace it would answer on, and how many messages ' +
@@ -28,6 +29,7 @@ export const recoveryTools: ToolDef[] = [
   },
   {
     name: 'recovery_use',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description:
       'Send one line to the recovery shell and wait for the result: a plain prompt it ' +
       'runs with the same real tools as a chat window, or a slash command such as /status, ' +

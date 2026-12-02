@@ -43,7 +43,7 @@
     "deps:llama-vulkan": "node scripts/sync-llama-vulkan.mjs",
     "deps:llama-vulkan:verify": "node scripts/sync-llama-vulkan.mjs --verify",
     "rebuild:native": "node scripts/rebuild-native.mjs",
-    "postinstall": "node scripts/rebuild-native.mjs && node scripts/patch-vite-commonjs.mjs"
+    "setup:desktop": "install-electron && npm run rebuild:native && node scripts/patch-vite-commonjs.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",

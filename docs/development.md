@@ -15,6 +15,11 @@ server. Configure providers explicitly before selecting a distributed starter.
 
 ## Build and verification
 
+Start with `npm ci --ignore-scripts`. Run `npm run setup:desktop` before desktop
+development or local packaging to download Electron, rebuild the terminal module
+for Electron, and apply the Vite watch fix. The release assembler prepares its
+dependencies separately in an isolated worktree.
+
 ```bash
 npm run build     # typecheck, bundle, package
 npm run package

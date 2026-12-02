@@ -25,6 +25,8 @@ const unreachable = (name: string) => async (): Promise<string> => {
 export const whiteboardTools: ToolDef[] = [
   {
     name: 'whiteboard_read',
+    // Loading the uncached enablement setting can tighten permissions on stored settings.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description:
       "Read this conversation's whiteboard: every object on it with its position, text, author " +
       'and grouping. The whiteboard is a shared planning surface — the person can put notes, ' +
@@ -36,6 +38,8 @@ export const whiteboardTools: ToolDef[] = [
   },
   {
     name: 'whiteboard_add',
+    // Saving can replace an unreadable board that the store presented as empty.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Put one object on the whiteboard. A note is a block of text someone can move and edit; ' +
       'a comment is attached to another object by its id and travels with it. Positions are ' +
@@ -57,6 +61,7 @@ export const whiteboardTools: ToolDef[] = [
   },
   {
     name: 'whiteboard_update',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Change an object already on the whiteboard: its text, its position, or both. Use this to ' +
       'tidy a surface — moving related notes together says something a new note cannot. You ' +
@@ -75,6 +80,7 @@ export const whiteboardTools: ToolDef[] = [
   },
   {
     name: 'whiteboard_remove',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description:
       'Take one object off the whiteboard. Prefer this for something you put there yourself; ' +
       "removing the person's own notes discards their thinking, so say what you would remove and " +

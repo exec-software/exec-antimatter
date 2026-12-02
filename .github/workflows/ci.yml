@@ -25,9 +25,8 @@ jobs:
           node-version: '24'
           cache: npm
 
-      # --ignore-scripts skips the postinstall native rebuild and the Vite
-      # CommonJS patch. Neither is needed to typecheck or to run the suite, and
-      # the packaged build is covered by the manual release workflow instead.
+      # Typechecks and tests run without dependency lifecycle scripts.
+      # Desktop preparation is explicit in the manual release workflow.
       - name: Install from the lockfile
         run: npm ci --ignore-scripts --no-audit --no-fund
 
