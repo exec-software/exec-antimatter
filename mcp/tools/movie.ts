@@ -30,6 +30,7 @@ const unreachable = (name: string) => async (): Promise<string> => {
 export const movieTools: ToolDef[] = [
   {
     name: 'movie_read',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       "Read the production open in the Movie workbench: its brief, its look, its beats, every " +
       'shot with its length and whether it has footage yet, and the cut in order. Read it before ' +
@@ -41,6 +42,7 @@ export const movieTools: ToolDef[] = [
   },
   {
     name: 'movie_set_brief',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       "Change the production's framing. `brief` is what the film is, in prose, for a person to " +
       'read. `look` is house style — lens, light, palette, pace — and is prepended to every ' +
@@ -58,6 +60,7 @@ export const movieTools: ToolDef[] = [
   },
   {
     name: 'movie_add_beat',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       'Add a beat to the storyboard: a unit of story, before it is shots. Use these to lay out ' +
       'structure that is still moving — one beat commonly becomes three shots, and two collapse ' +
@@ -74,6 +77,7 @@ export const movieTools: ToolDef[] = [
   },
   {
     name: 'movie_add_shot',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description:
       'Add one shot. A shot is an intent, not a file: give it a slug, what it is for, and how ' +
       'long it runs, and it takes its place in the cut immediately with no footage. `prompt` is ' +
@@ -98,6 +102,7 @@ export const movieTools: ToolDef[] = [
   },
   {
     name: 'movie_update_shot',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Change a shot. Only the fields you give are changed. Changing the prompt does not touch ' +
       "takes that were already rendered: each take keeps the prompt it was actually made from, " +
@@ -118,6 +123,7 @@ export const movieTools: ToolDef[] = [
   },
   {
     name: 'movie_remove_shot',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description:
       'Remove a shot and take it out of the cut. Its takes go with it, so do not use this to ' +
       "reorder — `movie_order_cut` does that without destroying anything.",
@@ -130,6 +136,8 @@ export const movieTools: ToolDef[] = [
   },
   {
     name: 'movie_order_cut',
+    // Rebuilding the cut can discard trim points recorded on its old entries.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Set the order of the cut: every shot id you want in it, in the order they should play. ' +
       'Shots you leave out are taken out of the cut but not deleted — they keep their takes and ' +
@@ -149,6 +157,7 @@ export const movieTools: ToolDef[] = [
   },
   {
     name: 'movie_select_take',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       "Choose which of a shot's takes is in the cut, by take id. Pass an empty take id to put " +
       'the shot back to a slug without deleting anything. The cut position never changes.',

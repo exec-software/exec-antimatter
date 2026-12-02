@@ -24,9 +24,8 @@ import { dirname, join } from 'node:path';
  * The fix is a missing-meta guard: re-transform the cached module instead of dereferencing
  * nothing. That is safe and merely forgoes one cache reuse.
  *
- * A failure here is a warning, not an error, exactly like `rebuild-native.mjs`: refusing to
- * finish `npm install` over a dependency's internals would be a worse trade than a noisy dev
- * rebuild. If Vite is upgraded and the pattern moves, the warning tells you to revisit this.
+ * A failure here warns during desktop setup. If Vite is upgraded and the pattern moves,
+ * the warning tells you to revisit the watch rebuild fix.
  */
 const require = createRequire(import.meta.url);
 

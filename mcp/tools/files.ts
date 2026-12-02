@@ -314,6 +314,7 @@ const readText = (target: string): string => {
 export const fileTools: ToolDef[] = [
   {
     name: 'workspace_info',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'Describe the current workspace: its path and the entries at its top level.',
     inputSchema: { type: 'object', properties: {} },
     async run(_args, { workspace }) {
@@ -328,6 +329,7 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'read_file',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'Read a UTF-8 text file from the workspace. Optionally read a line range.',
     inputSchema: {
       type: 'object',
@@ -353,6 +355,7 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'write_file',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Create or overwrite a text file in the workspace. Parent directories are created. A reply has an output limit, so write a large file in parts: the first call creates it, and each later call adds the next part with append. Give path and append before content: if a new-file or append call is cut off partway through content, its complete lines can still be saved. A cut-off replacement never overwrites an existing file.',
     inputSchema: {
@@ -391,6 +394,7 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'edit_file',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Replace an exact string in a file. The old string must appear exactly once unless replace_all is true.',
     inputSchema: {
@@ -426,6 +430,7 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'list_directory',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'List the entries of one directory in the workspace.',
     inputSchema: {
       type: 'object',
@@ -447,6 +452,7 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'find_files',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'Find files by name pattern, for example "*.ts" or "src/**/*.tsx".',
     inputSchema: {
       type: 'object',
@@ -475,6 +481,7 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'search_text',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'Search file contents for a regular expression and return matching lines with their paths.',
     inputSchema: {
       type: 'object',
@@ -515,6 +522,7 @@ export const fileTools: ToolDef[] = [
 
   {
     name: 'file_info',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'Report size, modification time, and line count for one file.',
     inputSchema: {
       type: 'object',

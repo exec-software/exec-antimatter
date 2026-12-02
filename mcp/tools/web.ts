@@ -40,6 +40,7 @@ function htmlToText(html: string): string {
 export const webTools: ToolDef[] = [
   {
     name: 'fetch_text',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     description: 'Fetch a URL and return its readable text with markup stripped. Read-only GET.',
     inputSchema: {
       type: 'object',
@@ -67,6 +68,7 @@ export const webTools: ToolDef[] = [
 
   {
     name: 'http_request',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description:
       'Make an arbitrary HTTP request and return the status, headers, and body. Use for APIs and webhooks.',
     inputSchema: {

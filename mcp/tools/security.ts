@@ -104,6 +104,7 @@ function scanTree(workspace: string, path: string, patterns: Pattern[], redactMa
 export const securityTools: ToolDef[] = [
   {
     name: 'scan_secrets',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       'Scan the workspace for committed credentials: API keys, tokens, private keys, and passwords in URLs. Matches are redacted in the report.',
     inputSchema: {
@@ -122,6 +123,7 @@ export const securityTools: ToolDef[] = [
 
   {
     name: 'scan_code',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       'Scan the workspace for risky code: dynamic evaluation, shell injection, unsafe deserialization, disabled TLS, weak hashes, and SQL built by concatenation.',
     inputSchema: {
@@ -140,6 +142,7 @@ export const securityTools: ToolDef[] = [
 
   {
     name: 'list_patterns',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'List the patterns scan_secrets and scan_code look for.',
     inputSchema: { type: 'object', properties: {} },
     async run() {

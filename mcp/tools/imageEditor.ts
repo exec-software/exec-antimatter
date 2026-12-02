@@ -8,6 +8,8 @@ const unavailable = async (): Promise<string> => {
 export const imageEditorTools: ToolDef[] = [
   {
     name: 'image_editor_generate',
+    // Attaching a layer can clear the redo stack and prune unreferenced assets.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Generate an image with the Image workbench’s saved model profile and add it as a new layer to the open document. ' +
       'This is text-to-image: it does not condition on existing layers. Returns a job immediately; use image_editor_generation_status for progress. ' +
       'Requires a configured image model. Existing layers remain editable. Read the image first and supply its id as expectedDocumentId; ' +
@@ -21,18 +23,22 @@ export const imageEditorTools: ToolDef[] = [
   },
   {
     name: 'image_editor_generation_status',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'Read the configured image model profile and recent generation jobs for the image open in the workbench.',
     inputSchema: { type: 'object', properties: {} },
     run: unavailable,
   },
   {
     name: 'image_editor_cancel_generation',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     description: 'Cancel an active image generation job for the image open in the workbench.',
     inputSchema: { type: 'object', properties: { id: str('Job id from image_editor_generate or image_editor_generation_status.') }, required: ['id'] },
     run: unavailable,
   },
   {
     name: 'image_editor_read',
+    // Opening the private document store can create directories or tighten their permissions.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description: 'Read the image open in the Image universe: canvas, revision, layers, and undo state. ' +
       'Read before editing. Coordinates are canvas pixels; layers are ordered from bottom to top. ' +
       'These tools share the person’s editable document and undo history. Results include totalLayerCount and nextOffset; ' +
@@ -42,6 +48,7 @@ export const imageEditorTools: ToolDef[] = [
   },
   {
     name: 'image_editor_edit',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description: 'Apply an atomic batch of edits to the open Image document at the revision returned by image_editor_read. ' +
       'Supply its document.id as expectedDocumentId, a precondition rather than a selector; switching images invalidates the call. ' +
       'A stale revision is refused; read again and reconsider the change. Locked layers cannot be painted or transformed. ' +
@@ -67,6 +74,7 @@ export const imageEditorTools: ToolDef[] = [
   },
   {
     name: 'image_editor_history',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description: 'Undo or redo one transaction in the open Image document, including edits made by the person. ' +
       'Use only when undo/redo is intended. Requires its current revision and document.id as expectedDocumentId. ' +
       'The expected id is an open-image precondition, not a document selector.',

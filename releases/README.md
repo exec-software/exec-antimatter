@@ -397,8 +397,9 @@ Both an actual PTY inside that older container and an actual Electron PTY must p
 manifest records package integrity pins, source/header hashes, image/compiler identity, binary
 hash and ELF requirements. Release packaging disables both automatic native rebuild paths and
 checks that the packaged module is byte-identical to this verified output. The final packaged PTY
-smoke and whole-package glibc 2.34 ceiling still apply. Ordinary developer installation/rebuild
-behavior is unchanged; dirty-tree release rehearsals are no longer supported.
+smoke and whole-package glibc 2.34 ceiling still apply. For local development, run
+`npm run setup:desktop` after installing dependencies. Dirty-tree release rehearsals
+are no longer supported.
 
 After reviewing the generated manifest and checksums, tag and push the assembled commit, then run
 `npm run release:publish` when publishing to GitHub as well. The publisher refuses dirt, mismatched

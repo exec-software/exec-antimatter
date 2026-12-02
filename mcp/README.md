@@ -51,6 +51,10 @@ desktop application it built actually starts.
 
 ## Adding a tool
 
-Add a `ToolDef` to the relevant module in `tools/`. It is picked up by `tools/index.ts`
-automatically. Then classify it in `src/main/toolPolicy.ts` — anything not listed as read-only
-or dangerous is treated as making changes, which is the safe default.
+Add a `ToolDef` to the relevant module in `tools/`. Declare `readOnlyHint`, `destructiveHint`,
+`idempotentHint`, and `openWorldHint` as booleans. Describe what the handler can do across
+all supported arguments, including optional writes and network access. The stdio server
+publishes these hints in `tools/list`.
+
+Classify the tool in `src/main/toolPolicy.ts` as well. Antimatter uses its own policy
+for permission checks and treats unclassified tools as making changes.

@@ -14,7 +14,7 @@ function fixture(t: { after(fn: () => void): void }) {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-release-dependencies-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const trace = join(root, 'setup-trace.jsonl');
-  const packages: Record<string, any> = { '': { hasInstallScript: true } };
+  const packages: Record<string, any> = { '': {} };
   const hook = (name: string) => `require('node:fs').appendFileSync(${JSON.stringify(trace)}, ${JSON.stringify(JSON.stringify(name) + '\n')});`;
   const add = (relative: string, name: string, version: string, hasInstallScript = false) => {
     packages[relative] = { version, hasInstallScript, integrity: 'sha512-fixture-integrity' };
@@ -32,8 +32,6 @@ function fixture(t: { after(fn: () => void): void }) {
     add(`node_modules/${name}`, name, '1.0.0', true);
     write(join(root, `node_modules/${name}/install.js`), 'throw new Error("unreviewed native compiler was invoked");');
   }
-  write(join(root, 'package.json'), JSON.stringify({ scripts: { postinstall: 'node forbidden-compiler.js' } }));
-  write(join(root, 'forbidden-compiler.js'), 'throw new Error("root native compiler was invoked");');
   write(join(root, 'scripts/patch-vite-commonjs.mjs'), `import fs from 'node:fs'; fs.appendFileSync(${JSON.stringify(trace)}, ${JSON.stringify('"vite-patch"\n')});`);
   const save = () => write(join(root, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages }));
   save();
@@ -67,6 +65,14 @@ test('unreviewed lockfile lifecycle packages fail before npm or setup runs', (t)
   box.packages['node_modules/new-native-addon'] = { hasInstallScript: true };
   box.save();
   assert.throws(() => installReleaseDependencies(box.root, box), /Unreviewed dependency lifecycle/);
+  assert.equal(box.calls.length, 0);
+});
+
+test('a restored root lifecycle hook fails before npm or setup runs', (t) => {
+  const box = fixture(t);
+  box.packages[''].hasInstallScript = true;
+  box.save();
+  assert.throws(() => installReleaseDependencies(box.root, box), /Antimatter root package/);
   assert.equal(box.calls.length, 0);
 });
 

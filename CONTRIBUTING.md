@@ -1,6 +1,6 @@
 # Contributing to Antimatter
 
-Use the supported Node.js version listed in `package.json`. Run `npm ci`,
+Use the supported Node.js version listed in `package.json`. Run `npm ci --ignore-scripts`,
 `npm run typecheck`, and `npm test`; see [development setup](docs/development.md)
 for optional UI and platform checks. Do not use a model download or a live GPU
 run as an implicit part of an ordinary test.

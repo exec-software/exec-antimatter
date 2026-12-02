@@ -1,6 +1,5 @@
 /**
- * The shape every Antimatter tool implements. Kept deliberately small: a tool is a name,
- * a JSON Schema the model reads, and a function that returns text.
+ * The definitions advertised by Antimatter's MCP server.
  */
 
 export interface ToolContext {
@@ -16,10 +15,18 @@ export interface JsonSchema {
   required?: string[];
 }
 
+export interface ToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 export interface ToolDef {
   name: string;
   description: string;
   inputSchema: JsonSchema;
+  annotations: ToolAnnotations;
   /** Returns the text handed back to the model. Throwing marks the call as an error. */
   run(args: Record<string, any>, context: ToolContext): Promise<string>;
 }

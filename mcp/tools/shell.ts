@@ -229,6 +229,7 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 export const shellTools: ToolDef[] = [
   {
     name: 'run_command',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description:
       'Run a Bash command inside the workspace, wait for it to finish, and return its exit code, stdout, and stderr. Use for builds, tests, scripts, inspection, and other non-interactive command-line work. A program that keeps running — a GUI application, a server — holds this call open until the timeout kills it, even when started with a trailing &, so start those with launch_program. Use open_path rather than a terminal editor to open a file.',
     inputSchema: {
@@ -275,6 +276,7 @@ export const shellTools: ToolDef[] = [
   },
   {
     name: 'launch_program',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description:
       'Start a program that is meant to keep running — a GUI application, a game, a server — and report whether it is still running after a few seconds, with everything it printed so far. It keeps running after this call returns; the result says how to stop it. This is how to check that a desktop application you built actually starts. Use run_command for commands that finish on their own.',
     inputSchema: {

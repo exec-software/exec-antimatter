@@ -8,11 +8,10 @@ export const RELEASE_DEPENDENCY_INSTALL_ARGS = Object.freeze([
 ]);
 export const RELEASE_DEPENDENCY_INSTALL = `npm ${RELEASE_DEPENDENCY_INSTALL_ARGS.join(' ')}; explicit Electron/esbuild setup and Vite patch; native compilation only in the bounded release container`;
 
-// Review additions before allowing a changed lockfile into the release path. These
-// hooks stay disabled: the root compiles node-pty, node-pty may call node-gyp,
-// fsevents is macOS-only, and electron-winstaller selects Windows packaging tools.
+// Review dependency additions before allowing a changed lockfile into the
+// release path. The listed dependency lifecycle scripts stay disabled.
 const REVIEWED_LIFECYCLE_PACKAGES = new Set([
-  '', 'node_modules/node-pty', 'node_modules/fsevents', 'node_modules/electron-winstaller',
+  'node_modules/node-pty', 'node_modules/fsevents', 'node_modules/electron-winstaller',
   'node_modules/esbuild', 'node_modules/vite/node_modules/esbuild',
 ]);
 const ESBUILD_PACKAGES = ['node_modules/esbuild', 'node_modules/vite/node_modules/esbuild'];
@@ -40,7 +39,7 @@ export function installReleaseDependencies(root, { env = process.env, runCommand
   const lock = readJson(path.join(root, 'package-lock.json'));
   for (const [name, entry] of Object.entries(lock.packages ?? {})) {
     if (entry.hasInstallScript && !REVIEWED_LIFECYCLE_PACKAGES.has(name)) {
-      throw new Error(`Unreviewed dependency lifecycle script in release lockfile: ${name}`);
+      throw new Error(`Unreviewed dependency lifecycle script in release lockfile: ${name || 'Antimatter root package'}`);
     }
   }
   const environment = { ...env };
