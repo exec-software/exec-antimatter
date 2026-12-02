@@ -11,6 +11,10 @@ Use OpenAI Responses, Anthropic Messages, OpenCode Zen, or an OpenAI-compatible 
 through the source-scoped Model Library. Local inference is optional: using a hosted provider
 does not require a local model download or access to a particular development network.
 
+![Antimatter desktop with pinned chats, project groups, and an expanded tool transcript](docs/screenshots/desktop-workspace.png)
+
+*An example Rust coding session with file edits and test results alongside the conversation.*
+
 ## Project status
 
 Current release: **v23** (compatibility package 23.0.0).
@@ -56,6 +60,10 @@ and the [Feature SDK](sdk/features/README.md) for setup and current limits.
 
 Commands and generated changes require review. Full-access mode is not an operating-system
 sandbox. Remote pairing is an explicit LAN/VPN workflow, not an Internet relay.
+
+![Antimatter Model Library with a code review profile open and local, distributed, and hosted models listed](docs/screenshots/model-library.png)
+
+*Example Model Library with a code review profile open.*
 
 ## Install a release
 
