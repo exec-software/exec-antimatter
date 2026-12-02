@@ -1,5 +1,7 @@
 # Antimatter
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/exec-software-exec-antimatter-2f92pm?v=34607048016f027b74a6df9ca9027808)](https://m8ven.ai/mcp/exec-software-exec-antimatter-2f92pm?s=readme)
+
 Antimatter is a multi-model AI coding workspace for local inference and hosted providers.
 It combines conversations, project tools, code review, terminals, previews, and agent
 orchestration in an Electron desktop application. A native
