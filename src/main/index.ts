@@ -1,5 +1,7 @@
 import { LocalInferenceCoordinator, activeInferenceSourceMatches } from './localInferenceCoordinator';
 import { DetachedWindowManager } from './detachedWindows';
+import { INFERENCE_PLAYGROUND_WINDOW_ID } from '../api/inferencePlayground';
+import { registerInferencePlaygroundIpc } from './inferencePlaygroundIpc';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
 import { DesktopPreferencesStore, registerDesktopPreferencesIpc } from './desktopPreferences';
@@ -5875,6 +5877,17 @@ ipcMain.handle('terminal:list', (event) => { requireMainFrame(event); return ter
 const requireMainFrame = (event: Electron.IpcMainInvokeEvent): void => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('This action is only available in the Antimatter window.');
 };
+registerInferencePlaygroundIpc(ipcMain, {
+  requireSender: (event) => {
+    if (detachedWindows.ownsFrame(event, INFERENCE_PLAYGROUND_WINDOW_ID)) return;
+    requireMainFrame(event);
+    if (!isAppearancePage(event.senderFrame?.url ?? '', 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
+      throw new Error('The inference playground is only available in the Antimatter workspace.');
+    }
+  },
+  requireReady: assertNotCommittingAutomaticRestart,
+  resolveSource: (id) => providerManager.getConfig(id),
+});
 const appearanceAuthority = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => {
   const surface: 'main' | 'about' | 'avatar' | 'recovery' | 'detached' | null = event.sender === mainWindow?.webContents
     ? (isAppearancePage(event.senderFrame?.url ?? '', 'recovery.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL) ? 'recovery' : 'main')

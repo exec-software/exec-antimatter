@@ -1606,6 +1606,7 @@ declare global {
       detached: import('../../../src/api/detachedWindows').DetachedWindowsAPI;
       appearance: import('../../../src/api/appearance').AppearanceAPI;
       notifications: import('../../../src/api/notifications').NotificationsAPI;
+      inferencePlayground: import('../../../src/api/inferencePlayground').InferencePlaygroundApi;
       providers: {
         list(): Promise<ProviderConfig[]>;
         add(config: ProviderInput): Promise<ProviderConfig>;

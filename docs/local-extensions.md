@@ -97,6 +97,19 @@ The declaration fingerprint is not a code signature: review plugin source change
 Hooks, plugin command/agent presets, HTTP MCP servers, remote marketplaces, and download/update
 workflows are not implemented in this version. They are not silently executed.
 
+## Inference Playground
+
+Open **Inference Playground** from the desktop tool stripe to test an already running
+loopback Chat Completions source. Select a model, paste the prompt, set a short output
+limit, and choose **Run**. The panel shows the prompt's UTF-8 byte count alongside any
+reported model limits, then displays the completion, elapsed time, and server usage.
+Models hidden in the regular Model Library remain selectable here.
+
+The built-in panel uses Antimatter's tool-window plugin registry. Each run sends one
+user message with the prompt as entered. It omits the chat harness, tools, and conversation
+history. The model server still controls its own template and context limits. Source
+credentials stay in the desktop process, and runs live in the panel rather than chat history.
+
 ## Bounds and file safety
 
 - Up to 64 registered plugins; 32 skill paths and 16 stdio servers per plugin.

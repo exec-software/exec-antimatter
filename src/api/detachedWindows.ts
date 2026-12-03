@@ -1,7 +1,8 @@
 import type { PublicProviderConfig } from './types';
+import { INFERENCE_PLAYGROUND_WINDOW_ID } from './inferencePlayground';
 
 /** Only panels whose resources can live in another renderer may leave the main window. */
-export const DETACHABLE_TOOL_WINDOWS = ['core.sources', 'vitals.monitor', 'agents.tasks', 'agents.roster', 'snitch.items', 'snitch.pipeline'] as const;
+export const DETACHABLE_TOOL_WINDOWS = ['core.sources', 'vitals.monitor', 'agents.tasks', 'agents.roster', 'snitch.items', 'snitch.pipeline', INFERENCE_PLAYGROUND_WINDOW_ID] as const;
 export const isDetachableToolWindow = (id: unknown): id is typeof DETACHABLE_TOOL_WINDOWS[number] =>
   typeof id === 'string' && (DETACHABLE_TOOL_WINDOWS as readonly string[]).includes(id);
 export interface DetachedBounds { x: number; y: number; width: number; height: number }

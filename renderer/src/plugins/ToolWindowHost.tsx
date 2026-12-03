@@ -60,8 +60,8 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
   sides.sort((a, b) => Number(layout.homeOf(b.id) === 'top') - Number(layout.homeOf(a.id) === 'top'));
 
   return (
-    <nav className="flex w-9 shrink-0 flex-col border-l border-line bg-surface-2">
-      <div className="flex flex-col">
+    <nav className="flex min-h-0 w-9 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-l border-line bg-surface-2">
+      <div className="flex shrink-0 flex-col">
         {sides.map((definition) => (
           <StripeButton
             key={definition.id}
@@ -72,7 +72,7 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
         ))}
       </div>
       {bottom.length > 0 && (
-        <div className="mt-auto flex flex-col border-t border-line">
+        <div className="mt-auto flex shrink-0 flex-col border-t border-line">
           {bottom.map((definition) => (
             <StripeButton
               key={definition.id}
