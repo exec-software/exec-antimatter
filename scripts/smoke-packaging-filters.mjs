@@ -15,7 +15,7 @@ const { FileMatcher } = builderRequire('./out/fileMatcher.js');
 const metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 assert.equal(metadata.build.afterPack, 'scripts/after-pack.cjs');
 for (const consumer of [builderRequire, universalRequire]) {
-  assert.equal(consumer('minimatch/package.json').version, '11.0.1');
+  assert.equal(consumer('minimatch/package.json').version, '11.0.8');
   const { minimatch, Minimatch } = consumer('minimatch');
   assert.equal(minimatch('nested/module.node', '*.node', { matchBase: true }), true);
   assert.equal(new Minimatch('**/*', { dot: true }).match('.hidden/config'), true);
