@@ -23,6 +23,7 @@ import { AgentsPanel } from '../../plugins/agents/AgentsPanel';
 import { ToolsPage } from '../tools/ToolsPage';
 import { OrchestratorPage } from '../orchestrator/OrchestratorPage';
 import { ExtensionsPage } from '../extensions/ExtensionsPage';
+import { PluginSettingsSurface } from '../../plugins/settingsSurface';
 import { NotificationsPanel } from './NotificationsPanel';
 import { VoicePreferencesPanel } from './VoicePreferencesPanel';
 import { MachineWideSection } from './MachineWideSection';
@@ -137,6 +138,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
               <div hidden={section !== 'agents'}>{shown('agents') && <AgentsPanel />}</div>
               {section === 'memory' && content?.memory}
               {section === 'tools' && <ToolsPage embedded onClose={onClose} />}
+              {section === 'plugins' && <PluginSettingsSurface />}
               {(section === 'skills' || section === 'plugins') && <ExtensionsPage embedded workspace={workspacePath} initialTab={section} onClose={onClose}
                 onUseSkill={(name) => onUseSkill?.(name)} />}
               {section === 'orchestrator' && <OrchestratorPage embedded onClose={onClose} />}

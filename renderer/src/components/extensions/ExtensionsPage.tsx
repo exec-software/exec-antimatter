@@ -79,7 +79,7 @@ export function ExtensionsPage({ workspace, onClose, onUseSkill, initialTab = 's
   return <div className={embedded ? 'relative flex flex-col bg-surface' : 'absolute inset-0 flex flex-col overflow-hidden bg-surface'}>
     <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface-2 px-4 py-2.5">
       {tab === 'skills' ? <BookOpen size={16} className="text-primary" /> : <Plug size={16} className="text-primary" />}
-      <h1 className="text-sm font-semibold text-ink">{tab === 'skills' ? 'Skills' : 'Plugins'}</h1>
+      <h1 className="text-sm font-semibold text-ink">{tab === 'skills' ? 'Skills' : embedded ? 'Extensions' : 'Plugins'}</h1>
       {!embedded && <div className="ml-2 flex gap-1" role="tablist" aria-label="Extensions">
         {(['skills', 'plugins'] as const).map((name) => <button type="button" role="tab" aria-selected={tab === name} key={name} onClick={() => setTab(name)} className={`${button} ${tab === name ? 'bg-surface-3 text-ink' : ''}`}>{name === 'skills' ? 'Skills' : 'Plugins'}</button>)}
       </div>}
@@ -114,7 +114,7 @@ export function ExtensionsPage({ workspace, onClose, onUseSkill, initialTab = 's
           </section>}
         </> : <>
           <ConnectionPluginsPanel />
-          <div className="mb-4 flex flex-wrap items-start gap-3"><p className="min-w-0 flex-1 text-xs leading-5 text-ink-3">Import a local plugin folder containing .codex-plugin/plugin.json or plugin.json. Imports are disabled until you review and enable them. This version supports skill folders and stdio MCP servers, not remote marketplaces or hooks.</p><button type="button" onClick={() => void action(() => window.electronAPI.extensions.importPlugin())} disabled={busy} className={button}><FolderPlus size={13} />Import folder</button></div>
+          <div className="mb-4 flex flex-wrap items-start gap-3"><p className="min-w-0 flex-1 text-xs leading-5 text-ink-3">Import skills and stdio MCP servers from a local folder with .codex-plugin/plugin.json or plugin.json. Review and enable each import to use it.</p><button type="button" onClick={() => void action(() => window.electronAPI.extensions.importPlugin())} disabled={busy} className={button}><FolderPlus size={13} />Import folder</button></div>
           {!loading && catalog?.plugins.length === 0 && <p className="rounded-lg border border-dashed border-line p-6 text-center text-sm text-ink-3">No local plugins imported.</p>}
           <ul className="space-y-3">{catalog?.plugins.map((plugin) => <li key={plugin.id} className="rounded-lg border border-line bg-surface-2 p-4">
             <div className="flex flex-wrap items-center gap-2"><h2 className="text-sm font-medium text-ink">{plugin.name}</h2>{plugin.version && <span className="text-[11px] text-ink-3">{plugin.version}</span>}<span className={`text-[11px] ${plugin.enabled ? 'text-accent' : 'text-ink-3'}`}>{plugin.enabled ? 'Enabled' : 'Disabled'}</span>

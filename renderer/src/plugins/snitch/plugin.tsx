@@ -4,6 +4,11 @@ import { SnitchPanel } from './SnitchPanel';
 import { PipelinePanel } from './PipelinePanel';
 import { usePipelineCount } from './store';
 
+const itemsId = 'snitch.items';
+const pipelineId = 'snitch.pipeline';
+const openItems = 'snitch.open-items';
+const openPipeline = 'snitch.open-pipeline';
+
 /**
  * Snitch — Antimatter's first plugin.
  *
@@ -16,12 +21,30 @@ export const snitchPlugin = registerPlugin({
   name: 'Snitch',
   version: '1.0.0',
   description: 'Multi-project issues and requests, with one-click fixes through the orchestrator.',
+  actions: [
+    {
+      id: openItems,
+      title: 'Snitch',
+      description: 'Open issues and requests across your projects',
+      icon: Bug,
+      run: ({ openToolWindow }) => openToolWindow(itemsId),
+    },
+    {
+      id: openPipeline,
+      title: 'Fix pipeline',
+      description: 'Show fixes currently in the pipeline',
+      icon: Zap,
+      run: ({ openToolWindow }) => openToolWindow(pipelineId),
+    },
+  ],
+  menus: [{ id: 'tools', title: 'Tools', order: 10, actions: [openItems, openPipeline] }],
   toolWindows: [
     {
-      id: 'snitch.items',
+      id: itemsId,
       title: 'Snitch',
       icon: Bug,
       anchor: 'right',
+      launcher: 'menu',
       description: 'Issues and requests across your projects',
       defaultSize: 340,
       floatSize: { width: 480, height: 620 },
@@ -29,10 +52,11 @@ export const snitchPlugin = registerPlugin({
       render: () => <SnitchPanel />,
     },
     {
-      id: 'snitch.pipeline',
+      id: pipelineId,
       title: 'Fixes',
       icon: Zap,
       anchor: 'bottom',
+      launcher: 'menu',
       description: 'What the fix pipeline is working on',
       defaultSize: 260,
       floatSize: { width: 720, height: 380 },

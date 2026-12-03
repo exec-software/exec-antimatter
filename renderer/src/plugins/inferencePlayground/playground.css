@@ -1,0 +1,23 @@
+.inference-playground {
+  container: inference-playground / inline-size;
+}
+
+.inference-playground-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.inference-playground-panes > :first-child {
+  border-bottom-width: 1px;
+}
+
+@container inference-playground (min-width: 680px) {
+  .inference-playground-panes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .inference-playground-panes > :first-child {
+    border-bottom-width: 0;
+    border-right-width: 1px;
+  }
+}

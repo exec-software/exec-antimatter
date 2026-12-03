@@ -1,6 +1,6 @@
 import { isDetachableToolWindow } from '../../../src/api/detachedWindows';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { toolWindows } from './registry';
+import { usePluginRegistry } from './host';
 import { beginDrag } from './drag';
 import { ToolWindowFrame } from './chrome';
 import { DOCK_LIMITS, MIN_PANE_PX, type ToolWindowLayout } from './layout';
@@ -46,13 +46,11 @@ function StripeButton({ definition, active, onClick }: StripeButtonProps) {
 }
 
 /**
- * One stripe on the right edge carrying every tool window. Where a window docks is its own
- * business; the stripe is only how you get to it, which keeps the launcher in one place instead
- * of splitting it across three edges of a 1200px window.
+ * Tool windows that opt into a quick launcher share the same edge regardless of their dock.
  */
 export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
   const preferences = useDesktopPreferences();
-  const all = toolWindows().filter((tool) => toolIsVisible(preferences, tool.id));
+  const all = usePluginRegistry().toolWindows.filter((tool) => tool.launcher !== 'menu' && toolIsVisible(preferences, tool.id));
   if (!all.length) return null;
 
   const sides = all.filter((window) => layout.homeOf(window.id) !== 'bottom');
@@ -60,8 +58,8 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
   sides.sort((a, b) => Number(layout.homeOf(b.id) === 'top') - Number(layout.homeOf(a.id) === 'top'));
 
   return (
-    <nav className="flex w-9 shrink-0 flex-col border-l border-line bg-surface-2">
-      <div className="flex flex-col">
+    <nav aria-label="Tool windows" className="flex min-h-0 w-9 shrink-0 flex-col overflow-y-auto overflow-x-hidden border-l border-line bg-surface-2">
+      <div className="flex shrink-0 flex-col">
         {sides.map((definition) => (
           <StripeButton
             key={definition.id}
@@ -72,7 +70,7 @@ export function ToolStripe({ layout }: { layout: ToolWindowLayout }) {
         ))}
       </div>
       {bottom.length > 0 && (
-        <div className="mt-auto flex flex-col border-t border-line">
+        <div className="mt-auto flex shrink-0 flex-col border-t border-line">
           {bottom.map((definition) => (
             <StripeButton
               key={definition.id}
@@ -200,7 +198,7 @@ const DROP_MS = 180;
  */
 export function DropConsole({ layout }: { layout: ToolWindowLayout }) {
   const startSize = useRef(0);
-  const definition = toolWindows().find((window) => window.anchor === 'top');
+  const definition = usePluginRegistry().toolWindows.find((window) => window.anchor === 'top');
   const open = !!definition && layout.layout.active.top.includes(definition.id) && !layout.isFloating(definition.id);
   // Nothing is rendered until the console is first opened; after that it is only ever moved.
   const [used, setUsed] = useState(open);
@@ -258,13 +256,14 @@ const MIN_FLOAT = { width: 280, height: 180 };
  */
 export function FloatingLayer({ layout }: { layout: ToolWindowLayout }) {
   const origin = useRef({ x: 0, y: 0, width: 0, height: 0 });
+  const { toolWindows } = usePluginRegistry();
   const ids = layout.layout.floating;
   if (!ids.length) return null;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-40">
       {ids.map((id, index) => {
-        const definition = toolWindows().find((window) => window.id === id);
+        const definition = toolWindows.find((window) => window.id === id);
         if (!definition) return null;
 
         const rect = layout.rect(id);

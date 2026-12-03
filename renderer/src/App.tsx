@@ -19,7 +19,6 @@ import { ChatHistory } from './components/chat/ChatHistory';
 import { ConversationOverlay } from './components/chat/ConversationOverlay';
 import { ConversationUiProvider } from './components/chat/conversationUi';
 import { PreviewPanelProvider } from './plugins/preview/context';
-import { CODE_REVIEW_SELECTION_EVENT } from './plugins/codeReview/selection';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { HagPreviewNotice } from './components/chat/HagPreviewNotice';
 import { HAG_SOURCE_ID } from '../../src/api/hag';
@@ -75,9 +74,12 @@ import { AtlasView } from './components/views/AtlasView';
 import { FlowView } from './components/views/FlowView';
 import { CodeView } from './components/views/CodeView';
 import { ResearchView } from './components/views/ResearchView';
-import { Dock, DropConsole, FloatingLayer, PromptSurface, revealToolWindow, ShellProvider, ToolStripe, useToolWindowLayout } from './plugins';
+import {
+  Dock, DropConsole, FloatingLayer, PluginHostProvider, PluginMenuBar, PluginToolbar,
+  PromptSurface, revealToolWindow, ShellProvider, ToolStripe, useToolWindowLayout,
+} from './plugins';
 import { getAppearance, subscribeAppearance } from './appearance';
-import type { ModelSelectionRequest, ShellContextValue } from './plugins';
+import type { ModelSelectionRequest, PluginActionContext, ShellContextValue } from './plugins';
 import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCheckpoint';
 import { UNTITLED_THREAD_TITLE, conversationPreviews, conversationSubagents, titleAfterSend, type ConversationPreview } from './lib/conversation';
 import { conversationRequestMessages } from './lib/requestMessages';
@@ -383,11 +385,6 @@ export default function App() {
    * arrangement, and it survives the turn now.
    */
   const revealTerminal = useCallback(() => revealToolWindow(toolWindowsRef.current, 'terminal.shell'), []);
-  useEffect(() => {
-    const show = () => revealToolWindow(toolWindowsRef.current, 'code-review.workspace');
-    window.addEventListener(CODE_REVIEW_SELECTION_EVENT, show);
-    return () => window.removeEventListener(CODE_REVIEW_SELECTION_EVENT, show);
-  }, []);
 
   useEffect(() => window.electronAPI.onTerminalCommand((session) => {
     // Select it either way, so the console already has the session when it is opened; only a
@@ -649,6 +646,15 @@ export default function App() {
     // long after this render, so the binding is resolved by then.
     [workspace, access.directory, newChatProjectId, activeModelId, activeThreadId, activeThread, providers, activeProviderId, selectedModel?.id, navigatePage, showModelLibrary]
   );
+
+  const openPluginSettings = useCallback((id: string) => {
+    setModelSelection(null);
+    modelSettingsReturn.current = null;
+    openSettings({ section: 'plugins', detail: `plugin-${id}` });
+  }, [openSettings]);
+  const pluginContext = useMemo<PluginActionContext>(() => ({
+    shell, page, openToolWindow: toolWindows.show, openPluginSettings,
+  }), [shell, page, toolWindows.show, openPluginSettings]);
 
   const refreshProviders = useCallback(() => {
     Promise.all([window.electronAPI.providers.list(), loadModelChoice()])
@@ -1878,6 +1884,7 @@ export default function App() {
 
   return (
     <ShellProvider value={shell}>
+      <PluginHostProvider context={pluginContext}>
       <DetachedShellBridge />
       <ConversationUiProvider value={conversationUi}>
       <PreviewPanelProvider value={previewPanel}>
@@ -1887,6 +1894,10 @@ export default function App() {
         aria-busy={restartPreparing ? true : undefined}
       >
         <WindowChrome />
+        <div className="relative z-[45] flex shrink-0 flex-wrap items-center gap-x-3 border-b border-line bg-surface-2 px-2 py-0.5 empty:hidden">
+          <PluginMenuBar />
+          <PluginToolbar location="workspace" />
+        </div>
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!sidebarOpen && <aside className="shrink-0 border-r border-line bg-surface-2 p-1">
           <button type="button" className="rounded p-1.5 text-ink-2 hover:bg-surface-3" aria-label="Show sidebar" title="Show sidebar" onClick={() => setSidebarOpen(true)}><PanelLeftOpen size={16} /></button>
@@ -2099,6 +2110,9 @@ export default function App() {
                     }
                   />
 
+                  <div className="shrink-0 border-b border-line bg-surface-2 px-3 py-0.5 empty:hidden">
+                    <PluginToolbar location="chat" />
+                  </div>
                   <div ref={conversationAreaRef}
                     // A floating prompt sits over this, so the transcript needs room to scroll
                     // clear of it; in the band it has its own row and needs none.
@@ -2307,6 +2321,7 @@ export default function App() {
       </div>
       </PreviewPanelProvider>
       </ConversationUiProvider>
+      </PluginHostProvider>
     </ShellProvider>
   );
 }

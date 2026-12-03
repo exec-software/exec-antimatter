@@ -2,13 +2,13 @@ import { useState } from 'react';
 import { Monitor, Pin } from 'lucide-react';
 import { toolIsVisible, type DesktopPreferences } from '../../../../src/api/desktopPreferences';
 import { saveDesktopPreferences, useDesktopPreferences } from '../../desktopPreferences';
-import { toolWindows } from '../../plugins/registry';
+import { usePluginRegistry } from '../../plugins/host';
 
 export function DesktopPreferencesPanel() {
   const settings = useDesktopPreferences();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
-  const tools = toolWindows();
+  const tools = usePluginRegistry().toolWindows.filter((tool) => tool.launcher !== 'menu');
   const update = async (patch: Partial<DesktopPreferences>) => {
     setPending(true);
     setError('');

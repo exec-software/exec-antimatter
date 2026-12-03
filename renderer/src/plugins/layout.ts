@@ -176,6 +176,7 @@ export interface ToolWindowLayout {
   isFloating(id: string): boolean;
   isDetached(id: string): boolean;
   toggle(id: string): void;
+  show(id: string): void;
   close(id: string): void;
   float(id: string): void;
   /** Detach a window into its own OS window. */
@@ -268,19 +269,26 @@ export function useToolWindowLayout(): ToolWindowLayout {
     );
   }, []);
 
-  const toggle = useCallback((id: string) => {
-    if (latest.current.detached.includes(id)) { close(id); return; }
+  const changeOpen = useCallback((id: string, toggle: boolean) => {
+    if (latest.current.detached.includes(id)) {
+      if (toggle) close(id);
+      else focus(id);
+      return;
+    }
     const definition = findToolWindow(id);
     if (!definition) return;
 
     setLayout((prev) => {
+      if (prev.detached.includes(id)) return prev;
       if (prev.floating.includes(id)) {
-        return { ...prev, floating: prev.floating.filter((entry) => entry !== id) };
+        const others = prev.floating.filter((entry) => entry !== id);
+        if (toggle) return { ...prev, floating: others };
+        return prev.floating.at(-1) === id ? prev : { ...prev, floating: [...others, id] };
       }
       const home = homeIn(prev, id);
       // Already showing: put it away. Otherwise it joins the anchor, splitting it with whatever
       // is already there rather than replacing it.
-      if (prev.active[home].includes(id)) return unanchor(prev, id);
+      if (prev.active[home].includes(id)) return toggle ? unanchor(prev, id) : prev;
 
       return {
         ...prev,
@@ -295,7 +303,9 @@ export function useToolWindowLayout(): ToolWindowLayout {
         },
       };
     });
-  }, [close]);
+  }, [close, focus]);
+  const toggle = useCallback((id: string) => changeOpen(id, true), [changeOpen]);
+  const show = useCallback((id: string) => changeOpen(id, false), [changeOpen]);
 
   const float = useCallback((id: string) => {
     const definition = findToolWindow(id);
@@ -460,8 +470,8 @@ export function useToolWindowLayout(): ToolWindowLayout {
 
   return useMemo(
     () => ({ layout, homeOf, place, arrangementAt, setArrangement, setBandHeight, dockedAt, sharesAt, setSplit,
-      isOpen, isFloating, isDetached, toggle, close, float, dock, detach, dockDetached, focus, setDockSize, setRect, rect }),
+      isOpen, isFloating, isDetached, toggle, show, close, float, dock, detach, dockDetached, focus, setDockSize, setRect, rect }),
     [layout, homeOf, place, arrangementAt, setArrangement, setBandHeight, dockedAt, sharesAt, setSplit,
-      isOpen, isFloating, isDetached, toggle, close, float, dock, detach, dockDetached, focus, setDockSize, setRect, rect]
+      isOpen, isFloating, isDetached, toggle, show, close, float, dock, detach, dockDetached, focus, setDockSize, setRect, rect]
   );
 }

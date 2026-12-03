@@ -245,7 +245,9 @@ export const imageTools: ToolDef[] = [
         pixels: {
           description:
             'The grid. A string, or an array of strings which is joined (for "indexed", one array entry per row).',
-          anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          // Beholdd tries these types in order when decoding native tool calls.
+          type: ['array', 'string'],
+          items: { type: 'string' },
         },
         palette: {
           type: 'object',

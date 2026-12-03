@@ -2,12 +2,7 @@ import type { ComponentType, ReactNode } from 'react';
 import type { AppPage, ProviderConfig } from '../types';
 
 /**
- * What a plugin may contribute to the Antimatter shell.
- *
- * The unit is the tool window, borrowed from JetBrains because the behaviour is worth copying:
- * an icon on a stripe at the edge of the window, a panel that slides out over the side it is
- * anchored to, and the freedom to tear that panel off and leave it floating. A plugin declares
- * one and never has to know which of those states it is being rendered in.
+ * Contributions that plugins can register with the Antimatter desktop shell.
  */
 
 /**
@@ -87,11 +82,13 @@ export interface ToolWindowProps {
 
 export interface ToolWindowDef {
   id: string;
-  /** Shown in the tool window header and, rotated, on the stripe button. */
+  /** Shown in the tool window header and on its launcher. */
   title: string;
   icon: ComponentType<{ size?: number | string; className?: string }>;
   anchor: ToolWindowAnchor;
-  /** One line, shown as the stripe button's tooltip. */
+  /** Omit to show the tool window on its stripe. Use `menu` with a reveal action. */
+  launcher?: 'stripe' | 'menu';
+  /** One line describing the tool window. */
   description?: string;
   /** Docked width (left/right) or height (bottom), in pixels. */
   defaultSize?: number;
@@ -105,10 +102,66 @@ export interface ToolWindowDef {
   render(props: ToolWindowProps): ReactNode;
 }
 
+export interface PluginActionContext {
+  shell: ShellContextValue;
+  page: AppPage;
+  openToolWindow(id: string): void;
+  openPluginSettings(id: string): void;
+}
+
+export interface PluginActionDef {
+  id: string;
+  title: string;
+  description?: string;
+  icon?: ToolWindowDef['icon'];
+  /** Read-only predicates evaluated against the current shell context. */
+  visible?(context: PluginActionContext): boolean;
+  enabled?(context: PluginActionContext): boolean;
+  run(context: PluginActionContext): void | Promise<void>;
+}
+
+export interface PluginMenuDef {
+  id: string;
+  title: string;
+  order?: number;
+  actions: readonly string[];
+}
+
+export type PluginToolbarLocation = 'workspace' | 'chat' | 'developer';
+
+export interface PluginToolbarDef {
+  id: string;
+  title: string;
+  location: PluginToolbarLocation;
+  order?: number;
+  actions?: readonly string[];
+  render?: ComponentType;
+}
+
+export interface PluginSettingsDef {
+  id: string;
+  title: string;
+  description?: string;
+  order?: number;
+  render: ComponentType;
+}
+
+export interface PluginActivationHost {
+  getContext(): PluginActionContext;
+  onContextChanged(listener: (context: PluginActionContext) => void): () => void;
+  runAction(id: string): Promise<boolean>;
+}
+
 export interface AntimatterPlugin {
   id: string;
   name: string;
   version: string;
   description: string;
-  toolWindows: ToolWindowDef[];
+  toolWindows?: readonly ToolWindowDef[];
+  actions?: readonly PluginActionDef[];
+  menus?: readonly PluginMenuDef[];
+  toolbars?: readonly PluginToolbarDef[];
+  settings?: readonly PluginSettingsDef[];
+  /** Called when the shell mounts. Return a cleanup callback for unmount or replacement. */
+  activate?(host: PluginActivationHost): void | (() => void);
 }

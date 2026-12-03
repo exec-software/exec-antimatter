@@ -11,6 +11,7 @@ import { normalizeAppearance, type AppearanceSettings } from '../api/appearance'
 import { appearanceBootstrapCss } from './appearance';
 import { normalizeDesktopPreferences } from '../api/desktopPreferences';
 import { CHAT_NOTES_IPC } from '../api/chatNotes';
+import { INFERENCE_PLAYGROUND_RUN, INFERENCE_PLAYGROUND_STOP, type InferencePlaygroundApi } from '../api/inferencePlayground';
 import type {
   ChatRequest,
   ModelDeclaration,
@@ -216,6 +217,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     get: () => ipcRenderer.invoke('avatar:get'),
     update: (patch: { enabled?: boolean; kind?: 'atom' | 'robot' | 'cat' }) => ipcRenderer.invoke('avatar:update', patch),
   },
+  inferencePlayground: {
+    run: (id, request) => ipcRenderer.invoke(INFERENCE_PLAYGROUND_RUN, id, request),
+    stop: (id) => ipcRenderer.invoke(INFERENCE_PLAYGROUND_STOP, id),
+  } satisfies InferencePlaygroundApi,
   // Inference sources
   providers: {
     list: (): Promise<PublicProviderConfig[]> => ipcRenderer.invoke('providers:list'),
