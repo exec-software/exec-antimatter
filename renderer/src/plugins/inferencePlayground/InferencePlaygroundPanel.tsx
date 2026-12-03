@@ -8,6 +8,7 @@ import {
   type InferencePlaygroundResult,
 } from '../../../../src/api/inferencePlayground';
 import { useShell } from '../shell';
+import { isPlaygroundOutputLimit, usePlaygroundOutputLimit } from './settings';
 import './playground.css';
 
 const modelKey = (providerId: string, modelId: string): string => JSON.stringify([providerId, modelId]);
@@ -28,7 +29,8 @@ export function InferencePlaygroundPanel({
   const { providers, activeProviderId, activeModelId } = useShell().sources;
   const [selection, setSelection] = useState<string | null>(null);
   const [prompt, setPrompt] = useState('');
-  const [limit, setLimit] = useState('64');
+  const [defaultLimit] = usePlaygroundOutputLimit();
+  const [limitOverride, setLimitOverride] = useState<string | null>(null);
   const [result, setResult] = useState<InferencePlaygroundResult | null>(null);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -52,8 +54,9 @@ export function InferencePlaygroundPanel({
     : models.find((choice) => choice.key === selection);
   const context = selected?.model.maxEvaluatedTokens ?? selected?.model.contextWindow;
   const bytes = useMemo(() => new TextEncoder().encode(prompt).byteLength, [prompt]);
+  const limit = limitOverride ?? String(defaultLimit);
   const maxTokens = Number(limit);
-  const validLimit = Number.isInteger(maxTokens) && maxTokens >= 1 && maxTokens <= MAX_PLAYGROUND_OUTPUT_TOKENS;
+  const validLimit = isPlaygroundOutputLimit(maxTokens);
   const canRun = Boolean(api && selected && bytes > 0 && bytes <= MAX_PLAYGROUND_PROMPT_BYTES && validLimit && !running);
 
   useEffect(() => () => {
@@ -138,7 +141,7 @@ export function InferencePlaygroundPanel({
         <label className="flex w-28 shrink-0 flex-col gap-1.5">
           <span className={label}>Max output tokens</span>
           <input type="number" min={1} max={MAX_PLAYGROUND_OUTPUT_TOKENS} step={1} className={control}
-            aria-invalid={!validLimit} value={limit} disabled={running} onChange={(event) => setLimit(event.target.value)} />
+            aria-invalid={!validLimit} value={limit} disabled={running} onChange={(event) => setLimitOverride(event.target.value)} />
         </label>
         {running
           ? <button type="button" onClick={() => void stop()} disabled={stopping} className={button}><Square size={13} />{stopping ? 'Stopping…' : 'Stop'}</button>

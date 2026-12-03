@@ -3,6 +3,9 @@ import { registerPlugin } from '../registry';
 import { GoeticPanel } from './GoeticPanel';
 import { useGoeticBadge } from './store';
 
+const boardId = 'goetic.board';
+const openBoard = 'goetic.open-board';
+
 /**
  * Goetic — work tracking, brought inside.
  *
@@ -21,12 +24,21 @@ export const goeticPlugin = registerPlugin({
   name: 'Goetic',
   version: '1.0.0',
   description: 'Project boards and lifecycle work from Goetic, through a scoped agent credential.',
+  actions: [{
+    id: openBoard,
+    title: 'Goetic',
+    description: 'Open the Goetic project board',
+    icon: ClipboardList,
+    run: ({ openToolWindow }) => openToolWindow(boardId),
+  }],
+  menus: [{ id: 'tools', title: 'Tools', order: 10, actions: [openBoard] }],
   toolWindows: [
     {
-      id: 'goetic.board',
+      id: boardId,
       title: 'Goetic',
       icon: ClipboardList,
       anchor: 'right',
+      launcher: 'menu',
       description: 'Project boards and lifecycle work',
       defaultSize: 360,
       floatSize: { width: 520, height: 680 },

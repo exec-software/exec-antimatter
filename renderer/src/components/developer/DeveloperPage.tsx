@@ -3,6 +3,7 @@ import { SlidersHorizontal, X } from 'lucide-react';
 import type { DeveloperSettings } from '../../types';
 import { AutoContinuePanel } from './AutoContinuePanel';
 import { ModelTestPromptsPanel } from './ModelTestPromptsPanel';
+import { PluginToolbar } from '../../plugins/actionSurfaces';
 
 /** What the page shows before main has answered, and the base a patch is applied to. */
 const FALLBACK: DeveloperSettings = {
@@ -100,6 +101,7 @@ export function DeveloperPage({ onClose }: Props) {
       <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-line bg-surface-2 px-4 py-2.5">
         <SlidersHorizontal size={16} className="text-primary" />
         <h1 className="text-sm font-semibold text-ink">Developer</h1>
+        <PluginToolbar location="developer" />
         <button
           type="button"
           onClick={onClose}

@@ -8,7 +8,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'memory', group: 'Agent', label: 'Memory', description: 'Memories, instructions, and the Pensieve library.' },
   { id: 'tools', group: 'Agent', label: 'Tools', description: 'MCP servers and their available tools.' },
   { id: 'skills', group: 'Agent', label: 'Skills', description: 'Reusable instructions for your agents.' },
-  { id: 'plugins', group: 'Agent', label: 'Plugins', description: 'Installed extensions and permissions.' },
+  { id: 'plugins', group: 'Agent', label: 'Plugins', description: 'Desktop plugin settings, installed extensions, and permissions.' },
   { id: 'orchestrator', group: 'Agent', label: 'Orchestrator', description: 'Issue workflows, running agents, and logs.' },
   { id: 'voice', group: 'Connections', label: 'Voice', description: 'Microphone and spoken replies.' },
   { id: 'devices', group: 'Connections', label: 'Remote devices', description: 'Pair devices and manage their access.' },
@@ -20,7 +20,7 @@ export const SETTINGS_SECTIONS = [
 export type SettingsSection = typeof SETTINGS_SECTIONS[number]['id'];
 export interface SettingsTarget {
   section: SettingsSection;
-  detail?: 'sources' | 'add-source' | 'engine' | 'downloads' | 'servers' | 'nodes';
+  detail?: 'sources' | 'add-source' | 'engine' | 'downloads' | 'servers' | 'nodes' | `plugin-${string}`;
 }
 
 /** Only genuinely equivalent configured endpoints suppress another "Use as source" form. */
