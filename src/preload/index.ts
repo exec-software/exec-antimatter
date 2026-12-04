@@ -667,6 +667,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * transcript. Pages live in a view the main process owns and lays over the pane, so the
    * renderer sends it the rectangle it ended up with and drives it from there.
    */
+  /**
+   * The folders tools may use besides the project. Read-only from here in the sense that the
+   * renderer can ask for changes but never performs them: main owns the file every MCP server
+   * reads, and a grant is only ever the result of a person clicking.
+   */
+  toolGrants: {
+    state: () => ipcRenderer.invoke('tool-grants:state'),
+    grant: (path: string, reason?: string) => ipcRenderer.invoke('tool-grants:grant', path, reason),
+    revoke: (path: string) => ipcRenderer.invoke('tool-grants:revoke', path),
+    setUnbounded: (on: boolean) => ipcRenderer.invoke('tool-grants:unbounded', on),
+    revokeAll: () => ipcRenderer.invoke('tool-grants:revoke-all'),
+    choose: () => ipcRenderer.invoke('tool-grants:choose'),
+    onChanged: (callback: (state: unknown) => void) => subscribe('tool-grants:changed', callback),
+  },
   preview: {
     image: (
       path: string,

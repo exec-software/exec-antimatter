@@ -125,6 +125,7 @@ import * as editLock from './editLock';
 import { isAllowedExternalUrl } from './externalLinks';
 import * as carbon from './carbon';
 import * as conversations from './conversations';
+import * as toolGrants from './toolGrants';
 import type { RecoveryTrigger } from './recovery/shell';
 import { wireRecovery } from './recovery/wire';
 import * as mcp from './mcp';
@@ -303,6 +304,10 @@ if (devOwnerPid !== null) {
 
 let mainWindow: BrowserWindow | null = null;
 let desktopAvatar: DesktopAvatar | null = null;
+// Opened before anything can spawn an MCP server, because a server started earlier would carry
+// no grant environment and would be the one process that could never be granted anything.
+// Opening also clears whatever a previous run left behind: grants do not outlive the app.
+toolGrants.open(join(app.getPath('userData'), 'tool-grants.json'));
 const appearanceStore = new AppearanceSettingsStore(join(app.getPath('userData'), 'appearance.json'));
 const desktopPreferencesStore = new DesktopPreferencesStore(join(app.getPath('userData'), 'desktop.json'));
 const sidebarStore = new SidebarStore(join(app.getPath('userData'), 'sidebar.json'));
@@ -2970,6 +2975,29 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       // Read per call, so turning it off stops the next capture rather than the next turn.
       screenCaptureWithoutAsking: () => developerSettings.read().screenCapture.withoutAsking,
       machineWideWithoutAsking: () => developerSettings.read().machineWide.withoutAsking,
+      /**
+       * The privileged half of `request_folder_access`, kept on this side of the transport so
+       * the server that advertises the tool can never widen its own boundary. The user has
+       * already approved by the time this runs; what is left is to make the grant real and say
+       * so in terms the model can act on.
+       */
+      grantFolder: async (path, reason) => {
+        try {
+          const next = toolGrants.grant(path, reason);
+          send('tool-grants:changed', next);
+          const granted = next.roots.at(-1)?.path ?? path;
+          return {
+            ok: true,
+            message:
+              `The user allowed ${granted} for this session. File tools may use it now, and so may ` +
+              'any agent you delegate to. It is forgotten when Antimatter closes.',
+          };
+        } catch (error) {
+          // A refusal here is a real answer, not a crash: the folder may not exist, or may not
+          // be a folder. Saying which lets the model correct the path instead of giving up.
+          return { ok: false, message: `The folder was not allowed: ${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
       systemPromptForMode,
       signal: controller.signal,
       // A rail that ends a turn leaves the person looking at a grey note and no words. "Continue"
@@ -3936,6 +3964,49 @@ function previewHost(sender: Electron.WebContents): BrowserWindow {
   }
   return window;
 }
+
+/**
+ * Folder grants: the boundary tools work within, and the exceptions the user has allowed.
+ *
+ * Every mutation returns the whole state, so the renderer never has to reconstruct it, and
+ * every mutation notifies, because a grant made from the composer has to show up in a
+ * sub-agent's next refusal message rather than at the next repaint.
+ */
+const notifyGrants = (): void => send('tool-grants:changed', toolGrants.state());
+ipcMain.handle('tool-grants:state', () => toolGrants.state());
+ipcMain.handle('tool-grants:grant', (_event, path: unknown, reason: unknown) => {
+  const next = toolGrants.grant(path, reason);
+  notifyGrants();
+  return next;
+});
+ipcMain.handle('tool-grants:revoke', (_event, path: unknown) => {
+  const next = toolGrants.revoke(path);
+  notifyGrants();
+  return next;
+});
+ipcMain.handle('tool-grants:unbounded', (_event, on: unknown) => {
+  const next = toolGrants.setUnbounded(on);
+  notifyGrants();
+  return next;
+});
+ipcMain.handle('tool-grants:revoke-all', () => {
+  const next = toolGrants.revokeAll();
+  notifyGrants();
+  return next;
+});
+/** Opens a folder picker for the grant menu, so a path is chosen rather than typed. */
+ipcMain.handle('tool-grants:choose', async () => {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return null;
+  const chosen = await dialog.showOpenDialog(window, {
+    title: 'Allow tools to use a folder for this session',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (chosen.canceled || !chosen.filePaths[0]) return null;
+  const next = toolGrants.grant(chosen.filePaths[0]);
+  notifyGrants();
+  return next;
+});
 
 ipcMain.handle('preview:image', (event, input: ImagePreviewRequest & { inline?: boolean }) => {
   previewHost(event.sender);

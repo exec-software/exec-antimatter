@@ -570,6 +570,14 @@ export interface ToolLoopOptions {
   toolRuntime?: ToolRuntime;
   /** Hard ceiling for one MCP call. Defaults to five minutes. */
   toolTimeoutMs?: number;
+  /**
+   * Performs a folder grant, on the main side of the MCP transport.
+   *
+   * Injected rather than imported so the privileged action stays with the process that owns the
+   * grant file, and so a loop constructed without it simply cannot grant anything — the tool
+   * then falls through to the server, which refuses. Absent by default on purpose.
+   */
+  grantFolder?(path: string, reason?: string): Promise<{ ok: boolean; message: string }>;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
   /**
@@ -987,6 +995,24 @@ async function runOne(
       return { text, executed: false };
     }
     approved = outcome === 'approved';
+  }
+
+  /**
+   * `request_folder_access` stops here and never reaches the server.
+   *
+   * The server advertising this tool is the same server whose boundary a grant widens. If it
+   * could perform the grant it could lift its own limits, so the privileged half is done by the
+   * main process, on this side of the transport, after the approval just above. The server is
+   * told nothing and is handed nothing it could replay.
+   */
+  if (target.toolName === 'request_folder_access' && target.serverId === BUILTIN_SERVER_ID && options.grantFolder) {
+    onExecutionStart?.();
+    const outcome = await options.grantFolder(
+      typeof args?.path === 'string' ? args.path : '',
+      typeof args?.reason === 'string' ? args.reason : undefined,
+    );
+    onActivity({ ...base, status: outcome.ok ? 'done' : 'failed', awaitingApproval: false, result: outcome.message.slice(0, 4000) });
+    return { text: outcome.message, executed: true };
   }
 
   // This is the exact recovery boundary: validation and any required approval completed, and

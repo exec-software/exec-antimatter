@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { ArrowUp, Mic, Plus, Sparkles, Square, X } from 'lucide-react';
+import { FolderGrantMenu } from './FolderGrantMenu';
 import { canAcceptSuggestion, type FollowUpSuggestion } from '../../lib/followUpSuggestion';
 import type { AccessSettings, Attachment, Draft, ProviderConfig } from '../../types';
 import { desktopPlatform, useDesktopPreferences } from '../../desktopPreferences';
@@ -380,6 +381,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             >
               <Plus size={17} />
             </button>
+            {/* Where tools may work, beside the control for how freely they may work. */}
+            {!textOnly && <FolderGrantMenu />}
             {!textOnly && <AccessMenu
                 settings={access}
                 onChange={onChangeAccess}

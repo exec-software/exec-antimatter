@@ -1870,6 +1870,19 @@ declare global {
         /** Opens a text file the conversation wrote, or shows anything else in its folder. */
         open(path: string): Promise<'opened' | 'revealed'>;
       };
+      /**
+       * Folders tools may use besides the project. Mirrors `src/preload/index.ts`; this type is
+       * hand-written, so a method added there and forgotten here is invisible to tsc.
+       */
+      toolGrants?: {
+        state(): Promise<unknown>;
+        grant(path: string, reason?: string): Promise<unknown>;
+        revoke(path: string): Promise<unknown>;
+        setUnbounded(on: boolean): Promise<unknown>;
+        revokeAll(): Promise<unknown>;
+        choose(): Promise<unknown>;
+        onChanged?(callback: (state: unknown) => void): () => void;
+      };
       preview: {
         /** The pixels behind a path, fetched only when something is about to draw them. */
         image(path: string, workspace: string | undefined, inline?: boolean): Promise<PreviewImage>;
