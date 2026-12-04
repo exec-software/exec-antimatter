@@ -17,7 +17,7 @@ does not require a local model download or access to a particular development ne
 
 ## Project status
 
-Current release: **v23** (compatibility package 23.0.0).
+Current release: **v62** (compatibility package 62.0.0).
 
 Use the [GitHub Releases](https://github.com/exec-software/exec-antimatter/releases) page
 for published binaries, manifests, and checksums. Release builds pass source/history audits,

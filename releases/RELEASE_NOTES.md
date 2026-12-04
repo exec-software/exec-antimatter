@@ -1,4 +1,60 @@
-# Antimatter v23
+# Antimatter v62
+
+Desktop **v62** uses compatibility package **62.0.0**. It is the first binary build
+since v23 and carries thirty-nine work versions: a whiteboard the model can draw on
+with you, the Model Library rebuilt as a tree, an editor for the prompt itself,
+Universes and workbenches, per-turn tool budgets with the rails under your control,
+and a conversation that no longer copies itself to the window on every token.
+
+- **A whiteboard, per conversation:** a surface you can actually draw on, stored as a
+  structured scene belonging to the conversation rather than to the window. The model
+  gets whiteboard tools and the turn context to use them with. It lives in the Desk
+  alongside the other launchers, has its own toggle, and has a visible way out.
+- **The Model Library is a tree:** the model at the root with its workloads beneath,
+  split across Models, Sources and Orchestration tabs, and the tree can be renamed and
+  reordered.
+- **An editor for the prompt itself**, under Code in the sidebar. Prompt Studio names,
+  files and pins the chat a prompt starts, and can reinterpret it; a chat keeps the name
+  it was given, and a slow rewrite is allowed to finish in its own time.
+- **Universes, with Movie as the first one**, plus work that starts itself and three
+  workbenches in total. The workbench and the production are kept in step.
+- **A turn is budgeted in tool calls, and the chat says why it stopped.** The new
+  **Guardrails** page puts those limits in your hands rather than in a constant. A tool
+  that returns nothing no longer kills the turn, and the summarizer is now shown the
+  tool calls it is summarizing.
+- **Tool arguments and results sit beside the conversation, not inside it**, so a long
+  run of tool work stops inflating the saved thread and the context replayed to the model.
+- **Models and runtime profiles:** Qwen4 publishes its 1M window instead of falling
+  through to 8k, and a context override may narrow a window but never invent one. Models
+  held by beholdd can carry runtime profiles too, and a seeded profile is named by its
+  window as well as its slot count.
+- **Allow a folder outside the project, for the session.** The workspace boundary stays
+  enforced where it was; this is an explicit, listed, revocable grant for the times you
+  mean to work outside it, with a separate and clearly marked way to stand the boundary
+  down entirely. Granted folders are re-read per tool call, so a revocation reaches work
+  already running, and a sub-agent inherits grants without being able to request one.
+- **Typing stays smooth during inference.** A streamed reply used to send the entire
+  conversation store to the window on every delta so it could read the one thread that
+  changed; it now sends only that thread. Saving no longer serializes the store twice.
+- **The preview pane uses the GPU**, so WebGL pages render, and an image is judged
+  against the workspace it came from rather than whichever one is on screen.
+- **Failures name themselves:** a preload older than the renderer is survived rather
+  than fatal, and a renderer failure says what it was.
+- **Experimental local file history and a shared scratch area**, with the model told
+  where that scratch directory is.
+- **Security and supply chain:** vulnerable desktop and MCP dependencies patched, along
+  with Android lint and test dependencies. MCP tools now declare their effects and the
+  install hook is gone. Adds the M8ven publisher verification badge.
+- **Goetic work tracking** arrives through a scoped agent credential.
+
+Linux remains the qualified shipping platform. Android package **62.0.0** uses
+upgrade counter **10018** and is retained as an **unsigned, non-installable**
+signing handoff, separate from the desktop download. Provider registrations,
+system graphics drivers, and native development toolchains are not bundled.
+
+---
+
+# Antimatter v23 — previous release
 
 Desktop **v23** uses compatibility package **23.0.0**. It expands Antimatter's
 chat workspace with native development tools and configurable communications.
