@@ -341,13 +341,32 @@ export function resolve({ providerId, modelId, serverContextTokens, serverMaxEva
   const fromServer = positive(serverContextTokens);
   const fromKnown = knownContext(modelId);
 
-  const requestedContext = positive(override.contextTokens) ?? fromServer ?? fromKnown ?? DEFAULT_CONTEXT;
+  // An override may NARROW the window; it may not claim one the server does not have.
+  //
+  // This is the same rule the execution cap below already enforced, and it was missing here.
+  // The consequence was silent and expensive, exactly as the KNOWN table's own warning
+  // describes: the prompt is built to fill the requested window and the server truncates the
+  // far end, so a turn loses its oldest messages with nothing saying so. Setting a window in
+  // the UI looked like it reconfigured the engine. It never did — for a beholdd source the
+  // engine's window comes from that server's own config, and the runtime-profile path (which
+  // really does rewrite `--ctx-size` and restart) cannot bind a beholdd unit at all, because
+  // beholdd's ExecStart carries no such flag.
+  //
+  // Capability belongs to the server, per ADR 0001. To ENLARGE a window, declare it where
+  // capability lives — the server's own context (for beholdd, a model entry's `context:`),
+  // or the source's declared `contextWindow` — both of which arrive here as `fromServer`.
+  const preferredContext = positive(override.contextTokens);
+  const overrideContext = preferredContext === null || fromServer === null
+    ? preferredContext
+    : Math.min(preferredContext, fromServer);
+  const overstatedByOverride = preferredContext !== null && fromServer !== null && preferredContext > fromServer;
+  const requestedContext = overrideContext ?? fromServer ?? fromKnown ?? DEFAULT_CONTEXT;
   const maxEvaluatedTokens = executionCap(serverMaxEvaluatedTokens);
   const contextTokens = maxEvaluatedTokens === null ? requestedContext : Math.min(requestedContext, maxEvaluatedTokens);
   const limitedByExecution = maxEvaluatedTokens !== null && maxEvaluatedTokens <= requestedContext;
-  const contextSource: ProfileSource = limitedByExecution
+  const contextSource: ProfileSource = limitedByExecution || overstatedByOverride
     ? 'server'
-    : positive(override.contextTokens)
+    : preferredContext
       ? 'override'
       : fromServer
         ? 'server'
