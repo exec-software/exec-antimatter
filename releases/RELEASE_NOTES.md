@@ -1,7 +1,7 @@
-# Antimatter v62
+# Antimatter v63
 
-Desktop **v62** uses compatibility package **62.0.0**. It is the first binary build
-since v23 and carries thirty-nine work versions: a whiteboard the model can draw on
+Desktop **v63** uses compatibility package **63.0.0**. It is the first binary build
+since v23 and carries forty work versions: a whiteboard the model can draw on
 with you, the Model Library rebuilt as a tree, an editor for the prompt itself,
 Universes and workbenches, per-turn tool budgets with the rails under your control,
 and a conversation that no longer copies itself to the window on every token.
@@ -47,8 +47,8 @@ and a conversation that no longer copies itself to the window on every token.
   install hook is gone. Adds the M8ven publisher verification badge.
 - **Goetic work tracking** arrives through a scoped agent credential.
 
-Linux remains the qualified shipping platform. Android package **62.0.0** uses
-upgrade counter **10018** and is retained as an **unsigned, non-installable**
+Linux remains the qualified shipping platform. Android package **63.0.0** uses
+upgrade counter **10019** and is retained as an **unsigned, non-installable**
 signing handoff, separate from the desktop download. Provider registrations,
 system graphics drivers, and native development toolchains are not bundled.
 
