@@ -1,11 +1,24 @@
-# Antimatter v63
+# Antimatter v65
 
-Desktop **v63** uses compatibility package **63.0.0**. It is the first binary build
-since v23 and carries forty work versions: a whiteboard the model can draw on
+Desktop **v65** uses compatibility package **65.0.0**. It is the first binary build
+since v23 and carries forty-two work versions: a whiteboard the model can draw on
 with you, the Model Library rebuilt as a tree, an editor for the prompt itself,
 Universes and workbenches, per-turn tool budgets with the rails under your control,
-and a conversation that no longer copies itself to the window on every token.
+achievements you find rather than read about, and a conversation that no longer
+copies itself to the window on every token.
 
+- **Achievements, hidden until found:** a grid of unlocks in the Desk, modelled on a
+  game's rather than on a checklist. You are shown how many there are and nothing about
+  what any of them wants, which is what makes it safe as well as fun: a visible "send a
+  thousand messages" is an instruction to spend money on a metered provider, and an
+  unlit tile cannot ask for anything. The catalogue stays in the main process and a
+  locked tile reaches the window as a slot number and nothing else. Every reward is
+  cosmetic, and nothing in the application is gated behind one.
+- **Qwen4 can think:** the family that decides which models expose a thinking control
+  named qwen3 and stopped there, so Qwen4 fell through to "no supported thinking
+  control" and its requests went out without the chat-template switch that turns
+  reasoning on. It is recognised now, with the exclusions for coder, instruct and
+  non-thinking builds left as they were.
 - **A whiteboard, per conversation:** a surface you can actually draw on, stored as a
   structured scene belonging to the conversation rather than to the window. The model
   gets whiteboard tools and the turn context to use them with. It lives in the Desk
@@ -47,8 +60,8 @@ and a conversation that no longer copies itself to the window on every token.
   install hook is gone. Adds the M8ven publisher verification badge.
 - **Goetic work tracking** arrives through a scoped agent credential.
 
-Linux remains the qualified shipping platform. Android package **63.0.0** uses
-upgrade counter **10019** and is retained as an **unsigned, non-installable**
+Linux remains the qualified shipping platform. Android package **65.0.0** uses
+upgrade counter **10021** and is retained as an **unsigned, non-installable**
 signing handoff, separate from the desktop download. Provider registrations,
 system graphics drivers, and native development toolchains are not bundled.
 

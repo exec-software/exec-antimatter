@@ -9,6 +9,19 @@ export const JAVASCRIPT_INVENTORY_FILES = Object.freeze({
   manifest: 'JAVASCRIPT_LICENSES.manifest.json',
   bundle: 'JAVASCRIPT_LICENSES.txt',
 });
+/**
+ * npm 10 emitted one SBOM component per installed path and labelled each with
+ * `cdx:npm:package:path`. npm 11 dedupes components by name@version and drops that property, so
+ * there is no longer a path to read: here 765 installed paths collapse to 666 components. The
+ * install locations therefore come from the lock, which is the same map npm resolved them from,
+ * and `cdx:npm:package:development` is the one property still carried.
+ */
+const DEVELOPMENT_PROPERTY = 'cdx:npm:package:development';
+/**
+ * Still written on the way out. npm no longer tells us where a package is installed, but this
+ * inventory knows -- it walked the lock to get here -- and it records every location, so the
+ * document we publish stays more specific than the one we were handed.
+ */
 const PATH_PROPERTY = 'cdx:npm:package:path';
 const MAX_TEXT_BYTES = 32 * 1024 ** 2;
 const NOTICE_NAME = /^(?:licen[cs]e|copying|notice|copyright|authors)(?:[._-].*)?$/i;
@@ -125,6 +138,7 @@ export function writeJavaScriptInventory({ root, payloadRoot, outputDirectory, r
   const selected = [];
   const groups = new Map();
   const seenPaths = new Set();
+  const claimed = new Set();
   const chunks = [Buffer.from('Antimatter JavaScript and Electron license/notice corpus\n\n' +
     'Declared package metadata and exact supplied notice text; this inventory is not a legal compatibility opinion.\n' +
     'Native backends, fonts and Android retain separate inventories.\n')];
@@ -136,18 +150,45 @@ export function writeJavaScriptInventory({ root, payloadRoot, outputDirectory, r
     bundleBytes += heading.length + contents.length;
     return item;
   };
+  const components = new Map();
+  const development = new Set();
   for (const component of raw.components) {
-    const location = component.properties?.find((item) => item.name === PATH_PROPERTY)?.value;
-    requireCondition(typeof location === 'string' && PACKAGE_PATH.test(location), 'invalid installed dependency location');
-    const locked = lock.packages[location];
-    requireCondition(locked && !locked.link, `unlocked or linked installed dependency: ${location}`);
+    const ref = component['bom-ref'];
+    requireCondition(typeof ref === 'string' && ref.length > 0 && !components.has(ref),
+      'unidentified or duplicate SBOM component');
+    components.set(ref, component);
+    if (component.properties?.some((item) => item.name === DEVELOPMENT_PROPERTY && item.value === 'true')) development.add(ref);
+  }
+  for (const [location, locked] of Object.entries(lock.packages)) {
+    if (!location) continue;
+    requireCondition(PACKAGE_PATH.test(location), `invalid installed dependency location: ${location}`);
+    requireCondition(!locked.link, `linked installed dependency: ${location}`);
     if (locked.dev === true) continue;
+    // An optional dependency for another platform is legitimately absent; anything else missing
+    // means the tree on disk is not the tree the lock describes, and that is fatal.
+    if (!fs.existsSync(path.join(root, location))) {
+      requireCondition(locked.optional === true || locked.devOptional === true,
+        `locked dependency is not installed: ${location}`);
+      continue;
+    }
     requireCondition(!seenPaths.has(location), `duplicate installed dependency: ${location}`);
     seenPaths.add(location);
     const packageBytes = read(root, `${location}/package.json`);
     const installed = JSON.parse(packageBytes);
-    requireCondition(installed.name === component.name && installed.version === component.version &&
-      installed.version === locked.version, `installed dependency differs from lock: ${location}`);
+    requireCondition(/^[a-z0-9@/_.-]+$/i.test(installed.name) && /^[a-z0-9.+-]+$/i.test(installed.version),
+      `invalid package identity: ${location}`);
+    // Disk against lock first, because that comparison needs nothing from npm's report: a tree
+    // that is not the one the lock describes is wrong whatever the SBOM goes on to say.
+    requireCondition(installed.version === locked.version, `installed dependency differs from lock: ${location}`);
+    const ref = `${installed.name}@${installed.version}`;
+    // The component is found by the identity read off disk rather than handed over alongside a
+    // path, which makes the installed tree the thing being inventoried and the SBOM the thing
+    // confirming it, rather than the other way round.
+    const component = components.get(ref);
+    requireCondition(component, `required locked dependency absent from actual graph: ${location}`);
+    claimed.add(ref);
+    requireCondition(installed.name === component.name && installed.version === component.version,
+      `installed dependency differs from lock: ${location}`);
     const integrityTokens = typeof locked.integrity === 'string' ? locked.integrity.split(/\s+/) : [];
     requireCondition(integrityTokens.some((token) => {
       const match = token.match(/^sha(256|384|512)-([a-z0-9+/]+=*)$/i);
@@ -158,9 +199,6 @@ export function writeJavaScriptInventory({ root, payloadRoot, outputDirectory, r
     requireCondition(typeof license === 'string' && license.length <= 256 && /^[a-z0-9+(). -]+$/i.test(license) &&
       Array.isArray(component.licenses) && component.licenses.length > 0, `unreviewed license declaration: ${location}`);
     requireCondition(!locked.license || locked.license === license, `license metadata differs from lock: ${location}`);
-    const ref = `${installed.name}@${installed.version}`;
-    requireCondition(component['bom-ref'] === ref && /^[a-z0-9@/_.-]+$/i.test(installed.name) &&
-      /^[a-z0-9.+-]+$/i.test(installed.version), `invalid package identity: ${location}`);
     const notices = licenseFiles(root, location).map(({ path: file, contents }) => appendLicense(ref, file, contents));
     const record = { ref, name: installed.name, version: installed.version, installedPath: location,
       optional: locked.optional === true || locked.devOptional === true, license,
@@ -177,9 +215,12 @@ export function writeJavaScriptInventory({ root, payloadRoot, outputDirectory, r
       purl: `pkg:npm/${encodeURIComponent(installed.name).replace('%2F', '/')}@${installed.version}`, licenses: component.licenses });
   }
   requireCondition(selected.length > 0, 'empty installed production graph');
-  for (const [location, entry] of Object.entries(lock.packages)) {
-    if (!location || entry.dev || entry.optional || entry.devOptional) continue;
-    requireCondition(seenPaths.has(location), `required locked dependency absent from actual graph: ${location}`);
+  // The walk above proves every locked production path is installed and inventoried. This proves
+  // the converse: npm reported nothing that no install path accounts for, so a component cannot
+  // be carried into the manifest without a directory on disk behind it.
+  for (const [ref] of components) {
+    if (development.has(ref)) continue;
+    requireCondition(claimed.has(ref), `SBOM component absent from actual graph: ${ref}`);
   }
   const archive = loadArchive(root, payloadRoot, asar);
   const packagedApp = JSON.parse(archive.extract('package.json'));
