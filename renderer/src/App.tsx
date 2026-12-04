@@ -678,8 +678,11 @@ export default function App() {
   // thread so an unrelated local draft or in-flight desktop turn cannot be replaced wholesale.
   useEffect(
     () =>
-      window.electronAPI.onConversationsChanged(({ change, stored }) => {
-        if ((stored.revision ?? 0) >= (latestHostConversationsRef.current?.revision ?? 0)) {
+      window.electronAPI.onConversationsChanged(({ change, stored, partial }) => {
+        // A partial payload carries only the thread that changed, so it must not be kept as the
+        // newest whole store: the first load races this handler and adopts whatever is newest,
+        // and adopting one thread as the full set would drop every other conversation.
+        if (!partial && (stored.revision ?? 0) >= (latestHostConversationsRef.current?.revision ?? 0)) {
           latestHostConversationsRef.current = stored;
         }
         setConversationRevision((current) => Math.max(current, stored.revision ?? change.revision));

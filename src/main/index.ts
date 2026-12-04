@@ -4528,9 +4528,28 @@ conversations.subscribe((change) => {
   catch (error) { console.error('[chat-coordination] could not reconcile connections:', error); }
   try { botChat?.reconcile(); }
   catch (error) { console.error('[bot-chat] could not reconcile participants:', error); }
-  send('chat-coordination:changed', { threadIds: conversations.snapshot().threads.map((thread) => thread.id) });
+  send('chat-coordination:changed', { threadIds: conversations.threadIds() });
   send('bot-chat:changed', { channelIds: [], threadIds: conversations.chatMetadata().map((thread) => thread.id), settingsChanged: false });
-  if (change.kind !== 'replace') send('conversations:changed', { change, stored: conversations.load() });
+  if (change.kind !== 'replace') {
+    /**
+     * Send the touched thread alone where that is all the renderer reads.
+     *
+     * This fires on every streamed delta, and `load()` plus the IPC structuredClone of its
+     * result was the single biggest consumer of the main thread during a turn. Main blocking is
+     * felt as the window freezing, because main is what routes input to the renderer.
+     *
+     * The structural kinds genuinely need every thread: `import` adds the ones it does not know,
+     * `conflict` reconciles against all of them, and `delete` picks a survivor to select. A
+     * change with no thread is left whole too — the renderer returns early without reading
+     * threads, so there is nothing to gain and a narrowed payload would only be a trap for the
+     * next reader.
+     */
+    const structural = change.kind === 'import' || change.kind === 'conflict' || change.kind === 'delete';
+    const only = structural ? undefined : change.threadId;
+    send('conversations:changed', only
+      ? { change, stored: conversations.loadThread(only), partial: true }
+      : { change, stored: conversations.load() });
+  }
   // The compatibility renderer checkpoints whole state. A paired client treats that as an
   // invalidation and fetches one authoritative snapshot, which also discovers desktop-started
   // turns without exposing the renderer's broad save operation as a remote API.

@@ -2098,7 +2098,10 @@ declare global {
       onRemotePairingInvalidated(callback: (event: { offerId: string }) => void): () => void;
       onConversationsChanged(callback: (event: {
         change: { kind: string; revision: number; threadId?: string; threadRevision?: number };
+        /** Whole store, unless `partial` — then only the thread named by `change.threadId`. */
         stored: StoredConversations;
+        /** Set when `stored` carries one thread. Never retain such a payload as the full store. */
+        partial?: boolean;
       }) => void): () => void;
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
       onAgentContent(callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void): () => void;

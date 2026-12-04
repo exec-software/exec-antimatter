@@ -918,6 +918,36 @@ export function load(): ConversationsFile {
   return compatibility(readV2());
 }
 
+/**
+ * The store in the renderer's shape, carrying only the thread a change touched.
+ *
+ * `load()` transforms all of them and the IPC layer then structuredClones the result. On the
+ * streaming path the renderer reads exactly one thread out of it, so shipping the rest cost a
+ * 6 MB clone per delta — measured at ~62% of all the main thread's work during a turn, and the
+ * reason typing froze for up to half a second while a reply streamed.
+ *
+ * The result is deliberately NOT interchangeable with `load()`: it is sent with `partial: true`
+ * and must never be retained as a whole-store snapshot, or a renderer that adopts it would drop
+ * every other conversation.
+ */
+export function loadThread(threadId: string): ConversationsFile {
+  const state = readV2();
+  const one = state.threads.find((thread) => thread.id === threadId);
+  return {
+    version: 1,
+    revision: state.revision,
+    threads: one ? [legacyThread(one)] : [],
+    activeThreadId: state.activeThreadId,
+    pinned: clone(state.pinned),
+    drafts: clone(state.drafts),
+  };
+}
+
+/** Thread ids alone. `snapshot()` deep-clones the whole store, which is a lot to read 25 ids. */
+export function threadIds(): string[] {
+  return readV2().threads.map((thread) => thread.id);
+}
+
 /** Authoritative snapshot for typed local and remote adapters. */
 export function snapshot(): ConversationsSnapshot {
   return clone(readV2());
