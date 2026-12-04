@@ -3939,7 +3939,9 @@ function previewHost(sender: Electron.WebContents): BrowserWindow {
 
 ipcMain.handle('preview:image', (event, input: ImagePreviewRequest & { inline?: boolean }) => {
   previewHost(event.sender);
-  const { workspace, target } = boundPreviewImage(mcpStore.workspace(), input);
+  // The workspaces of this app's own conversations, not just the one currently selected: an
+  // image belongs to the chat that produced it. See boundPreviewImage.
+  const { workspace, target } = boundPreviewImage(mcpStore.workspace(), input, conversations.boundWorkspaces());
   if (!existsSync(target)) throw new Error(`${input?.path} is not there any more.`);
 
   const image = capture.loadImage(target, workspace);

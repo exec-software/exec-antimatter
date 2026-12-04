@@ -923,6 +923,22 @@ export function snapshot(): ConversationsSnapshot {
   return clone(readV2());
 }
 
+/**
+ * Every workspace this app has bound to a conversation of its own.
+ *
+ * The authority for "may this image be opened" — see `boundPreviewImage`. A binding is
+ * host-resolved and frozen by `bindWorkspace`, and renderer saves cannot replace or grant one,
+ * so this list is main's own knowledge rather than anything a caller can nominate. Deliberately
+ * the whole set and not just the current workspace: an image belongs to the conversation that
+ * produced it, which may not be the conversation on screen.
+ */
+export function boundWorkspaces(): string[] {
+  const paths = readV2().threads
+    .map((thread) => thread.workspaceBinding?.path)
+    .filter((path): path is string => typeof path === 'string' && path.trim().length > 0);
+  return [...new Set(paths)];
+}
+
 /** Public-channel identity needs no access to a chat's transcript, tools, or drafts. */
 export function chatMetadata(): Pick<ConversationThread, 'id' | 'title' | 'directory' | 'workspaceBinding'>[] {
   return readV2().threads.map(({ id, title, directory, workspaceBinding }) =>

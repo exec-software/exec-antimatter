@@ -147,17 +147,31 @@ export function writeWorkspaceBinary(workspaceValue: string, candidate: string, 
 }
 
 /**
- * Resolves an image only when its recorded workspace is the workspace currently selected.
+ * Resolves an image against a workspace this app itself recorded, and bounds it there.
  *
  * This binds a live preview to a canonical path, not to a historical snapshot of its contents.
  * If a workspace is deliberately replaced at the same path, previews show the current file there.
  *
- * The renderer is not trusted to nominate an arbitrary root. It may repeat either the configured
- * spelling of the current workspace or the canonical spelling recorded by a new preview, and both
- * are resolved once before the candidate path is bounded beneath it. Legacy previews with no
- * recorded root are deliberately not guessed against whichever workspace happens to be current.
+ * The renderer is not trusted to nominate an arbitrary root. It may repeat the configured or
+ * canonical spelling of the current workspace, or of any workspace bound to one of this app's own
+ * conversations (`conversations.boundWorkspaces`) — a binding is host-resolved and frozen, and
+ * renderer saves cannot grant one, so the set is main's knowledge and not a caller's claim.
+ * Anything else is refused before the path is touched. Legacy previews with no recorded root are
+ * deliberately not guessed against whichever workspace happens to be current.
+ *
+ * **Why the current workspace alone was the wrong rule.** It is one app-global value, overwritten
+ * by whichever chat or agent most recently set it, while an image belongs to the conversation
+ * that produced it. On 2026-12-04 that global had drifted to a workspace no stored image came
+ * from, and *every* image in the app — 27 of them across six workspaces — failed to open with
+ * "This image belongs to another workspace", including images in the conversation on screen.
+ * A preview must be judged against the workspace it was recorded in, which is what it is now
+ * bounded under.
  */
-export function boundPreviewImage(currentWorkspace: string, request: ImagePreviewRequest): BoundPreviewImage {
+export function boundPreviewImage(
+  currentWorkspace: string,
+  request: ImagePreviewRequest,
+  knownWorkspaces: readonly string[] = [],
+): BoundPreviewImage {
   const path = String(request?.path ?? '');
   if (!path.trim()) throw new Error('No image path was provided.');
 
@@ -169,12 +183,22 @@ export function boundPreviewImage(currentWorkspace: string, request: ImagePrevie
   }
 
   const configured = resolve(currentWorkspace);
-  const canonical = canonicalWorkspace(configured);
   const claimed = resolve(recorded);
+
   // Check the spelling before realpath so an untrusted renderer cannot use this endpoint to probe
   // whether arbitrary directories elsewhere on the machine exist.
-  if (claimed !== configured && claimed !== canonical) {
-    throw new Error('This image belongs to another workspace. Switch back to that workspace to open it.');
+  const spellings = new Set<string>([configured, ...knownWorkspaces.map((workspace) => resolve(workspace))]);
+  // The current workspace's canonical spelling is allowed too, and resolving it is safe because
+  // it is ours, not the caller's.
+  let currentCanonical: string | null = null;
+  try {
+    currentCanonical = canonicalWorkspace(configured);
+    spellings.add(currentCanonical);
+  } catch {
+    // A current workspace that no longer exists must not stop an image from another, live one.
+  }
+  if (!spellings.has(claimed)) {
+    throw new Error('This image belongs to a workspace Antimatter no longer knows about.');
   }
 
   let claimedCanonical: string;
@@ -183,8 +207,18 @@ export function boundPreviewImage(currentWorkspace: string, request: ImagePrevie
   } catch {
     throw new Error('The workspace recorded for this image is no longer available.');
   }
-  if (claimedCanonical !== canonical) {
-    throw new Error('This image belongs to another workspace. Switch back to that workspace to open it.');
+
+  // Re-prove the claim after resolving symlinks, so a link planted inside a known workspace
+  // cannot smuggle the root somewhere else.
+  const canonicals = new Set<string>(currentCanonical ? [currentCanonical] : []);
+  for (const workspace of knownWorkspaces) {
+    try { canonicals.add(canonicalWorkspace(workspace)); } catch { /* a deleted workspace grants nothing */ }
   }
-  return { workspace: canonical, target: insideWorkspace(canonical, path) };
+  if (!canonicals.has(claimedCanonical)) {
+    throw new Error('This image belongs to a workspace Antimatter no longer knows about.');
+  }
+
+  // Bounded under the workspace the image was RECORDED in, not the current one — that is the
+  // whole point, and containment is still absolute within it.
+  return { workspace: claimedCanonical, target: insideWorkspace(claimedCanonical, path) };
 }
