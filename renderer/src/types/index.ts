@@ -2,6 +2,8 @@ export type Role = 'user' | 'assistant' | 'system';
 export type { VoiceGuidance } from '../../../src/api/voice';
 export type { AskAnswer, AskOption, AskOutcome, AskOutcomeKind, AskQuestion } from '../../../src/api/ask';
 import type { AskOutcome, AskQuestion } from '../../../src/api/ask';
+export type { AchievementReward, AchievementSeries, AchievementTile, AchievementsView } from '../../../src/api/achievements';
+import type { AchievementsAPI } from '../../../src/api/achievements';
 
 /**
  * The nudge that a question is waiting, as the window receives it.
@@ -178,6 +180,7 @@ export type AppPage =
   | 'prompt-studio'
   | 'whatsnew'
   | 'hub'
+  | 'achievements'
   | 'memory'
   | 'pull-requests'
   | 'skills'
@@ -1883,6 +1886,13 @@ declare global {
         choose(): Promise<unknown>;
         onChanged?(callback: (state: unknown) => void): () => void;
       };
+      /**
+       * Unlocks. Typed from the shared `AchievementsAPI` rather than hand-written, so a method
+       * added to the preload and forgotten here is a type error rather than a silent undefined.
+       * Optional like every namespace here: the preload loads once at start, so a window opened
+       * before this shipped has no such object.
+       */
+      achievements?: AchievementsAPI;
       preview: {
         /** The pixels behind a path, fetched only when something is about to draw them. */
         image(path: string, workspace: string | undefined, inline?: boolean): Promise<PreviewImage>;

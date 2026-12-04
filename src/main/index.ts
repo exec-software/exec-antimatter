@@ -126,6 +126,7 @@ import { isAllowedExternalUrl } from './externalLinks';
 import * as carbon from './carbon';
 import * as conversations from './conversations';
 import * as toolGrants from './toolGrants';
+import * as achievements from './achievements';
 import type { RecoveryTrigger } from './recovery/shell';
 import { wireRecovery } from './recovery/wire';
 import * as mcp from './mcp';
@@ -308,6 +309,8 @@ let desktopAvatar: DesktopAvatar | null = null;
 // no grant environment and would be the one process that could never be granted anything.
 // Opening also clears whatever a previous run left behind: grants do not outlive the app.
 toolGrants.open(join(app.getPath('userData'), 'tool-grants.json'));
+// Unlocks outlive a run, unlike the grants above: accumulating is the whole point of them.
+achievements.open(join(app.getPath('userData'), 'achievements.json'));
 const appearanceStore = new AppearanceSettingsStore(join(app.getPath('userData'), 'appearance.json'));
 const desktopPreferencesStore = new DesktopPreferencesStore(join(app.getPath('userData'), 'desktop.json'));
 const sidebarStore = new SidebarStore(join(app.getPath('userData'), 'sidebar.json'));
@@ -3972,6 +3975,22 @@ function previewHost(sender: Electron.WebContents): BrowserWindow {
  * every mutation notifies, because a grant made from the composer has to show up in a
  * sub-agent's next refusal message rather than at the next repaint.
  */
+/**
+ * Unlocks. `record` is the only way in, and it answers with the view rather than the counters, so
+ * a caller learns what it has earned and never how close it is to anything else. Each tile that
+ * fires is announced once on its own channel: the shell can say so quietly, and the grid redraws.
+ */
+const recordAchievement = (counter: unknown, amount?: unknown): void => {
+  const fired = achievements.record(counter, amount);
+  if (!fired.length) return;
+  for (const tile of fired) send('achievements:unlocked', tile);
+  send('achievements:changed', achievements.view());
+};
+ipcMain.handle('achievements:view', () => achievements.view());
+ipcMain.handle('achievements:record', (_event, counter: unknown, amount: unknown) => {
+  recordAchievement(counter, amount);
+  return achievements.view();
+});
 const notifyGrants = (): void => send('tool-grants:changed', toolGrants.state());
 ipcMain.handle('tool-grants:state', () => toolGrants.state());
 ipcMain.handle('tool-grants:grant', (_event, path: unknown, reason: unknown) => {

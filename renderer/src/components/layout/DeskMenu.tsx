@@ -1,6 +1,7 @@
-import { LayoutGrid, Mail, MessagesSquare, Presentation } from 'lucide-react';
+import { LayoutGrid, Mail, MessagesSquare, Presentation, Trophy } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { AppPage } from '../../types';
+import { spin } from '../../achievements';
 
 /**
  * Desk: a launcher for the tools that are not the work.
@@ -34,7 +35,7 @@ interface Props {
    * Which apps exist. `whiteboard` is the experiment's flag rather than a sidebar preference, so
    * it is off unless explicitly on — the others are on unless explicitly off.
    */
-  visibility: { comms?: boolean; email?: boolean; whiteboard?: boolean };
+  visibility: { comms?: boolean; email?: boolean; whiteboard?: boolean; achievements?: boolean };
   onChangePage: (page: AppPage) => void;
   /** Shared with the Settings and Developer rows so the footer reads as one group. */
   rowClass: string;
@@ -69,6 +70,17 @@ export function deskApps(visibility: Props['visibility']): DeskApp[] {
       icon: Presentation,
       // Experimental, so absent unless switched on.
       enabled: visibility.whiteboard === true,
+    },
+    {
+      // On unless switched off, like Comms and Email rather than like the whiteboard: a trophy
+      // case you have to enable first is one nobody finds. It still takes a flag, so the
+      // launcher can still be emptied completely -- an empty grid reads as broken, and the
+      // menu removes itself rather than show one.
+      page: 'achievements',
+      label: 'Achievements',
+      description: 'What you have found so far',
+      icon: Trophy,
+      enabled: visibility.achievements !== false,
     },
   ];
   return apps.filter((app) => app.enabled);
@@ -108,7 +120,7 @@ export function DeskMenu({ page, visibility, onChangePage, rowClass, active }: P
     <div ref={container} className="relative">
       <button
         type="button"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => { spin(); setOpen((value) => !value); }}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Desk"

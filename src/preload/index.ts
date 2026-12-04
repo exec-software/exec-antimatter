@@ -10,6 +10,7 @@ import { createAboutInfo } from '../api/about';
 import { normalizeAppearance, type AppearanceSettings } from '../api/appearance';
 import { appearanceBootstrapCss } from './appearance';
 import { normalizeDesktopPreferences } from '../api/desktopPreferences';
+import type { AchievementCounter, AchievementTile, AchievementsView } from '../api/achievements';
 import { CHAT_NOTES_IPC } from '../api/chatNotes';
 import { INFERENCE_PLAYGROUND_RUN, INFERENCE_PLAYGROUND_STOP, type InferencePlaygroundApi } from '../api/inferencePlayground';
 import type {
@@ -680,6 +681,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     revokeAll: () => ipcRenderer.invoke('tool-grants:revoke-all'),
     choose: () => ipcRenderer.invoke('tool-grants:choose'),
     onChanged: (callback: (state: unknown) => void) => subscribe('tool-grants:changed', callback),
+  },
+  /**
+   * Unlocks. The window may count things and ask what it has earned; it may not be told what it
+   * has not. Main redacts a locked tile to a slot and a series before it reaches this bridge, so
+   * there is no call here that returns an unearned description.
+   */
+  achievements: {
+    view: (): Promise<AchievementsView> => ipcRenderer.invoke('achievements:view'),
+    record: (counter: AchievementCounter, amount?: number): Promise<AchievementsView> =>
+      ipcRenderer.invoke('achievements:record', counter, amount),
+    onChanged: (callback: (view: AchievementsView) => void) => subscribe('achievements:changed', callback),
+    onUnlocked: (callback: (tile: AchievementTile) => void) => subscribe('achievements:unlocked', callback),
   },
   preview: {
     image: (

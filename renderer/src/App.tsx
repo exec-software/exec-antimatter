@@ -61,6 +61,8 @@ import type { ChatImportSource } from '../../src/api/chatImports';
 import { MemoryPage } from './components/memory/MemoryPage';
 import { EnvironmentPage } from './environment/EnvironmentPage';
 import { WhiteboardPage } from './components/whiteboard/WhiteboardPage';
+import { AchievementsPage } from './components/achievements/AchievementsPage';
+import { record as recordAchievement } from './achievements';
 import { UniversePage } from './components/universes/UniversePage';
 import { AtomaDock } from './components/universes/AtomaDock';
 import { PageErrorBoundary } from './components/PageErrorBoundary';
@@ -310,6 +312,29 @@ export default function App() {
   const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+
+  /**
+   * Navigation taps for the unlock grid. One effect rather than a call on every control that can
+   * reach these pages: arriving is what counts, and however you got here is the same arrival.
+   */
+  useEffect(() => {
+    if (page === 'whiteboard') recordAchievement('whiteboard.opened');
+    if (page === 'hub') recordAchievement('library.opened');
+  }, [page]);
+
+  /**
+   * One line per unlock, and then it stops talking about it. The grid in the Desk is where the
+   * detail lives; a toast that explained the whole thing would make the second unlock a chore
+   * and the fifth an interruption.
+   */
+  useEffect(() => {
+    const api = window.electronAPI?.achievements;
+    if (!api?.onUnlocked) return;
+    return api.onUnlocked((tile) => {
+      if (tile.state !== 'unlocked') return;
+      showToast({ tone: 'success', key: `achievement:${tile.id}`, title: `Unlocked — ${tile.name}`, body: tile.description });
+    });
+  }, []);
   const { state: publicBotChat } = useBotChatState(window.electronAPI.botChat, true);
   const publicBotChatDrafts = useState<Record<string, PublicBotChatDraft>>({});
   const [importSource, setImportSource] = useState<ChatImportSource>('claude');
@@ -915,6 +940,9 @@ export default function App() {
     const state = await window.electronAPI.mcp.workspaceState(threadId);
     if (workspaceThreadRef.current !== threadId) return null;
     setWorkspaceState({ ...state, threadId });
+    // Either route -- picked from the dialog or bound by path -- means a project folder is now
+    // this conversation's, which is the thing worth counting.
+    recordAchievement('projects.opened');
     return state.path;
   }, [activeThreadId, checkpointForCoordination]);
 
@@ -926,6 +954,9 @@ export default function App() {
     const state = await window.electronAPI.mcp.workspaceState(threadId);
     if (workspaceThreadRef.current !== threadId) return null;
     setWorkspaceState({ ...state, threadId });
+    // Either route -- picked from the dialog or bound by path -- means a project folder is now
+    // this conversation's, which is the thing worth counting.
+    recordAchievement('projects.opened');
     return state.path;
   }, [activeThreadId, checkpointForCoordination]);
 
@@ -1249,6 +1280,9 @@ export default function App() {
       return false;
     }
 
+    // Past every early return above, so this counts turns that actually went out rather than
+    // attempts refused for want of a model or a free slot.
+    recordAchievement('messages.sent');
     const sentAt = Date.now();
     // A new turn starts with the saved selection. An old run's warning or late IPC failure
     // must not label this fresh run's permissions uncertain.
@@ -2079,6 +2113,8 @@ export default function App() {
                   threadTitle={activeThread?.title || 'New chat'}
                   onLeave={() => setPage('chat')}
                 />
+              ) : page === 'achievements' ? (
+                <AchievementsPage onLeave={() => setPage('chat')} />
               ) : page === 'environment' ? (
                 <EnvironmentPage onLeave={() => setPage('chat')}
                   workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
