@@ -8,8 +8,8 @@ export const THINKING_LEVELS: readonly ThinkingLevel[] = ['default', 'off', 'low
 export const isThinkingLevel = (value: unknown): value is ThinkingLevel =>
   typeof value === 'string' && (THINKING_LEVELS as readonly string[]).includes(value);
 
-type Source = Pick<ProviderConfig, 'kind' | 'protocol'>;
-type Mechanism = 'none' | 'effort' | 'llama-budget' | 'anthropic-budget' | 'anthropic-adaptive';
+type Source = Pick<ProviderConfig, 'kind' | 'protocol' | 'nativeBeholdd'>;
+type Mechanism = 'none' | 'effort' | 'llama-budget' | 'anthropic-budget' | 'anthropic-adaptive' | 'native-laguna';
 export interface ThinkingSupport {
   levels: readonly ThinkingLevel[];
   mechanism: Mechanism;
@@ -23,7 +23,14 @@ const levels = (off: boolean): readonly ThinkingLevel[] => off
 export function thinkingSupport(source: Source, modelId: string): ThinkingSupport {
   const model = modelId.toLowerCase().replace(/_/g, '-');
   const protocol = source.protocol ?? 'openai-chat';
-  if (source.kind === 'beholdd') return disabled('This runtime does not expose a per-request thinking control.');
+  if (source.kind === 'beholdd') {
+    const architectures = source.nativeBeholdd?.architectures;
+    if (architectures?.length === 1 && architectures[0] === 'laguna' && protocol === 'openai-chat') {
+      return { levels: ['default', 'off'], mechanism: 'native-laguna',
+        description: 'Uses Laguna’s native thinking switch.' };
+    }
+    return disabled('This runtime does not expose a per-request thinking control.');
+  }
   if (protocol === 'anthropic-messages') {
     const adaptive = /claude[-.](?:opus|sonnet)[-.](?:4[-.][6-9]|5)|claude[-.](?:mythos|fable)/.test(model);
     const manual = /claude[-.](?:3[-.]7[-.]sonnet|(?:opus|sonnet|haiku)[-.]4|(?:opus|sonnet)[-.]4[-.]?[015])/.test(model);
@@ -57,6 +64,7 @@ export function thinkingParameters(source: Source, request: Pick<ChatRequest, 'm
   const level = request.thinkingLevel ?? 'default';
   const support = thinkingSupport(source, request.model);
   if (level === 'default' || !support.levels.includes(level)) return {};
+  if (support.mechanism === 'native-laguna') return { enable_thinking: false };
   if (support.mechanism === 'effort') {
     const effort = level === 'off' ? 'none' : level;
     return source.protocol === 'openai-responses' ? { reasoning: { effort } } : { reasoning_effort: effort };

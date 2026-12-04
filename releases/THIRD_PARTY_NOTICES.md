@@ -52,6 +52,23 @@ README are shipped under `resources/licenses/fonts/`; they remain independent of
 Antimatter's license. The C64 reconstruction is unofficial and does not grant rights
 to Commodore trademarks or historical keycap designs.
 
+## Referenced project: Heretic
+
+Heretic Ablation Studio is named for and accompanies Heretic, the training-free language
+model modification tool created by Philipp Emanuel Weidmann with contributors:
+
+- Project: <https://github.com/p-e-w/heretic>
+- Contributors: <https://github.com/p-e-w/heretic/graphs/contributors>
+- License: AGPL-3.0-or-later — <https://github.com/p-e-w/heretic/blob/master/LICENSE>
+- Copyright © 2025–2026 Philipp Emanuel Weidmann + contributors
+
+In memory of Philipp Emanuel Weidmann, creator of Heretic.
+
+No Heretic source code is bundled, linked, or derived from. The studio is an independent
+TypeScript implementation that reads evaluation reports as inert data; Heretic's own terms
+govern Heretic, and are separate from Antimatter's MIT license. The workbench displays this
+attribution and licence link wherever it is opened.
+
 ## Execute components
 
 | Component | License | Project |

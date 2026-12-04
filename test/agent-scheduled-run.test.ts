@@ -150,6 +150,7 @@ test('a run that does its work and never reports is itself treated as worth know
   const run = tasks.lastRun(task.id)!;
   assert.equal(run.ok, false);
   assert.equal(run.notable, true);
+  assert.match(run.error ?? '', /without reporting progress/);
 });
 
 test('notify "never" keeps even a failure out of the way, because it was an instruction', async (t) => {

@@ -3,7 +3,8 @@ import { withoutReasoningHistory } from '../requestMessages';
 import { InferenceMeter } from './metrics';
 import { RequestDiagnostics } from './requestDiagnostics';
 import { BaseProvider } from './base';
-import type { ChatRequest, LivenessCallback, ProviderConfig, StreamCallback, StreamResult, ToolCall } from '../types';
+import { beholddCoreTools, isBeholddSchemaRefusal } from './beholddTools';
+import type { ChatRequest, LivenessCallback, ProviderConfig, StreamCallback, StreamResult, ToolCall, ToolDefinition } from '../types';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import { conversationTokens, toolDefinitionTokens } from '../tokenEstimate';
 import { HAG_SOURCE_ID, assertHagPreview } from '../hag';
@@ -151,6 +152,7 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 
 export class OpenAICompatibleProvider extends BaseProvider {
   private readonly requestDiagnostics = new RequestDiagnostics();
+  private coreToolEndpoint: string | undefined;
   /** Called as a request opens; the function it returns is called once it is over. */
   constructor(
     config: ProviderConfig,
@@ -276,6 +278,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     // `assertHagPreview` and the history fixtures both pin it — and it already reports progress
     // through its own native runtime. That is why HAG's cache bar was the one that still worked.
     if (this.config.id === HAG_SOURCE_ID) return false;
+    if (this.config.kind === 'beholdd' && this.config.nativeBeholdd) return false;
     return ['llama-cpp', 'beholdd'].includes(this.config.kind ?? '');
   }
 
@@ -355,10 +358,23 @@ export class OpenAICompatibleProvider extends BaseProvider {
     body: Record<string, unknown>,
     signal?: AbortSignal,
     connection?: PreparedProviderConnection | void,
-    onAlive?: LivenessCallback
+    onAlive?: LivenessCallback,
+    onRequest?: (body: Record<string, unknown>, omitted: ReadonlySet<string>) => void
   ): Promise<Response> {
     const url = this.endpoint(connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
+    let coreTools = this.config.kind === 'beholdd' || this.coreToolEndpoint === url;
+    let omitted: ReadonlySet<string> = new Set();
+    const projectTools = (): boolean => {
+      if (!Array.isArray(body.tools) || !body.tools.length) return false;
+      const projected = beholddCoreTools(body.tools as ToolDefinition[]);
+      if (projected.tools === body.tools) return false;
+      body = { ...body, tools: projected.tools.length ? projected.tools : undefined };
+      omitted = projected.omitted;
+      return true;
+    };
+    if (coreTools) projectTools();
+    onRequest?.(body, omitted);
 
     // A cold model arrives as one of two shapes, and neither is an error. beholdd answers
     // 503 model_loading + Retry-After while it is starting the worker, but that is the short
@@ -435,10 +451,16 @@ export class OpenAICompatibleProvider extends BaseProvider {
       }
 
       if (!response.ok) {
-        const detail = redactProviderSecrets(
-          (await boundedResponseText(response, MAX_PROVIDER_ERROR_BYTES).catch(() => '')).trim(),
-          apiKey
-        );
+        const raw = (await boundedResponseText(response, MAX_PROVIDER_ERROR_BYTES).catch(() => '')).trim();
+        // Older sources may be registered as generic OpenAI-compatible endpoints.
+        // This specific admission error occurs before inference or tool execution.
+        if (!coreTools && !signal?.aborted && isBeholddSchemaRefusal(response.status, raw) && projectTools()) {
+          coreTools = true;
+          this.coreToolEndpoint = url;
+          onRequest?.(body, omitted);
+          continue;
+        }
+        const detail = redactProviderSecrets(raw, apiKey);
         throw new Error(
           `${this.config.name} refused the request: ${response.status} ${response.statusText}${detail ? ` — ${detail.slice(0, 400)}` : ''}`
         );
@@ -539,11 +561,15 @@ export class OpenAICompatibleProvider extends BaseProvider {
     signal?: AbortSignal,
     connection?: PreparedProviderConnection | void
   ): Promise<StreamResult> {
-    const meter = new InferenceMeter(chatRequest.requestId ?? chatRequest.model, callback, undefined, undefined, {
-      llamaPromptProgress: this.reportsPromptProgress,
-      request: this.requestDiagnostics.capture(body, chatRequest.threadId),
+    let meter!: InferenceMeter;
+    let omitted: ReadonlySet<string> = new Set();
+    const response = await this.post(body, signal, connection, onAlive, (wireBody, withheld) => {
+      omitted = withheld;
+      meter = new InferenceMeter(chatRequest.requestId ?? chatRequest.model, callback, undefined, undefined, {
+        llamaPromptProgress: this.reportsPromptProgress,
+        request: this.requestDiagnostics.capture(wireBody, chatRequest.threadId),
+      });
     });
-    const response = await this.post(body, signal, connection, onAlive);
 
     const streamed = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream') ?? false;
     const partials: PartialToolCall[] = [];
@@ -623,7 +649,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
       applyPayload(payload);
       // A whole completion arrived at once, so nothing was saved by capping it — but the reply
       // still asked for more than it is allowed, and the loop has to say so.
-      return { content, toolCalls: this.finishToolCalls(partials), reasoning,
+      return { content, toolCalls: this.finishToolCalls(partials, omitted), reasoning,
         ...this.completedReasoning(chatRequest, reasoning, servedModel),
         finishReason, servedModel, toolCallsCutOff: cutOff, metrics: meter.finish() };
     }
@@ -714,7 +740,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
     return {
       content,
-      toolCalls: this.finishToolCalls(partials),
+      toolCalls: this.finishToolCalls(partials, omitted),
       reasoning,
       ...this.completedReasoning(chatRequest, reasoning, servedModel),
       // The server never got to send one; this is what it was about to say.
@@ -725,9 +751,9 @@ export class OpenAICompatibleProvider extends BaseProvider {
     };
   }
 
-  private finishToolCalls(partials: PartialToolCall[]): ToolCall[] {
+  private finishToolCalls(partials: PartialToolCall[], omitted: ReadonlySet<string>): ToolCall[] {
     return partials
-      .filter((partial) => partial && partial.name)
+      .filter((partial) => partial && partial.name && !omitted.has(partial.name))
       .map((partial, index) => ({
         id: partial.id || `call_${index}`,
         type: 'function' as const,

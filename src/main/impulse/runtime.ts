@@ -25,22 +25,18 @@ import { clockImpulses, taskImpulses, vitalsImpulses } from './sources';
  * that slot indefinitely while the person waits to use their own application.
  */
 
-/**
- * How long a deliberation may take before it is abandoned.
- *
- * Generous, because a gate model may have to be loaded first and a cold load of a large model on
- * this hardware is tens of seconds — but finite, because this is time the person's own chat may be
- * queued behind. An abandoned deliberation is journalled as a failure and charged for.
- */
-export const DELIBERATION_TIMEOUT_MS = 90_000;
+/** Only an already running, explicitly selected gate gets this background budget. */
+export const DELIBERATION_TIMEOUT_MS = 30_000;
 
 /** Enough for a decision and a reason. A gate that needs more than this is not a gate. */
-export const DELIBERATION_MAX_TOKENS = 1_024;
+export const DELIBERATION_MAX_TOKENS = 256;
+
+type GateChoice = Pick<ProviderChoice, 'provider' | 'providerId' | 'model' | 'maxOutputTokens'>;
 
 export interface ImpulseRuntimeDeps {
   settings(): ImpulseSettings;
-  /** The same resolution the agent runner uses, so a gate model is configured the usual way. */
-  resolveProvider(providerName: string | null, model: string | null): ProviderChoice | null;
+  resolveProvider(providerId: string, model: string): GateChoice | null;
+  deferred(providerId: string, model: string): string | null;
   /**
    * The latest machine reading, or null where the sampler cannot answer.
    *
@@ -71,8 +67,10 @@ export interface ImpulseRuntimeDeps {
 async function askGate(
   deps: ImpulseRuntimeDeps,
   settings: ImpulseSettings,
-  request: Parameters<typeof composeDeliberation>[0]
+  request: Parameters<typeof composeDeliberation>[0],
+  signal: AbortSignal
 ): Promise<{ reply: string; tokens?: number }> {
+  if (!settings.gateProvider || !settings.gateModel) throw new Error('Choose an Impulse source and model in Settings.');
   const choice = deps.resolveProvider(settings.gateProvider, settings.gateModel);
   if (!choice) {
     throw new Error(
@@ -96,13 +94,14 @@ async function askGate(
       // permissions, in a workspace somebody nominated — not something a gate does inline.
       useTools: false,
       maxTokens: Math.min(DELIBERATION_MAX_TOKENS, choice.maxOutputTokens || DELIBERATION_MAX_TOKENS),
+      thinkingLevel: 'off',
       temperature: 0.4,
     },
     (data) => {
       streamed = data.content;
     },
     undefined,
-    AbortSignal.timeout(DELIBERATION_TIMEOUT_MS)
+    AbortSignal.any([signal, AbortSignal.timeout(DELIBERATION_TIMEOUT_MS)])
   );
 
   const tokens =
@@ -144,6 +143,12 @@ async function dispatch(
 export function createImpulseLoop(deps: ImpulseRuntimeDeps): ImpulseLoop {
   return new ImpulseLoop({
     settings: () => deps.settings(),
+    deferred: () => {
+      const { gateProvider, gateModel } = deps.settings();
+      return gateProvider && gateModel
+        ? deps.deferred(gateProvider, gateModel)
+        : 'Choose an Impulse source and model in Settings.';
+    },
     sense: async (now) => {
       const impulses: ImpulseInput[] = [];
       const snapshot = await deps.vitals();
@@ -152,7 +157,7 @@ export function createImpulseLoop(deps: ImpulseRuntimeDeps): ImpulseLoop {
       impulses.push(...clockImpulses(now, journal.lastContactAt()));
       return impulses;
     },
-    deliberate: (request) => askGate(deps, deps.settings(), request),
+    deliberate: (request, signal) => askGate(deps, deps.settings(), request, signal),
     act: (decision, settings) => dispatch(deps, decision, settings),
     speak: async (decision) => {
       if (!decision.message) throw new Error('There was nothing to say.');

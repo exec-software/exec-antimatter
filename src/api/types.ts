@@ -242,6 +242,8 @@ export interface ProviderConfig {
   protocol?: WireProtocol;
   /** Omitted by sources saved before kinds existed; absence only means "assume nothing". */
   kind?: ProviderKind;
+  /** Set from a verified native Beholdd descriptor, before selecting native wire options. */
+  nativeBeholdd?: { architectures: readonly string[] };
 }
 
 /**

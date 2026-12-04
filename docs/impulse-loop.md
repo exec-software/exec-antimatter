@@ -149,16 +149,18 @@ attention; it may not put words into a transcript nobody asked it to join.
 
 ## The gate model
 
-Deliberately a separate setting from the chat model. The gate is a yes/no over a short, stable
-context, and on this hardware it should not be the chat model at all — it should be something small
-on its own port, escalating to the big model only once something has decided to act.
+In Settings → General → Impulse loop, choose a source and model before enabling the loop. Use a
+small model at an independently running endpoint. Impulse waits if it shares the current chat
+endpoint or the app has active inference work. Starting a chat cancels an unfinished gate request.
+The gate asks for up to 256 output tokens, allows 30 seconds, and disables extended reasoning where
+the provider supports it. It does not start or switch managed inference engines.
 
 What is available here today:
 
 | Option | Where | Notes |
 | --- | --- | --- |
 | `qwen3:8b` on FastFlowLM | NPU, `flm serve` | Installed. Runs on the XDNA2 NPU, so it does not touch the beholdd slot at all. The best fit |
-| Bundled HAG (Qwen3 0.6B) | `:6769` | Already in the tree, its own process and port |
+| Standalone HAG (Qwen3 0.6B) | Independent service | Needs an already running endpoint separate from the app-controlled HAG source |
 | Laguna-XS 2.1 | beholdd, GPU | Fine for the *act* path; as a gate it contends for the one slot |
 
 Note what is **not** an option: Laguna on the NPU. FastFlowLM runs its own prebuilt checkpoints with

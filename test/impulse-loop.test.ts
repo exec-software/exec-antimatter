@@ -13,6 +13,8 @@ import type { ImpulseInput } from '../src/main/impulse/bus';
 import { levelOf } from '../src/main/impulse/drives';
 import * as journal from '../src/main/impulse/journal';
 import { ImpulseLoop, type ImpulseActResult } from '../src/main/impulse/loop';
+import { createImpulseLoop, DELIBERATION_MAX_TOKENS } from '../src/main/impulse/runtime';
+import type { ChatRequest } from '../src/api/types';
 
 /**
  * The loop under a fake clock.
@@ -91,6 +93,94 @@ test('an idle machine costs no inference at all', async (t) => {
   assert.equal(journal.journal().length, 0, 'and a quiet hour wrote no journal entries');
   assert.equal(bench.loop.counters().quietTicks, 60);
   assert.match(bench.loop.state().lastGate ?? '', /nothing on the bus/i);
+});
+
+test('missing binding and busy foreground defer a gate call until an independently selected model is available', async (t) => {
+  const bench = harness(t);
+  const requests: ChatRequest[] = [];
+  const resolved: string[][] = [];
+  let busy = false;
+  const loop = createImpulseLoop({
+    settings: () => bench.settings,
+    deferred: () => busy ? 'Waiting for inference to be idle.' : null,
+    resolveProvider: (providerId, model) => {
+      resolved.push([providerId, model]);
+      return { providerId, model, maxOutputTokens: 1024, provider: {
+        stream: async (request) => {
+          requests.push(request);
+          return { content: '{"action":"sleep","reason":"quiet"}', toolCalls: [] };
+        },
+      } };
+    },
+    vitals: () => null,
+    tasks: () => [],
+    queueTask: () => { throw new Error('unexpected task'); },
+    agentExists: () => false,
+    speak: async () => { throw new Error('unexpected notification'); },
+    onChange: () => {},
+  });
+  loop.publish(hot());
+  assert.equal(await loop.tick(), null);
+  assert.match(loop.state().lastGate ?? '', /choose an impulse source and model/i);
+  bench.settings = { ...bench.settings, gateProvider: 'dedicated', gateModel: 'small' };
+  busy = true;
+  assert.equal(await loop.tick(), null);
+  assert.deepEqual(resolved, []);
+  busy = false;
+  assert.equal((await loop.tick())?.action, 'sleep');
+  assert.deepEqual(resolved, [['dedicated', 'small']]);
+  assert.equal(requests[0].maxTokens, DELIBERATION_MAX_TOKENS);
+  assert.equal(requests[0].thinkingLevel, 'off');
+  assert.equal(requests[0].useTools, false);
+});
+
+test('disabling and forgetting drop an unfinished gate verdict even if its provider ignores cancellation', async (t) => {
+  const bench = harness(t);
+  bench.settings = { ...bench.settings, maySpeak: true };
+  let signal: AbortSignal | undefined;
+  let spoken = 0;
+  let signalStarted!: () => void;
+  let resolveReply!: (value: { reply: string }) => void;
+  const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+  const reply = new Promise<{ reply: string }>((resolve) => { resolveReply = resolve; });
+  const loop = new ImpulseLoop({
+    settings: () => bench.settings,
+    now: () => bench.now,
+    sense: () => [hot()],
+    deliberate: (_request, cancellation) => {
+      signal = cancellation;
+      signalStarted();
+      return reply;
+    },
+    act: async () => ({ taskId: null }),
+    speak: async () => { spoken++; },
+  });
+  const beat = loop.tick();
+  await started;
+  bench.settings = { ...bench.settings, enabled: false, maySpeak: false };
+  loop.reconcile();
+  journal.forget();
+  assert.equal(signal?.aborted, true);
+  resolveReply({ reply: '{"action":"speak","reason":"out of date","message":"do not deliver"}' });
+  assert.equal(await beat, null);
+  assert.equal(spoken, 0);
+  assert.deepEqual(journal.journal(), []);
+});
+
+test('one contact write stores the timestamp and company drive, while disabled contact writes nothing', (t) => {
+  const bench = harness(t);
+  let writes = 0;
+  journal.onChange(() => { writes++; });
+  t.after(() => journal.onChange(() => {}));
+  bench.settings = { ...bench.settings, enabled: false };
+  bench.loop.noteContact(bench.now);
+  assert.equal(writes, 0);
+  assert.equal(journal.lastContactAt(), null);
+  bench.settings = { ...bench.settings, enabled: true };
+  bench.loop.noteContact(bench.now);
+  assert.equal(writes, 1);
+  assert.equal(journal.lastContactAt(), bench.now);
+  assert.equal(journal.drives().find((drive) => drive.id === 'company')?.updatedAt, bench.now);
 });
 
 test('a real signal reaches the model, and the verdict is journalled with its reason', async (t) => {

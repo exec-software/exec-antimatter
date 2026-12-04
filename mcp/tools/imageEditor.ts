@@ -66,7 +66,12 @@ export const imageEditorTools: ToolDef[] = [
       properties: {
         expectedDocumentId: str('The document.id from image_editor_read; must still be the open image.'),
         revision: num('Current document revision from image_editor_read.'),
-        edits: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', properties: { op: str('Edit operation.') }, required: ['op'] } },
+        edits: {
+          type: 'array',
+          description: 'One to 100 edit operations.',
+          maxItems: 100,
+          items: { type: 'object', properties: { op: str('Edit operation.') }, required: ['op'] },
+        },
       },
       required: ['expectedDocumentId', 'revision', 'edits'],
     },

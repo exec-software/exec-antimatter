@@ -42,6 +42,8 @@ export interface ImpulseActResult {
 export interface ImpulseLoopDeps {
   settings(): ImpulseSettings;
   now?(): number;
+  /** A reason to skip this beat without spending inference or consuming inputs. */
+  deferred?(): string | null;
   /**
    * The producers.
    *
@@ -52,7 +54,7 @@ export interface ImpulseLoopDeps {
    */
   sense(now: number): Promise<ImpulseInput[]> | ImpulseInput[];
   /** The model call. Returns the raw reply and whatever the provider reported about cost. */
-  deliberate(request: ImpulseDeliberation): Promise<{ reply: string; tokens?: number }>;
+  deliberate(request: ImpulseDeliberation, signal: AbortSignal): Promise<{ reply: string; tokens?: number }>;
   /** Hands work to the agent queue. */
   act(decision: ImpulseDecision, settings: ImpulseSettings): Promise<ImpulseActResult>;
   /** Says something to the person. */
@@ -66,7 +68,7 @@ export interface ImpulseLoopDeps {
 export class ImpulseLoop {
   private readonly bus = new ImpulseBus();
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private ticking = false;
+  private current: AbortController | null = null;
   private lastTickAt: number | null = null;
   private nextTickAt: number | null = null;
   private lastGate: string | null = null;
@@ -139,6 +141,7 @@ export class ImpulseLoop {
   }
 
   stop(): void {
+    this.interrupt();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.nextTickAt = null;
@@ -156,6 +159,7 @@ export class ImpulseLoop {
       this.stop();
       return;
     }
+    this.interrupt();
     if (!this.timer) {
       this.start();
       return;
@@ -163,17 +167,23 @@ export class ImpulseLoop {
     this.schedule(settings.tickSeconds * 1000);
   }
 
+  /** Foreground work and permission changes take priority over an unfinished beat. */
+  interrupt(): void {
+    this.current?.abort();
+  }
+
   private schedule(delay: number): void {
     if (this.timer) clearTimeout(this.timer);
     this.nextTickAt = this.clock() + delay;
-    this.timer = setTimeout(() => {
+    const timer = setTimeout(() => {
       void this.tick().finally(() => {
         // Rescheduled from the end of the tick rather than on an interval, so a deliberation that
         // took forty seconds does not leave two ticks overlapping behind it.
-        if (this.timer) this.schedule(this.deps.settings().tickSeconds * 1000);
+        if (this.timer === timer) this.schedule(this.deps.settings().tickSeconds * 1000);
       });
     }, Math.max(1_000, delay));
-    this.timer.unref?.();
+    this.timer = timer;
+    timer.unref?.();
   }
 
   /**
@@ -192,8 +202,9 @@ export class ImpulseLoop {
 
   /** The person said something. Satiates `company` and keeps the loop from pestering them. */
   noteContact(at = this.clock()): void {
-    journal.noteContact(at);
-    journal.saveDrives(satiate(journal.drives(), ['company'], at));
+    if (!this.deps.settings().enabled) return;
+    try { journal.noteContact(at); }
+    catch (error) { this.note('could not record contact', error); }
   }
 
   /**
@@ -202,14 +213,17 @@ export class ImpulseLoop {
    * Returns the journal entry when the tick produced one, and null when it ended at the gate.
    */
   async tick(): Promise<ImpulseJournalEntry | null> {
-    if (this.ticking) return null;
+    if (this.current) return null;
     const settings = this.deps.settings();
     if (!settings.enabled) return null;
-    this.ticking = true;
+    const controller = new AbortController();
+    this.current = controller;
+    const signal = controller.signal;
     const now = this.clock();
     this.lastTickAt = now;
 
     try {
+      if (this.deferBeat()) return null;
       journal.weatherConcerns(now);
       this.bus.sweep(now);
 
@@ -219,6 +233,7 @@ export class ImpulseLoop {
       } catch (error) {
         this.note('producers failed', error);
       }
+      if (signal.aborted || !this.deps.settings().enabled || this.deferBeat()) return null;
       for (const input of inputs) {
         try {
           this.bus.publish(input, now);
@@ -252,11 +267,12 @@ export class ImpulseLoop {
       }
 
       const permitted = permittedActions(settings, spend);
-      const entry = await this.deliberate({ settings, now, impulses, drives, concerns, permitted });
+      const entry = await this.deliberate({ settings, now, impulses, drives, concerns, permitted }, signal);
       drives = journal.drives();
       this.publishState();
       return entry;
     } catch (error) {
+      if (signal.aborted) return null;
       // The outermost net. A tick that collapses must still cost the loop something, or a
       // reliably failing deliberation becomes a hot loop against whatever was failing.
       this.error = error instanceof Error ? error.message : 'The impulse loop failed.';
@@ -265,8 +281,16 @@ export class ImpulseLoop {
       this.publishState();
       return null;
     } finally {
-      this.ticking = false;
+      this.current = null;
     }
+  }
+
+  private deferBeat(): boolean {
+    const reason = this.deps.deferred?.();
+    if (!reason) return false;
+    this.lastGate = reason;
+    this.publishState();
+    return true;
   }
 
   private async deliberate(context: {
@@ -276,7 +300,7 @@ export class ImpulseLoop {
     drives: ReturnType<typeof journal.drives>;
     concerns: ImpulseConcern[];
     permitted: ImpulseAction[];
-  }): Promise<ImpulseJournalEntry> {
+  }, signal: AbortSignal): Promise<ImpulseJournalEntry | null> {
     const { settings, now, impulses, permitted } = context;
     let workingSet = context.concerns;
 
@@ -291,6 +315,7 @@ export class ImpulseLoop {
         this.note(`memory recall from ${memory.store} failed`, error);
       }
     }
+    if (signal.aborted || !this.deps.settings().enabled || this.deferBeat()) return null;
 
     const request: ImpulseDeliberation = {
       at: now,
@@ -308,13 +333,15 @@ export class ImpulseLoop {
     let intended: ImpulseAction;
     let tokens: number | undefined;
     try {
-      const { reply, tokens: spent } = await this.deps.deliberate(request);
+      const { reply, tokens: spent } = await this.deps.deliberate(request, signal);
+      if (signal.aborted || !this.deps.settings().enabled || this.deferBeat()) return null;
       tokens = spent;
       const parsed = parse(reply, permitted);
       decision = parsed.decision;
       intended = parsed.intended;
       this.error = null;
     } catch (error) {
+      if (signal.aborted || !this.deps.settings().enabled) return null;
       const message = error instanceof Error ? error.message : 'The gate model failed.';
       this.error = message;
       this.note('deliberation failed', error);
@@ -370,6 +397,7 @@ export class ImpulseLoop {
         this.note('speaking failed', error);
       }
     }
+    if (signal.aborted || !this.deps.settings().enabled) return null;
 
     if (decision.concerns?.length) journal.rememberConcerns(decision.concerns, now);
     if (decision.resolved?.length) journal.resolveConcerns(decision.resolved, now);

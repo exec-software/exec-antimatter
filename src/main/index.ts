@@ -1,5 +1,7 @@
 import { LocalInferenceCoordinator, activeInferenceSourceMatches } from './localInferenceCoordinator';
 import { DetachedWindowManager } from './detachedWindows';
+import { INFERENCE_PLAYGROUND_WINDOW_ID } from '../api/inferencePlayground';
+import { registerInferencePlaygroundIpc } from './inferencePlaygroundIpc';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
 import { DesktopPreferencesStore, registerDesktopPreferencesIpc } from './desktopPreferences';
@@ -226,6 +228,7 @@ import * as imageDocuments from './imageDocuments';
 import { registerImageEditorIpc } from './imageEditorIpc';
 import { ImageGenerationService } from './imageGeneration';
 import { IMAGE_EDITOR_TOOL_NAMES, imageEditorToolHandler } from './imageEditorTools';
+import { registerAblationStudioIpc } from './ablationStudioIpc';
 import * as audioDocuments from './audioDocuments';
 import { registerAudioEditorIpc } from './audioEditorIpc';
 import { AudioGenerationService } from './audioGeneration';
@@ -1607,6 +1610,16 @@ ipcMain.handle('image-generation:cancel', (event, id: string) => {
   requireTrustedMain(event); universes.assertOpen('image'); return imageGeneration.cancel(id);
 });
 
+// The Ablation Studio reads evaluation reports and nothing else: no documents are stored, no
+// models are touched, and the only main-side work is a bounded read of a file the person chose.
+registerAblationStudioIpc({
+  authorize: (event) => {
+    requireTrustedMain(event);
+    universes.assertOpen('heretic-ablation');
+  },
+  window: () => mainWindow,
+});
+
 ipcMain.handle('universes:list', (event) => {
   requireTrustedMain(event);
   return universes.manifests().map((manifest) => ({
@@ -2225,6 +2238,7 @@ ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) 
  * nobody will read.
  */
 const runningTurns = new Map<string, AbortController>();
+let preparingInteractiveTurns = 0;
 const remoteInference = new RemoteInferenceState();
 const activeThreads = new ActiveTurns();
 
@@ -2232,9 +2246,7 @@ const activeThreads = new ActiveTurns();
  * The impulse loop, once it exists.
  *
  * Declared here rather than where it is built because it needs the vitals sampler, which is set
- * up much later in this file, while the one place that has to tell it the person has spoken is
- * `streamChat`, much earlier. Null until the application has finished starting, and null forever
- * on an install that never turns the feature on.
+ * up much later in this file, while interactive chat can preempt a beat before inference begins.
  */
 let impulse: ImpulseLoop | null = null;
 const remoteDesktopTurns = new RemoteDesktopTurns((snapshot) => send('chat:remote-turns-changed', snapshot));
@@ -2535,12 +2547,14 @@ interface StreamChatOptions {
 
 async function streamChat(request: ChatRequest, options: StreamChatOptions = {}): Promise<void> {
   assertNotCommittingAutomaticRestart();
-  // Somebody is here. This is the only drive the loop cannot satisfy by itself, and this is the
-  // one place every interactive turn passes through — a window, a paired device, a voice session.
-  // Hooking the three `rememberInteractiveTurn` call sites instead would leave whichever surface
-  // is added next quietly uncounted, and the loop would grow lonely while being talked to.
-  impulse?.noteContact();
-  await idleCompaction.cancelAndWait();
+  preparingInteractiveTurns++;
+  try {
+    impulse?.interrupt();
+    impulse?.noteContact();
+    await idleCompaction.cancelAndWait();
+  } finally {
+    preparingInteractiveTurns--;
+  }
   assertNotCommittingAutomaticRestart();
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -5635,9 +5649,28 @@ ipcMain.handle('vitals:sample', () => sampler.sample());
  */
 impulse = createImpulseLoop({
   settings: () => developerSettings.read().impulse,
-  // The same resolution an agent gets, so the gate model is configured the usual way — and so a
-  // small model on its own port, which is what this wants, is a Settings choice rather than code.
-  resolveProvider: (providerName, model) => agentProvider(providerName, model),
+  deferred: (providerId, model) => {
+    if (!desktopReady || quitting || preparingInteractiveTurns || runtimeProfileBusy() || idleCompaction.busy()
+        || runtimeProfiles?.isApplying() || nativeProject?.busy()) return 'Waiting for inference to be idle.';
+    const source = providerManager.getConfig(providerId);
+    if (!source?.models.some((entry) => entry.id === model)) return 'The selected Impulse model is unavailable.';
+    if (providerId === HAG_SOURCE_ID || providerId === llamaVulkan.SOURCE_ID || providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID
+        || isWorkloadSource(providerId)) return 'Choose an independently running source for Impulse.';
+    const selected = lastUsed.read();
+    const chat = selected && providerManager.getConfig(selected.providerId);
+    if (chat) {
+      const sourceEndpoint = engineEndpoint(source.baseUrl);
+      if (source.id === chat.id || (sourceEndpoint && sourceEndpoint === engineEndpoint(chat.baseUrl))
+          || URL.canParse(source.baseUrl) && URL.canParse(chat.baseUrl) && new URL(source.baseUrl).origin === new URL(chat.baseUrl).origin) {
+        return 'Choose an Impulse source on a different endpoint from the chat model.';
+      }
+    }
+    return null;
+  },
+  resolveProvider: (providerId, model) => {
+    const provider = providerManager.getRunningEndpointProvider(providerId);
+    return provider ? { provider, providerId, model, maxOutputTokens: profileFor(providerId, model).maxOutputTokens } : null;
+  },
   vitals: () => sampler.sample().catch(() => null),
   tasks: () => taskQueue.list(),
   agentExists: (agentId) => agents.ensureSeeded().some((agent) => agent.id === agentId),
@@ -5684,8 +5717,8 @@ ipcMain.handle('impulse:publish', (_event, input: unknown) => {
 });
 /** Discards everything the loop carries. For someone turning it off and meaning it. */
 ipcMain.handle('impulse:forget', () => {
-  impulseJournal.forget();
   impulse?.stop();
+  impulseJournal.forget();
   impulse?.reconcile();
   return impulse?.state() ?? null;
 });
@@ -5875,6 +5908,17 @@ ipcMain.handle('terminal:list', (event) => { requireMainFrame(event); return ter
 const requireMainFrame = (event: Electron.IpcMainInvokeEvent): void => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('This action is only available in the Antimatter window.');
 };
+registerInferencePlaygroundIpc(ipcMain, {
+  requireSender: (event) => {
+    if (detachedWindows.ownsFrame(event, INFERENCE_PLAYGROUND_WINDOW_ID)) return;
+    requireMainFrame(event);
+    if (!isAppearancePage(event.senderFrame?.url ?? '', 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
+      throw new Error('The inference playground is only available in the Antimatter workspace.');
+    }
+  },
+  requireReady: assertNotCommittingAutomaticRestart,
+  resolveSource: (id) => providerManager.getConfig(id),
+});
 const appearanceAuthority = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => {
   const surface: 'main' | 'about' | 'avatar' | 'recovery' | 'detached' | null = event.sender === mainWindow?.webContents
     ? (isAppearancePage(event.senderFrame?.url ?? '', 'recovery.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL) ? 'recovery' : 'main')
@@ -6573,6 +6617,7 @@ if (primaryInstance) {
 
 app.on('before-quit', () => {
   quitting = true;
+  impulse?.stop();
   idleCompaction.dispose();
   connections.dispose(); security.dispose(); nativeProject?.dispose();
   void features.stop();

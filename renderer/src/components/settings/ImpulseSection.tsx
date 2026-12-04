@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { announceDeveloperSettings } from '../../lib/developerSettingsChanged';
-import type { ImpulseSettings } from '../../types';
+import type { ImpulseSettings, ProviderConfig } from '../../types';
 import { ImpulsePanel } from '../developer/ImpulsePanel';
 
 const FALLBACK: ImpulseSettings = {
@@ -26,9 +26,10 @@ const STALE_BUILD =
   'This copy of Antimatter is running an older main process, which has no such setting — so there is nothing ' +
   'here to turn on yet. Restart Antimatter and it will appear.';
 
-export function ImpulseSection() {
+export function ImpulseSection({ sources }: { sources: ProviderConfig[] }) {
   const [value, setValue] = useState<ImpulseSettings | null>(null);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const settled = (stored: { impulse?: ImpulseSettings }): boolean => {
     if (stored.impulse) {
@@ -61,8 +62,10 @@ export function ImpulseSection() {
   // was clicked: the tick period and the budgets are clamped there, and a value it refused must
   // not stay on screen as though it had been accepted.
   const apply = (next: ImpulseSettings) => {
+    const previous = value;
     setValue(next);
     setError('');
+    setSaving(true);
     void window.electronAPI.developer
       .get()
       .then((stored) => window.electronAPI.developer.set({ ...stored, impulse: next }))
@@ -73,8 +76,10 @@ export function ImpulseSection() {
       })
       .catch((cause) => {
         console.error('Could not save the impulse setting:', cause);
+        setValue(previous);
         setError('Could not save that. It is unchanged.');
-      });
+      })
+      .finally(() => setSaving(false));
   };
 
   return (
@@ -85,7 +90,7 @@ export function ImpulseSection() {
         long since you last said anything — and decides for itself whether any of it is worth acting
         on. Most beats cost nothing: it only consults a model when something has actually changed.
       </p>
-      <ImpulsePanel value={value ?? FALLBACK} onChange={apply} disabled={!value} />
+      <ImpulsePanel value={value ?? FALLBACK} sources={sources} onChange={apply} disabled={!value || saving} />
       {error && <p className="mt-2 text-xs text-danger">{error}</p>}
     </section>
   );

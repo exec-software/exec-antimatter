@@ -1606,6 +1606,7 @@ declare global {
       detached: import('../../../src/api/detachedWindows').DetachedWindowsAPI;
       appearance: import('../../../src/api/appearance').AppearanceAPI;
       notifications: import('../../../src/api/notifications').NotificationsAPI;
+      inferencePlayground: import('../../../src/api/inferencePlayground').InferencePlaygroundApi;
       providers: {
         list(): Promise<ProviderConfig[]>;
         add(config: ProviderInput): Promise<ProviderConfig>;
@@ -1656,6 +1657,8 @@ declare global {
       imageGeneration: import('../../../src/api/imageGeneration').ImageGenerationAPI;
       audioEditor: import('../../../src/api/audioEditor').AudioEditorAPI;
       audioGeneration: import('../../../src/api/audioGeneration').AudioGenerationAPI;
+      /** Heretic Ablation Studio's evaluation-report import. Inert data; no inference route. */
+      ablationStudio: import('../../../src/api/ablationStudio').AblationStudioAPI;
       model: {
         get(): Promise<ModelChoice | null>;
         set(providerId: string, modelId: string, workloadId?: string): Promise<ModelChoice>;

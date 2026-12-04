@@ -30,7 +30,12 @@ export const audioEditorTools: ToolDef[] = [
       'Clips reference existing owned assets; no filesystem paths or encoded audio. ' +
       'Edits share the person’s undo history. Never change source offsets or durations beyond the asset’s duration.',
     inputSchema: { type: 'object', properties: { expectedDocumentId, revision: num('Current document revision.'),
-      edits: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', properties: { op: str('Edit operation.') }, required: ['op'] } },
+      edits: {
+        type: 'array',
+        description: 'One to 100 edit operations.',
+        maxItems: 100,
+        items: { type: 'object', properties: { op: str('Edit operation.') }, required: ['op'] },
+      },
     }, required: ['expectedDocumentId', 'revision', 'edits'] },
     run: unavailable,
   },

@@ -39,7 +39,6 @@ const askTool: McpTool = {
     properties: {
       questions: {
         type: 'array',
-        minItems: 1,
         maxItems: 4,
         description: 'One to four questions, asked together. Prefer one.',
         items: {

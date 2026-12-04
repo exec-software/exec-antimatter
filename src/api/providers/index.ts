@@ -27,27 +27,26 @@ export class ProviderManager {
   }
 
   addConfig(config: ProviderConfig) {
-    const track = () => this.begin(config.id);
     const prepare = (modelId?: string, signal?: AbortSignal) => (this.prepareProvider ? this.prepareProvider(config.id, modelId, signal) : Promise.resolve());
+    this.providers.set(config.id, this.createProvider(config, prepare));
+    this.configs.set(config.id, config);
+  }
+
+  private createProvider(config: ProviderConfig, prepare?: (modelId?: string, signal?: AbortSignal) => Promise<PreparedProviderConnection | void>): BaseProvider {
+    const track = () => this.begin(config.id);
     const protocol = config.protocol ?? 'openai-chat';
-    let provider: BaseProvider;
     switch (protocol) {
       case 'openai-chat':
-        provider = new OpenAICompatibleProvider(config, track, prepare);
-        break;
+        return new OpenAICompatibleProvider(config, track, prepare);
       case 'openai-responses':
-        provider = new OpenAIResponsesProvider(config, track, prepare);
-        break;
+        return new OpenAIResponsesProvider(config, track, prepare);
       case 'anthropic-messages':
-        provider = new AnthropicMessagesProvider(config, track, prepare);
-        break;
+        return new AnthropicMessagesProvider(config, track, prepare);
       default:
         // Stored JSON and IPC are runtime input. Only *absence* means the legacy chat adapter;
         // an unknown explicit value must not silently send a credential/body to the wrong API.
         throw new Error(`Unsupported inference wire protocol: ${String(protocol)}`);
     }
-    this.providers.set(config.id, provider);
-    this.configs.set(config.id, config);
   }
 
   /**
@@ -99,6 +98,12 @@ export class ProviderManager {
 
   getProvider(id: string): BaseProvider | undefined {
     return this.providers.get(id);
+  }
+
+  /** Background inference may use an already running endpoint without changing engine residency. */
+  getRunningEndpointProvider(id: string): BaseProvider | undefined {
+    const config = this.configs.get(id);
+    return config ? this.createProvider(config) : undefined;
   }
 
   removeProvider(id: string): boolean {

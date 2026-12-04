@@ -160,7 +160,49 @@ const AUDIO: UniverseManifest = {
   generators: [],
 };
 
-export const BUILT_IN_UNIVERSES: readonly UniverseManifest[] = Object.freeze([CODE, MOVIE, IMAGE, AUDIO]);
+/**
+ * Heretic Ablation Studio: two evaluation reports, compared side by side.
+ *
+ * A companion to Heretic (https://github.com/p-e-w/heretic), the training-free language model
+ * modification tool created by Philipp Emanuel Weidmann with its contributors, under
+ * AGPL-3.0-or-later — its own terms, separate from this application's MIT licence. The studio
+ * reuses no Heretic source; it reads evaluation reports as inert data and shows how a benign
+ * model change moves accuracy, verbosity, repetition and speed, with deltas only where the
+ * two reports share the settings each metric depends on.
+ *
+ * One panel, because the surface is a single comparison view rather than an arrangement: the
+ * report cards, the metric table and the attribution all belong to one screen, and docking
+ * them into regions would let someone close the half of the comparison they came for.
+ */
+const HERETIC_ABLATION: UniverseManifest = {
+  version: 1,
+  id: 'heretic-ablation',
+  name: 'Heretic Ablation Studio',
+  tagline: 'Compare two evaluation reports: quality, verbosity, repetition, speed.',
+  description:
+    'A local workspace for comparing how a benign model change moves task accuracy, repetition ' +
+    'rate, response length, latency, throughput and aggregate KL divergence. Import a baseline ' +
+    'and a candidate evaluation report, inspect their provenance and settings, and see deltas ' +
+    'only where the two reports share the evaluation settings a metric depends on. Reports are ' +
+    'read as inert data; model artifacts and inference stay outside this workflow.',
+  publisher: 'Execute',
+  release: '1',
+  entitlement: 'included',
+  icon: 'FlaskConical',
+  documentNoun: 'report',
+  page: null,
+  stages: [],
+  panels: [{ id: 'studio', kind: 'viewer', title: 'Comparison', region: 'main', open: true }],
+  generators: [],
+};
+
+export const BUILT_IN_UNIVERSES: readonly UniverseManifest[] = Object.freeze([
+  CODE,
+  MOVIE,
+  IMAGE,
+  AUDIO,
+  HERETIC_ABLATION,
+]);
 
 /**
  * The universe the workbench opens in.
