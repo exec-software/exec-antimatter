@@ -74,7 +74,15 @@ const explain = (error: unknown): string => error instanceof Error ? error.messa
 function seedProfiles(settings: RuntimeProfileSettings, at: number): ModelRuntimeProfile[] {
   const profile = (name: string, values: RuntimeProfileSettings, baseline = false): ModelRuntimeProfile =>
     ({ id: randomUUID(), name, ...validateRuntimeProfileSettings(values), baseline, createdAt: at, updatedAt: at });
-  const slots = (count: number): string => count === 1 ? 'Single slot' : `${count} slots`;
+  // Named with the window as well as the slot count, because on a multi-slot ladder the window
+  // is the thing held constant and a name that omits it ("2 slots") reads as though it might
+  // have changed. Binary units, matching how the engine reports the number.
+  const windowLabel = (tokens: number): string =>
+    tokens >= 1_048_576 && tokens % 1_048_576 === 0 ? `${tokens / 1_048_576}M`
+      : tokens >= 1024 && tokens % 1024 === 0 ? `${tokens / 1024}K`
+        : `${tokens}`;
+  const label = (values: RuntimeProfileSettings): string =>
+    `${windowLabel(values.contextTokens)}, ${values.parallel} slot${values.parallel === 1 ? '' : 's'}`;
   if (settings.parallel < 2) {
     return [
       profile('Straight shot', settings, true),
@@ -85,8 +93,8 @@ function seedProfiles(settings: RuntimeProfileSettings, at: number): ModelRuntim
   // not offer the same allocation twice under two names.
   const ladder = [...new Set([Math.floor(settings.parallel / 2), 1])].filter((count) => count >= 1 && count < settings.parallel);
   return [
-    profile(slots(settings.parallel), settings, true),
-    ...ladder.map((count) => profile(slots(count), { ...settings, parallel: count })),
+    profile(label(settings), settings, true),
+    ...ladder.map((count) => profile(label({ ...settings, parallel: count }), { ...settings, parallel: count })),
   ];
 }
 

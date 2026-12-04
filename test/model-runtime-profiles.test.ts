@@ -50,7 +50,7 @@ test('a multi-slot baseline is seeded with fewer slots at its full window', asyn
   f.setActual({ contextTokens: 1_048_576, parallel: 4 });
   const saved = await f.store.capture('source', 'deepseek');
   assert.deepEqual(saved.profiles.map((profile) => [profile.name, profile.contextTokens, profile.parallel, profile.baseline]), [
-    ['4 slots', 1_048_576, 4, true], ['2 slots', 1_048_576, 2, false], ['Single slot', 1_048_576, 1, false],
+    ['1M, 4 slots', 1_048_576, 4, true], ['1M, 2 slots', 1_048_576, 2, false], ['1M, 1 slot', 1_048_576, 1, false],
   ]);
   assert.equal(saved.activeProfileId, saved.profiles[0].id, 'the captured allocation stays active');
 });
@@ -62,6 +62,8 @@ test('a three-slot baseline does not offer the same allocation twice', async (t)
   f.setActual({ contextTokens: 131_072, parallel: 3 });
   const saved = await f.store.capture('source', 'deepseek');
   assert.deepEqual(saved.profiles.map((profile) => profile.parallel), [3, 1]);
+  // The window label is binary and generalises past 1M, so a 131,072 window reads as 128K.
+  assert.deepEqual(saved.profiles.map((profile) => profile.name), ['128K, 3 slots', '128K, 1 slot']);
 });
 
 test('capture saves exact immutable baseline and a separate orchestration copy without engine changes', async (t) => {
