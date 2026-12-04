@@ -48,7 +48,7 @@ export function thinkingSupport(source: Source, modelId: string): ThinkingSuppor
     if (/-pro(?:-|$)/.test(model)) return disabled('This model uses its provider-managed reasoning mode.');
     return { levels: levels(canDisable), mechanism: 'effort', description: 'Controls the model’s native reasoning effort.' };
   }
-  const localThinking = /qwen3|qwq|deepseek[-.]r1|deepseek[-.]v[34][-.][12]|deepseek[-.]v4|glm[-.]4[-.][567]|glm[-.]5|nemotron|mimo|openmythos|kimi[-.]k2[-.]thinking|seed[-.]oss/.test(model)
+  const localThinking = /qwen[34]|qwq|deepseek[-.]r1|deepseek[-.]v[34][-.][12]|deepseek[-.]v4|glm[-.]4[-.][567]|glm[-.]5|nemotron|mimo|openmythos|kimi[-.]k2[-.]thinking|seed[-.]oss/.test(model)
     && !/coder|instruct|non[-_]?thinking/.test(model);
   if (localThinking && source.kind === 'llama-cpp' && protocol === 'openai-chat') {
     return { levels: levels(true), mechanism: 'llama-budget', description: 'Low, medium, and high allow up to 1k, 4k, and 8k thinking tokens, within the maximum reply.' };

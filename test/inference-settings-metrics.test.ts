@@ -20,7 +20,12 @@ const llama = { kind: 'llama-cpp' as const };
 test('thinking preferences use real protocol controls and respect model capabilities', () => {
   assert.deepEqual(thinkingParameters(llama, request), { reasoning_budget_tokens: 4096, chat_template_kwargs: { enable_thinking: true } });
   assert.deepEqual(thinkingParameters(llama, { ...request, thinkingLevel: 'off' }), { reasoning_budget_tokens: 0, reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } });
-  for (const model of ['qwen3-coder-30b', 'qwen3-235b-instruct-2507', 'llama-3.3', 'unknown']) {
+  // Qwen4 reasons the way Qwen3 does, so the family regex has to name it or the control never
+    // appears for it at all. The id here is the one a live beholdd reports, mixed case and
+    // underscores included, because that is what the normaliser has to cope with.
+    assert.deepEqual(thinkingParameters(llama, { ...request, model: 'Qwen4-35B-A3B-UD-Q4_K_XL' }), { reasoning_budget_tokens: 4096, chat_template_kwargs: { enable_thinking: true } });
+    assert.deepEqual(thinkingSupport(llama, 'Qwen4-35B-A3B-UD-Q4_K_XL').levels, ['default', 'off', 'low', 'medium', 'high']);
+    for (const model of ['qwen3-coder-30b', 'qwen3-235b-instruct-2507', 'qwen4-coder-30b', 'qwen4-235b-instruct', 'llama-3.3', 'unknown']) {
     assert.deepEqual(thinkingParameters(llama, { ...request, model }), {});
     assert.deepEqual(thinkingSupport(llama, model).levels, ['default']);
   }
