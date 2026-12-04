@@ -162,6 +162,7 @@ import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
 import { createModelProfileActivator } from './modelProfileActivation';
 import { ModelRuntimeProfileStore } from './modelRuntimeProfiles';
+import { BeholddRuntimeService, RuntimeServiceRouter } from './beholddRuntimeService';
 import { LocalRuntimeServiceManager } from './localRuntimeService';
 import { engineEndpoint, LocalEngineLifecycle } from './localEngineLifecycle';
 import { readDeviceMemory } from './deviceMemory';
@@ -2316,11 +2317,19 @@ const idleCompaction = new IdleCompaction<{
 const runtimeProfiles = (() => {
   try {
     return new ModelRuntimeProfileStore(join(app.getPath('userData'), 'model-runtime-profiles.json'), {
-      service: new LocalRuntimeServiceManager({ busy: runtimeProfileBusy }),
+      // Two kinds of engine answer to profiles: a llama-server with a systemd unit of its own,
+      // reconfigured by a drop-in, and a model held by a beholdd router, reconfigured over
+      // beholdd's own HTTP API. The router picks per binding; see `beholddRuntimeService`.
+      service: new RuntimeServiceRouter(
+        new LocalRuntimeServiceManager({ busy: runtimeProfileBusy }),
+        new BeholddRuntimeService({ busy: runtimeProfileBusy }),
+      ),
       source: (sourceId, modelId) => {
         const source = providerManager.listProviders().find((entry) => entry.id === sourceId);
         if (!source?.models.some((model) => model.id === modelId)) return null;
-        return { baseUrl: source.baseUrl, model: modelId };
+        // `apiKey` and `kind` travel with the source rather than being frozen into the saved
+        // binding, so rotating a key or re-kinding a source does not strand its profiles.
+        return { baseUrl: source.baseUrl, model: modelId, apiKey: source.apiKey, kind: source.kind };
       },
       busy: runtimeProfileBusy,
       onChanged: (event) => send('model-runtime-profiles:changed', event),

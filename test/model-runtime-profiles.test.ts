@@ -38,6 +38,32 @@ function fixture(t: TestContext) {
     setActual: (value: LocalRuntimeSettings) => { actual = value; }, actual: () => actual };
 }
 
+/**
+ * A baseline that already has several slots has the opposite freedom to a single-slot one: its
+ * useful alternatives keep the full window and give up concurrency. Seeding 32k/2 for a 4-slot
+ * 1M-window engine — which is what this did before — offered a profile strictly worse in both
+ * directions, and on a beholdd-held model it was not even reachable.
+ */
+test('a multi-slot baseline is seeded with fewer slots at its full window', async (t) => {
+  const f = fixture(t);
+  f.binding.baseline = { contextTokens: 1_048_576, parallel: 4 };
+  f.setActual({ contextTokens: 1_048_576, parallel: 4 });
+  const saved = await f.store.capture('source', 'deepseek');
+  assert.deepEqual(saved.profiles.map((profile) => [profile.name, profile.contextTokens, profile.parallel, profile.baseline]), [
+    ['4 slots', 1_048_576, 4, true], ['2 slots', 1_048_576, 2, false], ['Single slot', 1_048_576, 1, false],
+  ]);
+  assert.equal(saved.activeProfileId, saved.profiles[0].id, 'the captured allocation stays active');
+});
+
+test('a three-slot baseline does not offer the same allocation twice', async (t) => {
+  // 3 halves to 1, and 1 is also the floor of the ladder.
+  const f = fixture(t);
+  f.binding.baseline = { contextTokens: 131_072, parallel: 3 };
+  f.setActual({ contextTokens: 131_072, parallel: 3 });
+  const saved = await f.store.capture('source', 'deepseek');
+  assert.deepEqual(saved.profiles.map((profile) => profile.parallel), [3, 1]);
+});
+
 test('capture saves exact immutable baseline and a separate orchestration copy without engine changes', async (t) => {
   const f = fixture(t);
   assert.equal(f.store.contextLimit('source', 'deepseek'), null);

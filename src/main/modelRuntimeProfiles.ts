@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import type { ModelRuntimeProfile, ModelRuntimeProfilePatch, ModelRuntimeProfileState, RuntimeProfileSettings } from '../api/modelRuntimeProfiles';
-import { isLocalRuntimeBinding, modelInArgv, validateLocalRuntimeSettings, type LocalRuntimeBinding, type LocalRuntimeServiceManager } from './localRuntimeService';
+import { modelInArgv, validateLocalRuntimeSettings, type LocalRuntimeServiceManager } from './localRuntimeService';
+import { isBeholddRuntimeBinding, isRuntimeBinding, type RuntimeBinding, type RuntimeDiscoveryInput } from './beholddRuntimeService';
 import { discoverQuantVariants, modelRootFor } from './quantVariants';
 import { migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 interface ProfileRecord {
   sourceId: string;
   modelId: string;
-  binding: LocalRuntimeBinding;
+  /** Either a systemd llama-server unit or a beholdd model; see `beholddRuntimeService`. */
+  binding: RuntimeBinding;
   profiles: ModelRuntimeProfile[];
   activeProfileId: string;
   /** Written before changing the engine; cleared only after a verified result is persisted. */
@@ -16,8 +18,15 @@ interface ProfileRecord {
 }
 interface StoredProfiles { version: 1; records: ProfileRecord[] }
 export interface ModelRuntimeProfileDependencies {
-  service: Pick<LocalRuntimeServiceManager, 'discover' | 'inspect' | 'apply' | 'restore'>;
-  source(sourceId: string, modelId: string): { baseUrl: string; model: string } | null;
+  service: {
+    discover(input: RuntimeDiscoveryInput): Promise<RuntimeBinding | null>;
+    inspect(binding: RuntimeBinding): ReturnType<LocalRuntimeServiceManager['inspect']>;
+    apply(binding: RuntimeBinding, settings: Parameters<LocalRuntimeServiceManager['apply']>[1]): ReturnType<LocalRuntimeServiceManager['apply']>;
+    restore(binding: RuntimeBinding): ReturnType<LocalRuntimeServiceManager['restore']>;
+  };
+  /** `apiKey` and `kind` are what let a beholdd source be recognised and read; a systemd-backed
+   *  llama-server needs neither, so both stay optional. */
+  source(sourceId: string, modelId: string): { baseUrl: string; model: string; apiKey?: string; kind?: string } | null;
   /** Includes whole chat/agent turns, even between their HTTP requests. */
   busy(sourceId: string): boolean | string;
   onChanged?(event: { sourceId: string; modelId: string }): void;
@@ -49,6 +58,37 @@ const endpoint = (value: string): string => {
   return `${url.origin}${url.pathname.replace(/\/v1\/?$/, '').replace(/\/$/, '')}`;
 };
 const explain = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+/**
+ * The profiles a freshly captured model starts with, derived from what it is ALREADY configured
+ * for rather than from one fixed pair.
+ *
+ * The complement of a baseline depends on which way it has room to move. A single-slot engine's
+ * useful alternative is more slots, paid for by a smaller window — that is the long-standing
+ * "Orchestration" seed and it is unchanged. But an engine already configured for several slots
+ * has the opposite freedom: the interesting alternatives keep its full window and give up
+ * concurrency, which is what a long single-stream task wants and what frees memory for a second
+ * model. Seeding 32k/2 for a baseline of 4 slots at a 1M window offered a profile that was
+ * strictly worse in both directions.
+ */
+function seedProfiles(settings: RuntimeProfileSettings, at: number): ModelRuntimeProfile[] {
+  const profile = (name: string, values: RuntimeProfileSettings, baseline = false): ModelRuntimeProfile =>
+    ({ id: randomUUID(), name, ...validateRuntimeProfileSettings(values), baseline, createdAt: at, updatedAt: at });
+  const slots = (count: number): string => count === 1 ? 'Single slot' : `${count} slots`;
+  if (settings.parallel < 2) {
+    return [
+      profile('Straight shot', settings, true),
+      profile('Orchestration', { ...settings, contextTokens: Math.min(32768, settings.contextTokens), parallel: 2 }),
+    ];
+  }
+  // Halve, then go to one. Deduplicated because 2 and 3 slots both halve to 1, and a card should
+  // not offer the same allocation twice under two names.
+  const ladder = [...new Set([Math.floor(settings.parallel / 2), 1])].filter((count) => count >= 1 && count < settings.parallel);
+  return [
+    profile(slots(settings.parallel), settings, true),
+    ...ladder.map((count) => profile(slots(count), { ...settings, parallel: count })),
+  ];
+}
 
 /**
  * Named engine configurations are separate from backend model IDs, routing roles, and prompt
@@ -87,7 +127,7 @@ export class ModelRuntimeProfileStore {
       const keys = new Set<string>();
       const records = parsed.records.map((record): ProfileRecord => {
         identifier(record.sourceId); identifier(record.modelId);
-        if (!isLocalRuntimeBinding(record.binding) || record.binding.sourceId !== record.sourceId || record.binding.model !== record.modelId ||
+        if (!isRuntimeBinding(record.binding) || record.binding.sourceId !== record.sourceId || record.binding.model !== record.modelId ||
             !Array.isArray(record.profiles) || record.profiles.length < 1 || record.profiles.length > MAX_PROFILES) throw new Error('Invalid service binding.');
         const identity = key(record.sourceId, record.modelId);
         if (keys.has(identity)) throw new Error('Duplicate profile record.');
@@ -136,11 +176,11 @@ export class ModelRuntimeProfileStore {
     return record;
   }
 
-  private source(sourceId: string, modelId: string, binding?: LocalRuntimeBinding) {
+  private source(sourceId: string, modelId: string, binding?: RuntimeBinding) {
     const source = this.dependencies.source(sourceId, modelId);
     if (!source || source.model !== modelId) throw new Error('This source no longer serves the selected model.');
     if (binding && endpoint(source.baseUrl) !== endpoint(binding.endpoint)) throw new Error('This source changed endpoints. Its saved engine profiles cannot control the new endpoint.');
-    return { sourceId, baseUrl: source.baseUrl, model: source.model };
+    return { sourceId, baseUrl: source.baseUrl, model: source.model, apiKey: source.apiKey, kind: source.kind };
   }
 
   private otherRegistration(sourceId: string, modelId: string, baseUrl: string): ProfileRecord | undefined {
@@ -218,6 +258,10 @@ export class ModelRuntimeProfileStore {
    */
   private quantizations(record: ProfileRecord | undefined) {
     if (!record) return [];
+    // beholdd chooses the weights file from its own config and exposes no way to re-point it, so
+    // there is nothing here a profile could switch between. Offering the control would be a
+    // dropdown whose every choice fails at apply.
+    if (isBeholddRuntimeBinding(record.binding)) return [];
     try {
       const baseline = modelInArgv(record.binding.baselineArgv);
       const root = baseline ? modelRootFor(baseline) : null;
@@ -284,13 +328,13 @@ export class ModelRuntimeProfileStore {
       if (registered) throw new Error(`This engine is already registered on source “${registered.sourceId}”. Manage its engine profiles there.`);
       const binding = await this.dependencies.service.discover(source);
       if (!binding) throw new Error('No supported local llama.cpp user service was found for this model.');
-      if (!isLocalRuntimeBinding(binding) || binding.sourceId !== sourceId || binding.model !== modelId) throw new Error('The local service did not match this source and model.');
+      if (!isRuntimeBinding(binding) || binding.sourceId !== sourceId || binding.model !== modelId) throw new Error('The local service did not match this source and model.');
       this.source(sourceId, modelId, binding); this.idle(sourceId);
       const settings = validateRuntimeProfileSettings(binding.baseline);
       const at = Date.now();
-      const baseline: ModelRuntimeProfile = { id: randomUUID(), name: 'Straight shot', ...settings, baseline: true, createdAt: at, updatedAt: at };
-      const orchestration: ModelRuntimeProfile = { id: randomUUID(), name: 'Orchestration', contextTokens: Math.min(32768, settings.contextTokens), parallel: 2, baseline: false, createdAt: at, updatedAt: at };
-      this.commit({ sourceId, modelId, binding: clone(binding), profiles: [baseline, orchestration], activeProfileId: baseline.id });
+      const profiles = seedProfiles(settings, at);
+      const baseline = profiles[0];
+      this.commit({ sourceId, modelId, binding: clone(binding), profiles, activeProfileId: baseline.id });
       this.verified.set(key(sourceId, modelId), settings);
       return this.publicState(sourceId, modelId, { supported: true });
     } finally { this.operation = null; this.epoch += 1; this.changed(sourceId, modelId); }
