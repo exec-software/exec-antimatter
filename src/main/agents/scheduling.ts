@@ -1,4 +1,4 @@
-import type { McpTool, ToolCallResult } from '../mcp';
+import type { BuiltinMcpTool, ToolCallResult } from '../mcp';
 import * as schedule from './schedule';
 import * as tasks from './tasks';
 import type { AgentDefinition, NotifyPolicy, Task, TaskReply } from './types';
@@ -47,9 +47,10 @@ const SCHEDULE_FORMS = [
   '  "0 */4 * * *"           — a five-field cron expression, in local time.',
 ].join('\n');
 
-export function scheduleDefinition(agents: AgentDefinition[]): McpTool {
+export function scheduleDefinition(agents: AgentDefinition[]): BuiltinMcpTool {
   return {
     name: SCHEDULE_TASK,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: [
       'Set up work that runs by itself, now and again, without you or the user present. Use this when the',
       'user wants something watched, checked or done repeatedly: a training run followed to completion, a',
@@ -103,9 +104,10 @@ export function scheduleDefinition(agents: AgentDefinition[]): McpTool {
   };
 }
 
-export function listDefinition(): McpTool {
+export function listDefinition(): BuiltinMcpTool {
   return {
     name: LIST_SCHEDULES,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       'List the scheduled tasks on this computer: what each one does, when it next runs, and what its ' +
       'recent runs found. Use this before creating one that might already exist, and to answer the user ' +
@@ -123,9 +125,10 @@ export function listDefinition(): McpTool {
   };
 }
 
-export function updateDefinition(): McpTool {
+export function updateDefinition(): BuiltinMcpTool {
   return {
     name: UPDATE_SCHEDULE,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description:
       'Change a scheduled task: its timing, how often it speaks, whether it is paused, or its brief. ' +
       'Pausing stops future runs and keeps everything else, which is what the user means by "stop watching ' +
@@ -146,9 +149,10 @@ export function updateDefinition(): McpTool {
   };
 }
 
-export function cancelDefinition(): McpTool {
+export function cancelDefinition(): BuiltinMcpTool {
   return {
     name: CANCEL_SCHEDULE,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description:
       'Stop a scheduled task for good and remove it from the queue. Its run history and transcripts are ' +
       'kept. Prefer pausing with update_schedule when the user may want it back.',
@@ -163,7 +167,7 @@ export function cancelDefinition(): McpTool {
   };
 }
 
-export const definitions = (agents: AgentDefinition[]): McpTool[] => [
+export const definitions = (agents: AgentDefinition[]): BuiltinMcpTool[] => [
   scheduleDefinition(agents),
   listDefinition(),
   updateDefinition(),

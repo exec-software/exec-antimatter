@@ -492,6 +492,7 @@ export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: import('@modelcontextprotocol/sdk/types.js').ToolAnnotations;
   enabled: boolean;
 }
 

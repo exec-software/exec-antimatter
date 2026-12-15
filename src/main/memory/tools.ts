@@ -1,4 +1,4 @@
-import type { McpTool, ToolCallResult } from '../mcp';
+import type { BuiltinMcpTool, ToolCallResult } from '../mcp';
 import type { ToolRuntime } from '../toolLoop';
 import type { MemoryAccess } from './context';
 import * as person from './person';
@@ -44,9 +44,10 @@ const SCOPE = {
   enum: ['project', 'user'],
 } as const;
 
-export function definitions(access: MemoryToolContext['access']): McpTool[] {
-  const recall: McpTool = {
+export function definitions(access: MemoryToolContext['access']): BuiltinMcpTool[] {
+  const recall: BuiltinMcpTool = {
     name: RECALL,
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description:
       'Read one of your notes in full. The notes are listed in your instructions by name and summary; this gives the ' +
       'rest. There is nothing to search beyond that list, so if a name is not there, the note does not exist.',
@@ -64,6 +65,7 @@ export function definitions(access: MemoryToolContext['access']): McpTool[] {
   return [
     {
       name: REMEMBER,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       description:
         'Save a note that later conversations will be given: something about the user, or about this project, that is ' +
         'worth knowing next time. One subject per note, kept short. A note with the same name as an existing one ' +
@@ -98,6 +100,7 @@ export function definitions(access: MemoryToolContext['access']): McpTool[] {
     recall,
     {
       name: ABOUT_USER,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       description:
         'Record who the user is: their name, and their pronouns if they give them. Only for what they have actually ' +
         'told you about themselves — never a guess, and never from a git log or a file. Everything else you learn ' +
@@ -115,6 +118,8 @@ export function definitions(access: MemoryToolContext['access']): McpTool[] {
     },
     {
       name: FORGET,
+      // An unscoped retry can find a user note after removing a same-named project note.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
       description: 'Delete one of your notes: one that is wrong or no longer true, or one the user asks you to forget.',
       inputSchema: {
         type: 'object',

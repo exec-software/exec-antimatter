@@ -1,6 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { createHash } from 'node:crypto';
 import { getDefaultEnvironment, StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { ToolAnnotations as ProtocolToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import type { ToolAnnotations } from '../../mcp/types';
 import * as grants from './toolGrants';
 import { CREATE_ONLY_TOOL_ARGUMENT, TURN_CONTEXT_TOOL_ARGUMENT, type TurnToolContext } from '../api/toolArguments';
 import type { McpServerConfig } from './mcpStore';
@@ -11,7 +13,13 @@ export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  /** Advertised metadata. Execution policy is assigned independently by the host. */
+  annotations?: ProtocolToolAnnotations;
   enabled: boolean;
+}
+
+export interface BuiltinMcpTool extends McpTool {
+  annotations: ToolAnnotations;
 }
 
 export interface McpServerStatus {
@@ -134,23 +142,21 @@ const statusFor = (config: McpServerConfig): McpServerStatus => {
 export const statuses = (): McpServerStatus[] => configurations().map(statusFor);
 
 export async function readTools(client: Pick<Client, 'listTools'>): Promise<McpTool[]> {
-  const listedTools: Array<{
-    name: string;
-    description?: string;
-    inputSchema?: Record<string, unknown>;
-  }> = [];
+  const tools: McpTool[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
 
   for (;;) {
     const listed = await client.listTools(cursor ? { cursor } : undefined);
-    listedTools.push(
-      ...(listed.tools ?? []).map((tool) => ({
+    for (const tool of listed.tools ?? []) {
+      tools.push({
         name: tool.name,
-        description: tool.description,
-        inputSchema: tool.inputSchema as Record<string, unknown> | undefined,
-      }))
-    );
+        description: tool.description ?? '',
+        inputSchema: tool.inputSchema ?? { type: 'object' },
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
+        enabled: true,
+      });
+    }
 
     const next = listed.nextCursor;
     if (!next) break;
@@ -159,12 +165,7 @@ export async function readTools(client: Pick<Client, 'listTools'>): Promise<McpT
     cursor = next;
   }
 
-  return listedTools.map((tool) => ({
-    name: tool.name,
-    description: tool.description ?? '',
-    inputSchema: (tool.inputSchema ?? { type: 'object' }) as Record<string, unknown>,
-    enabled: true,
-  }));
+  return tools;
 }
 
 /**
