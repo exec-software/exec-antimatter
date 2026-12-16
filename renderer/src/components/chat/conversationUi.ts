@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { Attachment } from '../../types';
 
 /**
  * What a transcript row can ask of the conversation around it.
@@ -13,6 +14,10 @@ export interface ConversationUi {
   openSubagent(taskId: string): void;
   /** Shows an image or page in the dockable Preview tool panel. */
   openPreview(preview: { kind: 'image' | 'page'; target: string; title: string; workspace?: string }): void;
+  /** Adds an image and optional comment to this conversation's unsent draft. */
+  addImageDraft?(attachment: Attachment, comment?: string): boolean;
+  /** Suspends the native web Preview while the image dialog is open. */
+  setImageEditorOpen?(open: boolean): void;
   /** Main process workspace, used only to retry a bound image after a conversation switch. */
   activeWorkspace: string | null;
   /** The turn in flight has nothing to do until an agent it started reports. */

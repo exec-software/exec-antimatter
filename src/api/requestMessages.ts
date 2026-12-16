@@ -1,12 +1,21 @@
 import type { Message, Role } from './types';
+import { CHAT_IMAGE_PREFIX, isChatImageAssetId } from './chatAttachments';
 import { hasDeliveredVoiceGuidance, isOperationalPlaceholder, separateOperationalError, type OperationalMessage } from './operationalErrors';
 
 export interface VisibleRequestMessage {
   id: string;
   role: Role;
   content: string;
-  attachments?: readonly { name: string; content?: string }[];
+  attachments?: readonly { name: string; content?: string; imageAssetId?: string }[];
   meta?: OperationalMessage['meta'];
+}
+
+function attachmentText(file: NonNullable<VisibleRequestMessage['attachments']>[number]): string {
+  if (isChatImageAssetId(file.imageAssetId)) {
+    const name = JSON.stringify(file.name);
+    return `The user attached an image named ${name}. Use look_at_image with path "${CHAT_IMAGE_PREFIX}${file.imageAssetId}" to inspect it.`;
+  }
+  return typeof file.content === 'string' ? `<file name="${file.name}">\n${file.content}\n</file>` : '';
 }
 
 /** Host-only reasoning must never be vouched for by caller-supplied provider/model strings. */
@@ -19,12 +28,11 @@ export function withoutReasoningHistory(message: Message): Message {
 /** Preserve the same visible history when a conversation switches between desktop and phone. */
 export function visibleRequestMessages(messages: readonly VisibleRequestMessage[]): Message[] {
   return messages.map(separateOperationalError).filter((message) => !isOperationalPlaceholder(message) ||
-    hasDeliveredVoiceGuidance(message) || message.attachments?.some((file) => typeof file.content === 'string')).map((message) => ({
+    hasDeliveredVoiceGuidance(message) || message.attachments?.some((file) =>
+      typeof file.content === 'string' || isChatImageAssetId(file.imageAssetId))).map((message) => ({
     id: message.id,
     role: message.role,
-    content: [message.content, ...(message.attachments ?? [])
-      .filter((file) => typeof file.content === 'string')
-      .map((file) => `<file name="${file.name}">\n${file.content}\n</file>`)]
+    content: [message.content, ...(message.attachments ?? []).map(attachmentText)]
       .filter(Boolean)
       .join('\n\n'),
   }));

@@ -12,6 +12,7 @@ import { appearanceBootstrapCss } from './appearance';
 import { normalizeDesktopPreferences } from '../api/desktopPreferences';
 import type { AchievementCounter, AchievementTile, AchievementsView } from '../api/achievements';
 import { CHAT_NOTES_IPC } from '../api/chatNotes';
+import { CHAT_ATTACHMENTS_IPC } from '../api/chatAttachments';
 import { INFERENCE_PLAYGROUND_RUN, INFERENCE_PLAYGROUND_STOP, type InferencePlaygroundApi } from '../api/inferencePlayground';
 import type {
   ChatRequest,
@@ -124,6 +125,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     windowAction: (action) => ipcRenderer.invoke('desktop:window-action', action),
     onWindowState: (callback) => subscribe('desktop:window-state', callback),
   } satisfies import('../api/desktopPreferences').DesktopPreferencesAPI,
+  chatAttachments: {
+    addImage: (input) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.addImage, input),
+    imageThumbnail: (assetId) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.imageThumbnail, assetId),
+    imagePreview: (assetId, inline) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.imagePreview, assetId, inline),
+  } satisfies import('../api/chatAttachments').ChatAttachmentsAPI,
   chatNotes: {
     get: (threadId) => ipcRenderer.invoke(CHAT_NOTES_IPC.get, threadId),
     save: (input) => ipcRenderer.invoke(CHAT_NOTES_IPC.save, input),

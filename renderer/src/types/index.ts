@@ -47,6 +47,7 @@ export interface Attachment {
   name: string;
   size: number;
   content: string;
+  imageAssetId?: string;
 }
 
 /** What a tool is allowed to do, which is what the permission modes gate on. */
@@ -492,6 +493,7 @@ export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: import('@modelcontextprotocol/sdk/types.js').ToolAnnotations;
   enabled: boolean;
 }
 
@@ -1701,6 +1703,7 @@ declare global {
         list(): Promise<SourceResidency[]>;
         unload(sourceId: string, modelId: string): Promise<void>;
       };
+      chatAttachments: import('../../../src/api/chatAttachments').ChatAttachmentsAPI;
       chat: {
         complete(request: any): Promise<string>;
         startStream(request: any): Promise<void>;
