@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { relative } from 'node:path';
 import { insideWorkspace } from '../../../mcp/workspace';
-import type { McpTool, ToolCallResult } from '../mcp';
+import type { BuiltinMcpTool, ToolCallResult } from '../mcp';
 import type { ToolCallOptions, ToolRuntime } from '../toolLoop';
+import { CHAT_IMAGE_PREFIX, isChatImageAssetId } from '../../api/chatAttachments';
+import { readChatImage } from '../chatImageAssets';
 import * as capture from './capture';
 import * as pane from './pane';
 import { OWNED_WINDOW_ARG, previewableUrl, READABLE_IMAGES } from './targets';
@@ -60,6 +62,7 @@ export interface PreviewContext {
   workspace: string;
   /** Whether a person nominated this directory; a screenshot writes a file into it. */
   workspaceConfirmed: boolean;
+  chatImageIds?: ReadonlySet<string>;
   /** Puts it in front of the person, live. The list itself is rebuilt from the transcript. */
   show(item: PreviewItem): void;
   /**
@@ -84,10 +87,11 @@ const ref = (item: PreviewItem) => ({
 /** How the path reads back to a model that gave it relative to the workspace. */
 const shown = (workspace: string, target: string): string => relative(workspace, target) || target;
 
-export function definitions(): McpTool[] {
+export function definitions(): BuiltinMcpTool[] {
   return [
     {
       name: PREVIEW_IMAGE,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description:
         'Show an image from the workspace to the user. It appears in the conversation where you call this, ' +
         'and in the Preview section beside it. Use it whenever you have made or found a picture worth ' +
@@ -105,6 +109,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: PREVIEW_URL,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       description:
         'Open a web page in the Preview section beside the conversation. Use it to show the user something ' +
         'running — a dev server you have just started, a page you have just written, documentation you are ' +
@@ -122,6 +127,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: PREVIEW_READ,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       description:
         'Read the page open in Preview: its text as rendered, and anything it printed to the console. Use this ' +
         'after preview_url and after every change to a page you are debugging - the console is where a page says ' +
@@ -131,6 +137,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: PREVIEW_CAPTURE,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       description:
         'Photograph the Preview pane and save it in the workspace. That page only, inside this application: not ' +
         'the desktop screenshot tool, never another window or display, and never put to the user for approval. ' +
@@ -145,6 +152,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: SCREENSHOT,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       description:
         'Take a picture of a window that is open on the screen, and save it in the workspace. Name the ' +
         'window and only that window is photographed; leave it out and one display is. Every capture is ' +
@@ -167,8 +175,9 @@ export function definitions(): McpTool[] {
     },
     {
       name: LOOK_AT_IMAGE,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       description:
-        'Ask a configured model that can see about an image in the workspace, and get its answer as text. This is how ' +
+        'Ask a configured model that can see about a workspace image or an image attached to this chat, and get its answer as text. This is how ' +
         'you look at a screenshot of a program you have written, a chart you have plotted, or a design you ' +
         'have been given. Ask something specific — "is the toolbar overlapping the canvas?", "what does the ' +
         'error dialog say?" — and you get a specific answer; ask nothing and you get a description. The ' +
@@ -178,7 +187,7 @@ export function definitions(): McpTool[] {
       inputSchema: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Path to the image, relative to the workspace root.' },
+          path: { type: 'string', description: 'Workspace-relative image path or chat-image reference included in a user message.' },
           question: {
             type: 'string',
             description: 'What you want to know about it. Leave out for a plain description.',
@@ -277,7 +286,11 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
 
   const lookAtImage = async (args: Record<string, unknown>, options?: ToolCallOptions): Promise<ToolCallResult> => {
     const path = text(args.path);
-    if (!path) return { ok: false, text: 'look_at_image needs the path of an image in the workspace.', attempted: false };
+    if (!path) return { ok: false, text: 'look_at_image needs a workspace image path or an image attachment from this chat.', attempted: false };
+    const assetId = path.startsWith(CHAT_IMAGE_PREFIX) ? path.slice(CHAT_IMAGE_PREFIX.length) : null;
+    if (assetId !== null && (!isChatImageAssetId(assetId) || !context.chatImageIds?.has(assetId))) {
+      return { ok: false, text: 'That screenshot is unavailable in this chat. Ask the user to attach it here.', attempted: false };
+    }
 
     const prepared = asPreparedVision(options?.prepared);
     if (!prepared) {
@@ -306,8 +319,8 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
       };
     }
 
-    const target = insideWorkspace(workspace, path);
-    const image = capture.loadImage(target, workspace);
+    const target = assetId === null ? insideWorkspace(workspace, path) : null;
+    const image = target ? capture.loadImage(target, workspace) : readChatImage(assetId);
     // Downscaled for the look only: the file on disk keeps every pixel it had.
     const sent = capture.fit(image, capture.LOOK_LONG_EDGE);
     const answer = await look({
@@ -318,7 +331,7 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
       signal: options?.signal,
     });
 
-    const where = shown(workspace, target);
+    const where = target ? shown(workspace, target) : 'the chat screenshot';
     const scaled = sent.width === image.width ? '' : `, shown to it at ${sent.width}×${sent.height}`;
     return {
       ok: true,
@@ -385,7 +398,9 @@ export function withPreview(runtime: ToolRuntime, context: PreviewContext): Tool
       // before policy, and its secret-bearing form travels only in opaque runtime state.
       const publicArgs = { ...args };
       delete publicArgs.vision_destination;
-      const source = await context.eyes();
+      const path = text(args.path);
+      const assetId = path.startsWith(CHAT_IMAGE_PREFIX) ? path.slice(CHAT_IMAGE_PREFIX.length) : null;
+      const source = assetId === null || context.chatImageIds?.has(assetId) ? await context.eyes() : null;
       const destination = source ? publicVisionDestination(source) : null;
       if (destination) publicArgs.vision_destination = destination;
       const prepared: PreparedVision = { marker: preparedVision, source, destination };

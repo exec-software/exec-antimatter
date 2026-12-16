@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 import * as toolText from './toolActivityText';
 import type { ImportedChatOrigin } from '../api/chatImports';
+import { isChatImageAssetId } from '../api/chatAttachments';
 import type { ConversationWorkspaceBinding } from '../api/conversationWorkspace';
 import { inspectConversationWorkspace, normalizeWorkspaceBinding, resolveConversationWorkspace } from './conversationWorkspace';
 import { normalizeOperationalError, operationalError, separateOperationalError, type OperationalError } from '../api/operationalErrors';
@@ -52,6 +53,8 @@ export interface ConversationAttachment {
   content?: string;
   /** Opaque host asset identity, safe to project when present. */
   assetId?: string;
+  /** Private desktop screenshot. Only attached chats grant access through the vision tool. */
+  imageAssetId?: string;
 }
 
 export interface ConversationToolActivity {
@@ -352,7 +355,10 @@ function normalizeAttachment(value: unknown): ConversationAttachment | null {
       name: typeof item.name === 'string' ? item.name.slice(0, 512) : 'attachment',
       size: Math.max(0, finite(item.size)),
     };
-    if (typeof item.content === 'string') attachment.content = item.content;
+    if (isChatImageAssetId(item.imageAssetId)) {
+      attachment.imageAssetId = item.imageAssetId;
+      attachment.content = '';
+    } else if (typeof item.content === 'string') attachment.content = item.content;
     if (typeof item.assetId === 'string' && item.assetId.length <= MAX_ID) attachment.assetId = item.assetId;
     return attachment;
   } catch {

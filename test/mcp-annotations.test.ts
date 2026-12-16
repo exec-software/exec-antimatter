@@ -7,8 +7,23 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ALL_TOOLS } from '../mcp/tools/index';
+import { CodeReviewStore } from '../src/main/codeReview/store';
+import { withCodeReview } from '../src/main/codeReview/tools';
+import { skillTool } from '../src/main/extensions/tools';
+import { readTools, type McpTool } from '../src/main/mcp';
+import { definitions as previewTools } from '../src/main/preview/tools';
+import { withPullRequests } from '../src/main/pullRequestTools';
 
 const hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const;
+
+function assertComplete(offers: readonly Pick<McpTool, 'name' | 'annotations'>[]) {
+  for (const { name, annotations } of offers) {
+    for (const hint of hints) {
+      assert.equal(typeof annotations?.[hint], 'boolean', `${name} must declare ${hint}`);
+    }
+    if (annotations?.readOnlyHint) assert.equal(annotations.destructiveHint, false, name);
+  }
+}
 
 test('the MCP stdio server publishes explicit hints for every registered tool', async (t) => {
   const root = process.cwd();
@@ -37,12 +52,10 @@ test('the MCP stdio server publishes explicit hints for every registered tool', 
     await client.connect(transport);
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(({ name }) => name), ALL_TOOLS.map(({ name }) => name));
-    for (const { name, annotations } of tools) {
-      for (const hint of hints) {
-        assert.equal(typeof annotations?.[hint], 'boolean', `${name} must declare ${hint}`);
-      }
-      if (annotations?.readOnlyHint) assert.equal(annotations.destructiveHint, false, name);
-    }
+    assertComplete(tools);
+    const hostTools = await readTools(client);
+    assert.deepEqual(hostTools.map(({ name, annotations }) => ({ name, annotations })),
+      tools.map(({ name, annotations }) => ({ name, annotations })));
 
     const byName = new Map(tools.map(({ name, annotations }) => [name, annotations]));
     assert.deepEqual(byName.get('read_file'),
@@ -56,4 +69,28 @@ test('the MCP stdio server publishes explicit hints for every registered tool', 
   } finally {
     await client.close();
   }
+});
+
+test('desktop catalog tools declare hints using their local and external effects', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'antimatter-desktop-catalog-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const runtime = withCodeReview(withPullRequests({
+    enabledTools: () => [...previewTools(), skillTool].map((tool) => ({ serverId: 'fixture', serverName: 'Fixture', tool })),
+    callTool: async () => { throw new Error('Catalog inspection must not invoke a tool.'); },
+  }, workspace), {
+    store: new CodeReviewStore(workspace), workspace, author: { kind: 'agent', label: 'Fixture' },
+  });
+  const tools = runtime.enabledTools().map(({ tool }) => tool);
+  assertComplete(tools);
+  const byName = new Map(tools.map(({ name, annotations }) => [name, annotations]));
+  assert.deepEqual(byName.get('read_pull_request'),
+    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true });
+  for (const name of ['list_code_reviews', 'read_code_review']) {
+    assert.deepEqual(byName.get(name),
+      { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+  }
+  assert.deepEqual(byName.get('create_code_review'),
+    { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
+  assert.deepEqual(byName.get('preview_capture'),
+    { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
 });

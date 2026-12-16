@@ -48,13 +48,12 @@ const RAILS: RailCopy[] = [
   {
     key: 'repeatedCalls',
     title: 'Repeated calls',
-    unit: 'identical calls in a row',
+    unit: 'repetitions before pausing',
     ends: 'stalled',
     blurb: (
       <>
-        The same tool with the same arguments, over and over. Two in a row is ordinary &mdash; re-reading a file
-        after an edit, retrying a command. Three with nothing in between is a loop no further round will break.
-        This is the main thing standing between a stuck model and your whole turn budget.
+        Pause when a tool call repeats with identical arguments or a short sequence of inspections and shell
+        commands keeps returning the same results.
       </>
     ),
   },

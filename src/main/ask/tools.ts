@@ -1,5 +1,5 @@
 import { askIdFor, describeAskOutcome, parseAskRequest, type AskOutcome, type AskRequest } from '../../api/ask';
-import type { McpTool } from '../mcp';
+import type { BuiltinMcpTool } from '../mcp';
 import type { ToolRuntime } from '../toolLoop';
 
 export const ASK_SERVER = 'antimatter.ask';
@@ -17,9 +17,10 @@ export const ASK_TOOL_NAME = 'ask_user';
  * asking instead of reading. Checking the repository is work the turn can do by itself; a
  * question is an interruption of a person who asked not to be interrupted.
  */
-const askTool: McpTool = {
+const askTool: BuiltinMcpTool = {
   name: ASK_TOOL_NAME,
   enabled: true,
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   description:
     'Ask the user a short multiple-choice question and wait for their answer, without ending your turn. ' +
     'Use it when you have genuinely reached a fork that is theirs to decide and the options differ in ' +
