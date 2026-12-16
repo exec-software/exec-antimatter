@@ -172,6 +172,8 @@ import { listSystemFonts } from './systemFonts';
 import * as recipes from './recipes';
 import { modelsAgree, substitutionWarning } from './servedModel';
 import * as capture from './preview/capture';
+import { CHAT_ATTACHMENTS_IPC } from '../api/chatAttachments';
+import { chatImageThumbnail, saveChatImage } from './chatImageAssets';
 import * as eyes from './preview/eyes';
 import { hideWindowWithPreviewCleanup } from './preview/lifecycle';
 import * as pane from './preview/pane';
@@ -2748,6 +2750,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       ? withPreview(withTerminal(runtime, { workspace, threadId: carbonKey }), {
           workspace,
           workspaceConfirmed,
+          chatImageIds: new Set(savedMessages.flatMap((message) => message.role === 'user'
+            ? (message.attachments ?? []).flatMap((attachment) => attachment.imageAssetId ? [attachment.imageAssetId] : [])
+            : [])),
           show: (item) => send('preview:show', { ...item, threadId: carbonKey }),
           eyes: () => eyes.resolve(providerManager.listProviders()),
         })
@@ -3214,7 +3219,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     const notices: Record<string, string> = {
       limit: `Paused after ${result.rounds} rounds of tool calls. Say “continue” to resume with this turn’s tool results.`,
       truncated: 'The model reached its output limit before answering. Narrow the request or adjust its maximum output in Settings.',
-      stalled: 'The same tool call was repeating without progress. Clarify the next step to continue.',
+      stalled: 'Tool calls were repeating without progress. Give the agent a different next step or recover the chat.',
       flooding: 'The model repeatedly exceeded its tool-call limit. Narrow the request or adjust the limit in the Model Library.',
     };
     if (notices[result.reason]) send('chat:notice', { id: runId, threadId: carbonKey,
@@ -4025,6 +4030,17 @@ ipcMain.handle('tool-grants:choose', async () => {
   const next = toolGrants.grant(chosen.filePaths[0]);
   notifyGrants();
   return next;
+});
+
+ipcMain.handle(CHAT_ATTACHMENTS_IPC.addImage, (event, input: unknown) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
+  return saveChatImage(input);
+});
+
+ipcMain.handle(CHAT_ATTACHMENTS_IPC.imageThumbnail, (event, assetId: unknown) => {
+  requireTrustedMain(event);
+  return chatImageThumbnail(assetId);
 });
 
 ipcMain.handle('preview:image', (event, input: ImagePreviewRequest & { inline?: boolean }) => {

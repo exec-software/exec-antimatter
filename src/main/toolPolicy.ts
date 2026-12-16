@@ -1,4 +1,5 @@
 import type { AccessMode, ToolDefinition, ToolTier } from '../api/types';
+import { CHAT_IMAGE_PREFIX } from '../api/chatAttachments';
 import type { McpTool } from './mcp';
 import { OWNED_WINDOW_ARG } from './preview/targets';
 import { isLoopbackVisionEndpoint, publicVisionEndpoint } from './preview/vision';
@@ -474,8 +475,9 @@ export function machineWide(toolName: string, args?: Record<string, unknown>): s
     const destination = visionDestination(args);
     if (!destination || isLoopbackVisionEndpoint(destination.baseUrl)) return null;
     const path = shortText(args?.path) || '(unspecified image)';
+    const image = path.startsWith(CHAT_IMAGE_PREFIX) ? 'a chat screenshot' : `workspace image ${JSON.stringify(path)}`;
     return (
-      `it sends workspace image ${JSON.stringify(path)} to non-loopback vision source ` +
+      `it sends ${image} to non-loopback vision source ` +
       `${JSON.stringify(destination.provider)}, model ${JSON.stringify(destination.model)}, at ${destination.baseUrl}`
     );
   }

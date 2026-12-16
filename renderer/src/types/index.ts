@@ -47,6 +47,7 @@ export interface Attachment {
   name: string;
   size: number;
   content: string;
+  imageAssetId?: string;
 }
 
 /** What a tool is allowed to do, which is what the permission modes gate on. */
@@ -1701,6 +1702,7 @@ declare global {
         list(): Promise<SourceResidency[]>;
         unload(sourceId: string, modelId: string): Promise<void>;
       };
+      chatAttachments: import('../../../src/api/chatAttachments').ChatAttachmentsAPI;
       chat: {
         complete(request: any): Promise<string>;
         startStream(request: any): Promise<void>;
