@@ -391,6 +391,7 @@ export default function App() {
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
   /** The selected resource in the dockable Preview tool panel. */
   const [previewSelection, setPreviewSelection] = useState<{ threadId: string; preview: ConversationPreview } | null>(null);
+  const [imageEditorOpen, setImageEditorOpen] = useState(false);
   // Scope before children render: clearing only in an effect briefly mounts the previous
   // conversation's native page in the new conversation's panel.
   const openPreview = previewSelection?.threadId === activeThreadId ? previewSelection.preview : null;
@@ -448,6 +449,22 @@ export default function App() {
   hydratedRef.current = hydrated;
   turnsRef.current = turns;
   pageRef.current = page;
+
+  // Screenshot paste also works after clicking the transcript. Editors keep their own paste behavior.
+  useEffect(() => {
+    const pasteIntoChat = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !event.clipboardData || pageRef.current !== 'chat' ||
+          !hydratedRef.current || restartPreparingRef.current) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const composer = composerRef.current;
+      if (!composer?.attachClipboardImages(event.clipboardData)) return;
+      event.preventDefault();
+      composer.focus();
+    };
+    window.addEventListener('paste', pasteIntoChat);
+    return () => window.removeEventListener('paste', pasteIntoChat);
+  }, []);
 
   /**
    * Every change to the turn map goes through here, so the ref leads the state by exactly the
@@ -1913,6 +1930,20 @@ export default function App() {
     });
   }, []);
 
+  const handleLateAttachments = useCallback((threadId: string, attachments: Attachment[]) => {
+    const snapshot = conversationSnapshotRef.current;
+    if (!snapshot.threads.some((thread) => thread.id === threadId)) return;
+    const composer = pageRef.current === 'chat' && snapshot.activeThreadId === threadId ? composerRef.current : null;
+    if (composer) {
+      composer.appendAttachments(attachments);
+      return;
+    }
+    setDrafts((current) => {
+      const draft = current[threadId] ?? { text: '', attachments: [] };
+      return { ...current, [threadId]: { ...draft, attachments: [...draft.attachments, ...attachments] } };
+    });
+  }, []);
+
   const emptyState = !activeThread || activeThread.messages.length === 0;
   const panelFits = conversationWidth >= PANEL_MIN_AREA;
   const panelShown = viewMode === 'transcript' && !emptyState && panelOpen && panelFits;
@@ -1941,7 +1972,7 @@ export default function App() {
   }, [activeThreadId, revealPreview]);
   const previewItems = useMemo(() => conversationPreviews(activeThread?.messages ?? []), [activeThread?.messages]);
   const showHagWelcome = setupResolved && hydrated && !!hagExperimental.state?.showWelcome
-    && !showSetup && !pendingDelete && !recovery && !restartPreparing && !sourceLoading
+    && !showSetup && !pendingDelete && !recovery && !imageEditorOpen && !restartPreparing && !sourceLoading
     && !voiceConfiguration?.state.active && !Object.values(turns).some((turn) => turn.runId !== null);
   const previewPanel = useMemo(() => ({
     conversationId: activeThreadId,
@@ -1950,19 +1981,33 @@ export default function App() {
     workspace,
     onSelect: (preview: ConversationPreview) => setPreviewSelection({ threadId: activeThreadId, preview }),
     onClear: () => setPreviewSelection(null),
-    suspended: !!restartPreparing || !!pendingDelete || !!recovery || showSetup || showHagWelcome,
-  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete, recovery, showSetup, showHagWelcome]);
+    suspended: !!restartPreparing || !!pendingDelete || !!recovery || imageEditorOpen || showSetup || showHagWelcome,
+  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete, recovery, imageEditorOpen, showSetup, showHagWelcome]);
+  const addImageDraft = useCallback((attachment: Attachment, comment?: string) => {
+    if (pageRef.current !== 'chat' || conversationSnapshotRef.current.activeThreadId !== activeThreadId ||
+        restartPreparingRef.current || !attachment.imageAssetId || !composerRef.current) return false;
+    composerRef.current.appendAttachments([attachment], comment);
+    requestAnimationFrame(() => {
+      if (pageRef.current === 'chat' && conversationSnapshotRef.current.activeThreadId === activeThreadId) {
+        composerRef.current?.focus();
+      }
+    });
+    return true;
+  }, [activeThreadId]);
   const conversationUi = useMemo(
     () => ({
       assistantName: assistant.name,
       openSubagent: showSubagent,
       openPreview: showPreview,
+      addImageDraft: resolvedProvider?.id === HAG_SOURCE_ID ? undefined : addImageDraft,
+      setImageEditorOpen,
       waitingOnAgents,
       activeWorkspace: workspace,
       reasoning: reasoningStream.read,
       importedHistory: !!activeThread?.importedFrom,
     }),
-    [assistant.name, showPreview, showSubagent, waitingOnAgents, activeThread?.directory, activeThread?.importedFrom, workspace, reasoningStream.read]
+    [assistant.name, showPreview, showSubagent, addImageDraft, resolvedProvider?.id, waitingOnAgents,
+      activeThread?.importedFrom, workspace, reasoningStream.read]
   );
 
   const renderConversation = (thread: Thread) => {
@@ -2305,6 +2350,7 @@ export default function App() {
                     threadId={activeThreadId}
                     draft={drafts[activeThreadId]}
                     onDraftChange={handleDraftChange}
+                    onLateAttachments={handleLateAttachments}
                     onSubmit={handleSubmit}
                     // Loading blocks new requests while Stop and model selection stay available.
                     disabled={

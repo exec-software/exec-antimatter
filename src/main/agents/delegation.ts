@@ -1,5 +1,5 @@
 import type { AccessMode } from '../../api/types';
-import type { McpTool, ToolCallResult } from '../mcp';
+import type { BuiltinMcpTool, ToolCallResult } from '../mcp';
 import type { BackgroundReport, BackgroundWork, IdleOutcome, ToolActivity, ToolCallOptions, ToolRuntime } from '../toolLoop';
 import * as registry from './registry';
 import { catalogue } from './router';
@@ -83,9 +83,10 @@ const RANK: Record<AccessMode, number> = { read: 0, ask: 1, full: 2 };
 /** The lesser of two permissions. */
 export const narrower = (a: AccessMode, b: AccessMode): AccessMode => (RANK[a] <= RANK[b] ? a : b);
 
-export function startDefinition(agents: AgentDefinition[]): McpTool {
+export function startDefinition(agents: AgentDefinition[]): BuiltinMcpTool {
   return {
     name: START_AGENT,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: [
       'Start one of the specialist agents below on a self-contained piece of work. This returns at once and',
       'the agent works alongside you, so carry on with your own part of the job meanwhile. Several can run',
@@ -123,9 +124,10 @@ export function startDefinition(agents: AgentDefinition[]): McpTool {
   };
 }
 
-export function waitDefinition(): McpTool {
+export function waitDefinition(): BuiltinMcpTool {
   return {
     name: WAIT_FOR_AGENTS,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     description:
       'Wait for agents you started with start_agent to finish, and get their reports. Only for when you ' +
       'cannot go on without a report; otherwise keep working, and reports arrive by themselves. The wait ' +
@@ -148,9 +150,11 @@ export function waitDefinition(): McpTool {
   };
 }
 
-function controlDefinition(stop: boolean): McpTool {
+function controlDefinition(stop: boolean): BuiltinMcpTool {
   return {
-    name: stop ? STOP_AGENT : SEND_AGENT_MESSAGE,
+    ...(stop
+      ? { name: STOP_AGENT, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } }
+      : { name: SEND_AGENT_MESSAGE, annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } }),
     description: stop
       ? 'Stop one agent started by this turn when its work is no longer needed. Its final status is still delivered to you.'
       : 'Send a correction or additional context to one running agent started by this turn. Use its task id when several runs use the same agent. This is not a new task or a message to the user.',

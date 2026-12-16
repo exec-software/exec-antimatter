@@ -173,7 +173,7 @@ import * as recipes from './recipes';
 import { modelsAgree, substitutionWarning } from './servedModel';
 import * as capture from './preview/capture';
 import { CHAT_ATTACHMENTS_IPC } from '../api/chatAttachments';
-import { chatImageThumbnail, saveChatImage } from './chatImageAssets';
+import { chatImagePreview, chatImageThumbnail, saveChatImage } from './chatImageAssets';
 import * as eyes from './preview/eyes';
 import { hideWindowWithPreviewCleanup } from './preview/lifecycle';
 import * as pane from './preview/pane';
@@ -4041,6 +4041,11 @@ ipcMain.handle(CHAT_ATTACHMENTS_IPC.addImage, (event, input: unknown) => {
 ipcMain.handle(CHAT_ATTACHMENTS_IPC.imageThumbnail, (event, assetId: unknown) => {
   requireTrustedMain(event);
   return chatImageThumbnail(assetId);
+});
+
+ipcMain.handle(CHAT_ATTACHMENTS_IPC.imagePreview, (event, assetId: unknown, inline: unknown) => {
+  requireTrustedMain(event);
+  return chatImagePreview(assetId, inline === true);
 });
 
 ipcMain.handle('preview:image', (event, input: ImagePreviewRequest & { inline?: boolean }) => {

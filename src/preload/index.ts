@@ -128,6 +128,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   chatAttachments: {
     addImage: (input) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.addImage, input),
     imageThumbnail: (assetId) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.imageThumbnail, assetId),
+    imagePreview: (assetId, inline) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.imagePreview, assetId, inline),
   } satisfies import('../api/chatAttachments').ChatAttachmentsAPI,
   chatNotes: {
     get: (threadId) => ipcRenderer.invoke(CHAT_NOTES_IPC.get, threadId),

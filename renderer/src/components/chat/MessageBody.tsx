@@ -4,6 +4,7 @@ import { buildVoiceTranscriptParts, voiceGuidanceStatusLabel, type VoiceTranscri
 import { buildTranscriptParts } from '../../lib/transcript';
 import type { Message } from '../../types';
 import { AttachmentChip } from './AttachmentChip';
+import { InlineImageAttachment } from './InlineImage';
 import { useConversationUi } from './conversationUi';
 import { MarkdownContent } from './MarkdownContent';
 import { SubagentReportRow, SubagentRow, WaitingForAgents } from './SubagentRow';
@@ -166,10 +167,10 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
       ) : null}
 
       {attachments.length > 0 && (
-        <div className={`flex flex-wrap gap-1.5 ${message.content || tools.length ? 'mt-2' : ''}`}>
-          {attachments.map((attachment) => (
-            <AttachmentChip key={attachment.id} attachment={attachment} />
-          ))}
+        <div className={`flex flex-wrap items-start gap-1.5 ${message.content || tools.length ? 'mt-2' : ''}`}>
+          {attachments.map((attachment) => attachment.imageAssetId
+            ? <InlineImageAttachment key={attachment.id} attachment={attachment} />
+            : <AttachmentChip key={attachment.id} attachment={attachment} />)}
         </div>
       )}
     </>

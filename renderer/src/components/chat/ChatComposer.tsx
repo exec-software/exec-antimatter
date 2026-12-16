@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -65,6 +66,8 @@ interface Props {
   draft?: Draft;
   /** Reports it back as it changes, so switching away does not throw it out. */
   onDraftChange?: (threadId: string, draft: Draft) => void;
+  /** An upload can settle after this composer has unmounted. */
+  onLateAttachments?: (threadId: string, attachments: Attachment[]) => void;
   suggestion?: FollowUpSuggestion | null;
   onVoice?: () => void;
   voiceActive?: boolean;
@@ -86,6 +89,8 @@ export interface ChatComposerHandle {
   setText(text: string): void;
   /** Opens the file picker, as the + beside the box does. */
   openFiles(): void;
+  appendAttachments(attachments: Attachment[], comment?: string): void;
+  attachClipboardImages(clipboard: DataTransfer): boolean;
   /** The actual controlled input, which can be newer than App's debounced draft map. */
   currentDraft(): Draft;
   /** Waits for an attachment read, reports the live draft immediately, and returns that value. */
@@ -122,6 +127,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     threadId,
     draft,
     onDraftChange,
+    onLateAttachments,
     suggestion = null,
     onVoice,
     voiceActive = false,
@@ -159,6 +165,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   // the flush safe: the outgoing composer is never re-rendered with the incoming thread's id.
   const report = useRef(onDraftChange);
   report.current = onDraftChange;
+  const mounted = useRef(false);
 
   useEffect(() => {
     if (!onDraftChange) return;
@@ -166,12 +173,55 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     return () => window.clearTimeout(timer);
   }, [message, attachments, onDraftChange, threadId]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       report.current?.(threadId, latest.current);
-    },
-    [threadId]
-  );
+    };
+  }, [threadId]);
+
+  const appendAttachments = useCallback((added: Attachment[], comment?: string) => {
+    const draft = latest.current;
+    const text = comment?.trim() ? [draft.text, comment.trim()].filter(Boolean).join('\n\n') : draft.text;
+    const next = { text, attachments: [...draft.attachments, ...added] };
+    latest.current = next;
+    setMessage(next.text);
+    setAttachments(next.attachments);
+    setSkippedNote('');
+    report.current?.(threadId, next);
+  }, [threadId]);
+
+  const addAttachments = useCallback(async (files: File[]) => {
+    if (!files.length) return;
+    if (textOnly) { setSkippedNote('Files are unavailable for this text-only preview.'); return; }
+    pendingFileReads.current += 1;
+    setReadingAttachments(true);
+
+    try {
+      const { added, skipped } = await readAttachmentFiles(files, window.electronAPI.chatAttachments?.addImage);
+      if (!mounted.current) {
+        if (added.length) onLateAttachments?.(threadId, added);
+        return;
+      }
+      if (added.length) appendAttachments(added);
+      setSkippedNote(skippedAttachmentNote(skipped));
+    } finally {
+      pendingFileReads.current -= 1;
+      if (!pendingFileReads.current) {
+        if (mounted.current) setReadingAttachments(false);
+        for (const settle of draftSettledWaiters.current) settle();
+        draftSettledWaiters.current.clear();
+      }
+    }
+  }, [textOnly, threadId, onLateAttachments, appendAttachments]);
+
+  const attachClipboardImages = useCallback((clipboard: DataTransfer) => {
+    const files = clipboardImageFiles(clipboard);
+    if (!files.length) return false;
+    void addAttachments(files);
+    return true;
+  }, [addAttachments]);
 
   useImperativeHandle(
     ref,
@@ -183,6 +233,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         textareaRef.current?.focus();
       },
       openFiles: () => { if (!textOnly) fileInputRef.current?.click(); },
+      appendAttachments,
+      attachClipboardImages,
       currentDraft: () => ({ ...latest.current }),
       flushDraft: async () => {
         if (pendingFileReads.current) {
@@ -193,7 +245,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         return current;
       },
     }),
-    [threadId, textOnly]
+    [threadId, textOnly, appendAttachments, attachClipboardImages]
   );
 
   useEffect(() => {
@@ -291,28 +343,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     }
   };
 
-  const addAttachments = async (files: File[]) => {
-    if (!files.length) return;
-    if (textOnly) { setSkippedNote('Files are unavailable for this text-only preview.'); return; }
-    pendingFileReads.current += 1;
-    setReadingAttachments(true);
-
-    try {
-      const { added, skipped } = await readAttachmentFiles(files, window.electronAPI.chatAttachments?.addImage);
-      const nextAttachments = [...latest.current.attachments, ...added];
-      latest.current = { ...latest.current, attachments: nextAttachments };
-      setAttachments(nextAttachments);
-      setSkippedNote(skippedAttachmentNote(skipped));
-    } finally {
-      pendingFileReads.current -= 1;
-      if (!pendingFileReads.current) {
-        setReadingAttachments(false);
-        for (const settle of draftSettledWaiters.current) settle();
-        draftSettledWaiters.current.clear();
-      }
-    }
-  };
-
   const handleFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
@@ -320,10 +350,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = clipboardImageFiles(event.clipboardData);
-    if (!files.length) return;
-    if (!event.clipboardData.getData('text/plain')) event.preventDefault();
-    void addAttachments(files);
+    if (attachClipboardImages(event.clipboardData) && !event.clipboardData.getData('text/plain')) event.preventDefault();
   };
 
   const shell = variant === 'band'

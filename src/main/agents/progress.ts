@@ -1,4 +1,4 @@
-import type { ToolCallResult } from '../mcp';
+import type { BuiltinMcpTool, ToolCallResult } from '../mcp';
 import type { ToolRuntime } from '../toolLoop';
 import type { NotifyPolicy, Task, TaskRun } from './types';
 
@@ -34,7 +34,7 @@ export interface Progress {
 
 const MAX_NOTE_CHARS = 2_000;
 
-export function definition(previous: TaskRun | null): import('../mcp').McpTool {
+export function definition(previous: TaskRun | null): BuiltinMcpTool {
   const last = previous
     ? [
         '',
@@ -47,6 +47,7 @@ export function definition(previous: TaskRun | null): import('../mcp').McpTool {
 
   return {
     name: REPORT_PROGRESS,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description: [
       'Say what this run found, and whether it is worth interrupting the user for. Call this exactly once,',
       'before you finish, whatever you found — including when nothing has changed.',

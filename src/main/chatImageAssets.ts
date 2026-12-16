@@ -2,9 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { isChatImageAssetId, MAX_CHAT_IMAGE_BYTES, type ChatImageAttachment } from '../api/chatAttachments';
+import {
+  isChatImageAssetId, MAX_CHAT_IMAGE_BYTES, MAX_CHAT_IMAGE_EDGE, type ChatImageAttachment, type ChatImagePreview,
+} from '../api/chatAttachments';
 import { writePrivateFileAtomic } from './privateState';
-import { dataUrl, decodeImage, fit, loadImage, LOOK_LONG_EDGE, type LoadedImage } from './preview/capture';
+import { dataUrl, decodeImage, fit, INLINE_LONG_EDGE, loadImage, type LoadedImage } from './preview/capture';
 
 const directory = () => join(homedir(), '.antimatter', 'chat-images');
 const identity = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -19,7 +21,7 @@ export function saveChatImage(input: unknown): ChatImageAttachment {
   if (decoded.mediaType !== 'image/png' && decoded.mediaType !== 'image/jpeg') {
     throw new Error('Choose a PNG or JPEG image.');
   }
-  const rendered = fit(decoded, LOOK_LONG_EDGE);
+  const rendered = fit(decoded, MAX_CHAT_IMAGE_EDGE);
   const assetId = identity(rendered.bytes);
   writePrivateFileAtomic(join(directory(), `${assetId}.png`), rendered.bytes);
   const original = typeof image.name === 'string' ? image.name.split(/[\\/]/).pop() ?? '' : '';
@@ -50,4 +52,15 @@ export function readChatImage(assetId: unknown): LoadedImage {
 export function chatImageThumbnail(assetId: unknown): string {
   const image = fit(readChatImage(assetId), 180);
   return dataUrl(image.bytes, image.mediaType);
+}
+
+export function chatImagePreview(assetId: unknown, inline = false): ChatImagePreview {
+  const image = readChatImage(assetId);
+  const drawn = fit(image, inline ? INLINE_LONG_EDGE : MAX_CHAT_IMAGE_EDGE);
+  return {
+    dataUrl: dataUrl(drawn.bytes, drawn.mediaType),
+    width: image.width,
+    height: image.height,
+    bytes: image.bytes.length,
+  };
 }

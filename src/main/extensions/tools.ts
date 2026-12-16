@@ -1,12 +1,13 @@
 import type { ToolRuntime } from '../toolLoop';
-import type { McpTool } from '../mcp';
+import type { BuiltinMcpTool } from '../mcp';
 import type { ExtensionRegistry } from './registry';
 
 export const SKILLS_SERVER_ID = 'antimatter.skills';
 export const READ_SKILL = 'read_skill';
 
-export const skillTool: McpTool = {
+export const skillTool: BuiltinMcpTool = {
   name: READ_SKILL,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   description: 'Read the complete SKILL.md for one of the available local skills, or a linked text resource inside that skill. First read SKILL.md, then load only resources needed for the current task. This tool never executes scripts, hooks, or plugin commands.',
   inputSchema: {
     type: 'object',

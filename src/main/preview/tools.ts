@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { relative } from 'node:path';
 import { insideWorkspace } from '../../../mcp/workspace';
-import type { McpTool, ToolCallResult } from '../mcp';
+import type { BuiltinMcpTool, ToolCallResult } from '../mcp';
 import type { ToolCallOptions, ToolRuntime } from '../toolLoop';
 import { CHAT_IMAGE_PREFIX, isChatImageAssetId } from '../../api/chatAttachments';
 import { readChatImage } from '../chatImageAssets';
@@ -87,10 +87,11 @@ const ref = (item: PreviewItem) => ({
 /** How the path reads back to a model that gave it relative to the workspace. */
 const shown = (workspace: string, target: string): string => relative(workspace, target) || target;
 
-export function definitions(): McpTool[] {
+export function definitions(): BuiltinMcpTool[] {
   return [
     {
       name: PREVIEW_IMAGE,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description:
         'Show an image from the workspace to the user. It appears in the conversation where you call this, ' +
         'and in the Preview section beside it. Use it whenever you have made or found a picture worth ' +
@@ -108,6 +109,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: PREVIEW_URL,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       description:
         'Open a web page in the Preview section beside the conversation. Use it to show the user something ' +
         'running — a dev server you have just started, a page you have just written, documentation you are ' +
@@ -125,6 +127,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: PREVIEW_READ,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       description:
         'Read the page open in Preview: its text as rendered, and anything it printed to the console. Use this ' +
         'after preview_url and after every change to a page you are debugging - the console is where a page says ' +
@@ -134,6 +137,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: PREVIEW_CAPTURE,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       description:
         'Photograph the Preview pane and save it in the workspace. That page only, inside this application: not ' +
         'the desktop screenshot tool, never another window or display, and never put to the user for approval. ' +
@@ -148,6 +152,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: SCREENSHOT,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       description:
         'Take a picture of a window that is open on the screen, and save it in the workspace. Name the ' +
         'window and only that window is photographed; leave it out and one display is. Every capture is ' +
@@ -170,6 +175,7 @@ export function definitions(): McpTool[] {
     },
     {
       name: LOOK_AT_IMAGE,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       description:
         'Ask a configured model that can see about a workspace image or an image attached to this chat, and get its answer as text. This is how ' +
         'you look at a screenshot of a program you have written, a chart you have plotted, or a design you ' +
