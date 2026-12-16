@@ -2058,6 +2058,108 @@ test('the same five calls still stall when the detector is left on', async () =>
   assert.equal(result.toolCalls, 3);
 });
 
+test('alternating shell inspections stall on unchanged results and continue on new evidence', async () => {
+  for (const evolving of [false, true]) {
+    const observations = Array.from({ length: 8 }, (_, index) => ({
+      content: '',
+      toolCalls: [{ ...call, id: `inspection-${index}`, function: { ...call.function,
+        arguments: JSON.stringify({ command: index % 2 ? 'grep -n size header.h | head -2' : 'grep -n size header.h' }) } }],
+    }));
+    const f = fixture([...observations, { content: 'Done.', toolCalls: [] }]);
+    const observe = f.runtime.callTool;
+    f.runtime.callTool = async (...args) => {
+      const result = await observe(...args);
+      return evolving && f.calls.length === 4 ? { ...result, text: 'new result' } : result;
+    };
+    const result = await runToolLoop({
+      provider: f.provider, toolRuntime: f.runtime, request, runId: 'cycle', mode: 'full',
+      autoContinue: { enabled: false, maxContinues: 0, onRoundLimit: false },
+      onContent: () => undefined, onActivity: () => undefined, requestApproval: async () => true, reportWhenStopped: true,
+    });
+    assert.equal(result.reason, evolving ? 'finished' : 'stalled');
+    assert.equal(f.calls.length, evolving ? 8 : 6);
+    assert.equal(f.requests.length, evolving ? 9 : 6, 'a proven cycle stops without another model request');
+  }
+});
+
+function steeringQueue() {
+  let note: string | null = null;
+  let controller = new AbortController();
+  const steer: Steering = {
+    take: () => { const next = note; note = null; return next; },
+    pending: () => note !== null,
+    get interrupt() { return controller.signal; },
+    rearm: () => { if (controller.signal.aborted) controller = new AbortController(); },
+  };
+  return { steer, queue: (message: string, now = false) => {
+    note = message;
+    if (now) controller.abort();
+  } };
+}
+
+test('guidance queued during generation preempts stale tool proposals, even after a late resolve', async () => {
+  for (const now of [false, true]) {
+    const f = fixture([]);
+    const input = steeringQueue();
+    let first = true;
+    const provider: StreamingProvider = {
+      async stream(next, callback, _alive, signal) {
+        if (first) {
+          first = false;
+          input.queue('Use a different approach.', now);
+          assert.equal(signal?.aborted, now);
+          callback({ id: 'late', content: 'Stale response.' });
+          return { content: 'Stale response.', toolCalls: [call] };
+        }
+        assert.equal(next.messages.at(-1)?.content, 'Use a different approach.');
+        return { content: 'Acknowledged.', toolCalls: [] };
+      },
+    };
+    const result = await runToolLoop({
+      provider, toolRuntime: f.runtime, request, runId: 'steered', mode: 'full', steer: input.steer,
+      onContent: () => undefined, onActivity: () => undefined, requestApproval: async () => true,
+    });
+    assert.equal(f.calls.length, 0);
+    assert.equal(result.transcript.filter((message) => message.content === 'Use a different approach.').length, 1);
+    if (now) assert.doesNotMatch(result.content, /Stale response/);
+  }
+});
+
+test('queued guidance allows a running tool to finish and skips the rest of its batch', async () => {
+  const f = fixture([{ content: '', toolCalls: [walk(0), walk(1)] }, { content: 'Done.', toolCalls: [] }]);
+  const input = steeringQueue();
+  const observe = f.runtime.callTool;
+  f.runtime.callTool = async (...args) => {
+    input.queue('Change direction.');
+    return observe(...args);
+  };
+  const result = await runToolLoop({
+    provider: f.provider, toolRuntime: f.runtime, request, runId: 'steered-batch', mode: 'full', steer: input.steer,
+    onContent: () => undefined, onActivity: () => undefined, requestApproval: async () => true,
+  });
+  assert.deepEqual(f.calls.map(({ args }) => args.command), ['step 0']);
+  assert.match(result.transcript.find((message) => message.toolCallId === 'walk-1')?.content ?? '', /Skipped before execution/);
+  assert.equal(f.requests[1].messages.at(-1)?.content, 'Change direction.');
+});
+
+test('steer now retracts pending approval without executing the tool or ending the turn', async () => {
+  const f = fixture([{ content: '', toolCalls: [call] }, { content: 'Done.', toolCalls: [] }]);
+  const input = steeringQueue();
+  const result = await runToolLoop({
+    provider: f.provider, toolRuntime: f.runtime, request, runId: 'steered-approval', mode: 'ask', steer: input.steer,
+    onContent: () => undefined, onActivity: () => undefined,
+    requestApproval: (_activity, signal) => new Promise(resolve => {
+      assert.ok(signal);
+      signal.addEventListener('abort', () => resolve(true), { once: true });
+      input.queue('Skip that command.', true);
+    }),
+  });
+  assert.equal(f.calls.length, 0);
+  assert.equal(result.reason, 'finished');
+  assert.match(result.transcript.find((message) => message.toolCallId === call.id)?.content ?? '', /Skipped .* before execution/);
+  assert.equal(f.requests[1].messages.at(-1)?.content, 'Skip that command.');
+});
+
 test('the call budget still ends a turn that fills its batch', async () => {
   // The guard has to keep biting where it already did. 32 calls a round reaches the same 2,048
   // calls at round 64, which is exactly where the round ceiling used to stop it.

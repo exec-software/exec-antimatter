@@ -11,7 +11,7 @@ import {
   type ImpulseKind,
 } from '../../api/impulse';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from '../privateState';
-import { DRIVES, normalizeDrives } from './drives';
+import { DRIVES, normalizeDrives, satiate } from './drives';
 
 /**
  * What the loop carries between ticks, and what it did.
@@ -191,7 +191,7 @@ export const lastContactAt = (): number | null => read().lastContactAt;
 export function noteContact(at = Date.now()): void {
   const current = read();
   if (current.lastContactAt !== null && at <= current.lastContactAt) return;
-  write({ ...current, lastContactAt: at });
+  write({ ...current, lastContactAt: at, drives: satiate(current.drives, ['company'], at) });
 }
 
 /**

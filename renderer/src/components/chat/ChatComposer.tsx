@@ -1,14 +1,17 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import { ArrowUp, Mic, Plus, Sparkles, Square, X } from 'lucide-react';
+import { FolderGrantMenu } from './FolderGrantMenu';
 import { canAcceptSuggestion, type FollowUpSuggestion } from '../../lib/followUpSuggestion';
 import type { AccessSettings, Attachment, Draft, ProviderConfig } from '../../types';
 import { desktopPlatform, useDesktopPreferences } from '../../desktopPreferences';
@@ -17,7 +20,7 @@ import { REPLY_PAD_EVENT, type ReplyPadRequest } from '../../lib/replyPad';
 import { submitComposerDraft } from '../../lib/composerSubmission';
 import { AccessMenu } from './AccessMenu';
 import { AttachmentChip } from './AttachmentChip';
-import { readAttachmentFiles, skippedAttachmentNote } from '../../lib/attachments';
+import { clipboardImageFiles, readAttachmentFiles, skippedAttachmentNote } from '../../lib/attachments';
 import { ModelPicker } from './ModelPicker';
 
 interface Props {
@@ -63,6 +66,8 @@ interface Props {
   draft?: Draft;
   /** Reports it back as it changes, so switching away does not throw it out. */
   onDraftChange?: (threadId: string, draft: Draft) => void;
+  /** An upload can settle after this composer has unmounted. */
+  onLateAttachments?: (threadId: string, attachments: Attachment[]) => void;
   suggestion?: FollowUpSuggestion | null;
   onVoice?: () => void;
   voiceActive?: boolean;
@@ -84,6 +89,8 @@ export interface ChatComposerHandle {
   setText(text: string): void;
   /** Opens the file picker, as the + beside the box does. */
   openFiles(): void;
+  appendAttachments(attachments: Attachment[], comment?: string): void;
+  attachClipboardImages(clipboard: DataTransfer): boolean;
   /** The actual controlled input, which can be newer than App's debounced draft map. */
   currentDraft(): Draft;
   /** Waits for an attachment read, reports the live draft immediately, and returns that value. */
@@ -120,6 +127,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     threadId,
     draft,
     onDraftChange,
+    onLateAttachments,
     suggestion = null,
     onVoice,
     voiceActive = false,
@@ -135,6 +143,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   const sendClickHint = preferences.sendClickModifier === 'none' ? '' : `Hold ${preferences.sendClickModifier === 'meta' ? (desktopPlatform() === 'darwin' ? 'Command' : 'Windows') : preferences.sendClickModifier === 'ctrl' ? 'Ctrl' : preferences.sendClickModifier === 'alt' ? 'Alt' : 'Shift'} and click to send.`;
   const [message, setMessage] = useState(() => draft?.text ?? '');
   const [attachments, setAttachments] = useState<Attachment[]>(() => draft?.attachments ?? []);
+  const [readingAttachments, setReadingAttachments] = useState(false);
   const [skippedNote, setSkippedNote] = useState('');
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -156,6 +165,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   // the flush safe: the outgoing composer is never re-rendered with the incoming thread's id.
   const report = useRef(onDraftChange);
   report.current = onDraftChange;
+  const mounted = useRef(false);
 
   useEffect(() => {
     if (!onDraftChange) return;
@@ -163,12 +173,55 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     return () => window.clearTimeout(timer);
   }, [message, attachments, onDraftChange, threadId]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       report.current?.(threadId, latest.current);
-    },
-    [threadId]
-  );
+    };
+  }, [threadId]);
+
+  const appendAttachments = useCallback((added: Attachment[], comment?: string) => {
+    const draft = latest.current;
+    const text = comment?.trim() ? [draft.text, comment.trim()].filter(Boolean).join('\n\n') : draft.text;
+    const next = { text, attachments: [...draft.attachments, ...added] };
+    latest.current = next;
+    setMessage(next.text);
+    setAttachments(next.attachments);
+    setSkippedNote('');
+    report.current?.(threadId, next);
+  }, [threadId]);
+
+  const addAttachments = useCallback(async (files: File[]) => {
+    if (!files.length) return;
+    if (textOnly) { setSkippedNote('Files are unavailable for this text-only preview.'); return; }
+    pendingFileReads.current += 1;
+    setReadingAttachments(true);
+
+    try {
+      const { added, skipped } = await readAttachmentFiles(files, window.electronAPI.chatAttachments?.addImage);
+      if (!mounted.current) {
+        if (added.length) onLateAttachments?.(threadId, added);
+        return;
+      }
+      if (added.length) appendAttachments(added);
+      setSkippedNote(skippedAttachmentNote(skipped));
+    } finally {
+      pendingFileReads.current -= 1;
+      if (!pendingFileReads.current) {
+        if (mounted.current) setReadingAttachments(false);
+        for (const settle of draftSettledWaiters.current) settle();
+        draftSettledWaiters.current.clear();
+      }
+    }
+  }, [textOnly, threadId, onLateAttachments, appendAttachments]);
+
+  const attachClipboardImages = useCallback((clipboard: DataTransfer) => {
+    const files = clipboardImageFiles(clipboard);
+    if (!files.length) return false;
+    void addAttachments(files);
+    return true;
+  }, [addAttachments]);
 
   useImperativeHandle(
     ref,
@@ -180,6 +233,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         textareaRef.current?.focus();
       },
       openFiles: () => { if (!textOnly) fileInputRef.current?.click(); },
+      appendAttachments,
+      attachClipboardImages,
       currentDraft: () => ({ ...latest.current }),
       flushDraft: async () => {
         if (pendingFileReads.current) {
@@ -190,7 +245,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         return current;
       },
     }),
-    [threadId, textOnly]
+    [threadId, textOnly, appendAttachments, attachClipboardImages]
   );
 
   useEffect(() => {
@@ -214,11 +269,12 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   const steering = streaming && !!onSteer;
   const attachmentProblem = textOnly && attachments.length > 0
     ? 'Remove the attached files to use this text-only preview, or choose another model.' : null;
-  const canSend = steering ? message.trim().length > 0 : !disabled && !attachmentProblem && (message.trim().length > 0 || attachments.length > 0);
+  const canSend = steering ? message.trim().length > 0 : !disabled && !readingAttachments && !attachmentProblem &&
+    (message.trim().length > 0 || attachments.length > 0);
 
   const submit = () => {
     setSendGuard('');
-    if (!canSend) return;
+    if (!canSend || (!steering && pendingFileReads.current)) return;
 
     if (steering) {
       onSteer(message.trim());
@@ -287,26 +343,14 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     }
   };
 
-  const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
+  const handleFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-    if (!files.length) return;
-    if (textOnly) { setSkippedNote('Files are unavailable for this text-only preview.'); return; }
-    pendingFileReads.current += 1;
+    void addAttachments(files);
+  };
 
-    try {
-      const { added, skipped } = await readAttachmentFiles(files);
-      const nextAttachments = [...latest.current.attachments, ...added];
-      latest.current = { ...latest.current, attachments: nextAttachments };
-      setAttachments(nextAttachments);
-      setSkippedNote(skippedAttachmentNote(skipped));
-    } finally {
-      pendingFileReads.current -= 1;
-      if (!pendingFileReads.current) {
-        for (const settle of draftSettledWaiters.current) settle();
-        draftSettledWaiters.current.clear();
-      }
-    }
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (attachClipboardImages(event.clipboardData) && !event.clipboardData.getData('text/plain')) event.preventDefault();
   };
 
   const shell = variant === 'band'
@@ -362,6 +406,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
               setMessage(text);
             }}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
             placeholder={steering ? 'Steer the model — sent when it next comes up for air' : placeholder}
             rows={1}
             disabled={disabled && !steering}
@@ -375,11 +420,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled || textOnly}
               aria-label="Add files"
-              title={textOnly ? 'Files are unavailable for this text-only preview' : 'Add files'}
+              title={textOnly ? 'Files are unavailable for this text-only preview' : 'Add files or paste a screenshot'}
               className={iconButtonClass}
             >
               <Plus size={17} />
             </button>
+            {/* Where tools may work, beside the control for how freely they may work. */}
+            {!textOnly && <FolderGrantMenu />}
             {!textOnly && <AccessMenu
                 settings={access}
                 onChange={onChangeAccess}
@@ -437,12 +484,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         {sendGuard && <p role="status" className="mt-2 px-1 text-[11px] text-ink-2">{sendGuard}</p>}
         {attachmentProblem ? (
           <p role="alert" className="mt-2 px-1 text-[11px] text-danger">{attachmentProblem}</p>
+        ) : readingAttachments ? (
+          <p className="mt-2 px-1 text-[11px] text-ink-3" role="status">Preparing attachments…</p>
         ) : skippedNote ? (
-          <p className="mt-2 px-1 text-[11px] text-danger">{skippedNote}</p>
+          <p className="mt-2 px-1 text-[11px] text-danger" role="status">{skippedNote}</p>
         ) : disabledReason ? (
           <p className="mt-2 px-1 text-[11px] text-danger">{disabledReason}</p>
         ) : sourceHint ? (
           <p className="mt-2 px-1 text-[11px] text-ink-3" role="status">{sourceHint}</p>
+        ) : steering && attachments.length ? (
+          <p className="mt-2 px-1 text-[11px] text-ink-3" role="status">Attachments will go with your next chat message.</p>
         ) : (
           <p className="mt-2 px-1 text-[11px] text-ink-3">{sendShortcut} to send · {preferences.hotkeys.sendMessage === 'Enter' ? 'Shift+Enter' : 'Enter'} for a new line{sendClickHint ? ` · ${sendClickHint}` : ''}</p>
         )}

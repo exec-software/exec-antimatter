@@ -1,4 +1,5 @@
 import type { ToolDef } from '../types';
+import { accessTools } from './access';
 import { desktopTools } from './desktop';
 import { fileTools } from './files';
 import { gitTools } from './git';
@@ -16,6 +17,7 @@ import { whiteboardTools } from './whiteboard';
 /** Every tool Antimatter's own MCP server exposes, in the order they are listed to the model. */
 export const ALL_TOOLS: ToolDef[] = [
   ...fileTools,
+  ...accessTools,
   ...gitTools,
   ...goeticTools,
   ...securityTools,

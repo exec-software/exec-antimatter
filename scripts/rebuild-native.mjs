@@ -34,6 +34,7 @@ if (process.argv.includes('--release')) {
 }
 
 try {
+  await import('./patch-node-gyp-tar.mjs');
   // Keep Electron headers in a location that is writable in build sandboxes and CI. npm's
   // default node-gyp cache is under the user's home directory, which is intentionally
   // read-only in several supported build environments.

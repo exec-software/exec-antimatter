@@ -10,7 +10,9 @@ import { createAboutInfo } from '../api/about';
 import { normalizeAppearance, type AppearanceSettings } from '../api/appearance';
 import { appearanceBootstrapCss } from './appearance';
 import { normalizeDesktopPreferences } from '../api/desktopPreferences';
+import type { AchievementCounter, AchievementTile, AchievementsView } from '../api/achievements';
 import { CHAT_NOTES_IPC } from '../api/chatNotes';
+import { CHAT_ATTACHMENTS_IPC } from '../api/chatAttachments';
 import { INFERENCE_PLAYGROUND_RUN, INFERENCE_PLAYGROUND_STOP, type InferencePlaygroundApi } from '../api/inferencePlayground';
 import type {
   ChatRequest,
@@ -123,6 +125,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     windowAction: (action) => ipcRenderer.invoke('desktop:window-action', action),
     onWindowState: (callback) => subscribe('desktop:window-state', callback),
   } satisfies import('../api/desktopPreferences').DesktopPreferencesAPI,
+  chatAttachments: {
+    addImage: (input) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.addImage, input),
+    imageThumbnail: (assetId) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.imageThumbnail, assetId),
+    imagePreview: (assetId, inline) => ipcRenderer.invoke(CHAT_ATTACHMENTS_IPC.imagePreview, assetId, inline),
+  } satisfies import('../api/chatAttachments').ChatAttachmentsAPI,
   chatNotes: {
     get: (threadId) => ipcRenderer.invoke(CHAT_NOTES_IPC.get, threadId),
     save: (input) => ipcRenderer.invoke(CHAT_NOTES_IPC.save, input),
@@ -370,6 +377,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     start: (request: unknown) => ipcRenderer.invoke('audio-generation:start', request),
     cancel: (id: string) => ipcRenderer.invoke('audio-generation:cancel', id),
     onChanged: (callback: (state: unknown) => void) => subscribe('audio-generation:changed', callback),
+  },
+
+  // Heretic Ablation Studio: an evaluation report chosen from disk, validated by main.
+  // Inert data only — nothing here loads weights or reaches an inference route.
+  ablationStudio: {
+    choose: () => ipcRenderer.invoke('ablation-studio:choose'),
   },
 
   // The model chat opens on
@@ -661,6 +674,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * transcript. Pages live in a view the main process owns and lays over the pane, so the
    * renderer sends it the rectangle it ended up with and drives it from there.
    */
+  /**
+   * The folders tools may use besides the project. Read-only from here in the sense that the
+   * renderer can ask for changes but never performs them: main owns the file every MCP server
+   * reads, and a grant is only ever the result of a person clicking.
+   */
+  toolGrants: {
+    state: () => ipcRenderer.invoke('tool-grants:state'),
+    grant: (path: string, reason?: string) => ipcRenderer.invoke('tool-grants:grant', path, reason),
+    revoke: (path: string) => ipcRenderer.invoke('tool-grants:revoke', path),
+    setUnbounded: (on: boolean) => ipcRenderer.invoke('tool-grants:unbounded', on),
+    revokeAll: () => ipcRenderer.invoke('tool-grants:revoke-all'),
+    choose: () => ipcRenderer.invoke('tool-grants:choose'),
+    onChanged: (callback: (state: unknown) => void) => subscribe('tool-grants:changed', callback),
+  },
+  /**
+   * Unlocks. The window may count things and ask what it has earned; it may not be told what it
+   * has not. Main redacts a locked tile to a slot and a series before it reaches this bridge, so
+   * there is no call here that returns an unearned description.
+   */
+  achievements: {
+    view: (): Promise<AchievementsView> => ipcRenderer.invoke('achievements:view'),
+    record: (counter: AchievementCounter, amount?: number): Promise<AchievementsView> =>
+      ipcRenderer.invoke('achievements:record', counter, amount),
+    onChanged: (callback: (view: AchievementsView) => void) => subscribe('achievements:changed', callback),
+    onUnlocked: (callback: (tile: AchievementTile) => void) => subscribe('achievements:unlocked', callback),
+  },
   preview: {
     image: (
       path: string,

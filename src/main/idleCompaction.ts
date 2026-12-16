@@ -75,6 +75,10 @@ export class IdleCompaction<T, R> {
   private now(): number { return (this.options.now ?? Date.now)(); }
   private changed(): void { this.options.changed?.(this.state()); }
 
+  busy(): boolean {
+    return this.pending !== null;
+  }
+
   state(): IdleCompactionState {
     return {
       preferences: { ...this.preferences }, phase: this.phase, threadId: this.threadId,

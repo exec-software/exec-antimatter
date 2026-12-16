@@ -36,14 +36,15 @@ test('workspace retargeting visits every enabled MCP server, including existing 
   ]);
 });
 
-test('tool discovery follows every MCP pagination cursor', async () => {
+test('tool discovery follows every MCP pagination cursor and preserves declared hints', async () => {
   const cursors: Array<string | undefined> = [];
   const tools = await readTools({
     async listTools(params?: { cursor?: string }) {
       cursors.push(params?.cursor);
       return params?.cursor === 'page-2'
         ? {
-            tools: [{ name: 'write_file', description: 'write', inputSchema: { type: 'object' } }],
+            tools: [{ name: 'write_file', description: 'write', inputSchema: { type: 'object' },
+              annotations: { title: 'Write a file', destructiveHint: true } }],
           }
         : {
             tools: [{ name: 'read_file', description: 'read', inputSchema: { type: 'object' } }],
@@ -54,6 +55,8 @@ test('tool discovery follows every MCP pagination cursor', async () => {
 
   assert.deepEqual(cursors, [undefined, 'page-2']);
   assert.deepEqual(tools.map((tool) => tool.name), ['read_file', 'write_file']);
+  assert.equal(tools[0].annotations, undefined);
+  assert.deepEqual(tools[1].annotations, { title: 'Write a file', destructiveHint: true });
 });
 
 test('tool discovery rejects a server that repeats its pagination cursor', async () => {

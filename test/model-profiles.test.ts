@@ -108,6 +108,46 @@ test('context and output overrides cannot enlarge the execution cap', (t) => {
   assert.equal(resolve({ ...input, serverContextTokens: 64 }).contextTokens, 64);
 });
 
+test('a context override cannot claim a window the server does not have', (t) => {
+  scratch(t);
+  const input = { providerId: 'beholdd', modelId: 'qwen4-35b-a3b', serverContextTokens: 131_072 };
+
+  // The bug this covers: asking the UI for more than the engine was started with used to be
+  // granted, so the prompt was built to fill a window the server did not have and the server
+  // truncated the far end — losing the oldest messages with nothing reporting it.
+  setOverride(input.providerId, input.modelId, { contextTokens: 1_048_576 });
+  const overstated = resolve(input);
+  assert.equal(overstated.contextTokens, 131_072, 'an override must not enlarge the served window');
+  assert.equal(overstated.contextSource, 'server', 'and the UI must say the server decided it');
+
+  // Narrowing is still a real preference.
+  setOverride(input.providerId, input.modelId, { contextTokens: 32_768 });
+  const narrowed = resolve(input);
+  assert.equal(narrowed.contextTokens, 32_768);
+  assert.equal(narrowed.contextSource, 'override');
+
+  // Exactly the served window is the override's own value, not a clamp.
+  setOverride(input.providerId, input.modelId, { contextTokens: 131_072 });
+  assert.equal(resolve(input).contextSource, 'override');
+
+  // With no server number there is no ceiling to enforce, so the override still wins outright
+  // — a source that reports nothing must not be silently capped at the KNOWN table's guess.
+  setOverride(input.providerId, input.modelId, { contextTokens: 1_048_576 });
+  const unreported = resolve({ providerId: input.providerId, modelId: input.modelId });
+  assert.equal(unreported.contextTokens, 1_048_576);
+  assert.equal(unreported.contextSource, 'override');
+});
+
+test('the server window a model really has is what raising it looks like', (t) => {
+  scratch(t);
+  // Qwen4 at its native window: beholdd reports ctx_size 1048576 for the model whose config
+  // entry carries `context:`, and that is what makes the large window real rather than asked
+  // for. No override involved.
+  const served = resolve({ providerId: 'beholdd', modelId: 'qwen4-35b-a3b-ud-q4_k_xl', serverContextTokens: 1_048_576 });
+  assert.equal(served.contextTokens, 1_048_576);
+  assert.equal(served.contextSource, 'server');
+});
+
 test('execution caps admit exact positive safe integers without rounding or coercion', (t) => {
   scratch(t);
   const input = { providerId: 'beholdd', modelId: 'unknown', serverContextTokens: 128 };

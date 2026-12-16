@@ -56,5 +56,8 @@ Add a `ToolDef` to the relevant module in `tools/`. Declare `readOnlyHint`, `des
 all supported arguments, including optional writes and network access. The stdio server
 publishes these hints in `tools/list`.
 
+Tools provided by the desktop process use `BuiltinMcpTool` from `src/main/mcp.ts`, which
+requires the same four hints.
+
 Classify the tool in `src/main/toolPolicy.ts` as well. Antimatter uses its own policy
 for permission checks and treats unclassified tools as making changes.

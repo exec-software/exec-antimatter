@@ -35,6 +35,7 @@ so "is this licensed" is never a question each panel answers for itself.
 | Movie | included | A hybrid film workbench. The first expansion. |
 | Image | included | A layered canvas for painting, composition, and generated images. |
 | Audio | included | A multitrack workstation for arranging recordings, music, sound effects, and speech. |
+| Heretic Ablation Studio | included | A side-by-side comparison of two local evaluation reports, with deltas only where the settings agree. |
 
 These are declared in `src/api/universeCatalog.ts`. Code is `built-in`, which means it can never be
 closed by a licence check — see *Licensing* below.
@@ -53,6 +54,8 @@ closed by a licence check — see *Licensing* below.
 | `src/main/generatorQueue.ts` | Persistent render jobs and backend adapters. |
 | `src/api/audioEditor.ts`, `src/main/audioDocuments.ts` | Audio sessions, non-destructive edits, WAV assets, and portable projects. |
 | `src/api/audioGeneration.ts`, `src/main/audioGeneration.ts` | Music, effects, and speech profiles and persisted generation jobs. |
+| `src/api/ablationStudio.ts` | The ablation report contract, validation, comparison, example pair, and attribution. Pure. |
+| `src/main/ablationStudioIpc.ts` | Reading a chosen report file within its size bound, with sha256 provenance. |
 | Beholdd `runtimes/media/` | Server-owned Wan model worker; Antimatter connects through Beholdd's video API. |
 | `src/main/movieTools.ts` | The Movie tools, answered here because the store is here. |
 | `mcp/tools/movie.ts` | The same tools as the model reads them. |
@@ -214,6 +217,39 @@ accept or report a seed; those takes make no promise of reproducibility.
 
 The stages are Quick → Premise → Boards → Shots → Cut → Finish. That is the order work usually starts in,
 not an order it has to proceed in.
+
+## Heretic Ablation Studio
+
+Choose **Heretic Ablation Studio** from the universe switcher. One screen: two evaluation reports
+side by side, the six metrics they recorded, and the deltas those reports have earned. It is named
+for [Heretic](https://github.com/p-e-w/heretic), the training-free language model modification tool
+by Philipp Emanuel Weidmann, and the workbench footer carries the dedication, the upstream, its
+contributors, and Heretic's own licence (AGPL-3.0-or-later, separate from Antimatter's MIT) at all
+times — empty state included. This studio reuses no Heretic source: it reads evaluation reports
+as data.
+
+- Import a baseline and a candidate report (`.json`), or load the bundled example pair to see the
+  workflow before any file exists. Each card shows provenance — file name, byte size, sha256,
+  import time — alongside the model, checkpoint, dataset revision, sample count, scorer, and every
+  recorded setting, including the safety behaviour both configurations retained.
+- A delta appears only where both reports share every setting that metric depends on **and** report
+  the same unit. Otherwise the cell is an explained dash and the status area says why, per metric:
+  a differing `generation.temperature` blocks task accuracy and repetition rate but not latency;
+  `ms` against `seconds` blocks a speed delta outright. Nothing is silently omitted and nothing is
+  silently repaired.
+- Deltas are signed so a small change cannot read as no change; green marks the favourable
+  direction, grey is a descriptive change (response length moves either way and the studio does
+  not presume which way you wanted).
+- Reports are inert data. The studio never loads weights, never runs inference, never contacts the
+  network, and never changes the safety behaviour recorded in either configuration. Files are read
+  in the main process within a 1 MiB bound; missing, oversized, malformed, or foreign files come
+  back as a sentence you can act on, not a crash. Comparison state lives in the component — no
+  document store, no path on disk for files whose whole role is to be read once.
+- The comparison is session state: **Clear** empties it, and leaving the universe starts fresh.
+
+The contract, validation, and comparison logic are in `src/api/ablationStudio.ts` (pure, tested in
+`test/ablation-studio.test.ts`); the file dialog and bounded read are
+`src/main/ablationStudioIpc.ts`, gated on the universe being open.
 
 ## Generators
 
@@ -467,6 +503,10 @@ queue capacity, malformed data, transfer limits, and output handling using local
 `scripts/smoke-movie-renderer.mjs` runs an isolated Electron workbench against a fixture bridge to
 check configuration, delayed replies, quick generation, adoption, shot rendering, and Code
 navigation. These checks do not establish GPU performance or real-model output quality.
+`test/ablation-studio.test.ts` covers the report contract, malformed and oversized refusals, and
+per-metric comparability gating; `scripts/smoke-ablation-renderer.mjs` drives the workbench through
+navigation, attribution, the example pair, import failures, an incompatible pair, and the narrow
+layout against a network-free fixture.
 
 Still to build:
 

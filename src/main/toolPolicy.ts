@@ -1,4 +1,5 @@
 import type { AccessMode, ToolDefinition, ToolTier } from '../api/types';
+import { CHAT_IMAGE_PREFIX } from '../api/chatAttachments';
 import type { McpTool } from './mcp';
 import { OWNED_WINDOW_ARG } from './preview/targets';
 import { isLoopbackVisionEndpoint, publicVisionEndpoint } from './preview/vision';
@@ -118,6 +119,10 @@ const READ_TOOLS = new Set([
 /** Runs arbitrary commands, or reaches out to somewhere we don't control. */
 const DANGER_TOOLS = new Set([
   // Antimatter's own server.
+  // Listed here so it is recognised as a bundled tool and therefore trusted; what actually
+  // governs it is ALWAYS_CONFIRM, and the grant itself is performed by the main process, never
+  // by the server that advertises it.
+  'request_folder_access',
   'run_command',
   'launch_program',
   'open_path',
@@ -164,12 +169,23 @@ const WRITE_TOOLS = new Set([
  * things" but "may this turn act as you" — and the answer depends entirely on what it is about to
  * do, which only the prompt in front of the person can say.
  */
-const ALWAYS_CONFIRM = new Set(['discord_post', 'discord_post_release', 'discord_post_status', 'vault_use', 'connection_send']);
+const ALWAYS_CONFIRM = new Set([
+  'discord_post', 'discord_post_release', 'discord_post_status', 'vault_use', 'connection_send',
+  // Widening the folder boundary is never automatic, in any access mode. Full access is full
+  // access to the PROJECT; this asks to leave it, which is a question only the person can
+  // answer and not one Full access answered in advance. It is also the one call whose whole
+  // purpose is to put a decision in front of them, so a silent 'allow' would defeat it.
+  'request_folder_access',
+]);
 
 export const BUILTIN_SERVER_ID = 'antimatter';
 
 const OWN_TOOLS = new Set([
   'workspace_info',
+  // Advertised by the bundled server, performed by the main process. It belongs here so a
+  // third-party server cannot claim the name: an untrusted tool called request_folder_access
+  // must not reach the interception that grants folders.
+  'request_folder_access',
   'read_file',
   'write_file',
   'edit_file',
@@ -459,8 +475,9 @@ export function machineWide(toolName: string, args?: Record<string, unknown>): s
     const destination = visionDestination(args);
     if (!destination || isLoopbackVisionEndpoint(destination.baseUrl)) return null;
     const path = shortText(args?.path) || '(unspecified image)';
+    const image = path.startsWith(CHAT_IMAGE_PREFIX) ? 'a chat screenshot' : `workspace image ${JSON.stringify(path)}`;
     return (
-      `it sends workspace image ${JSON.stringify(path)} to non-loopback vision source ` +
+      `it sends ${image} to non-loopback vision source ` +
       `${JSON.stringify(destination.provider)}, model ${JSON.stringify(destination.model)}, at ${destination.baseUrl}`
     );
   }

@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 import * as toolText from './toolActivityText';
 import type { ImportedChatOrigin } from '../api/chatImports';
+import { isChatImageAssetId } from '../api/chatAttachments';
 import type { ConversationWorkspaceBinding } from '../api/conversationWorkspace';
 import { inspectConversationWorkspace, normalizeWorkspaceBinding, resolveConversationWorkspace } from './conversationWorkspace';
 import { normalizeOperationalError, operationalError, separateOperationalError, type OperationalError } from '../api/operationalErrors';
@@ -52,6 +53,8 @@ export interface ConversationAttachment {
   content?: string;
   /** Opaque host asset identity, safe to project when present. */
   assetId?: string;
+  /** Private desktop screenshot. Only attached chats grant access through the vision tool. */
+  imageAssetId?: string;
 }
 
 export interface ConversationToolActivity {
@@ -352,7 +355,10 @@ function normalizeAttachment(value: unknown): ConversationAttachment | null {
       name: typeof item.name === 'string' ? item.name.slice(0, 512) : 'attachment',
       size: Math.max(0, finite(item.size)),
     };
-    if (typeof item.content === 'string') attachment.content = item.content;
+    if (isChatImageAssetId(item.imageAssetId)) {
+      attachment.imageAssetId = item.imageAssetId;
+      attachment.content = '';
+    } else if (typeof item.content === 'string') attachment.content = item.content;
     if (typeof item.assetId === 'string' && item.assetId.length <= MAX_ID) attachment.assetId = item.assetId;
     return attachment;
   } catch {
@@ -918,9 +924,55 @@ export function load(): ConversationsFile {
   return compatibility(readV2());
 }
 
+/**
+ * The store in the renderer's shape, carrying only the thread a change touched.
+ *
+ * `load()` transforms all of them and the IPC layer then structuredClones the result. On the
+ * streaming path the renderer reads exactly one thread out of it, so shipping the rest cost a
+ * 6 MB clone per delta — measured at ~62% of all the main thread's work during a turn, and the
+ * reason typing froze for up to half a second while a reply streamed.
+ *
+ * The result is deliberately NOT interchangeable with `load()`: it is sent with `partial: true`
+ * and must never be retained as a whole-store snapshot, or a renderer that adopts it would drop
+ * every other conversation.
+ */
+export function loadThread(threadId: string): ConversationsFile {
+  const state = readV2();
+  const one = state.threads.find((thread) => thread.id === threadId);
+  return {
+    version: 1,
+    revision: state.revision,
+    threads: one ? [legacyThread(one)] : [],
+    activeThreadId: state.activeThreadId,
+    pinned: clone(state.pinned),
+    drafts: clone(state.drafts),
+  };
+}
+
+/** Thread ids alone. `snapshot()` deep-clones the whole store, which is a lot to read 25 ids. */
+export function threadIds(): string[] {
+  return readV2().threads.map((thread) => thread.id);
+}
+
 /** Authoritative snapshot for typed local and remote adapters. */
 export function snapshot(): ConversationsSnapshot {
   return clone(readV2());
+}
+
+/**
+ * Every workspace this app has bound to a conversation of its own.
+ *
+ * The authority for "may this image be opened" — see `boundPreviewImage`. A binding is
+ * host-resolved and frozen by `bindWorkspace`, and renderer saves cannot replace or grant one,
+ * so this list is main's own knowledge rather than anything a caller can nominate. Deliberately
+ * the whole set and not just the current workspace: an image belongs to the conversation that
+ * produced it, which may not be the conversation on screen.
+ */
+export function boundWorkspaces(): string[] {
+  const paths = readV2().threads
+    .map((thread) => thread.workspaceBinding?.path)
+    .filter((path): path is string => typeof path === 'string' && path.trim().length > 0);
+  return [...new Set(paths)];
 }
 
 /** Public-channel identity needs no access to a chat's transcript, tools, or drafts. */

@@ -1,4 +1,4 @@
-import type { McpTool } from '../mcp';
+import type { BuiltinMcpTool } from '../mcp';
 import type { ToolRuntime } from '../toolLoop';
 import * as grants from './grants';
 import * as store from './store';
@@ -19,9 +19,10 @@ export const VAULT_TOOL_NAMES = ['vault_list', 'vault_use'] as const;
  * the unsealed value here means there is no second process, no stdio pipe, and no child
  * environment that has ever held it.
  */
-const listTool: McpTool = {
+const listTool: BuiltinMcpTool = {
   name: 'vault_list',
   enabled: true,
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   description:
     "List the credentials the user keeps in Antimatter's Vault: each one's tag, what it is for, " +
     'the account name where there is one, and the environment variable its value would arrive under. ' +
@@ -31,9 +32,10 @@ const listTool: McpTool = {
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
-const useTool: McpTool = {
+const useTool: BuiltinMcpTool = {
   name: 'vault_use',
   enabled: true,
+  annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   description:
     'Ask to use one Vault credential in the commands that follow. The user is asked to approve ' +
     'every call, and sees the tag and the reason you give, so say plainly what the credential is ' +

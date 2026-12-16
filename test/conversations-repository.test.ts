@@ -466,3 +466,47 @@ test('voice input provenance and normalized bounded guidance survive durable ren
   assert.equal(metadata.get('voice-answer')?.filter((entry) => entry.status === 'delivered').length, 2,
     'main history fallback can read acknowledged notes without treating queued speech as delivered');
 });
+
+/**
+ * The streaming path sends one thread, not the store.
+ *
+ * `load()` shipped every thread so the renderer could read one of them, and the IPC clone of
+ * that payload was the main thread's biggest cost during a reply — felt as the window freezing
+ * while typing. `loadThread` must keep the renderer-facing shape exactly, so the consumer that
+ * does `stored.threads.find(...)` cannot tell the difference, while carrying only what it reads.
+ */
+test('loadThread carries one thread in the same shape as load', (t) => {
+  fixture(t);
+  const first = conversations.createThread({ id: 'first', projectId: 'inbox', createdAt: 1 }, 0);
+  const second = conversations.createThread({ id: 'second', projectId: 'inbox', createdAt: 2 }, first.revision);
+
+  const whole = conversations.load();
+  const one = conversations.loadThread(second.id);
+
+  assert.equal(whole.threads.length, 2);
+  assert.equal(one.threads.length, 1, 'only the thread asked for');
+  assert.equal(one.threads[0].id, second.id);
+  // Same shape: every key load() produces, and an identical thread body.
+  assert.deepEqual(Object.keys(one).sort(), Object.keys(whole).sort());
+  assert.deepEqual(one.threads[0], whole.threads.find((thread) => thread.id === second.id));
+  // The fields the renderer reads alongside the thread travel too.
+  assert.equal(one.revision, whole.revision);
+  assert.deepEqual(one.pinned, whole.pinned);
+  assert.equal(one.activeThreadId, whole.activeThreadId);
+  assert.ok(!one.threads.some((thread) => thread.id === first.id), 'no other thread rides along');
+});
+
+test('loadThread on an unknown thread yields no threads rather than throwing', (t) => {
+  fixture(t);
+  conversations.createThread({ id: 'only', projectId: 'inbox', createdAt: 1 }, 0);
+  const payload = conversations.loadThread('not-a-thread');
+  assert.deepEqual(payload.threads, []);
+  assert.equal(typeof payload.revision, 'number');
+});
+
+test('threadIds lists every thread without cloning the store', (t) => {
+  fixture(t);
+  const a = conversations.createThread({ id: 'a', projectId: 'inbox', createdAt: 1 }, 0);
+  const b = conversations.createThread({ id: 'b', projectId: 'inbox', createdAt: 2 }, a.revision);
+  assert.deepEqual([...conversations.threadIds()].sort(), [a.id, b.id].sort());
+});

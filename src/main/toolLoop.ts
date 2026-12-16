@@ -166,6 +166,19 @@ const VALIDATION_INSPECTIONS = new Set(['workspace_info', 'read_file', 'list_dir
 type CompletionValidation = { signature: string; evidence: string } | 'inspection' | null;
 const validationDigest = (value: string) => createHash('sha256').update(value).digest('hex');
 
+// A repeating batch, or a short sequence of batches, can loop without repeating adjacent calls.
+// Compare settled observations across replies so changing output and new work interrupt a cycle.
+const MAX_REPEAT_PERIOD = 3;
+function repeatsRecentRounds(rounds: readonly string[], repeats: number): boolean {
+  if (repeats < 2) return false;
+  for (let period = 1; period <= MAX_REPEAT_PERIOD; period += 1) {
+    const start = rounds.length - period * repeats;
+    if (start < 0) break;
+    if (rounds.slice(start + period).every((entry, index) => entry === rounds[start + index % period])) return true;
+  }
+  return false;
+}
+
 /**
  * Only known literal validations are comparable. A shell result is not source attestation:
  * this detects redundant completion checks after no observed edits, not unnoticed external
@@ -461,16 +474,15 @@ export interface BackgroundWork {
  * A message typed while the turn is still running.
  *
  * Steering is not the same as stopping. The turn continues; the note joins the conversation at
- * the next point the model is between things, which is either after its tools have come back or
- * when it was about to finish. "Now" cuts the current generation short instead of waiting for
- * that boundary — what it had already written is kept, because half an answer is still context.
+ * the next boundary, after generation or after an individual tool comes back. "Now" can also
+ * interrupt generation and withdraw a pending approval. Work already started stays in the turn.
  */
 export interface Steering {
   /** Takes the queued message and clears it, or null when nothing is waiting. */
   take(): string | null;
-  /** True when someone asked for it to land immediately rather than at the next boundary. */
+  /** Whether there is a queued note to take at the next boundary. */
   pending(): boolean;
-  /** Aborts only the stream in flight. The turn itself keeps going. */
+  /** Interrupts generation or an approval wait. The turn continues with the note. */
   interrupt: AbortSignal;
   /** Re-arms the interrupt for the next round, since an AbortSignal only fires once. */
   rearm(): void;
@@ -570,6 +582,14 @@ export interface ToolLoopOptions {
   toolRuntime?: ToolRuntime;
   /** Hard ceiling for one MCP call. Defaults to five minutes. */
   toolTimeoutMs?: number;
+  /**
+   * Performs a folder grant, on the main side of the MCP transport.
+   *
+   * Injected rather than imported so the privileged action stays with the process that owns the
+   * grant file, and so a loop constructed without it simply cannot grant anything — the tool
+   * then falls through to the server, which refuses. Absent by default on purpose.
+   */
+  grantFolder?(path: string, reason?: string): Promise<{ ok: boolean; message: string }>;
   /** Called with each streamed content fragment, in order. */
   onContent(chunk: string): void;
   /**
@@ -901,13 +921,21 @@ async function runOne(
   let approved = false;
   let approvalAttempt = 0;
   const running: ToolActivity = { ...base, status: 'running', awaitingApproval: false };
+  const steerInterrupt = options.steer?.interrupt;
+  const steerInterrupted = (activity: ToolActivity) => {
+    const text = unwritten(`Skipped ${target.toolName} before execution to take new user guidance.`);
+    onActivity({ ...activity, status: 'failed', awaitingApproval: false, result: text });
+    return { text, executed: false };
+  };
   for (;;) {
+    if (steerInterrupt?.aborted) return steerInterrupted(base);
     if (decisionNow() === 'deny') return denied();
     if (decisionNow() !== 'ask' || approved) {
       onActivity(running);
       // Activity delivery is synchronous but can itself cause a permission change. Nothing has
       // executed yet: check at the actual handoff, not only when the approval was first shown.
       if (options.signal?.aborted) throw new Error('the run was cancelled');
+      if (steerInterrupt?.aborted) return steerInterrupted(running);
       if (decisionNow() === 'deny') return denied();
       if (decisionNow() !== 'ask' || approved) break;
     }
@@ -923,6 +951,7 @@ async function runOne(
       let unsubscribe = () => {};
       const cleanup = () => {
         options.signal?.removeEventListener('abort', interrupted);
+        steerInterrupt?.removeEventListener('abort', interrupted);
         unsubscribe();
       };
       const finish = (result: 'approved' | 'declined' | 'interrupted' | 'changed') => {
@@ -934,12 +963,13 @@ async function runOne(
       };
       const interrupted = () => finish('interrupted');
       const reconsider = () => {
-        if (options.signal?.aborted) interrupted();
+        if (options.signal?.aborted || steerInterrupt?.aborted) interrupted();
         // Full access is not blanket approval: machine-wide and always-confirm operations,
         // and tools from untrusted servers, remain pending whenever policy still says ask.
         else if (decisionNow() !== 'ask') finish('changed');
       };
       options.signal?.addEventListener('abort', interrupted, { once: true });
+      steerInterrupt?.addEventListener('abort', interrupted, { once: true });
       unsubscribe = options.onAccessChange?.(reconsider) ?? (() => {});
       // A subscription may notify synchronously, and the pending activity above may already
       // have changed the mode. Cover both without leaking listeners or showing a stale prompt.
@@ -949,12 +979,12 @@ async function runOne(
       try {
         Promise.resolve(options.requestApproval(approval, prompt.signal)).then(
           (allowed) => {
-            if (options.signal?.aborted) interrupted();
+            if (options.signal?.aborted || steerInterrupt?.aborted) interrupted();
             else finish(allowed ? 'approved' : 'declined');
           },
           (error) => {
             if (settled) return;
-            if (options.signal?.aborted) interrupted();
+            if (options.signal?.aborted || steerInterrupt?.aborted) interrupted();
             else {
               settled = true;
               cleanup();
@@ -974,6 +1004,7 @@ async function runOne(
 
     // Some approval adapters resolve false when their signal fires. Keep the signal as the
     // authority: closing/reloading the renderer or stopping the turn is not a human decision.
+    if (!options.signal?.aborted && steerInterrupt?.aborted) return steerInterrupted(approval);
     if (options.signal?.aborted || outcome === 'interrupted') {
       const text = unwritten(`Interrupted while waiting for approval to run ${target.toolName}; nothing ran.`);
       onActivity({ ...approval, status: 'failed', awaitingApproval: false, result: text });
@@ -987,6 +1018,24 @@ async function runOne(
       return { text, executed: false };
     }
     approved = outcome === 'approved';
+  }
+
+  /**
+   * `request_folder_access` stops here and never reaches the server.
+   *
+   * The server advertising this tool is the same server whose boundary a grant widens. If it
+   * could perform the grant it could lift its own limits, so the privileged half is done by the
+   * main process, on this side of the transport, after the approval just above. The server is
+   * told nothing and is handed nothing it could replay.
+   */
+  if (target.toolName === 'request_folder_access' && target.serverId === BUILTIN_SERVER_ID && options.grantFolder) {
+    onExecutionStart?.();
+    const outcome = await options.grantFolder(
+      typeof args?.path === 'string' ? args.path : '',
+      typeof args?.reason === 'string' ? args.reason : undefined,
+    );
+    onActivity({ ...base, status: outcome.ok ? 'done' : 'failed', awaitingApproval: false, result: outcome.message.slice(0, 4000) });
+    return { text: outcome.message, executed: true };
   }
 
   // This is the exact recovery boundary: validation and any required approval completed, and
@@ -1203,7 +1252,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   let steered = 0;
   /** The last few call signatures, for noticing when it is going round in circles. */
   const recent: string[] = [];
-  let stalled = false;
+  const recentRounds: string[] = [];
   /** Lives across developer auto-continue extensions; only new work/evidence resets it. */
   let completionOnlyRounds = 0;
   let repeatedValidationRounds = 0;
@@ -1226,7 +1275,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
    * failing to get one leaves the run stopped, not crashed.
    */
   const reportOnStop = async (reason: 'limit' | 'stalled' | 'flooding', rounds: number): Promise<void> => {
-    if (!options.reportWhenStopped) return;
+    if (!options.reportWhenStopped || options.steer?.pending()) return;
     const why =
       reason === 'limit'
         ? `That was the last of your ${rounds} rounds of tool calls, so no more will run.`
@@ -1246,11 +1295,14 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // Separated from whatever the last round said, which usually ends mid-thought.
     const lead = content.trim() ? '\n\n' : '';
     let started = false;
+    const steerInterrupt = options.steer?.interrupt;
+    const reportSignal = anyOf(options.signal, steerInterrupt);
     try {
       const liveMode = refreshGrounding();
       const result = await options.provider.stream(
         { ...options.request, messages, accessMode: liveMode, tools: undefined },
         (data) => {
+          if (reportSignal.signal?.aborted) return;
           if (data.metrics) options.onMetrics?.({ round: rounds + 1, providerId: options.request.providerId, model: options.request.model, metrics: data.metrics });
           if (data.reasoning) options.onReasoning?.(data.reasoning);
           if (!data.content) return;
@@ -1260,8 +1312,10 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           options.onContent(chunk);
         },
         (note) => options.onAlive?.(note),
-        options.signal
+        reportSignal.signal
       );
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      if (steerInterrupt?.aborted) return;
       if (result.metrics) options.onMetrics?.({ round: rounds + 1, providerId: options.request.providerId, model: options.request.model, metrics: result.metrics });
       if (result.content.trim()) {
         messages.push({ id: `report_answer_${rounds}`, role: 'assistant', content: result.content,
@@ -1270,7 +1324,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       }
     } catch (error) {
       if (options.signal?.aborted) throw new Error('the run was cancelled');
-      console.error('[tools] the stopped run could not report:', error);
+      if (!steerInterrupt?.aborted) console.error('[tools] the stopped run could not report:', error);
+    } finally {
+      reportSignal.dispose();
     }
   };
 
@@ -1387,6 +1443,12 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     const reportedNow = absorbBackground();
     const noted = absorbSteer();
     if (reportedNow || noted) { separate = true; completionOnlyRounds = 0; resetValidationLoop(); }
+    if (reportedNow) recentRounds.length = 0;
+    if (noted) {
+      recent.length = 0;
+      recentRounds.length = 0;
+      batchOverruns = 0;
+    }
     options.steer?.rearm();
     // Execution gates and the model's instructions must describe the same current mode. Replace
     // grounding rather than appending conflicting system notes after tool-call/result batches.
@@ -1545,13 +1607,20 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 
     let result: StreamResult;
     let roundContent = '';
-    const streamSignal = options.steer ? anyOf(options.signal, options.steer.interrupt) : anyOf(options.signal);
+    const keepPartial = () => {
+      if (!roundContent.trim()) return;
+      messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
+      checkpoint();
+    };
+    const steerInterrupt = options.steer?.interrupt;
+    const streamSignal = anyOf(options.signal, steerInterrupt);
     try {
       result = await options.provider.stream(
         // The cap goes down with the request so the provider can stop the stream at it, rather
         // than the loop trimming a batch the engine has already been paid to finish.
         { ...options.request, messages, accessMode: liveMode, tools, maxToolCalls: maxCallsPerMessage },
         (data) => {
+          if (steerInterrupt?.aborted) return;
           if (data.metrics) options.onMetrics?.({ round: round + 1, providerId: options.request.providerId, model: options.request.model, metrics: data.metrics });
           // Thinking arrives on its own frames and is not part of the answer being assembled.
           if (data.reasoning) options.onReasoning?.(data.reasoning);
@@ -1574,18 +1643,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       servedModel ??= result.servedModel;
     } catch (error) {
       // Cut short to steer: keep what it managed to say, then go round again with the note.
-      if (options.steer?.interrupt.aborted && !options.signal?.aborted) {
-        if (roundContent.trim()) {
-          messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
-          checkpoint();
-        }
-        absorbSteer();
-        continue;
-      }
-      if (roundContent.trim()) {
-        messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
-        checkpoint();
-      }
+      keepPartial();
+      if (steerInterrupt?.aborted && !options.signal?.aborted) continue;
       throw error;
     } finally {
       // A normal stream completion does not fire either signal. Remove both listeners now so a
@@ -1596,14 +1655,15 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // A provider is allowed to settle its promise even after abort. Cancellation still belongs
     // to the outer run, so never accept that late completion as a normal answer.
     if (options.signal?.aborted) {
-      if (roundContent.trim()) {
-        messages.push({ id: `assistant_${round}`, role: 'assistant', content: roundContent });
-        checkpoint();
-      }
+      keepPartial();
       throw new Error('the run was cancelled');
     }
+    if (steerInterrupt?.aborted) {
+      keepPartial();
+      continue;
+    }
 
-    if (!result.toolCalls.length || !toolset) {
+    if (options.steer?.pending() || !result.toolCalls.length || !toolset) {
       // It was about to finish. If something is waiting, this is the moment it is ready for it —
       // a note from the person, or a report from work it started. Work still running is waited
       // for: a turn does not end with its agents still out.
@@ -1801,6 +1861,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     const executedBeforeRound = executedToolCalls;
     const waitsBeforeRound = waits;
     const validations: CompletionValidation[] = [];
+    const observations: string[] = [];
+    let stalled = false;
 
     // Only the reply's last call can have been interrupted, and only by the output limit — and
     // only when that call is still in the batch. A cut batch ends well before it.
@@ -1837,6 +1899,14 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         }
         checkpoint();
         throw new Error('the run was cancelled');
+      }
+      if (options.steer?.pending()) {
+        for (const pending of batch.slice(callIndex)) {
+          messages.push({ id: pending.id, role: 'tool', toolCallId: pending.id, name: pending.function.name,
+            content: 'Skipped before execution to take new user guidance.' });
+        }
+        checkpoint();
+        break;
       }
 
       // Pair the assistant batch immediately. Until validation and approval finish, every
@@ -1908,6 +1978,10 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       }
       toolCalls += 1;
       validations.push(completionValidation(call, target, text));
+      if (rails.trackRepeats && target?.serverId === BUILTIN_SERVER_ID &&
+          (VALIDATION_INSPECTIONS.has(target.toolName) || target.toolName === 'run_command')) {
+        observations.push(JSON.stringify([call.function.name, call.function.arguments, validationDigest(text)]));
+      }
 
       messages.push({ id: call.id, role: 'tool', toolCallId: call.id, name: call.function.name, content: text });
       checkpointToolBatch(batch.slice(callIndex + 1));
@@ -1940,6 +2014,9 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         recent.length = 0;
       }
     }
+    // A correction arriving during an in-flight tool gets the next model step, even if the
+    // completed call triggered a loop guard. Already executed calls stay in the transcript.
+    if (options.steer?.pending() && !options.signal?.aborted) continue;
     // Say what was left, in the same place a tool result would be said. Without this the model
     // sees results for the calls it made and no sign that the rest of its batch never existed,
     // so it carries on as though the whole thing had run. It cannot be told how many it asked
@@ -1981,6 +2058,11 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     if (options.signal?.aborted) throw new Error('the run was cancelled');
 
     const backgroundBusy = !!options.background && (options.background.running() > 0 || options.background.ready() > 0);
+    if (observations.length > 0 && observations.length === batch.length && !batchCut &&
+        executedToolCalls - executedBeforeRound === batch.length && waits === waitsBeforeRound && !backgroundBusy) {
+      recentRounds.push(validationDigest(JSON.stringify(observations)));
+      if (recentRounds.length > MAX_REPEAT_PERIOD * rails.repeatedCalls) recentRounds.shift();
+    } else recentRounds.length = 0;
     completionOnlyRounds = completionOnly && executedToolCalls - executedBeforeRound === batch.length &&
       waits === waitsBeforeRound && !backgroundBusy ? completionOnlyRounds + 1 : 0;
     if (batchCut || executedToolCalls - executedBeforeRound !== batch.length || waits !== waitsBeforeRound ||
@@ -2018,10 +2100,18 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
 
     // Told apart from a repeated call because the way out is different: a repeating model is
     // looking in the wrong place, while a flooding one is asking for too much at once.
-    const flooding = !stalled && batchOverruns >= rails.batchOverrun;
-    if (stalled || flooding) {
+    const cycling = !stalled && repeatsRecentRounds(recentRounds, rails.repeatedCalls);
+    const flooding = !stalled && !cycling && batchOverruns >= rails.batchOverrun;
+    if (stalled || cycling || flooding) {
       const reason = flooding ? 'flooding' : 'stalled';
-      await reportOnStop(reason, round + 1);
+      if (cycling) {
+        const explanation = `Antimatter paused after a sequence of tool calls returned the same results ${rails.repeatedCalls} times.`;
+        messages.push({ id: `repeated_tool_rounds_${round}`, role: 'assistant', content: explanation });
+        checkpoint();
+        const notice = `${content.trim() ? '\n\n' : ''}${explanation}`;
+        content += notice;
+        options.onContent(notice);
+      } else await reportOnStop(reason, round + 1);
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason, transcript: messages, servedModel };
     }
 

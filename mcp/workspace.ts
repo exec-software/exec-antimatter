@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { grantedRootFor, readGrants } from './grants';
 
 /**
  * The tree the tools may touch. Antimatter sets this when the user picks a working
@@ -40,23 +41,34 @@ function nearestExisting(path: string): string {
 /**
  * Resolves `candidate` and refuses anything outside the workspace. Every tool that touches
  * the filesystem goes through here, so "../../.ssh/id_rsa" cannot be read by asking nicely.
+ *
+ * A path the user has explicitly granted is allowed as well — see `grants.ts`. That check runs
+ * ONLY on a path the workspace rules have already refused, so the ordinary case neither reads
+ * the grant file nor behaves any differently than before, and a bug in grants cannot widen a
+ * path that was going to be allowed anyway. Granted paths are held to the same symlink
+ * discipline: the anchor is resolved first, and it is the resolved anchor that must sit inside
+ * the resolved grant.
  */
 export function insideWorkspace(root: string, candidate: string): string {
   const absoluteRoot = resolve(root);
   const target = isAbsolute(candidate) ? resolve(candidate) : resolve(absoluteRoot, candidate);
-  if (!containedBy(absoluteRoot, target)) {
-    throw new Error(`Refused: "${candidate}" is outside the workspace (${root}).`);
-  }
 
   // Lexical containment is insufficient: `workspace/link/file` may resolve through `link` to a
   // directory outside the workspace. Existing targets are checked directly; new targets are
   // checked through the nearest ancestor that already exists.
+  const lexical = containedBy(absoluteRoot, target);
   const realRoot = realpathSync(absoluteRoot);
   const realAnchor = realpathSync(nearestExisting(target));
-  if (!containedBy(realRoot, realAnchor)) {
-    throw new Error(`Refused: "${candidate}" resolves outside the workspace (${root}).`);
-  }
-  return target;
+  if (lexical && containedBy(realRoot, realAnchor)) return target;
+
+  const granted = grantedRootFor(realAnchor, readGrants());
+  if (granted) return target;
+
+  // The model is told a grant is possible, because the alternative is a refusal it reads as
+  // final: it then either gives up or writes somewhere it was not asked to.
+  const how = ' The user can allow this folder for the session, or ask for it with request_folder_access.';
+  if (!lexical) throw new Error(`Refused: "${candidate}" is outside the workspace (${root}).${how}`);
+  throw new Error(`Refused: "${candidate}" resolves outside the workspace (${root}).${how}`);
 }
 
 /** Paths shown to the model are relative, so it never has to reason about absolute prefixes. */

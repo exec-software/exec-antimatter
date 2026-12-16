@@ -102,6 +102,16 @@ interface LegacyStoreFile {
  * that reports its own number overrides all of this.
  */
 const KNOWN: [RegExp, number][] = [
+  // Qwen4-35B-A3B carries 1,048,576 natively — `qwen4exp.context_length` in the checkpoint,
+  // with no YaRN scaling behind it, because only 10 of its 41 layers keep a growing KV cache
+  // (`full_attention_interval` 4); the other 31 are recurrent and hold a fixed state.
+  //
+  // This needs a line of its own for the reason the DeepSeek V4 line below records: none of
+  // the `qwen3` patterns match a `qwen4` id, so without it the model with the largest window
+  // in this table falls all the way through to DEFAULT_CONTEXT's 8,192. It precedes the
+  // `qwen3` lines only to keep the family ordered newest-first; `qwen-?4` cannot collide
+  // with them.
+  [/qwen-?4/i, 1_048_576],
   // First match wins, so the omni line has to precede the general `qwen3` one below. Its
   // window really is 65536 (`qwen3vlmoe.context_length` in the checkpoint) — a quarter of
   // what its coder siblings carry, and half of what `qwen3` alone would have claimed here.
@@ -331,13 +341,32 @@ export function resolve({ providerId, modelId, serverContextTokens, serverMaxEva
   const fromServer = positive(serverContextTokens);
   const fromKnown = knownContext(modelId);
 
-  const requestedContext = positive(override.contextTokens) ?? fromServer ?? fromKnown ?? DEFAULT_CONTEXT;
+  // An override may NARROW the window; it may not claim one the server does not have.
+  //
+  // This is the same rule the execution cap below already enforced, and it was missing here.
+  // The consequence was silent and expensive, exactly as the KNOWN table's own warning
+  // describes: the prompt is built to fill the requested window and the server truncates the
+  // far end, so a turn loses its oldest messages with nothing saying so. Setting a window in
+  // the UI looked like it reconfigured the engine. It never did — for a beholdd source the
+  // engine's window comes from that server's own config, and the runtime-profile path (which
+  // really does rewrite `--ctx-size` and restart) cannot bind a beholdd unit at all, because
+  // beholdd's ExecStart carries no such flag.
+  //
+  // Capability belongs to the server, per ADR 0001. To ENLARGE a window, declare it where
+  // capability lives — the server's own context (for beholdd, a model entry's `context:`),
+  // or the source's declared `contextWindow` — both of which arrive here as `fromServer`.
+  const preferredContext = positive(override.contextTokens);
+  const overrideContext = preferredContext === null || fromServer === null
+    ? preferredContext
+    : Math.min(preferredContext, fromServer);
+  const overstatedByOverride = preferredContext !== null && fromServer !== null && preferredContext > fromServer;
+  const requestedContext = overrideContext ?? fromServer ?? fromKnown ?? DEFAULT_CONTEXT;
   const maxEvaluatedTokens = executionCap(serverMaxEvaluatedTokens);
   const contextTokens = maxEvaluatedTokens === null ? requestedContext : Math.min(requestedContext, maxEvaluatedTokens);
   const limitedByExecution = maxEvaluatedTokens !== null && maxEvaluatedTokens <= requestedContext;
-  const contextSource: ProfileSource = limitedByExecution
+  const contextSource: ProfileSource = limitedByExecution || overstatedByOverride
     ? 'server'
-    : positive(override.contextTokens)
+    : preferredContext
       ? 'override'
       : fromServer
         ? 'server'

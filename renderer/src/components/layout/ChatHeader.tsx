@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Activity, CircleCheck, CircleDot, CircleAlert, Gauge, Layers, Link2, LoaderCircle, NotebookPen, PanelRight, Timer, Waves } from 'lucide-react';
+import { Activity, CircleCheck, CircleDot, CircleAlert, Gauge, GitBranchPlus, Layers, Link2, LoaderCircle, NotebookPen, PanelRight, Timer, Waves } from 'lucide-react';
 import { formatElapsedMilliseconds, formatElapsedSeconds } from '../../lib/duration';
 import { isBundledNativeSource } from '../../lib/inferenceUx';
 import { estimateTokens } from '../../lib/telemetry';
@@ -21,6 +21,7 @@ interface Props {
   context: ContextReport | null;
   /** The open conversation, for the carbon badge. */
   thread: { id: string; title: string } | null;
+  onRecover?: () => void;
   /** The source handling the current turn, used only for honest performance guidance. */
   source: ProviderConfig | null;
   /** The model the next request will use, for the thinking control. */
@@ -81,7 +82,7 @@ const toldBefore = (memory: ContextReport['memory']): string => {
   return parts.length ? `Given before it started: ${parts.join(', ')}. ` : '';
 };
 
-export function ChatHeader({ stats, inference, sessionStartedAt, error, context, thread, source, modelId, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
+export function ChatHeader({ stats, inference, sessionStartedAt, error, context, thread, onRecover, source, modelId, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
   const [notesThread, setNotesThread] = useState<{ id: string; title: string } | null>(null);
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
@@ -219,6 +220,10 @@ export function ChatHeader({ stats, inference, sessionStartedAt, error, context,
           {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {onRecover && <button type="button" onClick={onRecover} aria-label="Recover into a new chat" title="Recover into a new chat"
+            className="rounded-md p-1.5 text-ink-3 transition hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70">
+            <GitBranchPlus size={15} />
+          </button>}
           {thread && <button type="button" onClick={() => setNotesThread({ ...thread })} aria-label="Chat notes" title="Notes for this chat"
             className="rounded-md p-1.5 text-ink-3 transition hover:bg-surface-3 hover:text-ink"><NotebookPen size={15} /></button>}
           {coordination && <button type="button" onClick={coordination.onToggle} aria-pressed={coordination.open} aria-label={`Connected chats${coordination.pending ? `, ${coordination.pending} queued notes` : ''}`} title="Connect chats in the same working folder and review agent notes" className={`inline-flex items-center gap-1 rounded-md p-1.5 transition ${coordination.open ? 'bg-primary/15 text-primary' : 'text-ink-3 hover:bg-surface-3 hover:text-ink'}`}><Link2 size={15} />{coordination.pending > 0 && <span className="rounded bg-primary px-1 text-[10px] font-medium text-on-primary">{coordination.pending > 99 ? '99+' : coordination.pending}</span>}</button>}

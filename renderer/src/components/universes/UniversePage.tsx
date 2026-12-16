@@ -6,6 +6,7 @@ import { ImageWorkbench } from './image/ImageWorkbench';
 import { ImageGenerationPanel } from './image/ImageGenerationPanel';
 import { AudioWorkbench } from './audio/AudioWorkbench';
 import { AudioGenerationPanel } from './audio/AudioGenerationPanel';
+import { AblationWorkbench } from './ablation/AblationWorkbench';
 import {
   ArrowUpRight,
   Atom,
@@ -13,6 +14,7 @@ import {
   ChevronDown,
   Clapperboard,
   Code2,
+  FlaskConical,
   Image,
   KeyRound,
   Layers,
@@ -89,7 +91,15 @@ interface Props {
 }
 
 /** Manifest icon names resolved against the few we actually draw. */
-const ICONS: Record<string, LucideIcon> = { Code2, Clapperboard, Layers, Atom, Image, AudioLines };
+export const ICONS: Record<string, LucideIcon> = {
+  Code2,
+  Clapperboard,
+  Layers,
+  Atom,
+  Image,
+  AudioLines,
+  FlaskConical,
+};
 
 const icon = (name: string): LucideIcon => ICONS[name] ?? Atom;
 
@@ -136,7 +146,7 @@ function RegionHandle({
  * "what am I entitled to and until when" — and a page that only appears once something has
  * lapsed is a page people meet for the first time at the worst moment.
  */
-function LicencePanel({
+export function LicencePanel({
   universes,
   onChanged,
 }: {
@@ -256,6 +266,7 @@ export function UniversePage({ onLeave, onOpenPage, onManageConnections, atoma }
   const [activeId, setActiveId] = useState<string>(DEFAULT_UNIVERSE_ID);
   const [imageContext, setImageContext] = useState('Image workbench');
   const [audioContext, setAudioContext] = useState('Audio workbench');
+  const [ablationContext, setAblationContext] = useState('Heretic Ablation Studio');
 
   /**
    * Choose a universe, or leave for the page that serves it.
@@ -365,12 +376,13 @@ export function UniversePage({ onLeave, onOpenPage, onManageConnections, atoma }
   const atomaContext = useMemo(() => {
     if (activeId === 'image') return imageContext;
     if (activeId === 'audio') return audioContext;
+    if (activeId === 'heretic-ablation') return ablationContext;
     if (activeId !== 'movie' || !production) return `Universe: ${active?.manifest.name ?? 'none'}`;
     const shot = production.shots.find((entry) => entry.id === selectedShotId);
     const parts = [production.title, `${production.cut.length} shot${production.cut.length === 1 ? '' : 's'} in the cut`];
     if (shot) parts.push(`selected: ${shot.slug}`);
     return parts.join(' · ');
-  }, [activeId, production, selectedShotId, active?.manifest.name, imageContext, audioContext]);
+  }, [activeId, production, selectedShotId, active?.manifest.name, imageContext, audioContext, ablationContext]);
 
   const atomaPlacement = active?.layout.atoma ?? null;
   const atomaOpen = atomaPlacement?.open === true;
@@ -652,7 +664,7 @@ export function UniversePage({ onLeave, onOpenPage, onManageConnections, atoma }
             <button
               type="button"
               onClick={() => ['image', 'audio'].includes(activeId) ? (onManageConnections ?? (() => onOpenPage('settings')))() : setSettingsOpen((open) => !open)}
-              title={['image', 'audio'].includes(activeId) ? 'Manage connections' : 'Panels, generators and licences'}
+              title={['image', 'audio'].includes(activeId) ? 'Manage connections' : activeId === 'heretic-ablation' ? 'Licences' : 'Panels, generators and licences'}
               className={`rounded p-1.5 transition ${settingsOpen ? 'bg-surface-3 text-ink' : 'text-ink-3 hover:bg-surface-3 hover:text-ink'}`}
             >
               <Settings2 size={14} />
@@ -710,6 +722,12 @@ export function UniversePage({ onLeave, onOpenPage, onManageConnections, atoma }
       ) : activeId === 'audio' ? (
         <AudioWorkbench documentId={productionId} onDocumentChange={setProductionId} onContextChange={setAudioContext}
           renderGeneration={(view, _accept, placement) => <AudioGenerationPanel view={view} placement={placement} onManageConnections={onManageConnections ?? (() => onOpenPage('settings'))} />} />
+      ) : activeId === 'heretic-ablation' ? (
+        <AblationWorkbench
+          settingsOpen={settingsOpen}
+          settings={<LicencePanel universes={universes} onChanged={refresh} />}
+          onContextChange={setAblationContext}
+        />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1">

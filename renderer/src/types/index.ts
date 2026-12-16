@@ -2,6 +2,8 @@ export type Role = 'user' | 'assistant' | 'system';
 export type { VoiceGuidance } from '../../../src/api/voice';
 export type { AskAnswer, AskOption, AskOutcome, AskOutcomeKind, AskQuestion } from '../../../src/api/ask';
 import type { AskOutcome, AskQuestion } from '../../../src/api/ask';
+export type { AchievementReward, AchievementSeries, AchievementTile, AchievementsView } from '../../../src/api/achievements';
+import type { AchievementsAPI } from '../../../src/api/achievements';
 
 /**
  * The nudge that a question is waiting, as the window receives it.
@@ -45,6 +47,7 @@ export interface Attachment {
   name: string;
   size: number;
   content: string;
+  imageAssetId?: string;
 }
 
 /** What a tool is allowed to do, which is what the permission modes gate on. */
@@ -178,6 +181,7 @@ export type AppPage =
   | 'prompt-studio'
   | 'whatsnew'
   | 'hub'
+  | 'achievements'
   | 'memory'
   | 'pull-requests'
   | 'skills'
@@ -489,6 +493,7 @@ export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  annotations?: import('@modelcontextprotocol/sdk/types.js').ToolAnnotations;
   enabled: boolean;
 }
 
@@ -1657,6 +1662,8 @@ declare global {
       imageGeneration: import('../../../src/api/imageGeneration').ImageGenerationAPI;
       audioEditor: import('../../../src/api/audioEditor').AudioEditorAPI;
       audioGeneration: import('../../../src/api/audioGeneration').AudioGenerationAPI;
+      /** Heretic Ablation Studio's evaluation-report import. Inert data; no inference route. */
+      ablationStudio: import('../../../src/api/ablationStudio').AblationStudioAPI;
       model: {
         get(): Promise<ModelChoice | null>;
         set(providerId: string, modelId: string, workloadId?: string): Promise<ModelChoice>;
@@ -1696,6 +1703,7 @@ declare global {
         list(): Promise<SourceResidency[]>;
         unload(sourceId: string, modelId: string): Promise<void>;
       };
+      chatAttachments: import('../../../src/api/chatAttachments').ChatAttachmentsAPI;
       chat: {
         complete(request: any): Promise<string>;
         startStream(request: any): Promise<void>;
@@ -1868,6 +1876,26 @@ declare global {
         /** Opens a text file the conversation wrote, or shows anything else in its folder. */
         open(path: string): Promise<'opened' | 'revealed'>;
       };
+      /**
+       * Folders tools may use besides the project. Mirrors `src/preload/index.ts`; this type is
+       * hand-written, so a method added there and forgotten here is invisible to tsc.
+       */
+      toolGrants?: {
+        state(): Promise<unknown>;
+        grant(path: string, reason?: string): Promise<unknown>;
+        revoke(path: string): Promise<unknown>;
+        setUnbounded(on: boolean): Promise<unknown>;
+        revokeAll(): Promise<unknown>;
+        choose(): Promise<unknown>;
+        onChanged?(callback: (state: unknown) => void): () => void;
+      };
+      /**
+       * Unlocks. Typed from the shared `AchievementsAPI` rather than hand-written, so a method
+       * added to the preload and forgotten here is a type error rather than a silent undefined.
+       * Optional like every namespace here: the preload loads once at start, so a window opened
+       * before this shipped has no such object.
+       */
+      achievements?: AchievementsAPI;
       preview: {
         /** The pixels behind a path, fetched only when something is about to draw them. */
         image(path: string, workspace: string | undefined, inline?: boolean): Promise<PreviewImage>;
@@ -2083,7 +2111,10 @@ declare global {
       onRemotePairingInvalidated(callback: (event: { offerId: string }) => void): () => void;
       onConversationsChanged(callback: (event: {
         change: { kind: string; revision: number; threadId?: string; threadRevision?: number };
+        /** Whole store, unless `partial` — then only the thread named by `change.threadId`. */
         stored: StoredConversations;
+        /** Set when `stored` carries one thread. Never retain such a payload as the full store. */
+        partial?: boolean;
       }) => void): () => void;
       onAgentActivity(callback: (activity: ToolActivity) => void): () => void;
       onAgentContent(callback: (chunk: { taskId: string; content: string; sessionId?: string; revision?: number; contentOffset?: number }) => void): () => void;

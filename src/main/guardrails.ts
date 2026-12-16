@@ -40,7 +40,7 @@ export interface GuardrailSettings {
   turnBudget: GuardrailLimit;
   /** Consecutive replies asking for more tool calls than one reply may carry. Ends as `flooding`. */
   batchOverrun: GuardrailLimit;
-  /** Identical calls, same arguments, in a row. Ends as `stalled`. */
+  /** Consecutive identical calls or cycles with unchanged tool results. Ends as `stalled`. */
   repeatedCalls: GuardrailLimit;
   /** Replies claiming completion while doing no productive work. Ends as `no-progress`. */
   completionClaims: GuardrailLimit;

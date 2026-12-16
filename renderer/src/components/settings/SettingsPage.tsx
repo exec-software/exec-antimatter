@@ -160,7 +160,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 <HardwareAccelerationSection />
                 <FileHistorySection />
                 <WhiteboardSection />
-                <ImpulseSection />
+                <ImpulseSection sources={sources} />
               </>}</div>
               <div hidden={section !== 'models'}>{shown('models') && <>
                 {section === 'models' && content?.models ? <section aria-label="Model library" className="mb-6">{content.models}</section> : <div className="mb-4 flex flex-wrap items-center gap-2">

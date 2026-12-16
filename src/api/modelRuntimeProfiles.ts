@@ -2,7 +2,18 @@ export const MODEL_RUNTIME_PROFILE_LIMITS = {
   minContextTokens: 512,
   maxContextTokens: 2_097_152,
   maxParallel: 16,
-  maxTotalContextTokens: 2_097_152,
+  /**
+   * `contextTokens x parallel`, which is what llama.cpp is actually asked for at load.
+   *
+   * Raised from 2,097,152 on 2026-12-04. That number quietly assumed a window and a slot count
+   * could not both be large, which stopped being true: Qwen4-35B-A3B keeps a growing KV cache on
+   * only 10 of its 41 layers, so four slots at its native 1,048,576 window fit in 89 GiB and ran
+   * on this box — a configuration the old cap refused as impossible while the engine was serving
+   * it. The cap's job is to reject a typo, not to predict a machine it cannot measure; an
+   * allocation that does not fit fails at load with the engine's own error, which is where that
+   * belongs.
+   */
+  maxTotalContextTokens: 8_388_608,
 } as const;
 
 export interface RuntimeProfileSettings {

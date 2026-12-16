@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import type { AppearanceSettings } from '../../../../src/api/appearance';
 import { THEME_PRESETS, themeDefinitionFor, validateThemeDefinition } from '../../../../src/api/themes';
+import { record as recordAchievement } from '../../achievements';
 import { themeVariantFor } from '../../theme';
 
 const MAX_THEME_BYTES = 24 * 1024;
@@ -36,7 +37,7 @@ export function ThemeLibraryPanel({ settings, disabled, onChange }: {
     <p className="mt-1 text-xs text-ink-2">Colors for the app, code editor, and terminal. Every palette has dark and light variants.</p>
     <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
       {THEME_PRESETS.map((theme) => <button key={theme.id} type="button" aria-pressed={settings.themePreset === theme.id}
-        onClick={() => { setError(''); void onChange({ themePreset: theme.id as AppearanceSettings['themePreset'], useThemeAccent: true }); }}
+        onClick={() => { setError(''); recordAchievement('themes.applied'); void onChange({ themePreset: theme.id as AppearanceSettings['themePreset'], useThemeAccent: true }); }}
         className={`rounded border p-3 text-left text-xs ${settings.themePreset === theme.id ? 'border-primary' : 'border-line'}`}
         style={{ background: theme[settings.theme].ui.surface, color: theme[settings.theme].ui.ink }}>
         <span className="block font-medium">{theme.name}</span>

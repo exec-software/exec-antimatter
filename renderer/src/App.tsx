@@ -25,6 +25,7 @@ import { HAG_SOURCE_ID } from '../../src/api/hag';
 import { hagPreviewHistoryProblem, hagPreviewSubmissionProblem } from './lib/hagPreview';
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
+import { RecoverChatDialog, type RecoverChatOptions } from './components/chat/RecoverChatDialog';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ChatCoordinationPanel } from './components/ChatCoordinationPanel';
 import { BotChatPage, type PublicBotChatDraft } from './components/botChat/BotChatPage';
@@ -61,6 +62,8 @@ import type { ChatImportSource } from '../../src/api/chatImports';
 import { MemoryPage } from './components/memory/MemoryPage';
 import { EnvironmentPage } from './environment/EnvironmentPage';
 import { WhiteboardPage } from './components/whiteboard/WhiteboardPage';
+import { AchievementsPage } from './components/achievements/AchievementsPage';
+import { record as recordAchievement } from './achievements';
 import { UniversePage } from './components/universes/UniversePage';
 import { AtomaDock } from './components/universes/AtomaDock';
 import { PageErrorBoundary } from './components/PageErrorBoundary';
@@ -104,6 +107,7 @@ import { currentTurns, subscribeTurns, updateTurns } from './lib/liveTurnsStore'
 import { reconcileRemoteTurns, remoteTurnForRun, subscribeRemoteTurns } from './lib/remoteDesktopTurns';
 import { select as selectTerminal, start as startTerminal } from './plugins/terminal/session';
 import { pinThread, restorable, unpinThread } from './lib/pins';
+import { prepareRecoveryHistory } from './lib/recoveryHistory';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
 import { resolveConversationModel } from './lib/modelSelection';
 import { followUpSuggestion } from './lib/followUpSuggestion';
@@ -310,6 +314,29 @@ export default function App() {
   const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+
+  /**
+   * Navigation taps for the unlock grid. One effect rather than a call on every control that can
+   * reach these pages: arriving is what counts, and however you got here is the same arrival.
+   */
+  useEffect(() => {
+    if (page === 'whiteboard') recordAchievement('whiteboard.opened');
+    if (page === 'hub') recordAchievement('library.opened');
+  }, [page]);
+
+  /**
+   * One line per unlock, and then it stops talking about it. The grid in the Desk is where the
+   * detail lives; a toast that explained the whole thing would make the second unlock a chore
+   * and the fifth an interruption.
+   */
+  useEffect(() => {
+    const api = window.electronAPI?.achievements;
+    if (!api?.onUnlocked) return;
+    return api.onUnlocked((tile) => {
+      if (tile.state !== 'unlocked') return;
+      showToast({ tone: 'success', key: `achievement:${tile.id}`, title: `Unlocked — ${tile.name}`, body: tile.description });
+    });
+  }, []);
   const { state: publicBotChat } = useBotChatState(window.electronAPI.botChat, true);
   const publicBotChatDrafts = useState<Record<string, PublicBotChatDraft>>({});
   const [importSource, setImportSource] = useState<ChatImportSource>('claude');
@@ -341,6 +368,7 @@ export default function App() {
   }, [openSettings]);
   /** The conversation the delete dialog is asking about; null when it is closed. */
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
+  const [recovery, setRecovery] = useState<{ thread: Thread; runId: string | null; directory: string | null } | null>(null);
   /** Optimistic boundary for the main-process conversation repository. */
   const [conversationRevision, setConversationRevision] = useState(0);
   /** Who Antimatter is talking to, so the app can use a name it has been told. */
@@ -363,6 +391,7 @@ export default function App() {
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
   /** The selected resource in the dockable Preview tool panel. */
   const [previewSelection, setPreviewSelection] = useState<{ threadId: string; preview: ConversationPreview } | null>(null);
+  const [imageEditorOpen, setImageEditorOpen] = useState(false);
   // Scope before children render: clearing only in an effect briefly mounts the previous
   // conversation's native page in the new conversation's panel.
   const openPreview = previewSelection?.threadId === activeThreadId ? previewSelection.preview : null;
@@ -421,6 +450,22 @@ export default function App() {
   turnsRef.current = turns;
   pageRef.current = page;
 
+  // Screenshot paste also works after clicking the transcript. Editors keep their own paste behavior.
+  useEffect(() => {
+    const pasteIntoChat = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !event.clipboardData || pageRef.current !== 'chat' ||
+          !hydratedRef.current || restartPreparingRef.current) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable], [role="textbox"]')) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      const composer = composerRef.current;
+      if (!composer?.attachClipboardImages(event.clipboardData)) return;
+      event.preventDefault();
+      composer.focus();
+    };
+    window.addEventListener('paste', pasteIntoChat);
+    return () => window.removeEventListener('paste', pasteIntoChat);
+  }, []);
+
   /**
    * Every change to the turn map goes through here, so the ref leads the state by exactly the
    * changes made since the last render.
@@ -434,6 +479,27 @@ export default function App() {
     turnsRef.current = updateTurns(change);
   }, []);
 
+  const restoreSteerDraft = useCallback((threadId: string, runId: string | null, text: string) => {
+    const snapshot = conversationSnapshotRef.current;
+    if (!snapshot.threads.some((thread) => thread.id === threadId)) return;
+    const steer = turnFor(turnsRef.current, threadId).steer;
+    if (steer?.runId === runId && steer?.note === text && steer?.delivered) return;
+    if (runId) changeTurns((current) => dropSteer(current, runId, { note: text, delivered: false }));
+    const prepend = (draft: Draft = { text: '', attachments: [] }): Draft =>
+      draft.text.trim() === text || draft.text.startsWith(`${text}\n\n`)
+        ? draft : { ...draft, text: [text, draft.text].filter(Boolean).join('\n\n') };
+    const composer = snapshot.activeThreadId === threadId && pageRef.current === 'chat' ? composerRef.current : null;
+    if (composer) {
+      const draft = prepend(composer.currentDraft());
+      composer.setText(draft.text);
+      setDrafts((previous) => ({ ...previous, [threadId]: draft }));
+    } else {
+      setDrafts((previous) => ({ ...previous, [threadId]: prepend(previous[threadId]) }));
+    }
+    showToast({ tone: 'warning', title: 'Steering was interrupted', body: 'Your note is back in the chat draft.',
+      key: `steer-draft:${runId ?? threadId}` });
+  }, [changeTurns]);
+
   // A phone owns its turn in main, including when this renderer was opened after it started.
   // Subscribe before the initial read so a slow read cannot undo a newer lifecycle event.
   const applyRemoteTurns = useCallback((snapshot: RemoteDesktopTurnsSnapshot) => {
@@ -441,12 +507,13 @@ export default function App() {
     remoteTurnsRevisionRef.current = snapshot.revision;
     const before = turnsRef.current;
     changeTurns((current) => reconcileRemoteTurns(current, snapshot, providers, Date.now()));
-    for (const turn of Object.values(before)) {
+    for (const [threadId, turn] of Object.entries(before)) {
       if (!turn.remote || !turn.runId || Object.values(turnsRef.current).some((current) => current.runId === turn.runId)) continue;
+      if (turn.steer && !turn.steer.delivered) restoreSteerDraft(threadId, turn.runId, turn.steer.note);
       reasoningStream.take(turn.remote.responseMessageId);
       stoppedRunsRef.current.delete(turn.runId);
     }
-  }, [changeTurns, providers, reasoningStream]);
+  }, [changeTurns, providers, reasoningStream, restoreSteerDraft]);
   useEffect(() => subscribeRemoteTurns({
     snapshot: () => window.electronAPI.chat.remoteTurns(),
     subscribe: (listener) => window.electronAPI.onRemoteTurnsChanged(listener),
@@ -678,8 +745,11 @@ export default function App() {
   // thread so an unrelated local draft or in-flight desktop turn cannot be replaced wholesale.
   useEffect(
     () =>
-      window.electronAPI.onConversationsChanged(({ change, stored }) => {
-        if ((stored.revision ?? 0) >= (latestHostConversationsRef.current?.revision ?? 0)) {
+      window.electronAPI.onConversationsChanged(({ change, stored, partial }) => {
+        // A partial payload carries only the thread that changed, so it must not be kept as the
+        // newest whole store: the first load races this handler and adopts whatever is newest,
+        // and adopting one thread as the full set would drop every other conversation.
+        if (!partial && (stored.revision ?? 0) >= (latestHostConversationsRef.current?.revision ?? 0)) {
           latestHostConversationsRef.current = stored;
         }
         setConversationRevision((current) => Math.max(current, stored.revision ?? change.revision));
@@ -912,6 +982,9 @@ export default function App() {
     const state = await window.electronAPI.mcp.workspaceState(threadId);
     if (workspaceThreadRef.current !== threadId) return null;
     setWorkspaceState({ ...state, threadId });
+    // Either route -- picked from the dialog or bound by path -- means a project folder is now
+    // this conversation's, which is the thing worth counting.
+    recordAchievement('projects.opened');
     return state.path;
   }, [activeThreadId, checkpointForCoordination]);
 
@@ -923,6 +996,9 @@ export default function App() {
     const state = await window.electronAPI.mcp.workspaceState(threadId);
     if (workspaceThreadRef.current !== threadId) return null;
     setWorkspaceState({ ...state, threadId });
+    // Either route -- picked from the dialog or bound by path -- means a project folder is now
+    // this conversation's, which is the thing worth counting.
+    recordAchievement('projects.opened');
     return state.path;
   }, [activeThreadId, checkpointForCoordination]);
 
@@ -1246,6 +1322,9 @@ export default function App() {
       return false;
     }
 
+    // Past every early return above, so this counts turns that actually went out rather than
+    // attempts refused for want of a model or a free slot.
+    recordAchievement('messages.sent');
     const sentAt = Date.now();
     // A new turn starts with the saved selection. An old run's warning or late IPC failure
     // must not label this fresh run's permissions uncertain.
@@ -1339,6 +1418,10 @@ export default function App() {
       } finally {
         pendingDispatchRef.current.delete(assistantMessageId);
         const finishedAt = Date.now();
+        const steer = turnFor(turnsRef.current, activeThreadId).steer;
+        if (steer?.runId === assistantMessageId && !steer.delivered) {
+          restoreSteerDraft(activeThreadId, assistantMessageId, steer.note);
+        }
         // A response owns its conversation's controls until it settles. `endTurn` matches on the
         // run, so an older completion unwinding late cannot release the run that replaced it.
         changeTurns((current) => endTurn(current, assistantMessageId, { failed, finishedAt }));
@@ -1487,20 +1570,27 @@ export default function App() {
 
   /** Queues a note for this conversation's turn, to land when its model is between things. */
   const handleSteer = (text: string) => {
-    const runId = runOf(turnsRef.current, activeThreadId);
+    const threadId = activeThreadId;
+    if (!threadId) return;
+    const runId = runOf(turnsRef.current, threadId);
     // No run means the turn ended between the keystroke and the submit; send it as a message.
     if (!runId) {
-      handleSubmit(text, []);
+      if (!handleSubmit(text, [])) queueMicrotask(() => restoreSteerDraft(threadId, null, text));
       return;
     }
     changeTurns((current) => queueSteer(current, runId, text));
-    window.electronAPI.chat.steer(runId, text, false).catch(console.error);
+    void window.electronAPI.chat.steer(runId, text, false)
+      .then((accepted) => { if (!accepted) restoreSteerDraft(threadId, runId, text); })
+      .catch(() => restoreSteerDraft(threadId, runId, text));
   };
 
   const handleSteerNow = () => {
     const pending = activeTurn.steer;
-    if (!pending) return;
-    window.electronAPI.chat.steer(pending.runId, pending.note, true).catch(console.error);
+    const threadId = activeThreadId;
+    if (!pending || !threadId) return;
+    void window.electronAPI.chat.steer(pending.runId, pending.note, true)
+      .then((accepted) => { if (!accepted) restoreSteerDraft(threadId, pending.runId, pending.note); })
+      .catch(() => restoreSteerDraft(threadId, pending.runId, pending.note));
   };
 
   const handleCancelSteer = () => {
@@ -1511,18 +1601,54 @@ export default function App() {
   };
 
   /** Stops this conversation's turn. What it wrote stays; the main process closes the stream. */
-  const handleStopTurn = () => {
-    const runId = runOf(turnsRef.current, activeThreadId);
-    if (!runId) return;
+  const stopChatTurn = (threadId: string | null) => {
+    const runId = runOf(turnsRef.current, threadId);
+    if (!threadId || !runId) return;
     // Before either path below settles the turn, so its `finally` sees that this was deliberate.
     stoppedRunsRef.current.add(runId);
     const pending = pendingDispatchRef.current.get(runId);
     if (pending) {
       pending.cancelled = true;
+      const steer = turnFor(turnsRef.current, threadId).steer;
+      if (steer && !steer.delivered) restoreSteerDraft(threadId, runId, steer.note);
       changeTurns((current) => endTurn(current, runId, { failed: false, finishedAt: Date.now() }));
       return;
     }
     window.electronAPI.chat.cancel(runId).catch(console.error);
+  };
+  const handleStopTurn = () => stopChatTurn(activeThreadId);
+
+  const openRecovery = () => {
+    if (!activeThread?.messages.length) return;
+    const turn = turnFor(turnsRef.current, activeThread.id);
+    const responseId = turn.remote?.responseMessageId ?? turn.runId;
+    setRecovery({
+      thread: { ...activeThread, messages: activeThread.messages.filter((message) => message.id !== responseId) },
+      runId: turn.runId,
+      directory: currentWorkspaceState?.confirmed && currentWorkspaceState.available !== false && currentWorkspaceState.path === workspace
+        ? workspace : null,
+    });
+  };
+
+  const createRecoveryChat = (options: RecoverChatOptions) => {
+    if (!recovery) return;
+    const { thread, runId, directory } = recovery;
+    const next: Thread = {
+      ...createNewThread(sidebarProjectForThread(sidebarWorkspace.state, thread),
+        thread.providerId ?? activeProviderId, thread.modelId ?? activeModelId),
+      title: options.title,
+      messages: options.throughMessageId ? prepareRecoveryHistory(thread.messages, options.throughMessageId) : [],
+      directory,
+      accessMode: thread.accessMode === 'read' ? 'read' : 'ask',
+      ...(options.pin ? { pinnedAt: Date.now() } : {}),
+    };
+    if (options.stopOriginal && runId && runOf(turnsRef.current, thread.id) === runId) stopChatTurn(thread.id);
+    setThreads((previous) => [next, ...previous]);
+    setActiveThreadId(next.id);
+    setOpenSubagentId(null);
+    setPage('chat');
+    setRecovery(null);
+    requestAnimationFrame(() => composerRef.current?.focus());
   };
 
   const handleNewThread = () => {
@@ -1804,6 +1930,20 @@ export default function App() {
     });
   }, []);
 
+  const handleLateAttachments = useCallback((threadId: string, attachments: Attachment[]) => {
+    const snapshot = conversationSnapshotRef.current;
+    if (!snapshot.threads.some((thread) => thread.id === threadId)) return;
+    const composer = pageRef.current === 'chat' && snapshot.activeThreadId === threadId ? composerRef.current : null;
+    if (composer) {
+      composer.appendAttachments(attachments);
+      return;
+    }
+    setDrafts((current) => {
+      const draft = current[threadId] ?? { text: '', attachments: [] };
+      return { ...current, [threadId]: { ...draft, attachments: [...draft.attachments, ...attachments] } };
+    });
+  }, []);
+
   const emptyState = !activeThread || activeThread.messages.length === 0;
   const panelFits = conversationWidth >= PANEL_MIN_AREA;
   const panelShown = viewMode === 'transcript' && !emptyState && panelOpen && panelFits;
@@ -1832,7 +1972,7 @@ export default function App() {
   }, [activeThreadId, revealPreview]);
   const previewItems = useMemo(() => conversationPreviews(activeThread?.messages ?? []), [activeThread?.messages]);
   const showHagWelcome = setupResolved && hydrated && !!hagExperimental.state?.showWelcome
-    && !showSetup && !pendingDelete && !restartPreparing && !sourceLoading
+    && !showSetup && !pendingDelete && !recovery && !imageEditorOpen && !restartPreparing && !sourceLoading
     && !voiceConfiguration?.state.active && !Object.values(turns).some((turn) => turn.runId !== null);
   const previewPanel = useMemo(() => ({
     conversationId: activeThreadId,
@@ -1841,19 +1981,33 @@ export default function App() {
     workspace,
     onSelect: (preview: ConversationPreview) => setPreviewSelection({ threadId: activeThreadId, preview }),
     onClear: () => setPreviewSelection(null),
-    suspended: !!restartPreparing || !!pendingDelete || showSetup || showHagWelcome,
-  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete, showSetup, showHagWelcome]);
+    suspended: !!restartPreparing || !!pendingDelete || !!recovery || imageEditorOpen || showSetup || showHagWelcome,
+  }), [activeThreadId, openPreview, previewItems, activeThread?.directory, workspace, restartPreparing, pendingDelete, recovery, imageEditorOpen, showSetup, showHagWelcome]);
+  const addImageDraft = useCallback((attachment: Attachment, comment?: string) => {
+    if (pageRef.current !== 'chat' || conversationSnapshotRef.current.activeThreadId !== activeThreadId ||
+        restartPreparingRef.current || !attachment.imageAssetId || !composerRef.current) return false;
+    composerRef.current.appendAttachments([attachment], comment);
+    requestAnimationFrame(() => {
+      if (pageRef.current === 'chat' && conversationSnapshotRef.current.activeThreadId === activeThreadId) {
+        composerRef.current?.focus();
+      }
+    });
+    return true;
+  }, [activeThreadId]);
   const conversationUi = useMemo(
     () => ({
       assistantName: assistant.name,
       openSubagent: showSubagent,
       openPreview: showPreview,
+      addImageDraft: resolvedProvider?.id === HAG_SOURCE_ID ? undefined : addImageDraft,
+      setImageEditorOpen,
       waitingOnAgents,
       activeWorkspace: workspace,
       reasoning: reasoningStream.read,
       importedHistory: !!activeThread?.importedFrom,
     }),
-    [assistant.name, showPreview, showSubagent, waitingOnAgents, activeThread?.directory, activeThread?.importedFrom, workspace, reasoningStream.read]
+    [assistant.name, showPreview, showSubagent, addImageDraft, resolvedProvider?.id, waitingOnAgents,
+      activeThread?.importedFrom, workspace, reasoningStream.read]
   );
 
   const renderConversation = (thread: Thread) => {
@@ -2076,6 +2230,8 @@ export default function App() {
                   threadTitle={activeThread?.title || 'New chat'}
                   onLeave={() => setPage('chat')}
                 />
+              ) : page === 'achievements' ? (
+                <AchievementsPage onLeave={() => setPage('chat')} />
               ) : page === 'environment' ? (
                 <EnvironmentPage onLeave={() => setPage('chat')}
                   workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
@@ -2099,6 +2255,7 @@ export default function App() {
                     error={activeTurn.error}
                     context={activeTurn.context}
                     thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
+                    onRecover={activeThread?.messages.length ? openRecovery : undefined}
                     source={activeTurn.runId ? activeTurn.source : resolvedProvider ?? null}
                     modelId={selectedModel?.id ?? ''}
                     viewMode={viewMode}
@@ -2193,6 +2350,7 @@ export default function App() {
                     threadId={activeThreadId}
                     draft={drafts[activeThreadId]}
                     onDraftChange={handleDraftChange}
+                    onLateAttachments={handleLateAttachments}
                     onSubmit={handleSubmit}
                     // Loading blocks new requests while Stop and model selection stay available.
                     disabled={
@@ -2282,6 +2440,13 @@ export default function App() {
           />
         )}
 
+        {recovery && <RecoverChatDialog
+          sourceTitle={recovery.thread.title}
+          messages={recovery.thread.messages}
+          running={!!recovery.runId && runOf(turns, recovery.thread.id) === recovery.runId}
+          onCreate={createRecoveryChat}
+          onClose={() => setRecovery(null)}
+        />}
         {pendingDelete && (
           <ConfirmDialog
             title="Delete this conversation?"

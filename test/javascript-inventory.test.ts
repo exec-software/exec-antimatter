@@ -19,7 +19,7 @@ function fixture(t: { after(fn: () => void): void }) {
   const pkg = { name: 'fixture', version: '1.0.0', license: 'MIT', dependencies: { runtime: '1.0.0', shared: '1.0.0' },
     devDependencies: { electron: '44.10.2', builder: '1.0.0' }, build: { linux: { executableName: 'fixture-app' } } };
   const lock: any = { name: pkg.name, version: pkg.version, lockfileVersion: 3, packages: { '': pkg } };
-  const raw: any = { bomFormat: 'CycloneDX', specVersion: '1.5', metadata: { tools: [{ vendor: 'npm', name: 'cli', version: '10.9.3' }] },
+  const raw: any = { bomFormat: 'CycloneDX', specVersion: '1.5', metadata: { tools: [{ vendor: 'npm', name: 'cli', version: '11.21.3' }] },
     components: [], dependencies: [{ ref: 'fixture@1.0.0', dependsOn: ['runtime@1.0.0', 'shared@1.0.0', 'builder@1.0.0'] }] };
   const archive: Record<string, string> = { 'package.json': JSON.stringify(pkg) };
   const addPackage = (name: string, location = `node_modules/${name}`, development = false, packaged = true) => {
@@ -27,10 +27,14 @@ function fixture(t: { after(fn: () => void): void }) {
     lock.packages[location] = { version: '1.0.0', license: 'MIT', integrity: `sha512-${Buffer.alloc(64).toString('base64')}`, ...(development ? { dev: true } : {}) };
     write(root, `${location}/package.json`, JSON.stringify(metadata));
     write(root, `${location}/LICENSE`, `MIT notice for ${name}\n`);
-    raw.components.push({ name, version: '1.0.0', 'bom-ref': `${name}@1.0.0`, purl: `pkg:npm/${name}@1.0.0`,
-      licenses: [{ license: { id: 'MIT' } }], hashes: [{ alg: 'SHA-512', content: Buffer.alloc(64).toString('hex') }],
-      properties: [{ name: 'cdx:npm:package:path', value: location },
-        ...(development ? [{ name: 'cdx:npm:package:development', value: 'true' }] : [])] });
+    // npm 11 dedupes components by name@version and no longer reports an install path, so a
+    // second copy of a package at another location adds a lock entry and a directory on disk but
+    // no new component. Install locations come from the lock instead.
+    if (!raw.components.some((item: any) => item['bom-ref'] === `${name}@1.0.0`)) {
+      raw.components.push({ name, version: '1.0.0', 'bom-ref': `${name}@1.0.0`, purl: `pkg:npm/${name}@1.0.0`,
+        licenses: [{ license: { id: 'MIT' } }], hashes: [{ alg: 'SHA-512', content: Buffer.alloc(64).toString('hex') }],
+        properties: development ? [{ name: 'cdx:npm:package:development', value: 'true' }] : [] });
+    }
     raw.dependencies.push({ ref: `${name}@1.0.0`, dependsOn: [] });
     if (packaged) {
       archive[`${location}/package.json`] = JSON.stringify(metadata);

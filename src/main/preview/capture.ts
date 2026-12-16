@@ -108,10 +108,14 @@ function readWorkspaceFile(path: string, workspace: string): Buffer {
 
 /** Reads an image file, or says why it is not one. The path is rebound to its workspace here. */
 export function loadImage(path: string, workspace: string): LoadedImage {
-  const bytes = readWorkspaceFile(path, workspace);
+  return decodeImage(readWorkspaceFile(path, workspace), path);
+}
+
+/** Checks encoded dimensions before starting the native decoder. */
+export function decodeImage(bytes: Buffer, label: string): LoadedImage {
   const mediaType = mediaTypeOf(bytes);
   if (!mediaType) {
-    throw new Error(`${path} is not an image Antimatter can read — ${READABLE_IMAGES} are.`);
+    throw new Error(`${label} is not an image Antimatter can read — ${READABLE_IMAGES} are.`);
   }
 
   // Header inspection happens before nativeImage is allowed to allocate decoded pixels. The
@@ -119,7 +123,7 @@ export function loadImage(path: string, workspace: string): LoadedImage {
   boundedEncodedImageDimensions(bytes, mediaType);
 
   const image = nativeImage.createFromBuffer(bytes);
-  if (image.isEmpty()) throw new Error(`${path} is a ${mediaType} file that could not be decoded.`);
+  if (image.isEmpty()) throw new Error(`${label} is a ${mediaType} file that could not be decoded.`);
   const { width, height } = image.getSize();
   boundedDimensions(width, height);
   return { bytes, mediaType, width, height, native: image };

@@ -278,6 +278,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
     // `assertHagPreview` and the history fixtures both pin it — and it already reports progress
     // through its own native runtime. That is why HAG's cache bar was the one that still worked.
     if (this.config.id === HAG_SOURCE_ID) return false;
+    if (this.config.kind === 'beholdd' && this.config.nativeBeholdd) return false;
     return ['llama-cpp', 'beholdd'].includes(this.config.kind ?? '');
   }
 

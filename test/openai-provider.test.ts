@@ -39,6 +39,52 @@ test('compatible requests refuse credential-bearing redirects', async () => {
   }
 });
 
+test('verified native Laguna uses its thinking switch and excludes proxy progress', async () => {
+  const previous = globalThis.fetch;
+  const bodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_input, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }) as typeof fetch;
+  try {
+    const source = { ...config, kind: 'beholdd' as const };
+    const native = new OpenAICompatibleProvider({ ...source, nativeBeholdd: { architectures: ['laguna'] } });
+    const proxy = new OpenAICompatibleProvider(source);
+    const turn = { ...request, thinkingLevel: 'off' as const, maxTokens: 48 };
+    await native.stream(turn, () => {});
+    await proxy.stream(turn, () => {});
+    assert.equal(bodies[0].enable_thinking, false);
+    assert.equal(bodies[0].max_tokens, 48);
+    assert.equal('return_progress' in bodies[0], false);
+    assert.equal('enable_thinking' in bodies[1], false);
+    assert.equal(bodies[1].return_progress, true);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+test('a running-endpoint stream tracks activity without invoking managed engine preparation', async () => {
+  const manager = ProviderManager.fromConfigs([config]);
+  manager.usePrepareProvider(async () => { throw new Error('Engine preparation must stay out of background requests'); });
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url) => {
+    assert.equal(String(url), 'http://inference.test/v1/chat/completions');
+    assert.equal(manager.busy(config.id), true);
+    return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }) as typeof fetch;
+  try {
+    const result = await manager.getRunningEndpointProvider(config.id)!.stream(request, () => {});
+    assert.equal(result.content, 'ok');
+    assert.equal(manager.busy(config.id), false);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 const encoder = new TextEncoder();
 
 function chunkedSseResponse(source: string, cuts: number[]): Response {

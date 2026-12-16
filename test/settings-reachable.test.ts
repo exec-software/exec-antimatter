@@ -46,7 +46,7 @@ test('each Settings flag has a section mounted on the page', () => {
   for (const flag of SETTINGS_FLAGS) {
     const section = sections[flag];
     assert.match(page, new RegExp(`import \\{ ${section} \\}`), `${flag} has no ${section} import`);
-    assert.match(page, new RegExp(`<${section} />`), `${flag}'s ${section} is imported but never rendered`);
+    assert.match(page, new RegExp(`<${section}\\b[^>]* />`), `${flag}'s ${section} is imported but never rendered`);
   }
 });
 
@@ -96,7 +96,7 @@ test('turning every stop condition off says plainly what is left', () => {
 
 test('the impulse panel offers its three permissions separately', () => {
   const markup = renderToStaticMarkup(createElement(ImpulsePanel, {
-    value: DEFAULT_IMPULSE, onChange: () => {}, disabled: false,
+    value: DEFAULT_IMPULSE, sources: [], onChange: () => {}, disabled: false,
   }));
 
   // Three switches, not one. Running, queueing work and interrupting the person are three
@@ -112,25 +112,37 @@ test('the impulse panel offers its three permissions separately', () => {
   assert.match(markup, /Nominate an agent/);
 });
 
-test('every impulse control but the master switch is dead while the loop is off', () => {
+const gateSource = {
+  id: 'separate-source', name: 'Separate source', baseUrl: 'http://127.0.0.1:6775/v1',
+  supportsStreaming: true, credentialConfigured: false, models: [{ id: 'small', name: 'Small model' }],
+};
+
+test('the impulse source and model can be selected while the loop is off', () => {
   const markup = renderToStaticMarkup(createElement(ImpulsePanel, {
-    value: DEFAULT_IMPULSE, onChange: () => {}, disabled: false,
+    value: DEFAULT_IMPULSE, sources: [gateSource], onChange: () => {}, disabled: false,
   }));
 
-  assert.equal(markup.match(/type="checkbox"/g)?.length, 3);
-  // The two consequential permissions and the three fields beside them: granting the loop
-  // permission to interrupt someone before it has ever run is not a decision anyone can make
-  // well, so the only live control is the one that starts the heartbeat.
-  assert.equal(markup.match(/disabled=""/g)?.length, 5);
+  assert.match(markup, /Impulse source/);
+  assert.match(markup, /Separate source/);
+  assert.match(markup, /Impulse model/);
+  assert.equal(markup.match(/type="checkbox"[^>]*disabled=""/g)?.length, 3);
   // And with the heartbeat off there is nothing to report, so no drives or journal are shown.
   assert.doesNotMatch(markup, /Decisions/);
   assert.doesNotMatch(markup, /Vigilance/);
+
+  const bound = renderToStaticMarkup(createElement(ImpulsePanel, {
+    value: { ...DEFAULT_IMPULSE, gateProvider: gateSource.id, gateModel: 'small' },
+    sources: [gateSource], onChange: () => {}, disabled: false,
+  }));
+  assert.match(bound, /Small model/);
+  assert.equal(bound.match(/type="checkbox"[^>]*disabled=""/g)?.length, 2);
 });
 
 test('the impulse panel shows the loop was thinking without being asked', () => {
-  const on = { ...DEFAULT_IMPULSE, enabled: true, mayAct: true, maySpeak: true, actAgentId: 'maintainer' };
+  const on = { ...DEFAULT_IMPULSE, enabled: true, gateProvider: gateSource.id, gateModel: 'small',
+    mayAct: true, maySpeak: true, actAgentId: 'maintainer' };
   const markup = renderToStaticMarkup(createElement(ImpulsePanel, {
-    value: on, onChange: () => {}, disabled: false,
+    value: on, sources: [gateSource], onChange: () => {}, disabled: false,
   }));
   assert.match(markup, /maintainer/, 'the nominated agent is named where the permission is granted');
   assert.doesNotMatch(markup, /Nominate an agent/);

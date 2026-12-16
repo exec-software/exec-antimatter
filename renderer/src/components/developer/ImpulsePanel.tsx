@@ -4,6 +4,7 @@ import type {
   ImpulseJournalEntry,
   ImpulseLoopState,
   ImpulseSettings,
+  ProviderConfig,
 } from '../../types';
 
 /**
@@ -94,10 +95,12 @@ function Drives({ drives }: { drives: DriveReading[] }) {
 
 export function ImpulsePanel({
   value,
+  sources,
   onChange,
   disabled,
 }: {
   value: ImpulseSettings;
+  sources: ProviderConfig[];
   onChange(next: ImpulseSettings): void;
   disabled?: boolean;
 }) {
@@ -106,6 +109,9 @@ export function ImpulsePanel({
   const [counters, setCounters] = useState<{ quietTicks: number; overflowed: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const now = Date.now();
+  const availableSources = sources.filter((source) => source.models.length > 0);
+  const selectedSource = availableSources.find((source) => source.id === value.gateProvider);
+  const selectedModel = selectedSource?.models.find((model) => model.id === value.gateModel);
 
   const refresh = () => {
     const api = window.electronAPI.impulse;
@@ -137,11 +143,40 @@ export function ImpulsePanel({
 
   return (
     <div className="rounded border border-edge bg-surface p-3">
+      <div className="mb-3 grid gap-2 sm:grid-cols-2">
+        <label className="text-[11px] text-ink-3">
+          Impulse source
+          <select
+            value={selectedSource?.id ?? ''}
+            disabled={disabled}
+            onChange={(event) => onChange({ ...value, gateProvider: event.target.value || null, gateModel: null })}
+            className="mt-1 block w-full rounded border border-edge bg-surface-2 px-2 py-1 text-xs text-ink"
+          >
+            <option value="">Choose source</option>
+            {availableSources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+          </select>
+        </label>
+        <label className="text-[11px] text-ink-3">
+          Impulse model
+          <select
+            value={selectedModel?.id ?? ''}
+            disabled={disabled || !selectedSource}
+            onChange={(event) => onChange({ ...value, gateModel: event.target.value || null })}
+            className="mt-1 block w-full rounded border border-edge bg-surface-2 px-2 py-1 text-xs text-ink"
+          >
+            <option value="">Choose model</option>
+            {selectedSource?.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+          </select>
+        </label>
+        <p className="text-[11px] text-ink-3 sm:col-span-2">
+          Choose a small model at an already running endpoint separate from chat.
+        </p>
+      </div>
       <Switch
         label="Run the impulse loop"
         hint="A heartbeat that senses this machine and decides for itself whether anything is worth doing. On its own it can only write in its journal."
         checked={value.enabled}
-        disabled={disabled}
+        disabled={disabled || (!value.enabled && !selectedModel)}
         onChange={(enabled) => onChange({ ...value, enabled })}
       />
       <Switch
@@ -219,7 +254,7 @@ export function ImpulsePanel({
             <button
               type="button"
               onClick={beat}
-              disabled={busy}
+              disabled={busy || disabled || !selectedModel}
               className="rounded border border-edge px-2 py-0.5 text-[11px] text-ink-2 hover:bg-surface-2 disabled:opacity-50"
             >
               {busy ? 'Thinking…' : 'Beat now'}

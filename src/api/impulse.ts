@@ -252,11 +252,7 @@ export interface ImpulseSettings {
   tickSeconds: number;
   /**
    * The model that answers a deliberation, as `sourceId` and model id.
-   *
-   * Null means whatever chat would use, which is the wrong answer on this hardware and is only
-   * the default because it is the one that works on an install with one source. The right answer
-   * is a small model — the gate is a yes/no over a short, stable context, which is what the NPU
-   * box is for — escalating to the chat model only once something has decided to act.
+   * Both fields must be set before the gate can use inference.
    */
   gateProvider: string | null;
   gateModel: string | null;

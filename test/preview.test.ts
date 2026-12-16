@@ -482,6 +482,69 @@ test('named captures use only windows and require one unambiguous title match', 
   );
 });
 
+/**
+ * The regression this replaced. `mcpStore.workspace()` is ONE app-global value, overwritten by
+ * whichever chat or agent last set it, while an image belongs to the conversation that produced
+ * it. Once that global pointed at a workspace no stored image came from, every image in the app
+ * refused to open — including images in the conversation on screen.
+ */
+test('an image opens from the conversation that produced it, not only the current workspace', () => {
+  const onScreen = mkdtempSync(join(tmpdir(), 'antimatter-preview-chat-'));
+  const elsewhere = mkdtempSync(join(tmpdir(), 'antimatter-preview-global-'));
+  try {
+    writeFileSync(join(onScreen, 'shot.png'), 'chat');
+    const known = [realpathSync(onScreen)];
+    assert.deepEqual(
+      boundPreviewImage(elsewhere, { path: 'shot.png', workspace: realpathSync(onScreen) }, known),
+      { workspace: realpathSync(onScreen), target: join(realpathSync(onScreen), 'shot.png') },
+      'the image must be bounded under the workspace it was recorded in, not the current one');
+  } finally {
+    rmSync(onScreen, { recursive: true, force: true });
+    rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+test('a workspace this app never bound is still refused', () => {
+  const current = mkdtempSync(join(tmpdir(), 'antimatter-preview-cur-'));
+  const stranger = mkdtempSync(join(tmpdir(), 'antimatter-preview-stranger-'));
+  try {
+    writeFileSync(join(stranger, 'shot.png'), 'not ours');
+    // Widening the rule must not become "any root the caller names".
+    assert.throws(
+      () => boundPreviewImage(current, { path: 'shot.png', workspace: realpathSync(stranger) }, [realpathSync(current)]),
+      /no longer knows about/);
+    assert.throws(
+      () => boundPreviewImage(current, { path: '../escape.png', workspace: realpathSync(current) }, [realpathSync(current)]),
+      /.*/, 'containment under the claimed workspace still applies');
+  } finally {
+    rmSync(current, { recursive: true, force: true });
+    rmSync(stranger, { recursive: true, force: true });
+  }
+});
+
+test('a symlinked spelling of a known workspace cannot move the root', () => {
+  const real = mkdtempSync(join(tmpdir(), 'antimatter-preview-real-'));
+  const outside = mkdtempSync(join(tmpdir(), 'antimatter-preview-outside-'));
+  const links = mkdtempSync(join(tmpdir(), 'antimatter-preview-links-'));
+  const link = join(links, 'pointer');
+  try {
+    writeFileSync(join(outside, 'secret.png'), 'secret');
+    symlinkSync(outside, link);
+    // The link is offered as a known workspace, so its SPELLING passes; resolving it must not
+    // then let the root land on a directory the claim never named.
+    assert.deepEqual(
+      boundPreviewImage(real, { path: 'secret.png', workspace: link }, [link]).workspace,
+      realpathSync(outside),
+      'a known workspace resolves to its own canonical path');
+    assert.throws(
+      () => boundPreviewImage(real, { path: 'secret.png', workspace: link }, [realpathSync(real)]),
+      /no longer knows about/,
+      'a link that is not itself a known workspace grants nothing after resolution');
+  } finally {
+    for (const path of [real, outside, links]) rmSync(path, { recursive: true, force: true });
+  }
+});
+
 test('an image preview is bound to its recorded workspace, never a same-named current file', () => {
   const first = mkdtempSync(join(tmpdir(), 'antimatter-preview-first-'));
   const second = mkdtempSync(join(tmpdir(), 'antimatter-preview-second-'));
@@ -494,7 +557,9 @@ test('an image preview is bound to its recorded workspace, never a same-named cu
     });
     assert.throws(
       () => boundPreviewImage(second, { path: 'shot.png', workspace: realpathSync(first) }),
-      /belongs to another workspace/
+      // With no known workspaces passed, a workspace that is not the current one is still
+      // refused — widening the rule did not weaken this case, only taught it about the chats.
+      /no longer knows about/
     );
     assert.throws(() => boundPreviewImage(first, { path: 'shot.png' }), /Rerun preview_image/);
   } finally {

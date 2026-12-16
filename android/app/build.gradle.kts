@@ -17,8 +17,8 @@ android {
         applicationId = "co.antimatter.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10017
-        versionName = "23.0.0"
+        versionCode = 10021
+        versionName = "65.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -71,4 +71,16 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // Exercise the actual wire codec on the JVM; Android's bundled org.json is a stub in unit tests.
     testImplementation(libs.json)
+}
+
+// Scope the transitive upgrades to the Android Gradle Plugin's lint runner.
+configurations.matching { it.name == "androidLintTool" }.configureEach {
+    resolutionStrategy.force(
+        "com.google.guava:guava:33.7.2-jre",
+        "org.apache.commons:commons-lang3:3.18.0",
+        "org.apache.httpcomponents:httpclient:4.5.13",
+        "org.bouncycastle:bcpkix-jdk18on:1.85",
+        "org.bouncycastle:bcprov-jdk18on:1.85",
+        "org.bouncycastle:bcutil-jdk18on:1.85",
+    )
 }

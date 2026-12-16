@@ -125,6 +125,8 @@ import * as editLock from './editLock';
 import { isAllowedExternalUrl } from './externalLinks';
 import * as carbon from './carbon';
 import * as conversations from './conversations';
+import * as toolGrants from './toolGrants';
+import * as achievements from './achievements';
 import type { RecoveryTrigger } from './recovery/shell';
 import { wireRecovery } from './recovery/wire';
 import * as mcp from './mcp';
@@ -162,6 +164,7 @@ import { createLastUsedModel } from './lastUsedModel';
 import * as modelProfiles from './modelProfiles';
 import { createModelProfileActivator } from './modelProfileActivation';
 import { ModelRuntimeProfileStore } from './modelRuntimeProfiles';
+import { BeholddRuntimeService, RuntimeServiceRouter } from './beholddRuntimeService';
 import { LocalRuntimeServiceManager } from './localRuntimeService';
 import { engineEndpoint, LocalEngineLifecycle } from './localEngineLifecycle';
 import { readDeviceMemory } from './deviceMemory';
@@ -169,6 +172,8 @@ import { listSystemFonts } from './systemFonts';
 import * as recipes from './recipes';
 import { modelsAgree, substitutionWarning } from './servedModel';
 import * as capture from './preview/capture';
+import { CHAT_ATTACHMENTS_IPC } from '../api/chatAttachments';
+import { chatImagePreview, chatImageThumbnail, saveChatImage } from './chatImageAssets';
 import * as eyes from './preview/eyes';
 import { hideWindowWithPreviewCleanup } from './preview/lifecycle';
 import * as pane from './preview/pane';
@@ -228,6 +233,7 @@ import * as imageDocuments from './imageDocuments';
 import { registerImageEditorIpc } from './imageEditorIpc';
 import { ImageGenerationService } from './imageGeneration';
 import { IMAGE_EDITOR_TOOL_NAMES, imageEditorToolHandler } from './imageEditorTools';
+import { registerAblationStudioIpc } from './ablationStudioIpc';
 import * as audioDocuments from './audioDocuments';
 import { registerAudioEditorIpc } from './audioEditorIpc';
 import { AudioGenerationService } from './audioGeneration';
@@ -301,6 +307,12 @@ if (devOwnerPid !== null) {
 
 let mainWindow: BrowserWindow | null = null;
 let desktopAvatar: DesktopAvatar | null = null;
+// Opened before anything can spawn an MCP server, because a server started earlier would carry
+// no grant environment and would be the one process that could never be granted anything.
+// Opening also clears whatever a previous run left behind: grants do not outlive the app.
+toolGrants.open(join(app.getPath('userData'), 'tool-grants.json'));
+// Unlocks outlive a run, unlike the grants above: accumulating is the whole point of them.
+achievements.open(join(app.getPath('userData'), 'achievements.json'));
 const appearanceStore = new AppearanceSettingsStore(join(app.getPath('userData'), 'appearance.json'));
 const desktopPreferencesStore = new DesktopPreferencesStore(join(app.getPath('userData'), 'desktop.json'));
 const sidebarStore = new SidebarStore(join(app.getPath('userData'), 'sidebar.json'));
@@ -1609,6 +1621,16 @@ ipcMain.handle('image-generation:cancel', (event, id: string) => {
   requireTrustedMain(event); universes.assertOpen('image'); return imageGeneration.cancel(id);
 });
 
+// The Ablation Studio reads evaluation reports and nothing else: no documents are stored, no
+// models are touched, and the only main-side work is a bounded read of a file the person chose.
+registerAblationStudioIpc({
+  authorize: (event) => {
+    requireTrustedMain(event);
+    universes.assertOpen('heretic-ablation');
+  },
+  window: () => mainWindow,
+});
+
 ipcMain.handle('universes:list', (event) => {
   requireTrustedMain(event);
   return universes.manifests().map((manifest) => ({
@@ -2227,6 +2249,7 @@ ipcMain.handle('tools:approve', (_event, approvalId: string, approved: boolean) 
  * nobody will read.
  */
 const runningTurns = new Map<string, AbortController>();
+let preparingInteractiveTurns = 0;
 const remoteInference = new RemoteInferenceState();
 const activeThreads = new ActiveTurns();
 
@@ -2234,9 +2257,7 @@ const activeThreads = new ActiveTurns();
  * The impulse loop, once it exists.
  *
  * Declared here rather than where it is built because it needs the vitals sampler, which is set
- * up much later in this file, while the one place that has to tell it the person has spoken is
- * `streamChat`, much earlier. Null until the application has finished starting, and null forever
- * on an install that never turns the feature on.
+ * up much later in this file, while interactive chat can preempt a beat before inference begins.
  */
 let impulse: ImpulseLoop | null = null;
 const remoteDesktopTurns = new RemoteDesktopTurns((snapshot) => send('chat:remote-turns-changed', snapshot));
@@ -2306,11 +2327,19 @@ const idleCompaction = new IdleCompaction<{
 const runtimeProfiles = (() => {
   try {
     return new ModelRuntimeProfileStore(join(app.getPath('userData'), 'model-runtime-profiles.json'), {
-      service: new LocalRuntimeServiceManager({ busy: runtimeProfileBusy }),
+      // Two kinds of engine answer to profiles: a llama-server with a systemd unit of its own,
+      // reconfigured by a drop-in, and a model held by a beholdd router, reconfigured over
+      // beholdd's own HTTP API. The router picks per binding; see `beholddRuntimeService`.
+      service: new RuntimeServiceRouter(
+        new LocalRuntimeServiceManager({ busy: runtimeProfileBusy }),
+        new BeholddRuntimeService({ busy: runtimeProfileBusy }),
+      ),
       source: (sourceId, modelId) => {
         const source = providerManager.listProviders().find((entry) => entry.id === sourceId);
         if (!source?.models.some((model) => model.id === modelId)) return null;
-        return { baseUrl: source.baseUrl, model: modelId };
+        // `apiKey` and `kind` travel with the source rather than being frozen into the saved
+        // binding, so rotating a key or re-kinding a source does not strand its profiles.
+        return { baseUrl: source.baseUrl, model: modelId, apiKey: source.apiKey, kind: source.kind };
       },
       busy: runtimeProfileBusy,
       onChanged: (event) => send('model-runtime-profiles:changed', event),
@@ -2537,12 +2566,14 @@ interface StreamChatOptions {
 
 async function streamChat(request: ChatRequest, options: StreamChatOptions = {}): Promise<void> {
   assertNotCommittingAutomaticRestart();
-  // Somebody is here. This is the only drive the loop cannot satisfy by itself, and this is the
-  // one place every interactive turn passes through — a window, a paired device, a voice session.
-  // Hooking the three `rememberInteractiveTurn` call sites instead would leave whichever surface
-  // is added next quietly uncounted, and the loop would grow lonely while being talked to.
-  impulse?.noteContact();
-  await idleCompaction.cancelAndWait();
+  preparingInteractiveTurns++;
+  try {
+    impulse?.interrupt();
+    impulse?.noteContact();
+    await idleCompaction.cancelAndWait();
+  } finally {
+    preparingInteractiveTurns--;
+  }
   assertNotCommittingAutomaticRestart();
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -2719,6 +2750,9 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       ? withPreview(withTerminal(runtime, { workspace, threadId: carbonKey }), {
           workspace,
           workspaceConfirmed,
+          chatImageIds: new Set(savedMessages.flatMap((message) => message.role === 'user'
+            ? (message.attachments ?? []).flatMap((attachment) => attachment.imageAssetId ? [attachment.imageAssetId] : [])
+            : [])),
           show: (item) => send('preview:show', { ...item, threadId: carbonKey }),
           eyes: () => eyes.resolve(providerManager.listProviders()),
         })
@@ -2949,6 +2983,29 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       // Read per call, so turning it off stops the next capture rather than the next turn.
       screenCaptureWithoutAsking: () => developerSettings.read().screenCapture.withoutAsking,
       machineWideWithoutAsking: () => developerSettings.read().machineWide.withoutAsking,
+      /**
+       * The privileged half of `request_folder_access`, kept on this side of the transport so
+       * the server that advertises the tool can never widen its own boundary. The user has
+       * already approved by the time this runs; what is left is to make the grant real and say
+       * so in terms the model can act on.
+       */
+      grantFolder: async (path, reason) => {
+        try {
+          const next = toolGrants.grant(path, reason);
+          send('tool-grants:changed', next);
+          const granted = next.roots.at(-1)?.path ?? path;
+          return {
+            ok: true,
+            message:
+              `The user allowed ${granted} for this session. File tools may use it now, and so may ` +
+              'any agent you delegate to. It is forgotten when Antimatter closes.',
+          };
+        } catch (error) {
+          // A refusal here is a real answer, not a crash: the folder may not exist, or may not
+          // be a folder. Saying which lets the model correct the path instead of giving up.
+          return { ok: false, message: `The folder was not allowed: ${error instanceof Error ? error.message : String(error)}` };
+        }
+      },
       systemPromptForMode,
       signal: controller.signal,
       // A rail that ends a turn leaves the person looking at a grey note and no words. "Continue"
@@ -3162,7 +3219,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     const notices: Record<string, string> = {
       limit: `Paused after ${result.rounds} rounds of tool calls. Say “continue” to resume with this turn’s tool results.`,
       truncated: 'The model reached its output limit before answering. Narrow the request or adjust its maximum output in Settings.',
-      stalled: 'The same tool call was repeating without progress. Clarify the next step to continue.',
+      stalled: 'Tool calls were repeating without progress. Give the agent a different next step or recover the chat.',
       flooding: 'The model repeatedly exceeded its tool-call limit. Narrow the request or adjust the limit in the Model Library.',
     };
     if (notices[result.reason]) send('chat:notice', { id: runId, threadId: carbonKey,
@@ -3916,9 +3973,86 @@ function previewHost(sender: Electron.WebContents): BrowserWindow {
   return window;
 }
 
+/**
+ * Folder grants: the boundary tools work within, and the exceptions the user has allowed.
+ *
+ * Every mutation returns the whole state, so the renderer never has to reconstruct it, and
+ * every mutation notifies, because a grant made from the composer has to show up in a
+ * sub-agent's next refusal message rather than at the next repaint.
+ */
+/**
+ * Unlocks. `record` is the only way in, and it answers with the view rather than the counters, so
+ * a caller learns what it has earned and never how close it is to anything else. Each tile that
+ * fires is announced once on its own channel: the shell can say so quietly, and the grid redraws.
+ */
+const recordAchievement = (counter: unknown, amount?: unknown): void => {
+  const fired = achievements.record(counter, amount);
+  if (!fired.length) return;
+  for (const tile of fired) send('achievements:unlocked', tile);
+  send('achievements:changed', achievements.view());
+};
+ipcMain.handle('achievements:view', () => achievements.view());
+ipcMain.handle('achievements:record', (_event, counter: unknown, amount: unknown) => {
+  recordAchievement(counter, amount);
+  return achievements.view();
+});
+const notifyGrants = (): void => send('tool-grants:changed', toolGrants.state());
+ipcMain.handle('tool-grants:state', () => toolGrants.state());
+ipcMain.handle('tool-grants:grant', (_event, path: unknown, reason: unknown) => {
+  const next = toolGrants.grant(path, reason);
+  notifyGrants();
+  return next;
+});
+ipcMain.handle('tool-grants:revoke', (_event, path: unknown) => {
+  const next = toolGrants.revoke(path);
+  notifyGrants();
+  return next;
+});
+ipcMain.handle('tool-grants:unbounded', (_event, on: unknown) => {
+  const next = toolGrants.setUnbounded(on);
+  notifyGrants();
+  return next;
+});
+ipcMain.handle('tool-grants:revoke-all', () => {
+  const next = toolGrants.revokeAll();
+  notifyGrants();
+  return next;
+});
+/** Opens a folder picker for the grant menu, so a path is chosen rather than typed. */
+ipcMain.handle('tool-grants:choose', async () => {
+  const window = mainWindow;
+  if (!window || window.isDestroyed()) return null;
+  const chosen = await dialog.showOpenDialog(window, {
+    title: 'Allow tools to use a folder for this session',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (chosen.canceled || !chosen.filePaths[0]) return null;
+  const next = toolGrants.grant(chosen.filePaths[0]);
+  notifyGrants();
+  return next;
+});
+
+ipcMain.handle(CHAT_ATTACHMENTS_IPC.addImage, (event, input: unknown) => {
+  requireTrustedMain(event);
+  assertNotCommittingAutomaticRestart();
+  return saveChatImage(input);
+});
+
+ipcMain.handle(CHAT_ATTACHMENTS_IPC.imageThumbnail, (event, assetId: unknown) => {
+  requireTrustedMain(event);
+  return chatImageThumbnail(assetId);
+});
+
+ipcMain.handle(CHAT_ATTACHMENTS_IPC.imagePreview, (event, assetId: unknown, inline: unknown) => {
+  requireTrustedMain(event);
+  return chatImagePreview(assetId, inline === true);
+});
+
 ipcMain.handle('preview:image', (event, input: ImagePreviewRequest & { inline?: boolean }) => {
   previewHost(event.sender);
-  const { workspace, target } = boundPreviewImage(mcpStore.workspace(), input);
+  // The workspaces of this app's own conversations, not just the one currently selected: an
+  // image belongs to the chat that produced it. See boundPreviewImage.
+  const { workspace, target } = boundPreviewImage(mcpStore.workspace(), input, conversations.boundWorkspaces());
   if (!existsSync(target)) throw new Error(`${input?.path} is not there any more.`);
 
   const image = capture.loadImage(target, workspace);
@@ -4434,9 +4568,28 @@ conversations.subscribe((change) => {
   catch (error) { console.error('[chat-coordination] could not reconcile connections:', error); }
   try { botChat?.reconcile(); }
   catch (error) { console.error('[bot-chat] could not reconcile participants:', error); }
-  send('chat-coordination:changed', { threadIds: conversations.snapshot().threads.map((thread) => thread.id) });
+  send('chat-coordination:changed', { threadIds: conversations.threadIds() });
   send('bot-chat:changed', { channelIds: [], threadIds: conversations.chatMetadata().map((thread) => thread.id), settingsChanged: false });
-  if (change.kind !== 'replace') send('conversations:changed', { change, stored: conversations.load() });
+  if (change.kind !== 'replace') {
+    /**
+     * Send the touched thread alone where that is all the renderer reads.
+     *
+     * This fires on every streamed delta, and `load()` plus the IPC structuredClone of its
+     * result was the single biggest consumer of the main thread during a turn. Main blocking is
+     * felt as the window freezing, because main is what routes input to the renderer.
+     *
+     * The structural kinds genuinely need every thread: `import` adds the ones it does not know,
+     * `conflict` reconciles against all of them, and `delete` picks a survivor to select. A
+     * change with no thread is left whole too — the renderer returns early without reading
+     * threads, so there is nothing to gain and a narrowed payload would only be a trap for the
+     * next reader.
+     */
+    const structural = change.kind === 'import' || change.kind === 'conflict' || change.kind === 'delete';
+    const only = structural ? undefined : change.threadId;
+    send('conversations:changed', only
+      ? { change, stored: conversations.loadThread(only), partial: true }
+      : { change, stored: conversations.load() });
+  }
   // The compatibility renderer checkpoints whole state. A paired client treats that as an
   // invalidation and fetches one authoritative snapshot, which also discovers desktop-started
   // turns without exposing the renderer's broad save operation as a remote API.
@@ -5637,9 +5790,28 @@ ipcMain.handle('vitals:sample', () => sampler.sample());
  */
 impulse = createImpulseLoop({
   settings: () => developerSettings.read().impulse,
-  // The same resolution an agent gets, so the gate model is configured the usual way — and so a
-  // small model on its own port, which is what this wants, is a Settings choice rather than code.
-  resolveProvider: (providerName, model) => agentProvider(providerName, model),
+  deferred: (providerId, model) => {
+    if (!desktopReady || quitting || preparingInteractiveTurns || runtimeProfileBusy() || idleCompaction.busy()
+        || runtimeProfiles?.isApplying() || nativeProject?.busy()) return 'Waiting for inference to be idle.';
+    const source = providerManager.getConfig(providerId);
+    if (!source?.models.some((entry) => entry.id === model)) return 'The selected Impulse model is unavailable.';
+    if (providerId === HAG_SOURCE_ID || providerId === llamaVulkan.SOURCE_ID || providerId === llamaVulkan.BUNDLED_BEHOLDD_SOURCE_ID
+        || isWorkloadSource(providerId)) return 'Choose an independently running source for Impulse.';
+    const selected = lastUsed.read();
+    const chat = selected && providerManager.getConfig(selected.providerId);
+    if (chat) {
+      const sourceEndpoint = engineEndpoint(source.baseUrl);
+      if (source.id === chat.id || (sourceEndpoint && sourceEndpoint === engineEndpoint(chat.baseUrl))
+          || URL.canParse(source.baseUrl) && URL.canParse(chat.baseUrl) && new URL(source.baseUrl).origin === new URL(chat.baseUrl).origin) {
+        return 'Choose an Impulse source on a different endpoint from the chat model.';
+      }
+    }
+    return null;
+  },
+  resolveProvider: (providerId, model) => {
+    const provider = providerManager.getRunningEndpointProvider(providerId);
+    return provider ? { provider, providerId, model, maxOutputTokens: profileFor(providerId, model).maxOutputTokens } : null;
+  },
   vitals: () => sampler.sample().catch(() => null),
   tasks: () => taskQueue.list(),
   agentExists: (agentId) => agents.ensureSeeded().some((agent) => agent.id === agentId),
@@ -5686,8 +5858,8 @@ ipcMain.handle('impulse:publish', (_event, input: unknown) => {
 });
 /** Discards everything the loop carries. For someone turning it off and meaning it. */
 ipcMain.handle('impulse:forget', () => {
-  impulseJournal.forget();
   impulse?.stop();
+  impulseJournal.forget();
   impulse?.reconcile();
   return impulse?.state() ?? null;
 });
@@ -6586,6 +6758,7 @@ if (primaryInstance) {
 
 app.on('before-quit', () => {
   quitting = true;
+  impulse?.stop();
   idleCompaction.dispose();
   connections.dispose(); security.dispose(); nativeProject?.dispose();
   void features.stop();

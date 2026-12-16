@@ -511,7 +511,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       ok,
       carbonId: record.id,
       summary,
-      error: ending ?? undefined,
+      error: failure ?? undefined,
       notable: judgement.notify,
       note: judgement.note || null,
     });
@@ -519,7 +519,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
     // the report of a run it stopped, or a note that no answer came.
     const last = result.transcript[result.transcript.length - 1];
     const answer = last?.role === 'assistant' && !last.toolCalls?.length ? (last.content ?? '').trim() : '';
-    const outcome = { agentName: agent.name, content: result.content, answer, ending, summary, carbonId: record.id, progress: reported };
+    const outcome = { agentName: agent.name, content: result.content, answer, ending: failure, summary, carbonId: record.id, progress: reported };
     deps!.onResult(task, outcome);
     if (judgement.notify) deps!.onNotable?.(tasks.find(task.id) ?? task, judgement.note, outcome);
     return outcome;
