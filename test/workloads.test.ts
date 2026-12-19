@@ -192,8 +192,8 @@ test('adaptive placement follows active parameters, not download size', () => {
   // A 3B-active MoE may spill to CPU: the answer gets slower, not useless. The big checkpoints
   // must keep demanding a full offload, so this pairing is asserted rather than left to a
   // comment — renaming an id would otherwise silently move a workload between the two.
-  for (const id of ['qwen3-coder-30b-q8', 'qwen3-omni-30b-q8', 'qwen3-coder-next-80b-q4']) {
-    const projector = id === 'qwen3-omni-30b-q8' ? '/models/mmproj.gguf' : undefined;
+  for (const id of ['qwen3-coder-30b-q8', 'qwen3-omni-30b-q8', 'qwen3-coder-next-80b-q4', 'qwen4-35b-a3b-q4']) {
+    const projector = workloadById(id).projector ? '/models/mmproj.gguf' : undefined;
     const preset = renderWorkloadPreset(id, '/models/model.gguf', [], projector);
     assert.match(preset, /^fit = on$/m, id);
     assert.match(preset, /^device = Vulkan0$/m, id);
@@ -201,4 +201,13 @@ test('adaptive placement follows active parameters, not download size', () => {
   }
   assert.match(renderWorkloadPreset('deepseek-v4-flash-0731-q2', '/models/model.gguf'), /^n-gpu-layers = 999$/m);
   assert.match(renderWorkloadPreset('mimo-v26-flash-mxfp4', '/models/model.gguf', ['box:50052']), /^n-gpu-layers = 999$/m);
+});
+
+test('Qwen4 maps its embedding table from disk, and no other workload changes load mode', () => {
+  for (const { id, projector, requiresPeers } of WORKLOADS) {
+    const preset = renderWorkloadPreset(id, '/models/model.gguf', requiresPeers ? ['box:50052'] : [],
+      projector ? '/models/mmproj.gguf' : undefined);
+    const lazy = /^load-mode = mmap$/m.test(preset) && /^lazy-mode = on$/m.test(preset);
+    assert.equal(lazy, id === 'qwen4-35b-a3b-q4', id);
+  }
 });

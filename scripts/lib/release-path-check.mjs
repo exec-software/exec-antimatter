@@ -4,9 +4,9 @@ import path from 'node:path';
 
 const UPSTREAM_HOME = '/home/runner';
 const UPSTREAM_PREFIX = Buffer.from('/home/runner/work/llama.cpp/llama.cpp/');
-// Reviewed b11223 public manifest, including all 61 per-file content identities.
+// Reviewed b12986 public manifest, including all 62 per-file content identities.
 // A runtime refresh requires a new review; a mutable manifest cannot grant exemptions.
-const REVIEWED_MANIFEST_SHA256 = 'f193550531e4b5783bb15577abe60aa009368200c3f49f3b63dc0f1766ac5af8';
+const REVIEWED_MANIFEST_SHA256 = '35f3d468b147c83e7da1d507a40beba4078af4d75f72b18dbd3090556e8f91b2';
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const regular = (file) => {
   const stat = fs.lstatSync(file);

@@ -21,7 +21,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = path.join(ROOT, 'vendor', 'llama-vulkan');
 const SAFE_EXTRACTOR = path.join(ROOT, 'scripts', 'lib', 'safe-tar-extract.py');
 const LICENSE_COPY = path.join(ROOT, 'releases', 'licenses', 'llama.cpp', 'LICENSE');
-const ARCHIVE_ROOT = 'llama-b11223';
+const ARCHIVE_ROOT = 'llama-b12986';
 const TREE_HASH_POLICY = 'antimatter-directory-artifact-v1';
 const MATERIALIZATION_POLICY = 'validated-in-tree-symlinks-as-regular-files-v1';
 /**
@@ -37,27 +37,30 @@ const MATERIALIZATION_POLICY = 'validated-in-tree-symlinks-as-regular-files-v1';
  * byte-for-byte the same nine sonames plus the same two platform-variable ones -- no new direct
  * dependency, so nothing here was widened to make the bump pass.
  *
+ * b12986 rather than b11223, because b11223 rejects Qwen4 files outright: it knows the qwen4exp
+ * architecture but not the `qwen4` pre-tokenizer they declare, so the vocabulary fails to load.
+ *
  * Note the version line changed shape upstream: 10361 reported `version: 10361 (14e78ddef)`,
  * while 11223 reports a semantic version with the build as a field. The smoke test matches the
  * literal string, so this is not a formatting preference.
  */
 const PIN = Object.freeze({
   repository: 'https://github.com/ggml-org/llama.cpp',
-  tag: 'b11223',
-  commit: '4da6337767f973e2b4d0797e5b323d77d8565e4a',
-  releasedAt: '2026-09-27T22:03:23Z',
-  archiveName: 'llama-b11223-bin-ubuntu-vulkan-x64.tar.gz',
+  tag: 'b12986',
+  commit: '78ab1ed222410777bc1431254de47f2fae04428f',
+  releasedAt: '2026-12-04T14:14:45Z',
+  archiveName: 'llama-b12986-bin-ubuntu-vulkan-x64.tar.gz',
   archiveUrl:
-    'https://github.com/ggml-org/llama.cpp/releases/download/b11223/llama-b11223-bin-ubuntu-vulkan-x64.tar.gz',
-  archiveBytes: 31348616,
-  archiveSha256: 'd4505b5752a967e070fb418ec1d365d4448d692eccea1d7d4d0a6e75b7300025',
+    'https://github.com/ggml-org/llama.cpp/releases/download/b12986/llama-b12986-bin-ubuntu-vulkan-x64.tar.gz',
+  archiveBytes: 36506795,
+  archiveSha256: '03cdba2826669cc47133e6ddc3c89251eb78f64a8df63963a5a5846c72cae9a1',
   licenseSha256: '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d',
-  sourceEntries: 62,
+  sourceEntries: 63,
   materializedSymlinks: 10,
-  runtimeFiles: 61,
-  runtimeBytes: 117076838,
-  runtimeSha256: 'e621c95dda21dd9b40fb1838b42f6507a90d33aea8fd1e045b0f682b5c199de8',
-  versionLine: 'version: 0.5.0-dev (build 11223, commit 4da633776)',
+  runtimeFiles: 62,
+  runtimeBytes: 138197342,
+  runtimeSha256: 'ab82701638548955c3ecaca07c234b4b6a5ee89bbc9cd3b2a5b6db37796d23b8',
+  versionLine: 'version: 1.1.1-dev (build 12986, commit 78ab1ed22)',
   buildLine: 'built with GNU 11.4.0 for Linux x86_64',
 });
 const KEY_ARTIFACTS = Object.freeze([

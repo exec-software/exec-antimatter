@@ -154,5 +154,5 @@ test('tracked F32 recipe pins source, patch bytes and local-only packaging separ
   const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8'));
   assert.ok(pkg.build.extraResources.find((item: any) => item.from === 'vendor').filter.includes('!llama-vulkan-f32/**'));
   const upstream = JSON.parse(readFileSync(join(process.cwd(), 'vendor/llama-vulkan/manifest.json'), 'utf8'));
-  assert.equal(upstream.runtime.sha256, 'e621c95dda21dd9b40fb1838b42f6507a90d33aea8fd1e045b0f682b5c199de8');
+  assert.equal(upstream.runtime.sha256, 'ab82701638548955c3ecaca07c234b4b6a5ee89bbc9cd3b2a5b6db37796d23b8');
 });

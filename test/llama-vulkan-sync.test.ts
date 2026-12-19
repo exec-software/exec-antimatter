@@ -168,17 +168,17 @@ test('safe tar extraction rejects traversal, links outside the tree, duplicates,
 
 test('llama.cpp Vulkan pins, manifest, license, and release wiring stay exact', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'vendor', 'llama-vulkan', 'manifest.json'), 'utf8'));
-  // b11223, not b10361: b10361 predates the fix for upstream #28047, which makes a striped
+  // Never earlier than b11223: b10361 predates the fix for upstream #28047, which makes a striped
   // glm-dsa model abort at warmup whenever two or more RPC workers are in play.
-  assert.equal(manifest.source.tag, 'b11223');
-  assert.equal(manifest.source.commit, '4da6337767f973e2b4d0797e5b323d77d8565e4a');
-  assert.equal(manifest.archive.bytes, 31348616);
-  assert.equal(manifest.archive.sha256, 'd4505b5752a967e070fb418ec1d365d4448d692eccea1d7d4d0a6e75b7300025');
+  assert.equal(manifest.source.tag, 'b12986');
+  assert.equal(manifest.source.commit, '78ab1ed222410777bc1431254de47f2fae04428f');
+  assert.equal(manifest.archive.bytes, 36506795);
+  assert.equal(manifest.archive.sha256, '03cdba2826669cc47133e6ddc3c89251eb78f64a8df63963a5a5846c72cae9a1');
   assert.equal(manifest.extraction.policy, 'validated-in-tree-symlinks-as-regular-files-v1');
   assert.equal(manifest.extraction.materializedSymlinks, 10);
   assert.equal(manifest.runtime.path, 'runtime');
-  assert.equal(manifest.runtime.files, 61);
-  assert.equal(manifest.runtime.sha256, 'e621c95dda21dd9b40fb1838b42f6507a90d33aea8fd1e045b0f682b5c199de8');
+  assert.equal(manifest.runtime.files, 62);
+  assert.equal(manifest.runtime.sha256, 'ab82701638548955c3ecaca07c234b4b6a5ee89bbc9cd3b2a5b6db37796d23b8');
   assert.deepEqual(
     manifest.artifacts.map((artifact: { path: string }) => artifact.path),
     ['runtime/llama-server', 'runtime/libggml-vulkan.so', 'runtime/LICENSE']

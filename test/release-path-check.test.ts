@@ -87,8 +87,8 @@ test('upstream policy records come only from the exact canonical source and pack
   writeFileSync(source, canonical);
   writeFileSync(packaged, canonical);
   const records = reviewedUpstreamFiles(box.root, payload);
-  assert.equal(records.size, 61);
-  assert.deepEqual(records.get(box.file), { bytes: 920080, sha256: '5d76bfc1b390ddad6e324d75152ded8406a10547d34271423b824af8410d3b98' });
+  assert.equal(records.size, 62);
+  assert.deepEqual(records.get(box.file), { bytes: 951992, sha256: '79298f7b453ef2a6aaa1a99f39117838071f02c6e52cdbbae6237b9d78959f64' });
   // Even identical source/packaged replacements cannot change the trust anchor.
   writeFileSync(source, Buffer.concat([canonical, Buffer.from('\n')]));
   writeFileSync(packaged, readFileSync(source));

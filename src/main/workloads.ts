@@ -102,6 +102,27 @@ export const WORKLOADS: readonly Workload[] = [
     contextTokens: 131072, maxOutputTokens: 16384, maxToolCallsPerMessage: 16, requiresPeers: false,
   },
   {
+    id: 'qwen4-35b-a3b-q4', name: 'Qwen4 35B',
+    description: 'The first open-weight Qwen4: a multimodal thinking model with 35B parameters and 3B active. Reads images as well as text.',
+    engine: 'llama.cpp Vulkan b12986',
+    hardware: '34.59 GiB download, weights plus projector. GPU offload adapts to available memory and spills to CPU on smaller cards.',
+    evidence: 'File sizes and SHA-256 identities are the ones Hugging Face publishes for this pinned revision. The pinned b12986 Vulkan runtime loads the qwen4 tokenizer these files declare, which b11223 rejected. No benchmark is claimed.',
+    evidenceRefs: ['https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_XL'],
+    repoId: 'unsloth/Qwen4-35B-A3B-GGUF', revision: '3260a77d6f04ad2a5b227b1915b6a1d148140fad',
+    variantKey: 'UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL', quantization: 'UD-Q4_K_XL',
+    files: [
+      { path: 'UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf', size: 24719106144, sha256: 'df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6' },
+      { path: 'UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf', size: 11520258240, sha256: '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4' },
+    ],
+    projector: { variantKey: 'mmproj-F16.gguf', file: {
+      path: 'mmproj-F16.gguf', size: 899283200,
+      sha256: '3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6',
+    } },
+    modalities: ['images'],
+    // The checkpoint declares 1,048,576 tokens; this is a practical local window, not its limit.
+    contextTokens: 131072, maxOutputTokens: 16384, maxToolCallsPerMessage: 16, requiresPeers: false,
+  },
+  {
     id: 'laguna-s-21-118b-iq4', name: 'Laguna S 2.1 118B',
     description: 'poolside’s 118B-A8B agentic coder. The first model on this box to write an end-to-end Matrix application that runs — a language no model has training data for — and it does it at a usable speed.',
     engine: 'llama.cpp Vulkan b11223',
@@ -206,7 +227,16 @@ export function downloadWorkload(downloads: Pick<DownloadManager, 'enqueue' | 'l
  * the weights still serves. The big dense-ish checkpoints get `n-gpu-layers = 999` instead,
  * because a partial offload of those is not a slower answer but an unusable one.
  */
-const ADAPTIVE_FIT = new Set(['qwen3-coder-30b-q8', 'qwen3-omni-30b-q8', 'qwen3-coder-next-80b-q4']);
+const ADAPTIVE_FIT = new Set(['qwen3-coder-30b-q8', 'qwen3-omni-30b-q8', 'qwen3-coder-next-80b-q4', 'qwen4-35b-a3b-q4']);
+
+/**
+ * Workloads whose per-layer embedding table must be read from disk on demand.
+ *
+ * Qwen4 carries an 11.5 GB lookup table. llama.cpp's automatic load mode does not memory-map on
+ * the Vulkan device here, which silently keeps that table resident: about 13 GB of anonymous RAM,
+ * enough to run a 30 GB host out of memory. Mapped and lazy, the same model holds under 0.3 GB.
+ */
+const LAZY_EMBEDDINGS = new Set(['qwen4-35b-a3b-q4']);
 
 /** Only trusted catalog values become options; paths and RPC targets cannot inject INI fields. */
 export function renderWorkloadPreset(id: unknown, modelPath: string, peers: string[] = [], projectorPath?: string): string {
@@ -227,6 +257,7 @@ export function renderWorkloadPreset(id: unknown, modelPath: string, peers: stri
   return [`[${workload.id}]`, `model = ${modelPath}`,
     ...(projectorPath ? [`mmproj = ${projectorPath}`] : []),
     `ctx-size = ${workload.contextTokens}`, 'parallel = 1',
+    ...(LAZY_EMBEDDINGS.has(workload.id) ? ['load-mode = mmap', 'lazy-mode = on'] : []),
     'load-on-startup = false', ...(peers.length ? [`rpc = ${peers.join(',')}`] : []),
     // Match the configured context floor to the profile; auto-fit may lower GPU offload,
     // but cannot silently give a smaller window than the prompt builder budgets for.
