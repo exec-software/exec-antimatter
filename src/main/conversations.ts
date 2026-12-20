@@ -9,6 +9,7 @@ import { isChatImageAssetId } from '../api/chatAttachments';
 import type { ConversationWorkspaceBinding } from '../api/conversationWorkspace';
 import { inspectConversationWorkspace, normalizeWorkspaceBinding, resolveConversationWorkspace } from './conversationWorkspace';
 import { normalizeOperationalError, operationalError, separateOperationalError, type OperationalError } from '../api/operationalErrors';
+import { mergeTypedGuidance, normalizeTypedGuidance, type TypedGuidance } from '../api/typedGuidance';
 
 /**
  * The compatibility shape spoken by the current renderer. New host-side callers should use
@@ -97,6 +98,7 @@ export interface ConversationMessageMeta {
   /** Private diagnostic detail, separate from assistant prose and model history. */
   operationalError?: OperationalError;
   voiceGuidance?: import('../api/voice').VoiceGuidance[];
+  typedGuidance?: TypedGuidance[];
   inputSource?: 'voice';
   createdAt: number;
   modelId?: string;
@@ -250,6 +252,7 @@ export type ConversationChangeKind =
   | 'begin-assistant'
   | 'append-delta'
   | 'upsert-tool'
+  | 'typed-guidance'
   | 'finish'
   | 'fail'
   | 'delete';
@@ -451,6 +454,7 @@ function normalizeMeta(value: unknown, fallbackCreatedAt: number): ConversationM
   const failure = normalizeOperationalError(item.operationalError);
   if (failure) meta.operationalError = failure;
   if (item.inputSource === 'voice') meta.inputSource = 'voice';
+  if (Array.isArray(item.typedGuidance)) meta.typedGuidance = normalizeTypedGuidance(item.typedGuidance);
   if (Array.isArray(item.voiceGuidance)) meta.voiceGuidance = item.voiceGuidance.slice(0, 256).flatMap((raw) => {
     const entry = record(raw);
     if (!entry || typeof entry.id !== 'string' || !/^[a-zA-Z\d_-]{1,100}$/.test(entry.id) || typeof entry.text !== 'string' || !entry.text.trim() || entry.text.length > 4000 ||
@@ -1587,6 +1591,19 @@ export function upsertToolActivity(
   else tools[existing] = { ...tools[existing], ...normalized };
   const message = { ...target.message, meta: { ...target.message.meta, tools } };
   return commitThread('upsert-tool', state, index, thread, replaceMessage(thread, target.index, message, at));
+}
+
+/** Host receipts survive a renderer reload without becoming assistant prose. */
+export function recordTypedGuidance(threadId: string, messageId: string, changes: readonly TypedGuidance[]): ConversationThread {
+  const state = readV2();
+  const index = state.threads.findIndex(thread => thread.id === threadId);
+  if (index < 0) throw new ConversationNotFoundError(threadId);
+  const thread = state.threads[index];
+  const target = assistantAt(thread, messageId);
+  const typedGuidance = mergeTypedGuidance(target.message.meta.typedGuidance ?? [], changes);
+  const at = typedGuidance.reduce((latest, entry) => Math.max(latest, entry.at), thread.updatedAt);
+  const message = { ...target.message, meta: { ...target.message.meta, typedGuidance } };
+  return commitThread('typed-guidance', state, index, thread, replaceMessage(thread, target.index, message, at));
 }
 
 export function finishAssistantMessage(

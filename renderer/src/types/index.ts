@@ -131,6 +131,7 @@ export interface PreviewPageState {
 /** Per-turn telemetry, recorded as a message is sent or streamed (read by the Research view). */
 export interface MessageMeta {
   voiceGuidance?: import('../../../src/api/voice').VoiceGuidance[];
+  typedGuidance?: import('../../../src/api/typedGuidance').TypedGuidance[];
   inputSource?: 'voice';
   createdAt: number;
   modelId?: string;
@@ -2070,6 +2071,7 @@ declare global {
       onReasoning(callback: (data: StreamData) => void): () => void;
       onChatAlive(callback: (beat: { id: string; at: number; note?: LivenessNote }) => void): () => void;
       onChatWaiting(callback: (event: { id: string; waiting: boolean; at: number }) => void): () => void;
+      onChatGuidance(callback: (event: { threadId: string; runId: string; responseMessageId: string; guidance: import('../../../src/api/typedGuidance').TypedGuidance[] }) => void): () => void;
       onChatSteered(callback: (event: { id: string; note: string; at: number }) => void): () => void;
       onChatCarbon(callback: (event: { threadId: string; id: string; path: string }) => void): () => void;
       onRemoteTurnsChanged(callback: (snapshot: RemoteDesktopTurnsSnapshot) => void): () => void;

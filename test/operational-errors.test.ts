@@ -23,7 +23,7 @@ test('operational diagnostics are bounded private metadata and never become assi
     { id: 'empty', role: 'assistant' as const, content: '', meta: { failed: true, operationalError: diagnostic } },
   ];
   assert.deepEqual(visibleRequestMessages(history), [
-    { id: 'user', role: 'user', content: 'Explain this error' },
+    { id: 'user', role: 'user', userOrigin: 'human', content: 'Explain this error' },
     { id: 'partial', role: 'assistant', content: 'Here is the useful partial answer.' },
   ]);
   assert.equal(history[1].meta.operationalError, diagnostic, 'audit metadata remains available locally');

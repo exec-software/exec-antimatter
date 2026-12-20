@@ -38,6 +38,22 @@ audit. They are saved separately from assistant prose and excluded from model
 context. Partial generated responses remain intact; cancellation and runtime
 pause notices likewise do not become assistant messages.
 
+## Steering an active response
+
+A typed steering note waits for the next generation/tool boundary. **Steer now**
+interrupts generation and pending approval, then resumes with the correction;
+a tool already executing can finish first. Sending another pending note explicitly
+replaces the queued one. Receipts inside the transcript distinguish queued,
+replaced, cancelled, and **Added to agent context**. The latter records delivery,
+not a guarantee of model compliance. Stop preserves any undelivered note for review.
+
+Human directions remain in chronological order across tool calls, including
+Stop followed by a new prompt. Compaction preserves the latest human direction
+and carries bounded quotations of earlier human constraints beside the tool digest.
+Automatic continuation and background reports do not replace that direction.
+Delivered typed and spoken notes can be recovered from saved history if the
+expanded tool transcript is unavailable.
+
 ## Switching and recovery
 
 Changing context allocation requires an engine reload, which can take time for a large model. Antimatter requires chats, agents, and inference requests to be idle before switching, then verifies the engine's model, context, and slot count. New model requests are held out while a switch is in progress. The engine's own slots must also be idle, including requests from other clients.

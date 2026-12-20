@@ -36,7 +36,9 @@ import { installSpellingMenu } from './spellingMenu';
 import { VoiceSession } from './voice/session';
 import { defaultVoiceSettings, VoiceSettingsStore, voiceSources } from './voice/settings';
 import { VoiceGuidanceQueue } from './voice/guidance';
-import { restoreDeliveredVoiceHistory } from './voice/history';
+import { restoreDeliveredGuidanceHistory } from './guidanceHistory';
+import { TypedGuidanceQueue } from './typedGuidance';
+import type { TypedGuidance } from '../api/typedGuidance';
 import { isVoiceAppUrl, mayCaptureVoice } from './voice/permissions';
 import { discoverLocalSpeechSource, transcribeVoice, synthesizeVoice, synthesizeVoiceStream, probeVoiceBackend } from './voice/backend';
 import { VoiceSpeechDelivery } from './voice/speechDelivery';
@@ -2461,7 +2463,8 @@ const runningTurnCarbons = new Map<string, RunningTurnCarbon>();
  * one you have already changed your mind about.
  */
 interface Steer {
-  queued: string | null;
+  typed: TypedGuidanceQueue;
+  publishTyped(changes: TypedGuidance[], strict?: boolean): void;
   voice: VoiceGuidanceQueue;
   /** Cuts the current stream short so the note lands now rather than at the next boundary. */
   interrupt: AbortController;
@@ -2511,9 +2514,10 @@ ipcMain.handle('chat:cancel', (_event, runId: string) => cancelTurn(runId));
 /** Queue a note for the next boundary, or cut in immediately when `now` is set. */
 function steerTurn(runId: string, text: string, now: boolean): boolean {
   const steer = steering.get(runId);
-  if (!steer || !text.trim()) return false;
+  if (!steer || typeof text !== 'string' || !text.trim()) return false;
 
-  steer.queued = text.trim();
+  const offset = runningTurnCarbons.get(runId)?.partial.length ?? 0;
+  steer.typed.enqueue(text, offset, (changes) => steer.publishTyped(changes, true));
   steer.wantsNow = !!now;
   if (now) steer.interrupt.abort();
   return true;
@@ -2526,7 +2530,9 @@ ipcMain.handle('chat:steer', (_event, runId: string, text: string, now: boolean)
 function cancelSteer(runId: string): boolean {
   const steer = steering.get(runId);
   if (!steer) return false;
-  steer.queued = null;
+  const changes = steer.typed.cancel();
+  if (!changes.length) return false;
+  steer.publishTyped(changes);
   steer.wantsNow = false;
   return true;
 }
@@ -2605,12 +2611,13 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   // carrying on. Otherwise the conversation is what the renderer sent.
   const savedMessages = request.threadId
     ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : [];
-  request = { ...request, messages: sanitizeConversationRequest(request.messages, savedMessages, { preserveVoiceGuidance: true }) };
+  request = { ...request, messages: sanitizeConversationRequest(request.messages, savedMessages, { preserveVoiceGuidance: true, preserveTypedGuidance: true }) };
   const resumed = transcriptCache.resume(request.threadId, request.messages);
   // Host-owned diagnostic provenance is applied both before and after transcript recovery.
   const conversation = provider.prepareMessages({ ...request, messages: sanitizeConversationRequest(
-    resumed ?? restoreDeliveredVoiceHistory(request.messages,
-      new Map(savedMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []]))),
+    resumed ?? restoreDeliveredGuidanceHistory(request.messages,
+      new Map(savedMessages.map((message) => [message.id, message.meta?.voiceGuidance ?? []])),
+      new Map(savedMessages.map((message) => [message.id, message.meta?.typedGuidance ?? []]))),
     savedMessages, { trustedReasoningHistory: true }) });
   if (hagPreview) {
     assertHagVisibleHistory(request.threadId ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : []);
@@ -2659,7 +2666,21 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   let turnFailed = false;
   const controller = new AbortController();
   runningTurns.set(runId, controller);
-  const steer: Steer = { queued: null, voice: new VoiceGuidanceQueue(), interrupt: new AbortController(), wantsNow: false };
+  const steer: Steer = { typed: new TypedGuidanceQueue(), voice: new VoiceGuidanceQueue(),
+    publishTyped: (guidance, strict = false) => {
+      if (!guidance.length) return;
+      try {
+        // Acceptance must persist before the queued note is committed. Later receipt-write
+        // failures must never prevent Stop from releasing tools, turn ownership and services.
+        if (!options.transientAvatar) conversations.recordTypedGuidance(carbonKey, responseAlias, guidance);
+      } catch (error) {
+        if (strict) throw error;
+        console.error('[steering] could not persist guidance receipt:', error);
+        send('chat:notice', { id: runId, threadId: carbonKey, tone: 'warning',
+          title: 'Could not save steering receipt', body: error instanceof Error ? error.message : String(error) });
+      }
+      send('chat:guidance', { threadId: carbonKey, runId, responseMessageId: responseAlias, guidance });
+    }, interrupt: new AbortController(), wantsNow: false };
   let takenTypedSteer: string | null = null;
   steering.set(runId, steer);
   runAccess.begin(runId, mode);
@@ -3042,14 +3063,13 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       },
       steer: {
         take: () => {
-          takenTypedSteer = steer.queued;
+          takenTypedSteer = steer.typed.take();
           const spoken = steer.voice.take();
-          const note = [steer.queued, spoken].filter(Boolean).join('\n\n') || null;
-          steer.queued = null;
+          const note = [takenTypedSteer, spoken].filter(Boolean).join('\n\n') || null;
           steer.wantsNow = false;
           return note;
         },
-        pending: () => steer.queued !== null || steer.voice.pending(),
+        pending: () => steer.typed.pending() || steer.voice.pending(),
         get interrupt() {
           return steer.interrupt.signal;
         },
@@ -3062,6 +3082,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
         const guidance = steer.voice.delivered();
         if (guidance.length) send('voice:guidance', { threadId: carbonKey, runId, guidance });
         // A voice receipt must not mark a separately queued typed note as delivered.
+        steer.publishTyped(steer.typed.delivered());
         if (takenTypedSteer !== null) send('chat:steered', { id: runId, note: takenTypedSteer, at: Date.now() });
         takenTypedSteer = null;
         addCarbon({ kind: 'note', label: 'steered', body: note });
@@ -3254,6 +3275,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   } finally {
     // A turn waits for its agents, so any still out here were left by a turn that was stopped or
     // failed. Nobody is waiting for them any more.
+    steer.publishTyped(steer.typed.finish());
     const undelivered = steer.voice.finish();
     if (undelivered.length) send('voice:guidance', { threadId: carbonKey, runId, guidance: undelivered });
     delegated?.stop();

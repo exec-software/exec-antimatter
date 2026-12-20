@@ -735,7 +735,7 @@ test('a simultaneous human steer remains newer than a background report under a 
     { id: 'old', role: 'assistant', content: 'old '.repeat(1_000) },
   ];
   const human = 'Use the corrected requirement.';
-  const budget = conversationTokens([...messages.slice(0, 2), { id: 'steer_0', role: 'user', content: human }]);
+  const budget = conversationTokens([...messages.slice(0, 2), { id: 'steer_run_0', role: 'user', content: human }]);
   let queued: string | null = human;
   const steer: Steering = {
     take: () => {
@@ -788,7 +788,7 @@ test('a simultaneous human steer remains newer than a background report under a 
   });
 
   const backgroundIndex = f.requests[0].messages.findIndex((message) => message.content.includes('background review'));
-  const steerIndex = f.requests[0].messages.findIndex((message) => message.id === 'steer_0');
+  const steerIndex = f.requests[0].messages.findIndex((message) => message.id === 'steer_run_0');
   assert.ok(backgroundIndex >= 0, 'the consumed background report must reach the model');
   assert.ok(steerIndex > backgroundIndex, 'the human correction remains the newest boundary input');
 });
@@ -2116,11 +2116,16 @@ test('guidance queued during generation preempts stale tool proposals, even afte
       },
     };
     const result = await runToolLoop({
-      provider, toolRuntime: f.runtime, request, runId: 'steered', mode: 'full', steer: input.steer,
+      provider, toolRuntime: f.runtime, request, runId: 'steered', mode: 'full', steer: input.steer, maxRounds: 1,
       onContent: () => undefined, onActivity: () => undefined, requestApproval: async () => true,
     });
     assert.equal(f.calls.length, 0);
+    assert.equal(result.reason, 'finished');
+    assert.equal(result.rounds, 2, 'guidance receives a model step beyond the exhausted round allowance');
     assert.equal(result.transcript.filter((message) => message.content === 'Use a different approach.').length, 1);
+    const guidance = result.transcript.find((message) => message.content === 'Use a different approach.');
+    assert.equal(guidance?.userOrigin, 'human');
+    assert.equal(guidance?.id, 'steer_steered_0');
     if (now) assert.doesNotMatch(result.content, /Stale response/);
   }
 });
@@ -2134,12 +2139,135 @@ test('queued guidance allows a running tool to finish and skips the rest of its 
     return observe(...args);
   };
   const result = await runToolLoop({
-    provider: f.provider, toolRuntime: f.runtime, request, runId: 'steered-batch', mode: 'full', steer: input.steer,
+    provider: f.provider, toolRuntime: f.runtime, request, runId: 'steered-batch', mode: 'full', steer: input.steer, maxRounds: 1,
     onContent: () => undefined, onActivity: () => undefined, requestApproval: async () => true,
   });
   assert.deepEqual(f.calls.map(({ args }) => args.command), ['step 0']);
   assert.match(result.transcript.find((message) => message.toolCallId === 'walk-1')?.content ?? '', /Skipped before execution/);
   assert.equal(f.requests[1].messages.at(-1)?.content, 'Change direction.');
+});
+
+test('a rejected steer interruption on the final round preserves partial prose and takes the guidance', async () => {
+  const f = fixture([]);
+  const input = steeringQueue();
+  let requests = 0;
+  const delivered: string[] = [];
+  const provider: StreamingProvider = {
+    async stream(next, callback) {
+      requests += 1;
+      if (requests === 1) {
+        callback({ id: 'partial', content: 'The current check found a mismatch.' });
+        input.queue('Focus on the corrected requirement.', true);
+        throw new Error('stream interrupted');
+      }
+      assert.equal(next.messages.at(-1)?.content, 'Focus on the corrected requirement.');
+      return { content: 'Understood.', toolCalls: [] };
+    },
+  };
+  const result = await runToolLoop({
+    provider, toolRuntime: f.runtime, request, runId: 'last-round', mode: 'full', maxRounds: 1,
+    steer: input.steer, onSteer: note => delivered.push(note), onContent() {}, onActivity() {}, requestApproval: async () => true,
+  });
+  assert.equal(result.reason, 'finished');
+  assert.equal(requests, 2);
+  assert.deepEqual(delivered, ['Focus on the corrected requirement.']);
+  assert.ok(result.transcript.some(message => message.role === 'assistant' && message.content === 'The current check found a mismatch.'));
+});
+
+test('guidance at the call budget gets one bounded additional round without resetting the budget', async () => {
+  const f = fixture([{ content: '', toolCalls: [walk(0)] }, { content: '', toolCalls: [walk(1)] }]);
+  const input = steeringQueue();
+  const observe = f.runtime.callTool;
+  f.runtime.callTool = async (...args) => {
+    if (!f.calls.length) input.queue('Inspect the revised target.');
+    return observe(...args);
+  };
+  const result = await runToolLoop({
+    provider: f.provider, toolRuntime: f.runtime, request: { ...request, maxToolCalls: 1 },
+    runId: 'call-budget', mode: 'full', steer: input.steer,
+    guardrails: { ...DEFAULT_GUARDRAILS, turnBudget: { enabled: true, limit: 1 } },
+    onContent() {}, onActivity() {}, requestApproval: async () => true,
+  });
+  assert.equal(f.requests[1].messages.at(-1)?.content, 'Inspect the revised target.');
+  assert.equal(result.reason, 'limit');
+  assert.equal(result.rounds, 2);
+  assert.equal(result.toolCalls, 2);
+  assert.equal(input.steer.pending(), false);
+});
+
+test('guidance arriving during limit, stalled, or flooding reports resumes the turn', async () => {
+  for (const reason of ['limit', 'stalled', 'flooding'] as const) {
+    for (const completion of ['queued', 'rejected', 'late-resolve'] as const) {
+      const f = fixture(reason === 'stalled'
+        ? Array.from({ length: 3 }, (_, index) => ({ content: '', toolCalls: [{ ...call, id: `repeat-${index}` }] }))
+        : [{ content: '', toolCalls: reason === 'flooding' ? [walk(0), walk(1)] : [call] }]);
+      const input = steeringQueue();
+      const delivered: string[] = [];
+      let reports = 0;
+      let resumed = 0;
+      let visible = '';
+      const provider: StreamingProvider = {
+        async stream(next, callback, alive, signal) {
+          if (!next.tools) {
+            reports += 1;
+            assert.equal(next.messages.at(-1)?.userOrigin, 'runtime');
+            callback({ id: 'report-partial', content: 'The earlier check is unfinished.' });
+            input.queue('Work on the new requirement.', completion !== 'queued');
+            assert.equal(signal?.aborted, completion !== 'queued');
+            if (completion === 'rejected') throw new Error('report interrupted');
+            if (completion === 'late-resolve') callback({ id: 'report-late', content: 'Obsolete late report.' });
+            return { content: completion === 'late-resolve' ? 'Obsolete late report.' : 'The earlier check is unfinished.', toolCalls: [] };
+          }
+          if (next.messages.at(-1)?.content === 'Work on the new requirement.') {
+            resumed += 1;
+            assert.equal(next.messages.at(-1)?.userOrigin, 'human');
+            assert.ok(next.tools.length > 0, 'the resumed inference restores its tools');
+            callback({ id: 'resumed', content: 'I will follow the new requirement.' });
+            return { content: 'I will follow the new requirement.', toolCalls: [] };
+          }
+          return f.provider.stream(next, callback, alive, signal);
+        },
+      };
+      const result = await runToolLoop({
+        provider, toolRuntime: f.runtime, request: { ...request, maxToolCalls: 1 },
+        runId: `${reason}-${completion}`, mode: 'full', maxRounds: reason === 'stalled' ? 3 : 1,
+        steer: input.steer, reportWhenStopped: true,
+        guardrails: { ...DEFAULT_GUARDRAILS, batchOverrun: { enabled: true, limit: 1 } },
+        onSteer: note => delivered.push(note), onContent: chunk => { visible += chunk; }, onActivity() {}, requestApproval: async () => true,
+      });
+      assert.equal(result.reason, 'finished', `${reason}/${completion}`);
+      assert.equal(reports, 1);
+      assert.equal(resumed, 1);
+      assert.deepEqual(delivered, ['Work on the new requirement.']);
+      assert.equal(input.steer.pending(), false);
+      assert.ok(result.transcript.some(message => message.role === 'assistant' && message.content === 'The earlier check is unfinished.'));
+      assert.doesNotMatch(visible, /Obsolete late report/);
+      assert.doesNotMatch(result.transcript.map(message => message.content).join('\n'), /Obsolete late report/);
+    }
+  }
+});
+
+test('Stop still cancels when guidance also interrupts a stop report', async () => {
+  const f = fixture([{ content: '', toolCalls: [call] }]);
+  const input = steeringQueue();
+  const controller = new AbortController();
+  const delivered: string[] = [];
+  const provider: StreamingProvider = {
+    async stream(next, callback, alive, signal) {
+      if (!next.tools) {
+        input.queue('Do another task.', true);
+        controller.abort();
+        return { content: '', toolCalls: [] };
+      }
+      return f.provider.stream(next, callback, alive, signal);
+    },
+  };
+  await assert.rejects(runToolLoop({
+    provider, toolRuntime: f.runtime, request, runId: 'stop-report', mode: 'full', maxRounds: 1,
+    signal: controller.signal, steer: input.steer, reportWhenStopped: true,
+    onSteer: note => delivered.push(note), onContent() {}, onActivity() {}, requestApproval: async () => true,
+  }), /cancelled/);
+  assert.deepEqual(delivered, []);
 });
 
 test('steer now retracts pending approval without executing the tool or ending the turn', async () => {

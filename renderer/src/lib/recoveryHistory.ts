@@ -1,4 +1,5 @@
 import type { Message } from '../types';
+import { buildGuidanceTranscriptParts } from './conversationGuidance';
 
 const MAX_MESSAGES = 16;
 const MAX_MESSAGE_CHARS = 4_000;
@@ -36,18 +37,19 @@ export function prepareRecoveryHistory(messages: readonly Message[], throughMess
   for (let index = cutoff; index >= 0 && remaining > 0 && recovered.length < MAX_MESSAGES; index--) {
     const message = messages[index];
     if (message.role !== 'user' && message.role !== 'assistant') continue;
-    const visible = message.role === 'assistant' ? assistantText(message) : message.content;
-    const content = clipText(visible.trim(), Math.min(remaining, MAX_MESSAGE_CHARS));
-    if (!content) continue;
-
-    // Explicit fields and fresh IDs prevent tool, reasoning, or attachment identities carrying over.
-    recovered.push({
-      id: crypto.randomUUID(),
-      role: message.role,
-      content,
-      meta: { createdAt: message.meta?.createdAt ?? 0 },
-    });
-    remaining -= content.length;
+    const parts = message.role === 'user' ? [{ role: 'user' as const, content: message.content, at: message.meta?.createdAt ?? 0 }]
+      : buildGuidanceTranscriptParts(assistantText(message), [], message.meta?.voiceGuidance, message.meta?.typedGuidance).flatMap<{ role: 'user' | 'assistant'; content: string; at: number }>(part =>
+        part.kind === 'text' ? [{ role: 'assistant' as const, content: part.text, at: message.meta?.createdAt ?? 0 }]
+          : (part.kind === 'typed' || part.kind === 'voice') && part.guidance.status === 'delivered'
+            ? [{ role: 'user' as const, content: part.guidance.text, at: part.guidance.at }] : []);
+    for (let cursor = parts.length - 1; cursor >= 0 && remaining > 0 && recovered.length < MAX_MESSAGES; cursor--) {
+      const part = parts[cursor];
+      const content = clipText(part.content.trim(), Math.min(remaining, MAX_MESSAGE_CHARS));
+      if (!content) continue;
+      // Explicit fields and fresh IDs prevent tool, reasoning, or attachment identities carrying over.
+      recovered.push({ id: crypto.randomUUID(), role: part.role, content, meta: { createdAt: part.at } });
+      remaining -= content.length;
+    }
   }
 
   recovered.reverse();

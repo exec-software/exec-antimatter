@@ -31,7 +31,7 @@ export function PendingSteer({ note, delivered = false, onEdit, onCancel, onStee
       <CornerDownLeft size={13} className={`mt-0.5 shrink-0 ${delivered ? 'text-accent' : 'text-primary'}`} />
       <div className="min-w-0 flex-1">
         <p className={`text-[10px] font-medium uppercase tracking-wide ${delivered ? 'text-accent' : 'text-primary'}`}>
-          {delivered ? 'Picked up' : 'Waiting for a gap'}
+          {delivered ? 'Added to agent context' : 'Waiting for next step'}
         </p>
         <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-ink">{note}</p>
       </div>

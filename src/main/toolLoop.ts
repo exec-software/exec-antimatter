@@ -1286,6 +1286,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     messages.push({
       id: `report_${rounds}`,
       role: 'user',
+      userOrigin: 'runtime',
       content:
         `${why} Write your report now, from what the tool results above actually show: what you ` +
         `did, what you found, what is still unfinished, and what would finish it. Do not call a ` +
@@ -1295,6 +1296,12 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
     // Separated from whatever the last round said, which usually ends mid-thought.
     const lead = content.trim() ? '\n\n' : '';
     let started = false;
+    let reportContent = '';
+    const keepPartial = () => {
+      if (!reportContent.trim()) return;
+      messages.push({ id: `report_answer_${rounds}`, role: 'assistant', content: reportContent });
+      checkpoint();
+    };
     const steerInterrupt = options.steer?.interrupt;
     const reportSignal = anyOf(options.signal, steerInterrupt);
     try {
@@ -1308,6 +1315,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
           if (!data.content) return;
           const chunk = started ? data.content : `${lead}${data.content}`;
           started = true;
+          reportContent += data.content;
           content += chunk;
           options.onContent(chunk);
         },
@@ -1315,7 +1323,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         reportSignal.signal
       );
       if (options.signal?.aborted) throw new Error('the run was cancelled');
-      if (steerInterrupt?.aborted) return;
+      if (steerInterrupt?.aborted) { keepPartial(); return; }
       if (result.metrics) options.onMetrics?.({ round: rounds + 1, providerId: options.request.providerId, model: options.request.model, metrics: result.metrics });
       if (result.content.trim()) {
         messages.push({ id: `report_answer_${rounds}`, role: 'assistant', content: result.content,
@@ -1323,6 +1331,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         checkpoint();
       }
     } catch (error) {
+      keepPartial();
       if (options.signal?.aborted) throw new Error('the run was cancelled');
       if (!steerInterrupt?.aborted) console.error('[tools] the stopped run could not report:', error);
     } finally {
@@ -1356,7 +1365,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         }] });
         messages.push({ id: `${id}_result`, role: 'tool', toolCallId: id, name, content: report.note });
       } else {
-        messages.push({ id: `background_${reported}`, role: 'user', content: report.note });
+        messages.push({ id: `background_${reported}`, role: 'user', userOrigin: 'runtime', content: report.note });
       }
       reported += 1;
     }
@@ -1424,15 +1433,26 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
   const absorbSteer = (): boolean => {
     const note = options.steer?.take();
     if (!note) return false;
-    messages.push({ id: `steer_${steered}`, role: 'user', content: note });
+    messages.push({ id: `steer_${options.runId}_${steered}`, role: 'user', userOrigin: 'human', content: note });
     checkpoint();
     steered += 1;
     options.onSteer?.(note);
     return true;
   };
 
-  for (let round = 0; round < ceiling && toolCalls < callCeiling; round += 1) {
+  for (let round = 0; ; round += 1) {
     if (options.signal?.aborted) throw new Error('the run was cancelled');
+    if (round >= ceiling || toolCalls >= callCeiling) {
+      await reportOnStop('limit', roundsRun);
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      if (!options.steer?.pending()) {
+        return { content, rounds: roundsRun, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages, servedModel };
+      }
+      // Guidance arriving in the final round or its stop report still gets a model step. Keep
+      // the extension bounded to one round/batch; a new instruction is not an unlimited budget.
+      ceiling = Math.max(ceiling, round + 1);
+      callCeiling = Math.max(callCeiling, toolCalls + maxCallsPerMessage);
+    }
     roundsRun = round + 1;
 
     // The boundary: anything typed while the last round ran joins the conversation here, and so
@@ -1698,6 +1718,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         messages.push({
           id: `required_tool_${round}`,
           role: 'user',
+          userOrigin: 'runtime',
           content:
             (missingNamedTool
               ? `You were explicitly asked to use the ${options.requiredTool} tool, but your response did not call it. ` +
@@ -1725,7 +1746,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         thinkingRetries < rails.thinkingRetries
       ) {
         thinkingRetries += 1;
-        messages.push({ id: `ran_out_thinking_${round}`, role: 'user', content: RAN_OUT_THINKING });
+        messages.push({ id: `ran_out_thinking_${round}`, role: 'user', userOrigin: 'runtime', content: RAN_OUT_THINKING });
         checkpoint();
         options.onAutoContinue?.({
           round,
@@ -1750,7 +1771,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         silentRetries < rails.thinkingOnlyRetries
       ) {
         silentRetries += 1;
-        messages.push({ id: `thought_without_answering_${round}`, role: 'user', content: THOUGHT_WITHOUT_ANSWERING });
+        messages.push({ id: `thought_without_answering_${round}`, role: 'user', userOrigin: 'runtime', content: THOUGHT_WITHOUT_ANSWERING });
         checkpoint();
         options.onAutoContinue?.({
           round,
@@ -1781,6 +1802,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         messages.push({
           id: `auto_continue_${round}`,
           role: 'user',
+          userOrigin: 'runtime',
           content: AUTO_CONTINUE_NUDGE['stopped-mid-work'],
         });
         checkpoint();
@@ -2036,7 +2058,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
             'and were dropped: every call in a reply is chosen before any of their results arrive, ' +
             'so asking twice cannot tell you more than asking once.'
           : '');
-      messages.push({ id: `deferred_${round}`, role: 'user', content: note });
+      messages.push({ id: `deferred_${round}`, role: 'user', userOrigin: 'runtime', content: note });
       options.onActivity({
         runId: options.runId,
         callId: `deferred_${round}`,
@@ -2112,6 +2134,8 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
         content += notice;
         options.onContent(notice);
       } else await reportOnStop(reason, round + 1);
+      if (options.signal?.aborted) throw new Error('the run was cancelled');
+      if (options.steer?.pending()) continue;
       return { content, rounds: round + 1, toolCalls, stoppedAtLimit: false, reason, transcript: messages, servedModel };
     }
 
@@ -2132,7 +2156,7 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       autoContinued += 1;
       ceiling += allowance;
       callCeiling += allowance;
-      messages.push({ id: `auto_continue_${round}`, role: 'user', content: AUTO_CONTINUE_NUDGE['round-limit'] });
+      messages.push({ id: `auto_continue_${round}`, role: 'user', userOrigin: 'runtime', content: AUTO_CONTINUE_NUDGE['round-limit'] });
       checkpoint();
       options.onAutoContinue?.({
         round,
@@ -2143,10 +2167,6 @@ async function runToolLoopUnlocked(options: ToolLoopOptions): Promise<ToolLoopRe
       separate = true;
     }
   }
-
-  if (options.signal?.aborted) throw new Error('the run was cancelled');
-  await reportOnStop('limit', roundsRun);
-  return { content, rounds: roundsRun, toolCalls, stoppedAtLimit: true, reason: 'limit', transcript: messages, servedModel };
 }
 
 export async function runToolLoop(options: ToolLoopOptions): Promise<ToolLoopResult> {

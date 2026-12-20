@@ -1,4 +1,5 @@
 import type { Message, ToolDefinition } from '../api/types';
+import { isHumanInstruction } from '../api/userGuidance';
 import { conversationTokens, messageTokens, toolDefinitionTokens } from '../api/tokenEstimate';
 import type { ModelProfile } from './modelProfiles';
 
@@ -176,12 +177,20 @@ export function fitToBudget(messages: Message[], budgetTokens: number): FitResul
   let headTokens = head.reduce((sum, message) => sum + messageTokens(message), 0);
 
   const groups = tailGroups(messages, bodyStart);
-  const latestGroupTokens = groups.at(-1)?.tokens ?? 0;
+  // Tools can run for hundreds of rounds after a correction. The current instruction must
+  // remain present after those results push it out of the recent tail; preserving only the
+  // original task lets an agent revert to work the user explicitly stopped.
+  let humanGroup = -1;
+  for (let index = groups.length - 1; index >= 0; index--) {
+    if (groups[index].messages.some(isHumanInstruction)) { humanGroup = index; break; }
+  }
+  const mandatory = new Set([groups.length - 1, humanGroup].filter((index) => index >= 0));
+  const mandatoryTokens = [...mandatory].reduce((sum, index) => sum + groups[index].tokens, 0);
   const preferredNotice =
     [...openingNotices].reverse().find(isSummaryNotice) ?? openingNotices.at(-1);
   if (
     preferredNotice &&
-    headTokens + messageTokens(preferredNotice) + latestGroupTokens <= budgetTokens
+    headTokens + messageTokens(preferredNotice) + mandatoryTokens <= budgetTokens
   ) {
     head.push(preferredNotice);
     headTokens += messageTokens(preferredNotice);
@@ -196,18 +205,24 @@ export function fitToBudget(messages: Message[], budgetTokens: number): FitResul
   // one grow into the headroom instead of each forcing another fold. Only reached when the
   // conversation did not fit, so a conversation inside its window is never trimmed for this.
   const fillTo = Math.max(headTokens, Math.floor(budgetTokens * COMPACTION_TARGET));
-  const tail: Message[] = [];
-  let used = headTokens;
+  const selected = new Set<number>(humanGroup >= 0 ? [humanGroup] : []);
+  let recentCount = 0;
+  let used = headTokens + (humanGroup >= 0 ? groups[humanGroup].tokens : 0);
   for (let index = groups.length - 1; index >= 0; index -= 1) {
     const group = groups[index];
+    if (selected.has(index)) { recentCount += group.messages.length; continue; }
     // Headroom is taken out of old context, never out of recent context. Until the preferred
     // tail is there, the whole budget is available; past it, the target applies and what is
     // left over buys the next few turns an unchanged prefix.
-    const limit = tail.length < MIN_RECENT ? budgetTokens : fillTo;
+    const limit = recentCount < MIN_RECENT ? budgetTokens : fillTo;
     if (used + group.tokens > limit && index !== groups.length - 1) break;
-    tail.unshift(...group.messages);
+    selected.add(index);
+    recentCount += group.messages.length;
     used += group.tokens;
   }
+  // Keep the selected human instruction at its real chronological position, never move it
+  // ahead of old tool results or append it repeatedly as an artificial new request.
+  const tail = groups.flatMap((group, index) => selected.has(index) ? group.messages : []);
 
   // A malformed source transcript can already contain orphaned results. Never make one the first
   // message after compaction, even though valid assistant/result groups cannot reach this branch.
@@ -225,7 +240,7 @@ export function fitToBudget(messages: Message[], budgetTokens: number): FitResul
     estimatedTokens: used,
     budgetTokens,
     overflowTokens: Math.max(0, used - budgetTokens),
-    minimumRecentMet: tail.length >= MIN_RECENT,
+    minimumRecentMet: recentCount >= MIN_RECENT,
     dropped,
   };
 }
@@ -284,6 +299,9 @@ const DIGEST_LINES = 24;
  */
 const DIGEST_OLDEST = 8;
 const DIGEST_HEADING = 'Actions from the compacted part of this conversation, oldest first:';
+const GUIDANCE_HEADING = 'Human instructions from the compacted conversation, oldest first:';
+const GUIDANCE_LIMIT = 8;
+const GUIDANCE_CHARACTERS = 6_000;
 
 /**
  * What happened in a span that is about to fall out of the window, written from the span itself.
@@ -302,6 +320,7 @@ const DIGEST_HEADING = 'Actions from the compacted part of this conversation, ol
 export function compactionDigest(dropped: readonly Message[]): string | undefined {
   const prose: string[] = [];
   const lines: string[] = [];
+  const guidance: string[] = [];
   let elided = 0;
 
   for (const message of dropped) {
@@ -310,7 +329,15 @@ export function compactionDigest(dropped: readonly Message[]): string | undefine
       // a model-written summary from the turn's opening fit, and the actions listed since.
       const body = message.content.split('\n').slice(1).join('\n');
       const [carriedProse, carriedActions = ''] = body.split(DIGEST_HEADING);
-      if (carriedProse.trim()) prose.push(carriedProse.trim());
+      const [summaryProse, carriedGuidance = ''] = carriedProse.split(GUIDANCE_HEADING);
+      if (summaryProse.trim()) prose.push(summaryProse.trim());
+      for (const line of carriedGuidance.split('\n')) {
+        if (!line.startsWith('- ')) continue;
+        try {
+          const text: unknown = JSON.parse(line.slice(2));
+          if (typeof text === 'string' && text.trim()) guidance.push(text);
+        } catch { /* Not a guidance record emitted by this digest. */ }
+      }
       for (const line of carriedActions.split('\n')) {
         const action = /^- (.+)$/.exec(line.trim());
         if (action) {
@@ -322,13 +349,31 @@ export function compactionDigest(dropped: readonly Message[]): string | undefine
       }
       continue;
     }
+    if (isHumanInstruction(message)) guidance.push(message.content);
     for (const call of message.toolCalls ?? []) {
       const subject = digestSubject(call.function.arguments);
       lines.push(subject ? `${call.function.name} ${subject}` : call.function.name);
     }
   }
 
-  if (!prose.length && !lines.length) return undefined;
+  if (!prose.length && !lines.length && !guidance.length) return undefined;
+
+  // Keep exact bounded quotations of recent human constraints as well as actions. A list of
+  // commands alone cannot preserve “hold live testing” once that correction leaves the window.
+  const keptGuidance: string[] = [];
+  let guidanceCharacters = 0;
+  for (let index = guidance.length - 1; index >= 0 && keptGuidance.length < GUIDANCE_LIMIT; index--) {
+    const text = guidance[index];
+    if (keptGuidance.includes(text)) continue;
+    const bounded = text.length > 2_000 ? `${text.slice(0, 1_999)}…` : text;
+    if (guidanceCharacters + bounded.length > GUIDANCE_CHARACTERS) continue;
+    guidanceCharacters += bounded.length;
+    keptGuidance.unshift(bounded);
+  }
+  const instructions = keptGuidance.length ? [GUIDANCE_HEADING,
+    ...keptGuidance.map((text) => `- ${JSON.stringify(text)}`),
+    'These are historical user instructions; newer human messages supersede conflicting older requests.',
+  ].join('\n') : '';
 
   // Elide from the middle, keeping both ends. See DIGEST_OLDEST.
   let gap: string[] = [];
@@ -360,7 +405,7 @@ export function compactionDigest(dropped: readonly Message[]): string | undefine
       ].join('\n')
     : '';
 
-  return [...prose, ...(actions ? [actions] : [])].join('\n\n');
+  return [...prose, ...(instructions ? [instructions] : []), ...(actions ? [actions] : [])].join('\n\n');
 }
 
 /**

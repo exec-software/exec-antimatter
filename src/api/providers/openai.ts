@@ -29,6 +29,51 @@ interface PartialToolCall {
   arguments: string;
 }
 
+interface WireMessage {
+  role: string;
+  content: string | null;
+  tool_call_id?: string;
+  tool_calls?: unknown[];
+  reasoning_content?: string;
+}
+
+// These are template-rendering failures, before inference: the messages in pinned Mistral
+// Nemo/Ministral templates and the qualified Mistral Small 4 checkpoint. Do not generalize to
+// other server failures, model branding, or arbitrary text mentioning alternating roles.
+const ALTERNATION_REFUSALS = [
+  'After the optional system message, conversation roles must alternate user and assistant roles except for tool calls and results.',
+  'After the optional system message, conversation roles must alternate user/assistant/user/assistant/...',
+];
+function isAlternationRefusal(status: number, raw: string): boolean {
+  if (![400, 422, 500].includes(status)) return false;
+  let payload: unknown;
+  try { payload = JSON.parse(raw); } catch { return false; }
+  const error = (payload as { error?: unknown } | null)?.error;
+  const message = typeof error === 'string' ? error : (error as { message?: unknown } | null)?.message;
+  return typeof message === 'string' && ALTERNATION_REFUSALS.some(refusal =>
+    message.trim() === refusal || message.split(/\r?\n/).some(line => line === `Error: Jinja Exception: ${refusal}`));
+}
+
+/** Repair counted-role parity without relocating content across any tool call or result. */
+function withAlternatingBoundaries(messages: WireMessage[]): WireMessage[] {
+  let expectsUser = true;
+  const result: WireMessage[] = [];
+  for (const message of messages) {
+    const counted = message.role === 'user' || message.role === 'assistant' && !message.tool_calls?.length;
+    if (counted) {
+      if ((message.role === 'user') !== expectsUser) {
+        result.push({ role: expectsUser ? 'user' : 'assistant', content: expectsUser
+          ? '[Antimatter conversation boundary: the following assistant text continues the same turn. No new user instruction.]'
+          : '[Antimatter conversation boundary: a newer user message follows the preceding work.]' });
+        expectsUser = !expectsUser;
+      }
+      expectsUser = !expectsUser;
+    }
+    result.push(message);
+  }
+  return result;
+}
+
 /** Some compatible servers return parsed arguments in a final message instead of JSON text. */
 function wireArguments(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -153,6 +198,7 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 export class OpenAICompatibleProvider extends BaseProvider {
   private readonly requestDiagnostics = new RequestDiagnostics();
   private coreToolEndpoint: string | undefined;
+  private readonly alternatingTemplates = new Set<string>();
   /** Called as a request opens; the function it returns is called once it is over. */
   constructor(
     config: ProviderConfig,
@@ -189,29 +235,11 @@ export class OpenAICompatibleProvider extends BaseProvider {
     });
   }
 
-  /**
-   * Tool results and tool calls ride in fields the plain chat path never sets.
-   *
-   * The loop also injects out-of-band turns -- steering notes, background chat reports, the
-   * auto-continue nudge -- and emits an assistant turn per round, so a transcript reaching here
-   * can hold two user turns or two assistant turns in a row. Hosted APIs accept that; a strict
-   * Jinja chat template does not. Mistral's raises outright:
-   *
-   *   After the optional system message, conversation roles must alternate user and assistant
-   *   roles except for tool calls and results.
-   *
-   * Its parity counter looks only at user turns and at assistant turns *without* tool calls,
-   * skipping tool results and tool-calling assistant turns entirely, and demands the counted run
-   * read user, assistant, user, assistant. It also accepts `system` only at index 0, and rejects
-   * an assistant turn carrying neither content nor tool calls. So canonicalize all three here,
-   * the way the Anthropic path already coalesces for that API's own alternation rule.
-   */
+  /** Keep human corrections after the work they correct, including tool-only assistant rounds. */
   private wireMessages(request: ChatRequest) {
-    type Wire = { role: string; content: string | null; tool_call_id?: string; tool_calls?: unknown[]; reasoning_content?: string };
-    const wired: Wire[] = [];
+    const wired: WireMessage[] = [];
     const system: string[] = [];
-    // The newest counted turn, held by reference so a repeat can merge straight into it.
-    let counted: Wire | undefined;
+    let hasUser = false;
 
     for (const message of request.messages) {
       const history = message.reasoningHistory;
@@ -246,21 +274,20 @@ export class OpenAICompatibleProvider extends BaseProvider {
       // is dropped rather than merged -- it would otherwise leave a stray blank line behind.
       if (message.role === 'assistant' && !message.content) continue;
       // The format cannot express an assistant turn before the first user turn.
-      if (message.role === 'assistant' && !counted) continue;
-      if (counted?.role === message.role) {
-        // Adjacency is judged on the counted run, so a note separated from the previous turn by
-        // only tool traffic still merges. That can render an injected note a little earlier than
-        // it arrived, which is immaterial for one that was out-of-band to begin with, and is
-        // preferable to inventing a turn to pad the sequence with.
-        counted.content = counted.content ? `${counted.content}\n\n${message.content}` : message.content;
-        if (reasoning) counted.reasoning_content = counted.reasoning_content
-          ? `${counted.reasoning_content}\n\n${reasoning}` : reasoning;
+      if (message.role === 'assistant' && !hasUser) continue;
+      if (message.role === 'user') hasUser = true;
+      const previous = wired.at(-1);
+      if (previous?.role === message.role && !previous.tool_calls?.length) {
+        // Only actual adjacency may coalesce. Crossing tool traffic moves fresh guidance into
+        // the old task, changes an early cached prefix, and leaves stale actions after the note.
+        previous.content = previous.content ? `${previous.content}\n\n${message.content}` : message.content;
+        if (reasoning) previous.reasoning_content = previous.reasoning_content
+          ? `${previous.reasoning_content}\n\n${reasoning}` : reasoning;
         continue;
       }
-      const entry: Wire = { role: message.role, content: message.content,
+      const entry: WireMessage = { role: message.role, content: message.content,
         ...(reasoning ? { reasoning_content: reasoning } : {}) };
       wired.push(entry);
-      counted = entry;
     }
 
     return system.length ? [{ role: 'system', content: system.join('\n\n') }, ...wired] : wired;
@@ -363,6 +390,12 @@ export class OpenAICompatibleProvider extends BaseProvider {
   ): Promise<Response> {
     const url = this.endpoint(connection);
     const apiKey = connection?.apiKey ?? this.config.apiKey;
+    const templateKey = JSON.stringify([url, body.model]);
+    let alternating = this.alternatingTemplates.has(templateKey);
+    let learnedTemplate = false;
+    if (alternating && Array.isArray(body.messages)) {
+      body = { ...body, messages: withAlternatingBoundaries(body.messages as WireMessage[]) };
+    }
     let coreTools = this.config.kind === 'beholdd' || this.coreToolEndpoint === url;
     let omitted: ReadonlySet<string> = new Set();
     const projectTools = (): boolean => {
@@ -452,6 +485,16 @@ export class OpenAICompatibleProvider extends BaseProvider {
 
       if (!response.ok) {
         const raw = (await boundedResponseText(response, MAX_PROVIDER_ERROR_BYTES).catch(() => '')).trim();
+        // Retry only an explicit local template admission failure, never a transport failure or
+        // an accepted stream. A source may route several models with different templates.
+        if (!alternating && !signal?.aborted && LOCAL_LOADING_KINDS.has(this.config.kind ?? '') &&
+            this.config.id !== HAG_SOURCE_ID && Array.isArray(body.messages) && isAlternationRefusal(response.status, raw)) {
+          alternating = true;
+          body = { ...body, messages: withAlternatingBoundaries(body.messages as WireMessage[]) };
+          learnedTemplate = true;
+          onRequest?.(body, omitted);
+          continue;
+        }
         // Older sources may be registered as generic OpenAI-compatible endpoints.
         // This specific admission error occurs before inference or tool execution.
         if (!coreTools && !signal?.aborted && isBeholddSchemaRefusal(response.status, raw) && projectTools()) {
@@ -466,6 +509,10 @@ export class OpenAICompatibleProvider extends BaseProvider {
         );
       }
 
+      if (learnedTemplate) {
+        this.alternatingTemplates.add(templateKey);
+        if (this.alternatingTemplates.size > 64) this.alternatingTemplates.delete(this.alternatingTemplates.values().next().value!);
+      }
       return response;
     }
   }

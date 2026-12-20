@@ -1522,7 +1522,7 @@ class AntimatterViewModel(
                 event.approvalId,
                 event.resolution.name,
             )
-            is WorkspaceEvent.SteerAcknowledged -> state.copy(notice = "Steering note delivered.", connectionNoticeHostId = null)
+            is WorkspaceEvent.SteerAcknowledged -> state.copy(notice = "Steering note queued for the next step.", connectionNoticeHostId = null)
             is WorkspaceEvent.ContextUpdated -> if (threadKey == null) state else state.copy(
                 activeTurns = state.activeTurns[threadKey]?.takeIf { it.requestId == event.requestId }?.let { turn ->
                     state.activeTurns + (threadKey to turn.copy(inference = latestInference(turn.inference, event.inference)))

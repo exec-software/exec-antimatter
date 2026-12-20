@@ -34,7 +34,8 @@ export function assertHagPreview(request: ChatRequest): void {
       request.messages[0]?.role !== 'system' || request.messages[0]?.content !== HAG_PREVIEW_SYSTEM ||
       request.messages.slice(1).some((message) => !['user', 'assistant'].includes(message.role) || message.toolCalls?.length || message.toolCallId) ||
       request.messages.some((message) => typeof message.content !== 'string') ||
-      request.messages.some((message) => Object.keys(message).some((key) => !['id', 'role', 'content', 'toolCalls', 'toolCallId', 'name'].includes(key))) ||
+      request.messages.some((message) => Object.keys(message).some((key) => !['id', 'role', 'content', 'userOrigin', 'toolCalls', 'toolCallId', 'name'].includes(key))) ||
+      request.messages.some((message) => message.userOrigin !== undefined && !['human', 'runtime'].includes(message.userOrigin)) ||
       !Number.isSafeInteger(request.maxTokens) || request.maxTokens! < 1 || request.maxTokens! > HAG_PREVIEW_MAX_OUTPUT_TOKENS ||
       (request.temperature !== undefined && request.temperature !== 0)) {
     throw new Error('Experimental HAG supports bounded text-only chat with its Qwen3 0.6B model. Tools, project context, and agent tasks are not enabled.');

@@ -16,6 +16,7 @@ export interface OperationalMessage {
     createdAt?: number;
     operationalError?: OperationalError;
     voiceGuidance?: readonly import('./voice').VoiceGuidance[];
+    typedGuidance?: readonly import('./typedGuidance').TypedGuidance[];
   };
 }
 

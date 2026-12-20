@@ -29,6 +29,8 @@ export interface Message {
   id: string;
   role: Role;
   content: string;
+  /** Internal context priority only; never a permission grant or a provider wire field. */
+  userOrigin?: 'human' | 'runtime';
   /** Only a compatible adapter may replay this to the same provider/model. */
   reasoningHistory?: ReasoningHistory;
   /** Set on an assistant turn that asked for tools. */

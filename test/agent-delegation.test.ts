@@ -896,7 +896,7 @@ test('a note from the person is heard while the agents work', async (t) => {
     () => ({ content: '', toolCalls: [agentCall('s1', 'start_agent', { agent: 'shell-runner', task: 'Run the tests.' })] }),
     () => ({ content: 'The tests are running.', toolCalls: [] }),
     (messages) => {
-      assert.deepEqual(lastMessage(messages), { id: 'steer_0', role: 'user', content: 'What is 2 + 2?' });
+      assert.deepEqual(lastMessage(messages), { id: 'steer_reply-1_0', role: 'user', userOrigin: 'human', content: 'What is 2 + 2?' });
       agentRunningWhenAnswering = chat.agents.background.running() === 1;
       return { content: '4.', toolCalls: [] };
     },

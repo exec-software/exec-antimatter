@@ -1,4 +1,5 @@
 import type { Message, Thread } from '../types';
+import { mergeTypedGuidance } from '../../../src/api/typedGuidance';
 
 /**
  * Keeping the window's conversations and the main process's copy of them in step.
@@ -61,7 +62,10 @@ export function mergeHostThread(local: Thread, host: Thread, liveMessageId: stri
   const seen = new Set<string>();
   const messages: Message[] = local.messages.map((message) => {
     seen.add(message.id);
-    return message.id === liveMessageId ? message : hostById.get(message.id) ?? message;
+    if (message.id !== liveMessageId) return hostById.get(message.id) ?? message;
+    const receipt = hostById.get(message.id)?.meta?.typedGuidance;
+    return receipt?.length ? { ...message, meta: { createdAt: message.meta?.createdAt ?? 0, ...message.meta,
+      typedGuidance: mergeTypedGuidance(receipt, message.meta?.typedGuidance ?? []) } } : message;
   });
   for (const message of host.messages) {
     if (!seen.has(message.id)) messages.push(message);

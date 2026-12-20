@@ -124,7 +124,7 @@ test('editor request snapshot preserves attachment formatting and raw history wi
   const messages = conversationRequestMessages(history, user);
   assert.deepEqual(messages, [
     { id: 'answer', role: 'assistant', content: '<think>\n\n</think>\n\nready.' },
-    { id: 'followup', role: 'user', content: 'Use this file.\n\n<file name="note.txt">\na\nb\n\n</file>' },
+    { id: 'followup', role: 'user', userOrigin: 'human', content: 'Use this file.\n\n<file name="note.txt">\na\nb\n\n</file>' },
   ]);
   assert.deepEqual({ history, user }, before);
   user.content = 'Changed draft';

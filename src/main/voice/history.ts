@@ -65,7 +65,7 @@ export function restoreDeliveredVoiceHistory(
     };
     for (const entry of guidance) {
       assistantPart(entry.contentOffset);
-      result.push({ id: noteId(message.id, entry.id), role: 'user', content: entry.text });
+      result.push({ id: noteId(message.id, entry.id), role: 'user', userOrigin: 'human', content: entry.text });
     }
     assistantPart(message.content.length);
     // Preserve a genuinely empty visible assistant row, rather than losing its identity.

@@ -32,9 +32,9 @@ test('recovery keeps visible context through the selected checkpoint with fresh 
   assert.deepEqual(messages, original);
   assert.ok(recovered.every((message) => !messages.some((source) => source.id === message.id)));
   assert.deepEqual(conversationRequestMessages(recovered, { id: 'new', role: 'user', content: 'Resume here.' }), [
-    { id: recovered[0].id, role: 'user', content: 'Keep this request.' },
+    { id: recovered[0].id, role: 'user', userOrigin: 'human', content: 'Keep this request.' },
     { id: recovered[1].id, role: 'assistant', content: 'Useful update.' },
-    { id: 'new', role: 'user', content: 'Resume here.' },
+    { id: 'new', role: 'user', userOrigin: 'human', content: 'Resume here.' },
   ]);
   assert.deepEqual(prepareRecoveryHistory(messages, 'missing'), []);
 });

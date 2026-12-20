@@ -1,6 +1,7 @@
 import type { Message, Role } from './types';
 import { CHAT_IMAGE_PREFIX, isChatImageAssetId } from './chatAttachments';
 import { hasDeliveredVoiceGuidance, isOperationalPlaceholder, separateOperationalError, type OperationalMessage } from './operationalErrors';
+import { hasDeliveredTypedGuidance } from './typedGuidance';
 
 export interface VisibleRequestMessage {
   id: string;
@@ -28,10 +29,11 @@ export function withoutReasoningHistory(message: Message): Message {
 /** Preserve the same visible history when a conversation switches between desktop and phone. */
 export function visibleRequestMessages(messages: readonly VisibleRequestMessage[]): Message[] {
   return messages.map(separateOperationalError).filter((message) => !isOperationalPlaceholder(message) ||
-    hasDeliveredVoiceGuidance(message) || message.attachments?.some((file) =>
+    hasDeliveredVoiceGuidance(message) || hasDeliveredTypedGuidance(message) || message.attachments?.some((file) =>
       typeof file.content === 'string' || isChatImageAssetId(file.imageAssetId))).map((message) => ({
     id: message.id,
     role: message.role,
+    ...(message.role === 'user' ? { userOrigin: 'human' as const } : {}),
     content: [message.content, ...(message.attachments ?? []).map(attachmentText)]
       .filter(Boolean)
       .join('\n\n'),
@@ -42,7 +44,7 @@ export function visibleRequestMessages(messages: readonly VisibleRequestMessage[
 export function sanitizeConversationRequest(
   messages: readonly Message[],
   visible: readonly (OperationalMessage & { id: string })[] = [],
-  options: { preserveVoiceGuidance?: boolean; trustedReasoningHistory?: boolean } = {},
+  options: { preserveVoiceGuidance?: boolean; preserveTypedGuidance?: boolean; trustedReasoningHistory?: boolean } = {},
 ): Message[] {
   const stored = new Map(visible.map((message) => [message.id, separateOperationalError(message)]));
   return messages.flatMap((incoming) => {
@@ -59,7 +61,8 @@ export function sanitizeConversationRequest(
       }
     }
     if (isOperationalPlaceholder(normalized) && !message.toolCalls?.length &&
-        !(options.preserveVoiceGuidance && hasDeliveredVoiceGuidance(normalized))) return [];
+        !(options.preserveVoiceGuidance && hasDeliveredVoiceGuidance(normalized)) &&
+        !(options.preserveTypedGuidance && hasDeliveredTypedGuidance(normalized))) return [];
     // Provider adapters and strict HAG admission receive only the provider message contract.
     const { meta: _diagnostic, ...clean } = normalized as typeof normalized & { meta?: unknown };
     return [clean];

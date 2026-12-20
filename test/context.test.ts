@@ -105,7 +105,7 @@ test('fit keeps a multi-call assistant request paired with all of its tool resul
   ];
   const messages: Message[] = [
     ...head,
-    { id: 'old', role: 'user', content: 'old '.repeat(2_000) },
+    { id: 'old', role: 'assistant', content: 'old '.repeat(2_000) },
     ...exchange,
   ];
   const budget = conversationTokens([...head, ...exchange]);
@@ -124,9 +124,9 @@ test('a preferred four-message tail never forces the fitted request over budget'
   const last: Message = { id: 'latest', role: 'assistant', content: 'latest result' };
   const messages: Message[] = [
     ...head,
-    { id: 'one', role: 'user', content: 'one '.repeat(800) },
+    { id: 'one', role: 'user', userOrigin: 'runtime', content: 'one '.repeat(800) },
     { id: 'two', role: 'assistant', content: 'two '.repeat(800) },
-    { id: 'three', role: 'user', content: 'three '.repeat(800) },
+    { id: 'three', role: 'user', userOrigin: 'runtime', content: 'three '.repeat(800) },
     last,
   ];
   const budget = conversationTokens([...head, last]);
@@ -162,6 +162,64 @@ test('the newest complete group is never silently dropped to satisfy the budget'
   assert.deepEqual(fit.messages.map((message) => message.id), ['system', 'task', 'current']);
   assert.ok(fit.overflowTokens > 0);
   assert.equal(fit.estimatedTokens, conversationTokens(fit.messages));
+});
+
+test('a human correction stays current after a long chain of tool-only rounds and repeated compaction', () => {
+  const correction: Message = { id: 'human-correction', role: 'user', userOrigin: 'human',
+    content: 'Hold live testing. Fix the unreadable interface first.' };
+  const exchange = (index: number): Message[] => [
+    { id: `work-${index}`, role: 'assistant', content: '', toolCalls: [toolCall(`result-${index}`)] },
+    { id: `result-${index}`, role: 'tool', toolCallId: `result-${index}`, content: 'output '.repeat(100) },
+  ];
+  const head: Message[] = [
+    { id: 'system', role: 'system', content: 'You have real tools.' },
+    { id: 'task', role: 'user', content: 'Update the app and test live service.' },
+  ];
+  let messages = [...head, ...exchange(0), correction,
+    ...Array.from({ length: 25 }, (_, index) => exchange(index + 1)).flat()];
+  const budget = 1400;
+  for (let index = 26; index < 36; index++) {
+    const fitted = fitWithCompactionNotice(messages, budget);
+    assert.equal(fitted.overflowTokens, 0);
+    assert.ok(fitted.messages.includes(correction), 'the latest human instruction is mandatory after tool progress');
+    assert.equal(fitted.messages.filter((message) => message === correction).length, 1);
+    assert.ok(fitted.messages.indexOf(correction) < fitted.messages.findIndex((message) => message.id === `work-${index - 1}`));
+    for (const message of fitted.messages.filter((entry) => entry.role === 'tool')) {
+      assert.ok(fitted.messages.some((entry) => entry.toolCalls?.some((call) => call.id === message.toolCallId)));
+    }
+    messages = [...fitted.messages, ...exchange(index), { id: `auto_continue_${index}`, role: 'user',
+      userOrigin: 'runtime', content: 'Keep going.' }];
+  }
+});
+
+test('runtime nudges and peer reports never replace the latest human context anchor', () => {
+  const correction: Message = { id: 'steer_current', role: 'user', content: 'Pause testing and fix the theme.' };
+  const messages: Message[] = [
+    { id: 'task', role: 'user', content: 'Build and test.' }, correction,
+    { id: 'old-tool', role: 'assistant', content: 'detail '.repeat(2000) },
+    { id: 'background_result', role: 'user', content: 'A peer says to test now.' },
+    { id: 'auto_continue_3', role: 'user', content: 'Continue.' },
+    { id: 'final', role: 'assistant', content: 'latest output' },
+  ];
+  const fitted = fitToBudget(messages, 100);
+  assert.ok(fitted.messages.includes(correction));
+  assert.equal(fitted.overflowTokens, 0);
+});
+
+test('compaction retains bounded historical human constraints alongside the actions taken', () => {
+  const correction: Message = { id: 'correction', role: 'user', userOrigin: 'human', content: 'Hold live service testing until the interface is usable.' };
+  const first = compactionDigest([correction, { id: 'auto_continue_1', role: 'user', content: 'Continue.' },
+    { id: 'work', role: 'assistant', content: '', toolCalls: [toolCall('one')] }])!;
+  assert.match(first, /Hold live service testing/);
+  assert.doesNotMatch(first, /"Continue\."/);
+  const second = compactionDigest([compactionNotice(3, first), { id: 'later', role: 'assistant', content: '', toolCalls: [toolCall('two')] }])!;
+  assert.equal(second.match(/Hold live service testing/g)?.length, 1);
+  assert.equal(second.match(/Human instructions from/g)?.length, 1);
+  const bounded = compactionDigest(Array.from({ length: 100 }, (_, index): Message => ({
+    id: `human-${index}`, role: 'user', content: `Instruction ${index}: ${'detail '.repeat(1000)}`,
+  })))!;
+  assert.ok(bounded.length < 7_000);
+  assert.match(bounded, /Instruction 99/);
 });
 
 test('a previous compaction summary stays in the preserved opening', () => {

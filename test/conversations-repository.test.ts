@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import * as conversations from '../src/main/conversations';
+import type { TypedGuidance } from '../src/api/typedGuidance';
 
 function fixture(t: TestContext): string {
   const root = mkdtempSync(join(tmpdir(), 'antimatter-conversation-repository-'));
@@ -16,6 +17,26 @@ function fixture(t: TestContext): string {
   });
   return path;
 }
+
+test('typed steering receipts are durable, idempotent, bounded and independent of assistant prose', (t) => {
+  const path = fixture(t);
+  conversations.save({ threads: [{ id: 'typed-thread', title: 'Typed steering', projectId: 'inbox', createdAt: 1,
+    messages: [{ id: 'answer', role: 'assistant', content: 'Partial answer', meta: { createdAt: 2 } }] }], activeThreadId: 'typed-thread', pinned: [], drafts: {} });
+  const queued: TypedGuidance = { id: 'accepted', text: 'Stop the old task and work on this one.', at: 3, contentOffset: 7, status: 'queued' };
+  const first = conversations.recordTypedGuidance('typed-thread', 'answer', [queued]);
+  const delivered = conversations.recordTypedGuidance('typed-thread', 'answer', [{ ...queued, status: 'delivered' }]);
+  assert.ok(delivered.revision > first.revision);
+  assert.equal(conversations.recordTypedGuidance('typed-thread', 'answer', [queued]).revision, delivered.revision);
+  conversations.useStorePath(path);
+  const restored = conversations.snapshot().threads[0].messages[0];
+  assert.equal(restored.content, 'Partial answer');
+  assert.deepEqual(restored.meta.typedGuidance, [{ ...queued, status: 'delivered' }]);
+  assert.equal(restored.meta.voiceGuidance, undefined);
+  const many = Array.from({ length: 300 }, (_, index) => ({ ...queued, id: `extra-${index}` }));
+  const bounded = conversations.recordTypedGuidance('typed-thread', 'answer', many);
+  assert.equal(bounded.messages[0].meta.typedGuidance?.length, 256);
+  assert.equal(bounded.messages[0].meta.typedGuidance?.[0].status, 'delivered');
+});
 
 test('v1 files migrate to durable v2 while the renderer compatibility API stays v1', (t) => {
   const path = fixture(t);

@@ -949,6 +949,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     subscribe('chat:remote-turns-changed', callback),
 
   // A queued steer was taken up by the model.
+  onChatGuidance: (callback: (event: { threadId: string; runId: string; responseMessageId: string; guidance: import('../api/typedGuidance').TypedGuidance[] }) => void) =>
+    subscribe('chat:guidance', callback),
   onChatSteered: (callback: (event: { id: string; note: string; at: number }) => void) =>
     subscribe('chat:steered', callback),
 

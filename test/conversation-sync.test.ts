@@ -98,3 +98,12 @@ test('with nothing streaming here the store copy is taken whole', () => {
   assert.equal(mergeHostThread(local, host, null), host);
   assert.equal(mergeHostThread(local, host, 'a-turn-in-another-thread'), host);
 });
+
+test('host steering receipts merge into a live response without rolling back its newer streamed text', () => {
+  const queued = { id: 'steer', text: 'Use the new task', at: 2, contentOffset: 3, status: 'queued' as const };
+  const local = thread(1, [{ ...message('live', 'assistant', 'Newest full content'), meta: { createdAt: 1, typedGuidance: [queued] } }]);
+  const host = thread(2, [{ ...message('live', 'assistant', 'Older content'), meta: { createdAt: 1, typedGuidance: [{ ...queued, status: 'delivered' }] } }]);
+  const merged = mergeHostThread(local, host, 'live');
+  assert.equal(merged.messages[0].content, 'Newest full content');
+  assert.deepEqual(merged.messages[0].meta?.typedGuidance, [{ ...queued, status: 'delivered' }]);
+});

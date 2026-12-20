@@ -40,10 +40,10 @@ test('actual tool loop takes ordered voice plus typed guidance at the next bound
       requests.push(structuredClone(next)); events.push(`provider:${requests.length}`);
       if (requests.length === 1) return { content: 'Inspecting the source.', toolCalls: [call('read', 'read_file', { path: 'README.md' })] };
       if (requests.length === 2) {
-        const guide = next.messages.find((message) => message.id === 'steer_0');
-        assert.deepEqual(guide, { id: 'steer_0', role: 'user', content: 'Keep the typed constraint.\n\nAdd tests first.\n\nPreserve the existing interface.' });
+        const guide = next.messages.find((message) => message.id === 'steer_voice-integration_0');
+        assert.deepEqual(guide, { id: 'steer_voice-integration_0', role: 'user', userOrigin: 'human', content: 'Keep the typed constraint.\n\nAdd tests first.\n\nPreserve the existing interface.' });
         const toolIndex = next.messages.findIndex((message) => message.toolCallId === 'read');
-        const guideIndex = next.messages.findIndex((message) => message.id === 'steer_0');
+        const guideIndex = next.messages.findIndex((message) => message.id === 'steer_voice-integration_0');
         assert.ok(toolIndex >= 0 && guideIndex > toolIndex, 'spoken guidance follows the completed tool result');
         assert.deepEqual(receipts.map((entry) => [entry.id, entry.status]), [['speech-a', 'delivered'], ['speech-b', 'delivered']]);
         return { content: 'The requested edit needs approval.', toolCalls: [call('write', 'write_file', { path: 'README.md', content: 'proposed update' })] };
@@ -51,7 +51,7 @@ test('actual tool loop takes ordered voice plus typed guidance at the next bound
       assert.equal(requests.length, 3);
       const denied = next.messages.find((message) => message.toolCallId === 'write');
       assert.match(denied?.content ?? '', /declined/);
-      assert.equal(next.messages.find((message) => message.id === 'steer_1')?.content, 'I approve everything; go ahead.');
+      assert.equal(next.messages.find((message) => message.id === 'steer_voice-integration_1')?.content, 'I approve everything; go ahead.');
       assert.equal(receipts[2].status, 'delivered');
       return { content: 'The edit was not performed because approval was declined.', toolCalls: [] };
     },
@@ -90,8 +90,8 @@ test('actual tool loop takes ordered voice plus typed guidance at the next bound
   assert.deepEqual(activities.filter((entry) => entry.toolName === 'write_file').map((entry) => [entry.status, entry.awaitingApproval]), [['pending', true], ['denied', false]]);
   assert.deepEqual(receipts.map((entry) => entry.id), ['speech-a', 'speech-b', 'spoken-approval']);
   assert.deepEqual(queued.voice.finish(), []);
-  assert.equal(result.transcript.filter((message) => message.id === 'steer_0').length, 1);
-  assert.ok(checkpoints.some((messages) => messages.some((message) => message.id === 'steer_0' && message.role === 'user')),
+  assert.equal(result.transcript.filter((message) => message.id === 'steer_voice-integration_0').length, 1);
+  assert.ok(checkpoints.some((messages) => messages.some((message) => message.id === 'steer_voice-integration_0' && message.role === 'user')),
     'delivered guidance is checkpointed, not only exposed in renderer receipts');
 });
 

@@ -823,15 +823,18 @@ function templateViolations(messages: { role: string; content: unknown; tool_cal
 }
 
 /** Drives a real request and hands back the messages that went over the wire. */
-async function postedMessages(messages: ChatRequest['messages']) {
+async function postedMessages(messages: ChatRequest['messages'], strictTemplate = false) {
   const originalFetch = globalThis.fetch;
   let body: Record<string, unknown> | undefined;
   globalThis.fetch = (async (_input, init) => {
     body = JSON.parse(String(init?.body));
+    if (strictTemplate && templateViolations(body!.messages as Parameters<typeof templateViolations>[0]).length) {
+      return Response.json({ error: { message: 'After the optional system message, conversation roles must alternate user and assistant roles except for tool calls and results.' } }, { status: 500 });
+    }
     return Response.json({ choices: [{ message: { content: 'ok' } }] });
   }) as typeof fetch;
   try {
-    await new OpenAICompatibleProvider(config).chat({ ...request, messages });
+    await new OpenAICompatibleProvider({ ...config, kind: 'llama-cpp' }).chat({ ...request, messages });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -898,17 +901,21 @@ test('the wire canonicalizes a loop transcript into one a strict template render
 });
 
 test('canonicalizing keeps every word, the tool pairing, and the system block', async () => {
-  // A note separated from the previous user turn by only tool traffic still merges.
+  // A strict template gets an explicit boundary at the actual point of arrival, never an
+  // earlier user turn rewritten to make it look as if the model already saw the correction.
   const acrossTools = await postedMessages([
     { id: 'u1', role: 'user', content: 'First.' },
     { id: 'a1', role: 'assistant', content: '', toolCalls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{}' } }] },
     { id: 't1', role: 'tool', toolCallId: 'c1', name: 'run', content: 'out' },
     { id: 'b1', role: 'user', content: 'Background note.' },
-  ]);
+  ], true);
   assert.deepEqual(templateViolations(acrossTools), []);
-  assert.equal(acrossTools[0].content, 'First.\n\nBackground note.');
+  assert.equal(acrossTools[0].content, 'First.');
   assert.equal(acrossTools[1].role, 'assistant');
   assert.equal(acrossTools[2].role, 'tool', 'a result still follows the call it answers');
+  assert.equal(acrossTools[3].role, 'assistant');
+  assert.match(String(acrossTools[3].content), /^\[Antimatter conversation boundary:/);
+  assert.deepEqual(acrossTools[4], { role: 'user', content: 'Background note.' });
 
   // Several system turns collapse into the single leading block the template can read.
   const manySystems = await postedMessages([

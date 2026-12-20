@@ -1,6 +1,8 @@
 import { memo, useState } from 'react';
 import { AGENT_REPORT, splitWork, startsAgent, unfinishedSubagents } from '../../lib/conversation';
-import { buildVoiceTranscriptParts, voiceGuidanceStatusLabel, type VoiceTranscriptPart } from '../../lib/conversationVoice';
+import { voiceGuidanceStatusLabel } from '../../lib/conversationVoice';
+import { buildGuidanceTranscriptParts, type GuidanceTranscriptPart } from '../../lib/conversationGuidance';
+import { typedGuidanceStatusLabel } from '../../../../src/api/typedGuidance';
 import { buildTranscriptParts } from '../../lib/transcript';
 import type { Message } from '../../types';
 import { AttachmentChip } from './AttachmentChip';
@@ -45,9 +47,9 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
   const tools = message.meta?.tools ?? [];
   const visibleTools = showActions ? tools : [];
   const parts = message.role === 'assistant' ? buildTranscriptParts(message.content, visibleTools) : [];
-  const voiceParts = message.role === 'assistant' && message.meta?.voiceGuidance?.length
-    ? buildVoiceTranscriptParts(message.content, visibleTools, message.meta.voiceGuidance) : [];
-  const hasGuidance = voiceParts.some((part) => part.kind === 'voice');
+  const guidanceParts = message.role === 'assistant' && (message.meta?.voiceGuidance?.length || message.meta?.typedGuidance?.length)
+    ? buildGuidanceTranscriptParts(message.content, visibleTools, message.meta.voiceGuidance, message.meta.typedGuidance) : [];
+  const hasGuidance = guidanceParts.some((part) => part.kind === 'voice' || part.kind === 'typed');
   const { work, answer } = splitWork(parts);
   const hasActiveTool = tools.some(
     (activity) => activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running'
@@ -63,13 +65,13 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
   const open = waitingOnPerson || (chosenOpen ?? (isActive || !hasAnswer));
   const hasVisibleTurn = Boolean(message.content || tools.length || hasGuidance);
 
-  const renderPart = (part: VoiceTranscriptPart, tone: 'default' | 'muted') => {
-    if (part.kind === 'voice') {
+  const renderPart = (part: GuidanceTranscriptPart, tone: 'default' | 'muted') => {
+    if (part.kind === 'voice' || part.kind === 'typed') {
       return (
-        <aside key={part.key} aria-label="Your spoken guidance" className="my-3 border-l-2 border-primary/40 pl-3">
+        <aside key={part.key} aria-label={part.kind === 'voice' ? 'Your spoken guidance' : 'Your steering note'} className="my-3 border-l-2 border-primary/40 pl-3">
           <div className="flex flex-wrap items-baseline gap-x-2 text-[11px] text-ink-2">
-            <span className="font-medium text-ink">You · voice</span>
-            <span>{voiceGuidanceStatusLabel(part.guidance.status, isActive)}</span>
+            <span className="font-medium text-ink">{part.kind === 'voice' ? 'You · voice' : 'You · steering'}</span>
+            <span>{part.kind === 'voice' ? voiceGuidanceStatusLabel(part.guidance.status, isActive) : typedGuidanceStatusLabel(part.guidance.status, isActive)}</span>
           </div>
           <div className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink">{part.guidance.text}</div>
         </aside>
@@ -128,7 +130,7 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
       ) : hasGuidance ? (
         // Human interjections should never disappear inside the collapsed work summary. Keep
         // their exact place alongside prose/actions; ordinary turns retain the compact fold.
-        voiceParts.map((part) => renderPart(part, 'default'))
+        guidanceParts.map((part) => renderPart(part, 'default'))
       ) : work.length ? (
         <>
           <WorkedFor

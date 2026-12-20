@@ -1,3 +1,4 @@
+import { mergeTypedGuidance, settleRestoredTypedGuidance } from '../../src/api/typedGuidance';
 import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
@@ -943,6 +944,14 @@ export default function App() {
   useEffect(refreshPerson, [refreshPerson]);
   useEffect(() => window.electronAPI.onMemoryChanged(refreshPerson), [refreshPerson]);
 
+  useEffect(() => window.electronAPI.onChatGuidance?.(({ threadId, responseMessageId, guidance }) => {
+    setThreads((current) => current.map((thread) => thread.id !== threadId ? thread : { ...thread,
+      messages: thread.messages.map((message) => message.id !== responseMessageId ? message : { ...message,
+        meta: { createdAt: message.meta?.createdAt ?? thread.createdAt, ...message.meta,
+          typedGuidance: mergeTypedGuidance(message.meta?.typedGuidance ?? [], guidance) } }),
+    }));
+  }), []);
+
   // The model took the note up. Say so, then let the bubble go.
   useEffect(
     () =>
@@ -1038,7 +1047,8 @@ export default function App() {
             return {
               ...message,
               meta: { ...meta, tools: settleRestoredToolActivities(meta.tools ?? []),
-                voiceGuidance: settleRestoredVoiceGuidance(meta.voiceGuidance ?? []) },
+                voiceGuidance: settleRestoredVoiceGuidance(meta.voiceGuidance ?? []),
+                typedGuidance: settleRestoredTypedGuidance(meta.typedGuidance ?? []) },
             };
           }),
         }));
@@ -1581,7 +1591,11 @@ export default function App() {
     changeTurns((current) => queueSteer(current, runId, text));
     void window.electronAPI.chat.steer(runId, text, false)
       .then((accepted) => { if (!accepted) restoreSteerDraft(threadId, runId, text); })
-      .catch(() => restoreSteerDraft(threadId, runId, text));
+      .catch((error) => {
+        restoreSteerDraft(threadId, runId, text);
+        showToast({ tone: 'danger', title: 'Could not queue steering note',
+          body: error instanceof Error ? error.message : String(error), key: 'chat-steering' });
+      });
   };
 
   const handleSteerNow = () => {
@@ -1590,14 +1604,22 @@ export default function App() {
     if (!pending || !threadId) return;
     void window.electronAPI.chat.steer(pending.runId, pending.note, true)
       .then((accepted) => { if (!accepted) restoreSteerDraft(threadId, pending.runId, pending.note); })
-      .catch(() => restoreSteerDraft(threadId, pending.runId, pending.note));
+      .catch((error) => {
+        restoreSteerDraft(threadId, pending.runId, pending.note);
+        showToast({ tone: 'danger', title: 'Could not interrupt for steering',
+          body: error instanceof Error ? error.message : String(error), key: 'chat-steering' });
+      });
   };
 
   const handleCancelSteer = () => {
     const pending = activeTurn.steer;
     if (!pending) return;
-    window.electronAPI.chat.unsteer(pending.runId).catch(console.error);
-    changeTurns((current) => dropSteer(current, pending.runId));
+    void window.electronAPI.chat.unsteer(pending.runId).then((cancelled) => {
+      if (cancelled) changeTurns((current) => dropSteer(current, pending.runId, { note: pending.note, delivered: false }));
+      else showToast({ tone: 'info', title: 'Steering already handed to the agent',
+        body: 'Send another correction to change direction.', key: 'steer-cancel' });
+    }).catch((error) => showToast({ tone: 'danger', title: 'Could not cancel steering',
+      body: error instanceof Error ? error.message : String(error), key: 'steer-cancel' }));
   };
 
   /** Stops this conversation's turn. What it wrote stays; the main process closes the stream. */
@@ -2012,7 +2034,7 @@ export default function App() {
 
   const renderConversation = (thread: Thread) => {
     const messages = thread.messages.map(separateOperationalError).filter((message) =>
-      !isOperationalPlaceholder(message) || !!message.meta?.tools?.length || !!message.attachments?.length || !!message.meta?.voiceGuidance?.length);
+      !isOperationalPlaceholder(message) || !!message.meta?.tools?.length || !!message.attachments?.length || !!message.meta?.voiceGuidance?.length || !!message.meta?.typedGuidance?.length);
     const shared = { messages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
     switch (viewMode) {
       case 'atlas':
@@ -2407,6 +2429,7 @@ export default function App() {
                         });
                     }}
                     onSteer={handleSteer}
+                    pendingSteer={!!activeTurn.steer && !activeTurn.steer.delivered}
                   />
                   </PromptSurface>
                 </>

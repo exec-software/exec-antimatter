@@ -60,6 +60,8 @@ interface Props {
    * new message — the composer stays open so the thought does not have to wait for the model.
    */
   onSteer?: (text: string) => void;
+  /** Sending again explicitly replaces the one note still waiting for delivery. */
+  pendingSteer?: boolean;
   /** The conversation this composer belongs to. Reported back with the draft, never inferred. */
   threadId: string;
   /** What this conversation was left holding, unsent. */
@@ -124,6 +126,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     onConfirmWorkspace,
     onChooseWorkspace,
     onSteer,
+    pendingSteer = false,
     threadId,
     draft,
     onDraftChange,
@@ -407,7 +410,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={steering ? 'Steer the model — sent when it next comes up for air' : placeholder}
+            placeholder={steering ? pendingSteer ? 'Replace the queued steering note…' : 'Steer the model — sent at its next step' : placeholder}
             rows={1}
             disabled={disabled && !steering}
             className="block w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-sm text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
@@ -455,10 +458,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                   submit();
                 }}
                 disabled={steering && canSend ? false : streaming ? !onStop : !canSend}
-                aria-label={steering && canSend ? 'Queue steer' : streaming ? 'Stop generating' : 'Send message'}
+                aria-label={steering && canSend ? pendingSteer ? 'Replace queued steer' : 'Queue steer' : streaming ? 'Stop generating' : 'Send message'}
                 title={
                   steering && canSend
-                    ? `Queue steer. ${sendClickHint}`
+                    ? `${pendingSteer ? 'Replace queued steer' : 'Queue steer'}. ${sendClickHint}`
                     : streaming
                       ? 'Stop this turn'
                       : `Send. ${sendClickHint}`
@@ -482,6 +485,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
         </div>
 
         {sendGuard && <p role="status" className="mt-2 px-1 text-[11px] text-ink-2">{sendGuard}</p>}
+        {steering && pendingSteer && <p role="status" className="mt-2 px-1 text-[11px] text-ink-2">Sending another note replaces the note waiting for delivery. Both remain in the chat history.</p>}
         {attachmentProblem ? (
           <p role="alert" className="mt-2 px-1 text-[11px] text-danger">{attachmentProblem}</p>
         ) : readingAttachments ? (
