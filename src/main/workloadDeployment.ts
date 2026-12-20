@@ -86,7 +86,11 @@ export class WorkloadDeployments {
       id: workloadSourceId(workload.id), name: workload.name, kind: 'llama-cpp', protocol: 'openai-chat',
       apiKey: '', baseUrl: 'http://127.0.0.1:6769/v1', supportsStreaming: true, createdAt: Date.now(),
       models: [{ id: workload.id, name: workload.name, contextWindow: contextTokens,
-        quantization: workload.quantization, deployment: peers.length ? 'distributed' : 'local', manuallyDeclared: true }],
+        quantization: workload.quantization,
+        // The router lists a workload before its worker has loaded, so a probe cannot learn this.
+        // The pinned projector already settles it, and look_at_image only picks models that say so.
+        ...(workload.modalities?.includes('images') ? { vision: true } : {}),
+        deployment: peers.length ? 'distributed' : 'local', manuallyDeclared: true }],
     } };
   }
 

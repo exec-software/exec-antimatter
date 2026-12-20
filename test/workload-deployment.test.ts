@@ -104,6 +104,20 @@ test('a configured workload restores from disk with matching context, source ide
   assert.throws(() => restored.runtime(configured.source.id), /missing or changed/);
 });
 
+test('a workload that reads images says so on its model, and others stay silent', (t) => {
+  const root = scratch(t);
+  for (const [id, expected] of [['qwen4-35b-a3b-q4', true], [QWEN, undefined]] as const) {
+    const weights = recordFor(id, join(root, 'cache'));
+    const { projector } = workloadById(id);
+    const records = projector ? [weights, { ...weights, id: `${id}-projector`, variantKey: projector.variantKey,
+      role: 'projector' as const, files: [{ ...projector.file, done: true }] }] : [weights];
+    records.forEach(materialize);
+    const { source } = new WorkloadDeployments(join(root, id), { list: () => records }).configure(id, []);
+    // look_at_image only considers models whose entry carries this flag.
+    assert.equal(source.models[0].vision, expected);
+  }
+});
+
 test('failure writing a preset preserves the previously committed deployment settings', (t) => {
   const root = scratch(t);
   const record = recordFor(QWEN, join(root, 'cache'));
