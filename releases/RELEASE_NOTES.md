@@ -1,4 +1,93 @@
-# Antimatter v65
+# Antimatter v66
+
+Desktop **v66** uses compatibility package **66.0.0**. It adds two workbenches:
+**3D Studio**, for making and judging 3D assets, and **Nib Engine**, for building and
+running the engine targets a workspace declares for itself.
+
+- **3D Studio:** a docked panel for generating, inspecting, texturing and shading 3D
+  assets beside the conversation, with a matching tool surface so the model works on the
+  same model file you are looking at. The viewport loads glTF, GLB, OBJ, STL and PLY, has
+  eight frame modes including shaded-with-wireframe, four lighting presets, and
+  click-to-select that also anchors a review note to the point you hit. Statistics sit on
+  screen rather than behind a tab and name problems as well as counts — meshes without
+  UVs, standard channels left unbound on a material in use, which is usually a texture
+  pass that did not run and is invisible otherwise. Materials, textures and shaders are
+  one view, because making a generated asset look right means moving between all three.
+- **A document, not a file:** a generated asset arrives as geometry from one model and
+  textures from a second pass, and the material setup is nobody's output — it is a
+  decision. So meshes reference immutable geometry assets, textures reference image
+  assets and declare which PBR channel they are, and the editable part is the decisions
+  around them. Replacing geometry keeps the transform, the material binding and the
+  notes. Cross-references are checked on every write, so a material pointing at a deleted
+  shader is refused at the edit rather than drawn as magenta three steps later. Edits are
+  revision-gated in both directions: a tool call landing mid-drag re-reads instead of
+  overwriting your work.
+- **The 3D stack is managed, and says what that costs.** Antimatter's generators
+  deliberately do not install their runtimes, which is right for a ComfyUI you already
+  run and does not cover this case, where the first screen would otherwise be "install
+  Python, then clone three repositories". So this one is managed and the price is paid in
+  the open: every component is declared with its size and licence, detection runs first
+  and never replaces a working interpreter, the plan is accepted before a byte moves, and
+  one directory holds all of it. Two licences restrict what you can ship — TRELLIS.2
+  depends on NVIDIA research-only rasterisers, and Hunyuan3D excludes the EU, UK and
+  South Korea — and both are shown with an acceptance checkbox rather than behind a
+  disclosure triangle. Texture weights are optional; geometry alone is a usable studio.
+- **Provisioning and generation are not wired in this build**, and the panel says so
+  rather than failing obscurely. Importing, inspecting, shading and annotating all work
+  with nothing installed, and "continue without generating" is a first-class choice on
+  the setup screen. What is real: detection, the plan, licence disclosure, the job
+  lifecycle, queueing, cancellation, and the transactions that attach a finished bake.
+- **Nib Engine:** an editor integration for the engine, split the way UnrealVS is split —
+  the engine ships the knowledge, the editor ships the surface. Antimatter does not know
+  what any particular game is or which script builds it; it reads `nib.workspace.nildata`
+  from the workspace and renders what it finds, so adding a target is an edit in the
+  engine repository and no change here. A target picker, per-stage freshness, the
+  declared launches each with their own argument field, and build output with compiler
+  diagnostics turned into clickable file and line entries.
+- **Which build do I actually need?** The freshness column is the part that earns the
+  panel. One shared source file changing can make every game in a monorepo stale at once,
+  and the panel names the file that did it rather than leaving you to rebuild everything
+  and find out. Prerequisites are tracked, so a target whose own artifact is current but
+  whose engine build is stale is flagged — building it alone compiles against stale
+  output. Compiled files are never read as sources, wherever they sit, so a stage does
+  not report itself stale the moment it finishes.
+- **Builds start with your click.** The model can read all of it — which stage is stale
+  and why, what a build printed, which file a compiler complained about — and can start
+  nothing. An engine build is tens of minutes of every core on the machine and a smoke
+  test launches real engine processes. That is enforced rather than requested: the tool
+  handler is constructed with no path to start anything, and a test fails if a tool named
+  like a start is ever added. One build runs at a time.
+- **The manifest is found from inside the project, not only at its root.** Plenty of work
+  starts from a game directory rather than a checkout root, so the panel climbs to find
+  the manifest, preselects the target the open folder is inside, and says where the
+  manifest came from — inheriting a build pipeline from a directory you did not open is
+  fine disclosed and not fine silently. The climb stops at the filesystem root and the
+  home directory and is bounded at sixteen levels.
+- **A NILData reader.** The workspace manifest is NILData so that it sits beside the NIL
+  project manifests it belongs with rather than being a foreign JSON object among them.
+  The reader is strict and parse-only, faithful to the parts that are easy to get wrong:
+  `#` inside quoted text is text, duplicate names collide after escape decoding, and
+  number tokens are kept exactly rather than pushed through a double.
+- **three.js** is added as a dependency, pinned at 0.182.0, and lazy-loaded in a chunk of
+  its own — it is about 700 KiB and most sessions never open the 3D panel.
+
+Not in this release:
+
+- 3D geometry and texture generation do not run. The sidecar that would invoke the models
+  is not connected, and the installer that would provision it has no executors. Both
+  report this by name; neither pretends to work.
+- No DRACO or KTX2 decoders are configured, so a compressed glTF is refused rather than
+  accepted and then failing to parse.
+- Lighting presets are built from lights, not from an HDR environment image.
+- Nib Engine does not attach a debugger, browse the engine's Matrix binding surface, or
+  integrate with the 3D asset pipeline. Matrix language intelligence continues to come
+  from the existing NIL project layer and language server, which this panel links to
+  rather than replaces.
+- Model weights are not covered by Antimatter's MIT licence, and the restrictions above
+  are the licence holders', not ours. Target-device and clean-machine checks remain
+  release gates; this changelog does not declare those checks complete.
+
+# Antimatter v65 — previous release
 
 Desktop **v65** uses compatibility package **65.0.0**. It is the first binary build
 since v23 and carries forty-two work versions: a whiteboard the model can draw on
