@@ -117,6 +117,10 @@ Trusted desktop plugins are TypeScript modules bundled into the renderer. See th
 [desktop plugin API guide](desktop-plugin-api.md) for actions, menus, custom toolbars,
 settings panels, and activation hooks.
 
+Two bundled plugins show the range of what that API covers: [3D Studio](model-studio.md), which
+owns a document type and a universe, and [Nib Engine](nib-engine.md), which owns neither and
+instead renders a build pipeline that the open workspace declares for itself.
+
 ## Bounds and file safety
 
 - Up to 64 registered plugins; 32 skill paths and 16 stdio servers per plugin.

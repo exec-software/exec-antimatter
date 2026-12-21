@@ -8,6 +8,7 @@ import { imageTools } from './images';
 import { imageEditorTools } from './imageEditor';
 import { audioEditorTools } from './audioEditor';
 import { modelStudioTools } from './modelStudio';
+import { nibEngineTools } from './nibEngine';
 import { movieTools } from './movie';
 import { recoveryTools } from './recovery';
 import { securityTools } from './security';
@@ -28,6 +29,7 @@ export const ALL_TOOLS: ToolDef[] = [
   ...imageEditorTools,
   ...audioEditorTools,
   ...modelStudioTools,
+  ...nibEngineTools,
   ...webTools,
   ...recoveryTools,
   ...whiteboardTools,

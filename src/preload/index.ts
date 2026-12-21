@@ -386,6 +386,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * a glTF loader, and `onStackProgress` exists because an install is minutes long and the panel
    * must not have to poll a download.
    */
+  /**
+   * The Nib Engine panel.
+   *
+   * Only `build`, `launch`, `cancel` and `versionGate` do anything; the rest read. That split is
+   * the policy made concrete — the agent tool surface has no counterpart to the first four.
+   */
+  nibEngine: {
+    workspace: (refresh?: boolean) => ipcRenderer.invoke('nib-engine:workspace', refresh === true),
+    target: (targetId: string, refresh?: boolean) => ipcRenderer.invoke('nib-engine:target', targetId, refresh === true),
+    select: (targetId: string | null) => ipcRenderer.invoke('nib-engine:select', targetId),
+    versionGate: (targetId: string) => ipcRenderer.invoke('nib-engine:version-gate', targetId),
+    build: (request: unknown) => ipcRenderer.invoke('nib-engine:build', request),
+    launch: (request: unknown) => ipcRenderer.invoke('nib-engine:launch', request),
+    cancel: () => ipcRenderer.invoke('nib-engine:cancel'),
+    state: () => ipcRenderer.invoke('nib-engine:state'),
+    run: (runId: string) => ipcRenderer.invoke('nib-engine:run', runId),
+    openDiagnostic: (file: string, line: number | null) => ipcRenderer.invoke('nib-engine:open-diagnostic', file, line),
+    onPipeline: (callback: (state: unknown) => void) => subscribe('nib-engine:pipeline', callback),
+    onWorkspaceChanged: (callback: (payload: unknown) => void) => subscribe('nib-engine:workspace-changed', callback),
+  },
   modelStudio: {
     list: () => ipcRenderer.invoke('model-studio:list'),
     create: (options: unknown) => ipcRenderer.invoke('model-studio:create', options),

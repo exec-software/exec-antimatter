@@ -243,6 +243,9 @@ import { AUDIO_EDITOR_TOOL_NAMES, audioEditorToolHandler } from './audioEditorTo
 import { ModelDocumentStore } from './modelDocuments';
 import { ModelStackService } from './modelStack';
 import { ModelGenerationService } from './modelGeneration';
+import { EnginePipelineService } from './enginePipeline';
+import { registerNibEngineIpc } from './engineIpc';
+import { NIB_ENGINE_TOOL_NAMES, engineToolHandler } from './engineTools';
 import { registerModelStudioIpc } from './modelStudioIpc';
 import { MODEL_STUDIO_TOOL_NAMES, modelStudioToolHandler } from './modelStudioTools';
 import { GeneratorQueue } from './generatorQueue';
@@ -799,7 +802,35 @@ function resolveMediaPath(rawUrl: string): string {
   });
   for (const name of MODEL_STUDIO_TOOL_NAMES) mcp.registerBuiltinTool(name, (tool, args) => handler(tool, args));
 }
+/*
+ * The Nib Engine panel: engine targets, their build stages and their launches.
+ *
+ * Not behind a universe, unlike 3D Studio. This stores no documents and owns no asset type — it
+ * reads a manifest in the open workspace, the same way the NIL project layer reads
+ * nil.project.nildata, and that layer is base workspace tooling rather than a licensed surface.
+ *
+ * The forward reference exists because the two halves genuinely need each other: the pipeline has
+ * to read the current workspace, and the IPC layer owns the cache that holds it.
+ */
+let nibEngineAccess: ReturnType<typeof registerNibEngineIpc> | null = null;
+const nibEnginePipeline = new EnginePipelineService({
+  workspace: () => nibEngineAccess?.workspace().workspace ?? null,
+  notify: (state) => send('nib-engine:pipeline', state),
+});
 
+/*
+ * The Nib workspace tools. Read-only by construction, not by convention: the handler is
+ * constructed with a pipeline it can query and no way to start anything on it.
+ */
+{
+  const handler = engineToolHandler({
+    workspace: () => nibEngineAccess?.workspace()
+      ?? { workspace: null, error: null, searched: '', openedAt: '', levelsUp: 0, suggestedTargetId: null },
+    targetState: (targetId) => nibEngineAccess?.state(targetId) ?? null,
+    pipeline: nibEnginePipeline,
+  });
+  for (const name of NIB_ENGINE_TOOL_NAMES) mcp.registerBuiltinTool(name, (tool, args) => handler(tool, args));
+}
 
 promptLibrary.useConfigPath(join(app.getPath('userData'), 'prompt-library.json'));
 vaultStore.useStorePath(join(app.getPath('userData'), 'vault.json'));
@@ -1002,6 +1033,7 @@ function updateRestartBlockers(): string[] {
   ...(imageGeneration.busy() ? ['Image generation is running.'] : []),
   ...(modelGeneration.busy() ? ['3D generation is running.'] : []),
   ...(modelStack.busy() ? ['The 3D stack is installing.'] : []),
+  ...(nibEnginePipeline.busy() ? [`A Nib build or launch is running: ${nibEnginePipeline.state().active?.label ?? 'unknown'}.`] : []),
   ...(audioGeneration.busy() ? ['Audio generation is running.'] : []),
   ...(audioActivity.playing || audioActivity.exporting ? ['The Audio workbench is playing or exporting.'] : [])];
 }
@@ -1736,6 +1768,17 @@ registerModelStudioIpc({
   beforeRemove: (id) => modelGeneration.cancelDocument(id),
 });
 
+nibEngineAccess = registerNibEngineIpc({
+  authorize: (event, writing) => {
+    requireTrustedMain(event);
+    if (writing) { assertNotCommittingAutomaticRestart(); }
+  },
+  window: () => mainWindow,
+  root: () => nyRoot(),
+  pipeline: nibEnginePipeline,
+  selected: (id) => send('nib-engine:workspace-changed', { selected: id }),
+  openFile: (path, line) => send('editor:open-file', { path, line }),
+});
 
 ipcMain.handle('image-generation:state', (event) => { requireTrustedMain(event); universes.assertOpen('image'); return imageGeneration.state(); });
 ipcMain.handle('image-generation:configure', (event, profile: unknown) => {
@@ -6950,7 +6993,7 @@ app.on('will-quit', (event) => {
     event.preventDefault();
     if (!waitForVideoHeld) {
       waitForVideoHeld = true;
-      void Promise.all([renderQueue.stopAndDrain(), imageGeneration.stopAndDrain(), audioGeneration.stopAndDrain(), modelGeneration.stopAndDrain()]).then(([drained]) => {
+      void Promise.all([renderQueue.stopAndDrain(), imageGeneration.stopAndDrain(), audioGeneration.stopAndDrain(), modelGeneration.stopAndDrain(), nibEnginePipeline.stopAndDrain()]).then(([drained]) => {
         if (!drained) console.warn('[generators] quit continued after the video cancellation deadline.');
       }).catch((error) => console.error('[generators] shutdown failed:', error)).finally(() => {
         videoQuitDrained = true;
