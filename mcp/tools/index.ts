@@ -7,6 +7,7 @@ import { goeticTools } from './goetic';
 import { imageTools } from './images';
 import { imageEditorTools } from './imageEditor';
 import { audioEditorTools } from './audioEditor';
+import { modelStudioTools } from './modelStudio';
 import { movieTools } from './movie';
 import { recoveryTools } from './recovery';
 import { securityTools } from './security';
@@ -26,6 +27,7 @@ export const ALL_TOOLS: ToolDef[] = [
   ...imageTools,
   ...imageEditorTools,
   ...audioEditorTools,
+  ...modelStudioTools,
   ...webTools,
   ...recoveryTools,
   ...whiteboardTools,

@@ -161,6 +161,44 @@ const AUDIO: UniverseManifest = {
 };
 
 /**
+ * 3D Studio: models, their materials, and the shaders they are drawn under.
+ *
+ * Declared as a universe even though its surface is a dockable side panel rather than a page.
+ * That is not a contradiction — it is what the universe registry is actually for. The panel is
+ * where the work happens; the universe is the bookkeeping underneath it: which document is open,
+ * whether this release is entitled to the workbench at all, and the single `assertOpen` gate that
+ * every handler touching a 3D document goes through. Without an entry here, 3D documents would be
+ * the one kind with no enforcement point, which is exactly the inconsistency that makes a gate
+ * stop being a gate.
+ *
+ * A side panel rather than a page because of what the work is. Judging a generated asset is a
+ * thing you do *against* something — the concept art in the conversation, the brief you wrote
+ * two messages ago, the note you are about to leave — and a full-screen workbench puts the chat
+ * behind the viewport at the moment you most want both.
+ */
+const MODEL: UniverseManifest = {
+  version: 1,
+  id: 'model',
+  name: '3D Studio',
+  tagline: 'Generate, inspect, texture and shade 3D assets.',
+  description:
+    'A 3D workbench for game and product assets. Generate geometry from concept art, run texture ' +
+    'passes over meshes you already have, swap shaders and inspect what you actually got — ' +
+    'triangle counts, UV sets, missing maps — with notes anchored to the thing you are reviewing. ' +
+    'The assistant edits the same document, and each change can be undone. Generation needs a ' +
+    'managed local stack which the studio installs on first use, with its licences shown first.',
+  publisher: 'Execute',
+  release: '1',
+  entitlement: 'included',
+  icon: 'Box',
+  documentNoun: 'model',
+  page: null,
+  stages: [],
+  panels: [{ id: 'viewport', kind: 'viewer', title: 'Viewport', region: 'main', open: true }],
+  generators: [],
+};
+
+/**
  * Heretic Ablation Studio: two evaluation reports, compared side by side.
  *
  * A companion to Heretic (https://github.com/p-e-w/heretic), the training-free language model
@@ -201,6 +239,7 @@ export const BUILT_IN_UNIVERSES: readonly UniverseManifest[] = Object.freeze([
   MOVIE,
   IMAGE,
   AUDIO,
+  MODEL,
   HERETIC_ABLATION,
 ]);
 

@@ -240,6 +240,11 @@ import * as audioDocuments from './audioDocuments';
 import { registerAudioEditorIpc } from './audioEditorIpc';
 import { AudioGenerationService } from './audioGeneration';
 import { AUDIO_EDITOR_TOOL_NAMES, audioEditorToolHandler } from './audioEditorTools';
+import { ModelDocumentStore } from './modelDocuments';
+import { ModelStackService } from './modelStack';
+import { ModelGenerationService } from './modelGeneration';
+import { registerModelStudioIpc } from './modelStudioIpc';
+import { MODEL_STUDIO_TOOL_NAMES, modelStudioToolHandler } from './modelStudioTools';
 import { GeneratorQueue } from './generatorQueue';
 import { WHITEBOARD_TOOL_NAMES, whiteboardToolHandler } from './whiteboardTools';
 import { MOVIE_TOOL_NAMES, movieToolHandler } from './movieTools';
@@ -498,6 +503,71 @@ whiteboard.useRoot(join(app.getPath('userData'), 'boards'));
 universes.useRoot(join(app.getPath('userData'), 'universes'));
 imageDocuments.useRoot(join(app.getPath('userData'), 'universes', 'image'));
 audioDocuments.useRoot(join(app.getPath('userData'), 'universes', 'audio'));
+/**
+ * 3D Studio.
+ *
+ * Its own root beside image and audio, and its own managed stack root beside that. The stack is
+ * kept out of `universes/` on purpose: the documents there are the person's work and belong with
+ * their other work, while the stack is twenty gigabytes of someone else's weights that should be
+ * deletable without going near a document.
+ */
+const modelDocuments = new ModelDocumentStore(() => join(app.getPath('userData'), 'universes', 'model'));
+const modelStack = new ModelStackService({
+  root: join(app.getPath('userData'), 'model-studio'),
+  notify: (progress) => send('model-studio:stack-progress', progress),
+});
+/**
+ * The 3D generation queue.
+ *
+ * No runner is supplied, which is the honest state of this build: the document store, the stack
+ * detection and the whole job lifecycle are real, and the sidecar that would load TRELLIS.2 is
+ * not connected. `blocked` says exactly that rather than failing at submission with something
+ * that reads like a missing GPU. Attaching a result is wired, so the day a runner arrives it is
+ * one argument.
+ */
+const modelGeneration = new ModelGenerationService({
+  statePath: join(app.getPath('userData'), 'universes', 'model-generation.json'),
+  blockedReason: () => modelStack.blockedReason(),
+  attachMesh: ({ documentId, result, source }) => {
+    const current = modelDocuments.read(documentId);
+    const next = modelDocuments.importMesh(documentId, current.document.revision, {
+      name: result.name, format: result.format, bytes: result.bytes, stats: result.stats, source,
+    });
+    send('model-studio:changed', { documentId });
+    return next.document.meshes[next.document.meshes.length - 1].id;
+  },
+  attachTextures: ({ documentId, meshId, textures, source }) => {
+    const created: string[] = [];
+    for (const texture of textures) {
+      const current = modelDocuments.read(documentId);
+      const next = modelDocuments.importTexture(documentId, current.document.revision, {
+        name: texture.name, slot: texture.slot, bytes: texture.bytes,
+        width: texture.width, height: texture.height, source,
+      });
+      created.push(next.document.textures[next.document.textures.length - 1].id);
+    }
+    // Bound to the textured mesh's material in one further transaction, because maps that are in
+    // the document but attached to nothing look exactly like a texture pass that did not run.
+    if (meshId && created.length) {
+      const current = modelDocuments.read(documentId);
+      const mesh = current.document.meshes.find((entry) => entry.id === meshId);
+      const materialId = mesh?.materialId ?? current.document.materials[0]?.id ?? null;
+      if (materialId) {
+        const bindings = created.flatMap((textureId) => {
+          const entry = current.document.textures.find((candidate) => candidate.id === textureId);
+          // A map whose texture is somehow not in the document is skipped rather than bound to a
+          // guessed slot: the binding would be refused by the slot check anyway, and refusing the
+          // whole transaction would throw away the maps that did arrive.
+          return entry ? [{ op: 'bind-texture' as const, materialId, slot: entry.slot, textureId }] : [];
+        });
+        if (bindings.length) modelDocuments.edit(documentId, current.document.revision, bindings);
+      }
+    }
+    send('model-studio:changed', { documentId });
+    return created;
+  },
+  notify: (state) => send('model-studio:generation-changed', state),
+});
 imageDocuments.configureRasterValidator((bytes, _mediaType, dimensions) => {
   const decoded = nativeImage.createFromBuffer(bytes);
   const size = decoded.getSize();
@@ -615,10 +685,20 @@ try {
  */
 function resolveMediaPath(rawUrl: string): string {
   const url = new URL(rawUrl);
-  if (url.host !== 'movie') throw new Error('Unknown media host.');
+  if (url.host !== 'movie' && url.host !== 'model') throw new Error('Unknown media host.');
   const segments = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const [productionId, ...rest] = segments;
   if (!productionId || !rest.length) throw new Error('Incomplete media path.');
+  // `antimatter-media://model/<documentId>/<assetId>`. The viewport points a glTF loader at this
+  // rather than carrying a 40 MiB GLB through IPC as bytes on every redraw, and a texture goes
+  // into a `<img>` the same way. Resolved against the document's own assets directory and then
+  // checked with `realpathSync`, exactly as a production's media is.
+  if (url.host === 'model') {
+    const base = realpathSync(modelDocuments.assetsDir(productionId));
+    const asset = realpathSync(join(base, ...rest));
+    if (asset !== base && !asset.startsWith(`${base}${sep}`)) throw new Error('That file is outside the model.');
+    return asset;
+  }
   // `one-offs` is not a production id — it cannot be, since ids are generated with a `prod-`
   // prefix — so it names the library of renders that belong to no film.
   const base = realpathSync(productionId === 'one-offs' ? movie.oneOffDir() : movie.assetsDir(productionId));
@@ -690,6 +770,36 @@ function resolveMediaPath(rawUrl: string): string {
   });
   for (const name of IMAGE_EDITOR_TOOL_NAMES) mcp.registerBuiltinTool(name, (tool, args) => handler(tool, args));
 }
+// The 3D Studio tools. Same shape and same reason: the document store is in this process, and a
+// tool call has to be serialised against the person dragging in the viewport on the same model.
+// `model_studio_stack_status` is answerable with nothing open, so the handler gates per tool
+// rather than refusing everything before `assertOpen`.
+{
+  const handler = modelStudioToolHandler({
+    assertOpen: () => { universes.assertOpen('model'); assertNotCommittingAutomaticRestart(); },
+    openDocumentId: () => universes.readLayout('model').documentId,
+    read: (id) => modelDocuments.read(id),
+    edit: (id, revision, edits) => {
+      const next = modelDocuments.edit(id, revision, edits);
+      send('model-studio:changed', { documentId: next.document.id });
+      return next;
+    },
+    undo: (id, revision) => {
+      const next = modelDocuments.undo(id, revision);
+      send('model-studio:changed', { documentId: next.document.id });
+      return next;
+    },
+    redo: (id, revision) => {
+      const next = modelDocuments.redo(id, revision);
+      send('model-studio:changed', { documentId: next.document.id });
+      return next;
+    },
+    stack: { report: () => modelStack.report(), plan: () => modelStack.plan() },
+    generation: modelGeneration,
+  });
+  for (const name of MODEL_STUDIO_TOOL_NAMES) mcp.registerBuiltinTool(name, (tool, args) => handler(tool, args));
+}
+
 
 promptLibrary.useConfigPath(join(app.getPath('userData'), 'prompt-library.json'));
 vaultStore.useStorePath(join(app.getPath('userData'), 'vault.json'));
@@ -890,6 +1000,8 @@ function updateRestartBlockers(): string[] {
   ...(security.busy() ? ['A security scan is running.'] : []), ...(connections.busy() ? ['A connection request is active.'] : []),
   ...(renderQueue.busy() ? ['Video renders are queued or running.'] : []),
   ...(imageGeneration.busy() ? ['Image generation is running.'] : []),
+  ...(modelGeneration.busy() ? ['3D generation is running.'] : []),
+  ...(modelStack.busy() ? ['The 3D stack is installing.'] : []),
   ...(audioGeneration.busy() ? ['Audio generation is running.'] : []),
   ...(audioActivity.playing || audioActivity.exporting ? ['The Audio workbench is playing or exporting.'] : [])];
 }
@@ -1609,6 +1721,21 @@ registerImageEditorIpc({
   changed: (documentId) => send('image-editor:changed', { documentId }),
   beforeRemove: (id) => imageGeneration.cancelDocument(id),
 });
+
+registerModelStudioIpc({
+  authorize: (event, writing) => {
+    requireTrustedMain(event);
+    universes.assertOpen('model');
+    if (writing) { assertNotCommittingAutomaticRestart(); }
+  },
+  window: () => mainWindow,
+  documents: modelDocuments,
+  stack: modelStack,
+  generation: modelGeneration,
+  changed: (documentId) => send('model-studio:changed', { documentId }),
+  beforeRemove: (id) => modelGeneration.cancelDocument(id),
+});
+
 
 ipcMain.handle('image-generation:state', (event) => { requireTrustedMain(event); universes.assertOpen('image'); return imageGeneration.state(); });
 ipcMain.handle('image-generation:configure', (event, profile: unknown) => {
@@ -6823,7 +6950,7 @@ app.on('will-quit', (event) => {
     event.preventDefault();
     if (!waitForVideoHeld) {
       waitForVideoHeld = true;
-      void Promise.all([renderQueue.stopAndDrain(), imageGeneration.stopAndDrain(), audioGeneration.stopAndDrain()]).then(([drained]) => {
+      void Promise.all([renderQueue.stopAndDrain(), imageGeneration.stopAndDrain(), audioGeneration.stopAndDrain(), modelGeneration.stopAndDrain()]).then(([drained]) => {
         if (!drained) console.warn('[generators] quit continued after the video cancellation deadline.');
       }).catch((error) => console.error('[generators] shutdown failed:', error)).finally(() => {
         videoQuitDrained = true;

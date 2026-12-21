@@ -379,6 +379,44 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onChanged: (callback: (state: unknown) => void) => subscribe('audio-generation:changed', callback),
   },
 
+  /**
+   * 3D Studio: the model document, the managed stack, and generation jobs.
+   *
+   * `readAsset` returns bytes rather than a data URL because the viewport hands them straight to
+   * a glTF loader, and `onStackProgress` exists because an install is minutes long and the panel
+   * must not have to poll a download.
+   */
+  modelStudio: {
+    list: () => ipcRenderer.invoke('model-studio:list'),
+    create: (options: unknown) => ipcRenderer.invoke('model-studio:create', options),
+    read: (id: string) => ipcRenderer.invoke('model-studio:read', id),
+    edit: (id: string, revision: number, edits: unknown) => ipcRenderer.invoke('model-studio:edit', id, revision, edits),
+    undo: (id: string, revision: number) => ipcRenderer.invoke('model-studio:undo', id, revision),
+    redo: (id: string, revision: number) => ipcRenderer.invoke('model-studio:redo', id, revision),
+    remove: (id: string) => ipcRenderer.invoke('model-studio:remove', id),
+    importMesh: (id: string, revision: number, stats: unknown) => ipcRenderer.invoke('model-studio:importMesh', id, revision, stats),
+    importMeshBytes: (id: string, revision: number, mesh: unknown) => ipcRenderer.invoke('model-studio:importMeshBytes', id, revision, mesh),
+    importTexture: (id: string, revision: number, slot: string, size: unknown) =>
+      ipcRenderer.invoke('model-studio:importTexture', id, revision, slot, size),
+    readAsset: (id: string, assetId: string) => ipcRenderer.invoke('model-studio:readAsset', id, assetId),
+    exportProject: (id: string) => ipcRenderer.invoke('model-studio:exportProject', id),
+    importProject: () => ipcRenderer.invoke('model-studio:importProject'),
+    exportMesh: (id: string, meshId: string) => ipcRenderer.invoke('model-studio:exportMesh', id, meshId),
+    stackReport: (refresh?: boolean) => ipcRenderer.invoke('model-studio:stackReport', refresh === true),
+    stackPlan: (includeTextures?: boolean) => ipcRenderer.invoke('model-studio:stackPlan', includeTextures !== false),
+    stackProgress: () => ipcRenderer.invoke('model-studio:stackProgress'),
+    stackInstall: (includeTextures?: boolean) => ipcRenderer.invoke('model-studio:stackInstall', includeTextures !== false),
+    stackCancel: () => ipcRenderer.invoke('model-studio:stackCancel'),
+    stackRemove: () => ipcRenderer.invoke('model-studio:stackRemove'),
+    generationState: () => ipcRenderer.invoke('model-studio:generationState'),
+    configureGeneration: (profile: unknown) => ipcRenderer.invoke('model-studio:configureGeneration', profile),
+    generate: (request: unknown) => ipcRenderer.invoke('model-studio:generate', request),
+    cancelGeneration: (id: string) => ipcRenderer.invoke('model-studio:cancelGeneration', id),
+    onChanged: (callback: (event: { documentId: string | null }) => void) => subscribe('model-studio:changed', callback),
+    onStackProgress: (callback: (progress: unknown) => void) => subscribe('model-studio:stack-progress', callback),
+    onGenerationChanged: (callback: (state: unknown) => void) => subscribe('model-studio:generation-changed', callback),
+  },
+
   // Heretic Ablation Studio: an evaluation report chosen from disk, validated by main.
   // Inert data only — nothing here loads weights or reaches an inference route.
   ablationStudio: {

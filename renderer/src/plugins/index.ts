@@ -8,6 +8,7 @@ import './goetic/plugin';
 import './snitch/plugin';
 import './terminal/plugin';
 import './preview/plugin';
+import './modelStudio/plugin';
 import './vitals/plugin';
 import './codeReview/plugin';
 import './replyPad/plugin';
