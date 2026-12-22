@@ -1,0 +1,379 @@
+/**
+ * The only way a lattice changes.
+ *
+ * A drag, a resize, a keystroke and an agent call all arrive here as an operation. That is the
+ * rule the whole design rests on: if dragging took a shortcut through component state, what an
+ * agent believes is on screen would diverge from what is on screen the first time anyone used a
+ * mouse, and every feature after that would have to be built twice.
+ *
+ * Pure and total. Nothing throws; a refusal comes back as a value with a reason, because the
+ * caller is as often a model that needs to be told what was wrong as it is a drag handler that
+ * can simply ignore it.
+ */
+import {
+  type AtomInstance, type Cell, type CellKind, type Lattice, type Molecule, type Placement,
+  type SplitCell, type SplitDirection, type TileArrangement, TILE_ARRANGEMENTS,
+  findAtom, findCell, findMolecule, isField, isMount, isSplit, isTile, moleculesOf,
+  normalizeFractions, parentOf, replaceCell, walkCells,
+} from './lattice';
+
+/** Where a molecule lands in a field, as fractions of the cell. */
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type Operation =
+  | { kind: 'rename'; name: string }
+  /** Put a molecule into a cell. `at` is required for a field and ignored elsewhere. */
+  | { kind: 'place-molecule'; cell: string; molecule: Molecule; at?: Rect; index?: number }
+  | { kind: 'remove-molecule'; molecule: string }
+  | { kind: 'move-molecule'; molecule: string; cell: string; at?: Rect; index?: number }
+  /** Reposition or restack a molecule already in a field. */
+  | { kind: 'move-placement'; molecule: string; at?: Partial<Rect>; z?: number }
+  /** Divide a cell in two, keeping it as one side. */
+  | {
+      kind: 'split-cell'; cell: string; direction: SplitDirection;
+      insert?: 'before' | 'after'; fraction?: number; as?: CellKind; id?: string;
+      arrangement?: TileArrangement;
+    }
+  /** Remove a cell from its parent split, giving its space to the siblings. */
+  | { kind: 'collapse-cell'; cell: string }
+  | { kind: 'resize-split'; cell: string; fractions: number[] }
+  | { kind: 'set-arrangement'; cell: string; arrangement: TileArrangement }
+  /** Change what kind of region a cell is, carrying its molecules across. */
+  | { kind: 'convert-cell'; cell: string; to: CellKind; arrangement?: TileArrangement }
+  | { kind: 'add-atom'; molecule: string; atom: AtomInstance; index?: number }
+  | { kind: 'remove-atom'; atom: string }
+  | { kind: 'set-atom-props'; atom: string; props: Record<string, unknown> };
+
+export type OperationKind = Operation['kind'];
+
+export type OperationResult =
+  | { ok: true; lattice: Lattice }
+  | { ok: false; reason: string };
+
+export interface ApplyOptions {
+  /** Injected so tests and agents get predictable ids instead of whatever a counter is at. */
+  nextId?: () => string;
+}
+
+let sequence = 0;
+const defaultNextId = (): string => {
+  sequence += 1;
+  return `haz-${Date.now().toString(36)}-${sequence.toString(36)}`;
+};
+
+const refuse = (reason: string): OperationResult => ({ ok: false, reason });
+
+const DEFAULT_RECT: Rect = { x: 0.1, y: 0.1, width: 0.35, height: 0.35 };
+
+const clampUnit = (value: number): number => Math.min(Math.max(value, 0), 1);
+
+/** Keeps a placement inside the field it belongs to, whatever the caller asked for. */
+function clampRect(rect: Rect): Rect {
+  const width = Math.min(Math.max(rect.width, 0.05), 1);
+  const height = Math.min(Math.max(rect.height, 0.05), 1);
+  return {
+    width,
+    height,
+    x: clampUnit(Math.min(rect.x, 1 - width)),
+    y: clampUnit(Math.min(rect.y, 1 - height)),
+  };
+}
+
+const topZ = (cell: { placements: Placement[] }): number =>
+  cell.placements.reduce((highest, placement) => Math.max(highest, placement.z), 0) + 1;
+
+/** Strips a molecule out of whatever cell holds it, leaving the rest of the tree shared. */
+function withoutMolecule(root: Cell, moleculeId: string): Cell {
+  let next = root;
+  for (const cell of walkCells(root)) {
+    if (isField(cell) && cell.placements.some((placement) => placement.molecule.id === moleculeId)) {
+      next = replaceCell(next, cell.id, {
+        ...cell,
+        placements: cell.placements.filter((placement) => placement.molecule.id !== moleculeId),
+      });
+    } else if (isTile(cell) && cell.contents.some((molecule) => molecule.id === moleculeId)) {
+      next = replaceCell(next, cell.id, {
+        ...cell,
+        contents: cell.contents.filter((molecule) => molecule.id !== moleculeId),
+      });
+    } else if (isMount(cell) && cell.molecule?.id === moleculeId) {
+      next = replaceCell(next, cell.id, { ...cell, molecule: null });
+    }
+  }
+  return next;
+}
+
+/** Puts a molecule into a cell, by whatever rule that kind of cell holds things. */
+function intoCell(cell: Cell, molecule: Molecule, at: Rect | undefined, index: number | undefined): Cell | string {
+  if (isSplit(cell)) return 'a split holds cells, not molecules — target one of its children';
+  if (isMount(cell)) return { ...cell, molecule };
+  if (isTile(cell)) {
+    const contents = [...cell.contents];
+    contents.splice(index ?? contents.length, 0, molecule);
+    return { ...cell, contents };
+  }
+  const placements = [...cell.placements];
+  placements.splice(index ?? placements.length, 0, {
+    molecule, ...clampRect(at ?? DEFAULT_RECT), z: topZ(cell),
+  });
+  return { ...cell, placements };
+}
+
+/** A fresh empty cell of the requested kind, for the far side of a split. */
+function blankCell(kind: CellKind, id: string, arrangement: TileArrangement = 'grid'): Cell | string {
+  switch (kind) {
+    case 'mount': return { kind: 'mount', id, molecule: null };
+    case 'field': return { kind: 'field', id, placements: [] };
+    case 'tile': return { kind: 'tile', id, arrangement, contents: [] };
+    case 'split': return 'a new side starts as a region that holds something, not as another split';
+    default: return `unknown cell kind ${String(kind)}`;
+  }
+}
+
+function moleculeIds(lattice: Lattice): Set<string> {
+  const ids = new Set<string>();
+  for (const cell of walkCells(lattice.root)) {
+    for (const molecule of moleculesOf(cell)) {
+      ids.add(molecule.id);
+      for (const atom of molecule.atoms) ids.add(atom.id);
+    }
+  }
+  return ids;
+}
+
+/** Rewrites a molecule in place, wherever it sits. */
+function mapMolecule(root: Cell, moleculeId: string, change: (molecule: Molecule) => Molecule): Cell {
+  let next = root;
+  for (const cell of walkCells(root)) {
+    if (isField(cell)) {
+      if (!cell.placements.some((placement) => placement.molecule.id === moleculeId)) continue;
+      next = replaceCell(next, cell.id, {
+        ...cell,
+        placements: cell.placements.map((placement) =>
+          placement.molecule.id === moleculeId ? { ...placement, molecule: change(placement.molecule) } : placement),
+      });
+    } else if (isTile(cell)) {
+      if (!cell.contents.some((molecule) => molecule.id === moleculeId)) continue;
+      next = replaceCell(next, cell.id, {
+        ...cell,
+        contents: cell.contents.map((molecule) => (molecule.id === moleculeId ? change(molecule) : molecule)),
+      });
+    } else if (isMount(cell) && cell.molecule?.id === moleculeId) {
+      next = replaceCell(next, cell.id, { ...cell, molecule: change(cell.molecule) });
+    }
+  }
+  return next;
+}
+
+export function applyOperation(
+  lattice: Lattice, operation: Operation, options: ApplyOptions = {},
+): OperationResult {
+  const nextId = options.nextId ?? defaultNextId;
+  const settle = (root: Cell, name = lattice.name): OperationResult =>
+    ({ ok: true, lattice: { ...lattice, name, root, revision: lattice.revision + 1 } });
+
+  switch (operation.kind) {
+    case 'rename': {
+      const name = operation.name.trim();
+      return name ? settle(lattice.root, name) : refuse('a lattice needs a name');
+    }
+
+    case 'place-molecule': {
+      const target = findCell(lattice, operation.cell);
+      if (!target) return refuse(`no cell ${operation.cell}`);
+      const taken = moleculeIds(lattice);
+      if (taken.has(operation.molecule.id)) return refuse(`${operation.molecule.id} is already on this lattice`);
+      for (const atom of operation.molecule.atoms) {
+        if (taken.has(atom.id)) return refuse(`${atom.id} is already on this lattice`);
+      }
+      if (!operation.molecule.atoms.length) return refuse('a molecule holds at least one atom');
+      const placed = intoCell(target, operation.molecule, operation.at, operation.index);
+      return typeof placed === 'string' ? refuse(placed) : settle(replaceCell(lattice.root, target.id, placed));
+    }
+
+    case 'remove-molecule': {
+      if (!findMolecule(lattice, operation.molecule)) return refuse(`no molecule ${operation.molecule}`);
+      return settle(withoutMolecule(lattice.root, operation.molecule));
+    }
+
+    case 'move-molecule': {
+      const found = findMolecule(lattice, operation.molecule);
+      if (!found) return refuse(`no molecule ${operation.molecule}`);
+      const target = findCell(lattice, operation.cell);
+      if (!target) return refuse(`no cell ${operation.cell}`);
+      // Lift first, so moving within one cell reorders instead of duplicating.
+      const lifted = withoutMolecule(lattice.root, operation.molecule);
+      const destination = findCell({ ...lattice, root: lifted }, operation.cell);
+      if (!destination) return refuse(`no cell ${operation.cell}`);
+      const existing = isField(found.cell)
+        ? found.cell.placements.find((placement) => placement.molecule.id === operation.molecule)
+        : undefined;
+      const at = operation.at ?? (existing ? { x: existing.x, y: existing.y, width: existing.width, height: existing.height } : undefined);
+      const placed = intoCell(destination, found.molecule, at, operation.index);
+      return typeof placed === 'string' ? refuse(placed) : settle(replaceCell(lifted, destination.id, placed));
+    }
+
+    case 'move-placement': {
+      const found = findMolecule(lattice, operation.molecule);
+      if (!found) return refuse(`no molecule ${operation.molecule}`);
+      if (!isField(found.cell)) return refuse('only a molecule in a field has a position to move');
+      const placements = found.cell.placements.map((placement) => {
+        if (placement.molecule.id !== operation.molecule) return placement;
+        const merged = clampRect({
+          x: operation.at?.x ?? placement.x,
+          y: operation.at?.y ?? placement.y,
+          width: operation.at?.width ?? placement.width,
+          height: operation.at?.height ?? placement.height,
+        });
+        return { ...placement, ...merged, z: operation.z ?? placement.z };
+      });
+      return settle(replaceCell(lattice.root, found.cell.id, { ...found.cell, placements }));
+    }
+
+    case 'split-cell': {
+      const target = findCell(lattice, operation.cell);
+      if (!target) return refuse(`no cell ${operation.cell}`);
+      const fresh = blankCell(operation.as ?? 'mount', operation.id ?? nextId(), operation.arrangement);
+      if (typeof fresh === 'string') return refuse(fresh);
+      const fraction = Math.min(Math.max(operation.fraction ?? 0.5, 0.05), 0.95);
+      const kept = { cell: target, fraction: 1 - fraction };
+      const added = { cell: fresh, fraction };
+      const split: SplitCell = {
+        kind: 'split',
+        id: nextId(),
+        direction: operation.direction,
+        children: operation.insert === 'before' ? [added, kept] : [kept, added],
+      };
+      return settle(replaceCell(lattice.root, target.id, split));
+    }
+
+    case 'collapse-cell': {
+      const target = findCell(lattice, operation.cell);
+      if (!target) return refuse(`no cell ${operation.cell}`);
+      const parent = parentOf(lattice, operation.cell);
+      if (!parent) return refuse('the root cell has nothing to collapse into');
+      const remaining = parent.children.filter((child) => child.cell.id !== operation.cell);
+      // A split with one child is not a split: it becomes that child, which is what someone
+      // closing the last pane of a division means.
+      if (remaining.length === 1) return settle(replaceCell(lattice.root, parent.id, remaining[0].cell));
+      return settle(replaceCell(lattice.root, parent.id, { ...parent, children: normalizeFractions(remaining) }));
+    }
+
+    case 'resize-split': {
+      const target = findCell(lattice, operation.cell);
+      if (!target) return refuse(`no cell ${operation.cell}`);
+      if (!isSplit(target)) return refuse(`${operation.cell} is a ${target.kind}, which has no divisions to size`);
+      if (operation.fractions.length !== target.children.length) {
+        return refuse(`${target.children.length} fractions expected, got ${operation.fractions.length}`);
+      }
+      const children = normalizeFractions(
+        target.children.map((child, index) => ({ ...child, fraction: operation.fractions[index] })));
+      return settle(replaceCell(lattice.root, target.id, { ...target, children }));
+    }
+
+    case 'set-arrangement': {
+      const target = findCell(lattice, operation.cell);
+      if (!target) return refuse(`no cell ${operation.cell}`);
+      if (!TILE_ARRANGEMENTS.includes(operation.arrangement)) {
+        return refuse(`arrangement is one of ${TILE_ARRANGEMENTS.join(', ')}`);
+      }
+      if (!isTile(target)) return refuse(`${operation.cell} is a ${target.kind}; only a tile arranges its contents`);
+      return settle(replaceCell(lattice.root, target.id, { ...target, arrangement: operation.arrangement }));
+    }
+
+    case 'convert-cell': {
+      const target = findCell(lattice, operation.cell);
+      if (!target) return refuse(`no cell ${operation.cell}`);
+      if (operation.to === 'split') return refuse('use split-cell to divide a region');
+      if (target.kind === operation.to) return settle(lattice.root);
+      if (isSplit(target)) return refuse('collapse the divisions before changing what the region is');
+      const carried = moleculesOf(target);
+      if (operation.to === 'mount' && carried.length > 1) {
+        return refuse(`a mount holds one molecule and this region holds ${carried.length}`);
+      }
+      let converted: Cell;
+      if (operation.to === 'mount') {
+        converted = { kind: 'mount', id: target.id, molecule: carried[0] ?? null };
+      } else if (operation.to === 'tile') {
+        converted = {
+          kind: 'tile', id: target.id,
+          arrangement: operation.arrangement ?? (isTile(target) ? target.arrangement : 'grid'),
+          contents: carried,
+        };
+      } else {
+        // Arriving in a field, molecules need positions. Lay them out in a readable row rather
+        // than stacking them all at the origin, where they would look like one.
+        const across = Math.ceil(Math.sqrt(Math.max(carried.length, 1)));
+        converted = {
+          kind: 'field', id: target.id,
+          placements: carried.map((molecule, index) => ({
+            molecule,
+            ...clampRect({
+              x: (index % across) / across,
+              y: Math.floor(index / across) / across,
+              width: 1 / across,
+              height: 1 / across,
+            }),
+            z: index + 1,
+          })),
+        };
+      }
+      return settle(replaceCell(lattice.root, target.id, converted));
+    }
+
+    case 'add-atom': {
+      const found = findMolecule(lattice, operation.molecule);
+      if (!found) return refuse(`no molecule ${operation.molecule}`);
+      if (moleculeIds(lattice).has(operation.atom.id)) {
+        return refuse(`${operation.atom.id} is already on this lattice`);
+      }
+      return settle(mapMolecule(lattice.root, operation.molecule, (molecule) => {
+        const atoms = [...molecule.atoms];
+        atoms.splice(operation.index ?? atoms.length, 0, operation.atom);
+        return { ...molecule, atoms };
+      }));
+    }
+
+    case 'remove-atom': {
+      const found = findAtom(lattice, operation.atom);
+      if (!found) return refuse(`no atom ${operation.atom}`);
+      // Removing the last atom removes the molecule: an empty molecule is not a legal lattice,
+      // and leaving a titled husk behind would be a thing on screen with nothing in it.
+      if (found.molecule.atoms.length === 1) return settle(withoutMolecule(lattice.root, found.molecule.id));
+      return settle(mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
+        ...molecule, atoms: molecule.atoms.filter((atom) => atom.id !== operation.atom),
+      })));
+    }
+
+    case 'set-atom-props': {
+      const found = findAtom(lattice, operation.atom);
+      if (!found) return refuse(`no atom ${operation.atom}`);
+      return settle(mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
+        ...molecule,
+        atoms: molecule.atoms.map((atom) =>
+          (atom.id === operation.atom ? { ...atom, props: { ...operation.props } } : atom)),
+      })));
+    }
+
+    default:
+      return refuse(`unknown operation ${String((operation as { kind: string }).kind)}`);
+  }
+}
+
+/** Applies several operations, stopping at the first refusal and reporting which one it was. */
+export function applyOperations(
+  lattice: Lattice, operations: Operation[], options: ApplyOptions = {},
+): OperationResult | { ok: false; reason: string; at: number } {
+  let current = lattice;
+  for (let index = 0; index < operations.length; index += 1) {
+    const result = applyOperation(current, operations[index], options);
+    if (!result.ok) return { ...result, at: index };
+    current = result.lattice;
+  }
+  return { ok: true, lattice: current };
+}

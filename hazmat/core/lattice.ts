@@ -1,0 +1,324 @@
+/**
+ * The lattice: Hazmat's arrangement, as data.
+ *
+ * Plain values only. No React, no DOM, no Node — not for tidiness, but because Antimatter Next
+ * has to read this format from Matrix, and anything that reaches for a platform here becomes
+ * something that has to be reimplemented there. See `hazmat/docs/HAZ-0001-the-lattice.md`.
+ *
+ * Every node carries an id. Ids are the addresses an agent works in: "put the queue beside the
+ * chat" becomes an operation naming cells, and a cell whose id changed when the user dragged
+ * something would make every saved instruction stale.
+ */
+
+export const LATTICE_VERSION = 1 as const;
+
+export type SplitDirection = 'row' | 'column';
+
+/**
+ * How a tile cell arranges what it holds.
+ *
+ * The names match the existing plugin band's `BAND_ARRANGEMENTS` on purpose: the band already
+ * tiles widgets four ways, honeycomb included, and a second vocabulary for the same four shapes
+ * would be two things to keep in step for no gain.
+ */
+export const TILE_ARRANGEMENTS = ['stack', 'columns', 'grid', 'hex'] as const;
+export type TileArrangement = (typeof TILE_ARRANGEMENTS)[number];
+
+/** One placed instance of a registered atom, with the props it was placed with. */
+export interface AtomInstance {
+  id: string;
+  /** Registry id of the atom type. Many instances of one type is the normal case. */
+  atom: string;
+  /** Validated against the atom's declared schema when it is placed. */
+  props: Record<string, unknown>;
+}
+
+/** Atoms bound into one thing that moves, resizes and is saved together. */
+export interface Molecule {
+  id: string;
+  title?: string;
+  atoms: AtomInstance[];
+  /** How a multi-atom molecule lays its own atoms out. Single-atom molecules ignore it. */
+  arrangement?: TileArrangement;
+}
+
+export interface SplitChild {
+  cell: Cell;
+  /** Share of the split's long axis, 0–1. Children of one split sum to 1. */
+  fraction: number;
+}
+
+/** Recursive tiling: the IDE and Visual Basic lineage, where every pixel is accounted for. */
+export interface SplitCell {
+  kind: 'split';
+  id: string;
+  direction: SplitDirection;
+  children: SplitChild[];
+}
+
+/**
+ * A free placement inside a field.
+ *
+ * Coordinates are fractions of the cell, not pixels. A layout saved on an ultrawide has to open
+ * on a laptop as the same arrangement rather than as a pile in the top-left corner, and a
+ * fraction is also what lets an agent say "the left third" without knowing the display.
+ */
+export interface Placement {
+  molecule: Molecule;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Stacking order within the field. Overlap is allowed; this decides what wins. */
+  z: number;
+}
+
+/** Dashboard's lineage: put it where you want it, overlap allowed. */
+export interface FieldCell {
+  kind: 'field';
+  id: string;
+  placements: Placement[];
+}
+
+/**
+ * A region that arranges its own contents by rule.
+ *
+ * The part neither ancestor had. Adding a ninth gauge to a honeycomb should reflow it, not ask
+ * the person where the ninth gauge goes.
+ */
+export interface TileCell {
+  kind: 'tile';
+  id: string;
+  arrangement: TileArrangement;
+  contents: Molecule[];
+}
+
+/** One molecule filling the cell. The degenerate case, so a single pane needs no wrapper. */
+export interface MountCell {
+  kind: 'mount';
+  id: string;
+  molecule: Molecule | null;
+}
+
+export type Cell = SplitCell | FieldCell | TileCell | MountCell;
+export type CellKind = Cell['kind'];
+
+export interface Lattice {
+  version: typeof LATTICE_VERSION;
+  id: string;
+  name: string;
+  /** Bumped by every applied operation, so a stale editor can be told it is stale. */
+  revision: number;
+  root: Cell;
+}
+
+export const isSplit = (cell: Cell): cell is SplitCell => cell.kind === 'split';
+export const isField = (cell: Cell): cell is FieldCell => cell.kind === 'field';
+export const isTile = (cell: Cell): cell is TileCell => cell.kind === 'tile';
+export const isMount = (cell: Cell): cell is MountCell => cell.kind === 'mount';
+
+/** Children of a cell, in document order. A field's children come from its placements. */
+export function childCells(cell: Cell): Cell[] {
+  return isSplit(cell) ? cell.children.map((child) => child.cell) : [];
+}
+
+export function moleculesOf(cell: Cell): Molecule[] {
+  if (isField(cell)) return cell.placements.map((placement) => placement.molecule);
+  if (isTile(cell)) return [...cell.contents];
+  if (isMount(cell)) return cell.molecule ? [cell.molecule] : [];
+  return [];
+}
+
+/** Every cell in the tree, parents before children. */
+export function* walkCells(cell: Cell): Generator<Cell> {
+  yield cell;
+  for (const child of childCells(cell)) yield* walkCells(child);
+}
+
+export function findCell(lattice: Lattice, id: string): Cell | null {
+  for (const cell of walkCells(lattice.root)) if (cell.id === id) return cell;
+  return null;
+}
+
+export function parentOf(lattice: Lattice, id: string): SplitCell | null {
+  for (const cell of walkCells(lattice.root)) {
+    if (isSplit(cell) && cell.children.some((child) => child.cell.id === id)) return cell;
+  }
+  return null;
+}
+
+export function findMolecule(lattice: Lattice, id: string): { molecule: Molecule; cell: Cell } | null {
+  for (const cell of walkCells(lattice.root)) {
+    for (const molecule of moleculesOf(cell)) if (molecule.id === id) return { molecule, cell };
+  }
+  return null;
+}
+
+export function findAtom(lattice: Lattice, id: string): { atom: AtomInstance; molecule: Molecule; cell: Cell } | null {
+  for (const cell of walkCells(lattice.root)) {
+    for (const molecule of moleculesOf(cell)) {
+      for (const atom of molecule.atoms) if (atom.id === id) return { atom, molecule, cell };
+    }
+  }
+  return null;
+}
+
+/** Every atom instance on the lattice. What an agent is shown when it asks what is on screen. */
+export function allAtoms(lattice: Lattice): AtomInstance[] {
+  const found: AtomInstance[] = [];
+  for (const cell of walkCells(lattice.root)) {
+    for (const molecule of moleculesOf(cell)) found.push(...molecule.atoms);
+  }
+  return found;
+}
+
+/**
+ * Rebuilds the tree with one cell replaced.
+ *
+ * Structural sharing is not an optimisation here: React decides what to re-render from identity,
+ * so a cell that did not change must stay the same object or dragging one gauge repaints every
+ * panel on the surface.
+ */
+export function replaceCell(root: Cell, id: string, next: Cell): Cell {
+  if (root.id === id) return next;
+  if (!isSplit(root)) return root;
+  let changed = false;
+  const children = root.children.map((child) => {
+    const replaced = replaceCell(child.cell, id, next);
+    if (replaced !== child.cell) changed = true;
+    return replaced === child.cell ? child : { ...child, cell: replaced };
+  });
+  return changed ? { ...root, children } : root;
+}
+
+const FRACTION_EPSILON = 0.001;
+
+/** Splits renormalize rather than refuse: a rounding error must not make a layout unopenable. */
+export function normalizeFractions(children: SplitChild[]): SplitChild[] {
+  const positive = children.map((child) => (Number.isFinite(child.fraction) && child.fraction > 0 ? child.fraction : 0));
+  const total = positive.reduce((sum, value) => sum + value, 0);
+  if (total <= 0) {
+    const even = 1 / Math.max(children.length, 1);
+    return children.map((child) => ({ ...child, fraction: even }));
+  }
+  return children.map((child, index) => ({ ...child, fraction: positive[index] / total }));
+}
+
+export interface ValidationProblem {
+  path: string;
+  problem: string;
+}
+
+/**
+ * Checks a lattice from outside this process — a preset file, a saved layout, an agent's proposal.
+ *
+ * Reports every problem rather than the first, because the caller is usually a person or a model
+ * about to fix them, and one at a time turns that into a conversation.
+ */
+export function validateLattice(value: unknown): ValidationProblem[] {
+  const problems: ValidationProblem[] = [];
+  const lattice = value as Partial<Lattice> | null;
+  if (!lattice || typeof lattice !== 'object') return [{ path: '', problem: 'not an object' }];
+  if (lattice.version !== LATTICE_VERSION) {
+    problems.push({ path: 'version', problem: `expected ${LATTICE_VERSION}` });
+  }
+  if (typeof lattice.id !== 'string' || !lattice.id) problems.push({ path: 'id', problem: 'missing' });
+  if (typeof lattice.name !== 'string') problems.push({ path: 'name', problem: 'missing' });
+  if (!Number.isSafeInteger(lattice.revision) || (lattice.revision ?? -1) < 0) {
+    problems.push({ path: 'revision', problem: 'not a non-negative integer' });
+  }
+  if (!lattice.root || typeof lattice.root !== 'object') {
+    problems.push({ path: 'root', problem: 'missing' });
+    return problems;
+  }
+
+  const seen = new Set<string>();
+  const claim = (id: unknown, path: string): void => {
+    if (typeof id !== 'string' || !id) {
+      problems.push({ path, problem: 'missing id' });
+      return;
+    }
+    if (seen.has(id)) problems.push({ path, problem: `duplicate id ${id}` });
+    seen.add(id);
+  };
+
+  const checkMolecule = (molecule: Molecule, path: string): void => {
+    claim(molecule?.id, `${path}.id`);
+    if (!Array.isArray(molecule?.atoms) || !molecule.atoms.length) {
+      problems.push({ path: `${path}.atoms`, problem: 'a molecule holds at least one atom' });
+      return;
+    }
+    molecule.atoms.forEach((atom, index) => {
+      claim(atom?.id, `${path}.atoms[${index}].id`);
+      if (typeof atom?.atom !== 'string' || !atom.atom) {
+        problems.push({ path: `${path}.atoms[${index}].atom`, problem: 'missing registry id' });
+      }
+      if (atom?.props && typeof atom.props !== 'object') {
+        problems.push({ path: `${path}.atoms[${index}].props`, problem: 'not an object' });
+      }
+    });
+  };
+
+  const checkCell = (cell: Cell, path: string): void => {
+    claim(cell?.id, `${path}.id`);
+    switch (cell?.kind) {
+      case 'split': {
+        if (cell.direction !== 'row' && cell.direction !== 'column') {
+          problems.push({ path: `${path}.direction`, problem: 'row or column' });
+        }
+        if (!Array.isArray(cell.children) || cell.children.length < 2) {
+          problems.push({ path: `${path}.children`, problem: 'a split has at least two children' });
+          return;
+        }
+        const total = cell.children.reduce((sum, child) => sum + (child?.fraction ?? 0), 0);
+        if (Math.abs(total - 1) > FRACTION_EPSILON) {
+          problems.push({ path: `${path}.children`, problem: `fractions sum to ${total.toFixed(3)}, not 1` });
+        }
+        cell.children.forEach((child, index) => checkCell(child.cell, `${path}.children[${index}].cell`));
+        return;
+      }
+      case 'field': {
+        if (!Array.isArray(cell.placements)) {
+          problems.push({ path: `${path}.placements`, problem: 'not an array' });
+          return;
+        }
+        cell.placements.forEach((placement, index) => {
+          const where = `${path}.placements[${index}]`;
+          for (const key of ['x', 'y', 'width', 'height'] as const) {
+            const number = placement?.[key];
+            if (typeof number !== 'number' || !Number.isFinite(number) || number < 0 || number > 1) {
+              problems.push({ path: `${where}.${key}`, problem: 'a fraction of the cell, 0 to 1' });
+            }
+          }
+          checkMolecule(placement?.molecule, `${where}.molecule`);
+        });
+        return;
+      }
+      case 'tile': {
+        if (!TILE_ARRANGEMENTS.includes(cell.arrangement)) {
+          problems.push({ path: `${path}.arrangement`, problem: TILE_ARRANGEMENTS.join(', ') });
+        }
+        if (!Array.isArray(cell.contents)) {
+          problems.push({ path: `${path}.contents`, problem: 'not an array' });
+          return;
+        }
+        cell.contents.forEach((molecule, index) => checkMolecule(molecule, `${path}.contents[${index}]`));
+        return;
+      }
+      case 'mount': {
+        if (cell.molecule) checkMolecule(cell.molecule, `${path}.molecule`);
+        return;
+      }
+      default:
+        problems.push({ path: `${path}.kind`, problem: 'split, field, tile or mount' });
+    }
+  };
+
+  checkCell(lattice.root as Cell, 'root');
+  return problems;
+}
+
+/** An empty lattice: one mount holding nothing, which is a legal arrangement and a usable start. */
+export function emptyLattice(id: string, name: string, rootId = `${id}-root`): Lattice {
+  return { version: LATTICE_VERSION, id, name, revision: 0, root: { kind: 'mount', id: rootId, molecule: null } };
+}

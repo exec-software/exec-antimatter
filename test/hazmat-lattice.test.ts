@@ -1,0 +1,286 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  type Cell, type Lattice, type Molecule,
+  LATTICE_VERSION, allAtoms, emptyLattice, findCell, findMolecule, isField, isSplit, isTile,
+  parentOf, replaceCell, validateLattice,
+} from '../hazmat/core/lattice';
+import { applyOperation, applyOperations } from '../hazmat/core/operations';
+import { type AtomSchema, type AtomSpec, defaultProps, resolveProps, searchAtoms } from '../hazmat/core/atom';
+
+const molecule = (id: string, atom = 'vitals.gauge'): Molecule => ({
+  id, atoms: [{ id: `${id}-a`, atom, props: {} }],
+});
+
+/** A lattice with one split, a tile on the left and a field on the right. */
+function fixture(): Lattice {
+  const root: Cell = {
+    kind: 'split', id: 'root', direction: 'row',
+    children: [
+      { fraction: 0.6, cell: { kind: 'tile', id: 'left', arrangement: 'grid', contents: [molecule('m1'), molecule('m2')] } },
+      { fraction: 0.4, cell: { kind: 'field', id: 'right', placements: [
+        { molecule: molecule('m3'), x: 0.1, y: 0.1, width: 0.5, height: 0.5, z: 1 },
+      ] } },
+    ],
+  };
+  return { version: LATTICE_VERSION, id: 'lat', name: 'Fixture', revision: 0, root };
+}
+
+const ids = () => {
+  let n = 0;
+  return () => `new-${++n}`;
+};
+
+test('an empty lattice is valid, and so is the fixture', () => {
+  assert.deepEqual(validateLattice(emptyLattice('a', 'Empty')), []);
+  assert.deepEqual(validateLattice(fixture()), []);
+});
+
+test('validation reports every problem it finds, not the first', () => {
+  const broken = {
+    version: 2, id: '', name: 'x', revision: -1,
+    root: {
+      kind: 'split', id: 'r', direction: 'sideways',
+      children: [
+        { fraction: 0.3, cell: { kind: 'tile', id: 'dup', arrangement: 'spiral', contents: [{ id: 'm', atoms: [] }] } },
+        { fraction: 0.3, cell: { kind: 'field', id: 'dup', placements: [
+          { molecule: { id: 'm2', atoms: [{ id: 'a', atom: 'x', props: {} }] }, x: 4, y: 0, width: 0.5, height: 0.5, z: 1 },
+        ] } },
+      ],
+    },
+  };
+  const problems = validateLattice(broken);
+  const at = (path: string) => problems.find((problem) => problem.path === path)?.problem;
+  assert.equal(at('version'), `expected ${LATTICE_VERSION}`);
+  assert.equal(at('id'), 'missing');
+  assert.equal(at('revision'), 'not a non-negative integer');
+  assert.equal(at('root.direction'), 'row or column');
+  assert.match(at('root.children') ?? '', /sum to 0\.600/);
+  assert.match(at('root.children[0].cell.arrangement') ?? '', /stack, columns, grid, hex/);
+  assert.match(at('root.children[0].cell.contents[0].atoms') ?? '', /at least one atom/);
+  assert.match(at('root.children[1].cell.id') ?? '', /duplicate id dup/);
+  assert.match(at('root.children[1].cell.placements[0].x') ?? '', /fraction of the cell/);
+});
+
+test('a molecule is placed, moved between cells, and removed', () => {
+  const start = fixture();
+  const placed = applyOperation(start, { kind: 'place-molecule', cell: 'left', molecule: molecule('m4') });
+  assert.ok(placed.ok);
+  assert.equal((findCell(placed.lattice, 'left') as { contents: Molecule[] }).contents.length, 3);
+  assert.equal(placed.lattice.revision, 1, 'every applied operation bumps the revision');
+
+  const moved = applyOperation(placed.lattice, { kind: 'move-molecule', molecule: 'm4', cell: 'right' });
+  assert.ok(moved.ok);
+  assert.equal((findCell(moved.lattice, 'left') as { contents: Molecule[] }).contents.length, 2);
+  const right = findCell(moved.lattice, 'right');
+  assert.ok(right && isField(right));
+  assert.equal(right.placements.length, 2, 'moving lifts before placing, so nothing is duplicated');
+
+  const removed = applyOperation(moved.lattice, { kind: 'remove-molecule', molecule: 'm4' });
+  assert.ok(removed.ok);
+  assert.equal(findMolecule(removed.lattice, 'm4'), null);
+});
+
+test('placing refuses an id already on the lattice, atom ids included', () => {
+  const start = fixture();
+  const clash = applyOperation(start, { kind: 'place-molecule', cell: 'left', molecule: molecule('m1') });
+  assert.equal(clash.ok, false);
+  assert.match((clash as { reason: string }).reason, /already on this lattice/);
+
+  const atomClash = applyOperation(start, {
+    kind: 'place-molecule', cell: 'left',
+    molecule: { id: 'fresh', atoms: [{ id: 'm1-a', atom: 'x', props: {} }] },
+  });
+  assert.equal(atomClash.ok, false);
+  assert.match((atomClash as { reason: string }).reason, /m1-a is already/);
+});
+
+test('a split holds cells, not molecules, and says so', () => {
+  const refused = applyOperation(fixture(), { kind: 'place-molecule', cell: 'root', molecule: molecule('m9') });
+  assert.equal(refused.ok, false);
+  assert.match((refused as { reason: string }).reason, /split holds cells/);
+});
+
+test('a placement is clamped inside its field', () => {
+  const start = fixture();
+  const moved = applyOperation(start, { kind: 'move-placement', molecule: 'm3', at: { x: 0.9, y: -4, width: 0.5 } });
+  assert.ok(moved.ok);
+  const field = findCell(moved.lattice, 'right');
+  assert.ok(field && isField(field));
+  const placement = field.placements[0];
+  assert.equal(placement.y, 0, 'a negative coordinate is pulled back to the edge');
+  assert.equal(placement.x, 0.5, 'and x is pulled in so the whole molecule stays inside');
+  assert.equal(placement.width, 0.5);
+});
+
+test('splitting a cell keeps it as one side, and splitting the root replaces the root', () => {
+  const split = applyOperation(fixture(), {
+    kind: 'split-cell', cell: 'left', direction: 'column', fraction: 0.25, as: 'tile', arrangement: 'hex',
+  }, { nextId: ids() });
+  assert.ok(split.ok);
+  const parent = parentOf(split.lattice, 'left');
+  assert.ok(parent);
+  assert.equal(parent.direction, 'column');
+  assert.equal(parent.children.length, 2);
+  assert.equal(parent.children[0].cell.id, 'left');
+  assert.ok(Math.abs(parent.children[0].fraction - 0.75) < 1e-9);
+  const added = parent.children[1].cell;
+  assert.ok(isTile(added) && added.arrangement === 'hex');
+  assert.deepEqual(validateLattice(split.lattice), []);
+
+  const rootSplit = applyOperation(fixture(), { kind: 'split-cell', cell: 'root', direction: 'column' }, { nextId: ids() });
+  assert.ok(rootSplit.ok);
+  assert.equal(rootSplit.lattice.root.id, 'new-2');
+  assert.ok(findCell(rootSplit.lattice, 'root'), 'the old root is now a child');
+});
+
+test('collapsing the second-to-last pane turns the split back into the pane that is left', () => {
+  const collapsed = applyOperation(fixture(), { kind: 'collapse-cell', cell: 'right' });
+  assert.ok(collapsed.ok);
+  assert.equal(collapsed.lattice.root.id, 'left', 'a split with one child is not a split');
+  assert.ok(isTile(collapsed.lattice.root));
+  assert.deepEqual(validateLattice(collapsed.lattice), []);
+
+  const noParent = applyOperation(emptyLattice('a', 'A'), { kind: 'collapse-cell', cell: 'a-root' });
+  assert.equal(noParent.ok, false);
+  assert.match((noParent as { reason: string }).reason, /root cell has nothing/);
+});
+
+test('resizing normalizes whatever it is handed, and refuses the wrong count', () => {
+  const resized = applyOperation(fixture(), { kind: 'resize-split', cell: 'root', fractions: [3, 1] });
+  assert.ok(resized.ok);
+  const root = resized.lattice.root;
+  assert.ok(isSplit(root));
+  assert.ok(Math.abs(root.children[0].fraction - 0.75) < 1e-9);
+  assert.deepEqual(validateLattice(resized.lattice), []);
+
+  const wrong = applyOperation(fixture(), { kind: 'resize-split', cell: 'root', fractions: [1, 1, 1] });
+  assert.equal(wrong.ok, false);
+  assert.match((wrong as { reason: string }).reason, /2 fractions expected/);
+});
+
+test('only a tile arranges its contents', () => {
+  const ok = applyOperation(fixture(), { kind: 'set-arrangement', cell: 'left', arrangement: 'hex' });
+  assert.ok(ok.ok);
+  assert.equal((findCell(ok.lattice, 'left') as { arrangement: string }).arrangement, 'hex');
+
+  const refused = applyOperation(fixture(), { kind: 'set-arrangement', cell: 'right', arrangement: 'hex' });
+  assert.equal(refused.ok, false);
+  assert.match((refused as { reason: string }).reason, /only a tile arranges/);
+});
+
+test('converting a region carries its molecules across and gives them positions', () => {
+  const toField = applyOperation(fixture(), { kind: 'convert-cell', cell: 'left', to: 'field' });
+  assert.ok(toField.ok);
+  const field = findCell(toField.lattice, 'left');
+  assert.ok(field && isField(field));
+  assert.equal(field.placements.length, 2);
+  assert.notDeepEqual(
+    { x: field.placements[0].x, y: field.placements[0].y },
+    { x: field.placements[1].x, y: field.placements[1].y },
+    'two molecules must not land on the same spot, where they would look like one',
+  );
+  assert.deepEqual(validateLattice(toField.lattice), []);
+
+  const tooMany = applyOperation(fixture(), { kind: 'convert-cell', cell: 'left', to: 'mount' });
+  assert.equal(tooMany.ok, false);
+  assert.match((tooMany as { reason: string }).reason, /holds one molecule and this region holds 2/);
+});
+
+test('removing the last atom of a molecule removes the molecule', () => {
+  const start = fixture();
+  const added = applyOperation(start, {
+    kind: 'add-atom', molecule: 'm1', atom: { id: 'extra', atom: 'vitals.gauge', props: {} },
+  });
+  assert.ok(added.ok);
+  assert.equal(findMolecule(added.lattice, 'm1')?.molecule.atoms.length, 2);
+
+  const one = applyOperation(added.lattice, { kind: 'remove-atom', atom: 'extra' });
+  assert.ok(one.ok);
+  assert.equal(findMolecule(one.lattice, 'm1')?.molecule.atoms.length, 1);
+
+  const gone = applyOperation(one.lattice, { kind: 'remove-atom', atom: 'm1-a' });
+  assert.ok(gone.ok);
+  assert.equal(findMolecule(gone.lattice, 'm1'), null, 'an empty molecule is not a legal lattice');
+});
+
+test('atom props are replaced wholesale and the lattice stays valid', () => {
+  const set = applyOperation(fixture(), { kind: 'set-atom-props', atom: 'm3-a', props: { metric: 'gpu.temp' } });
+  assert.ok(set.ok);
+  assert.deepEqual(allAtoms(set.lattice).find((atom) => atom.id === 'm3-a')?.props, { metric: 'gpu.temp' });
+  assert.deepEqual(validateLattice(set.lattice), []);
+});
+
+test('an unchanged cell keeps its identity, so React does not repaint the whole surface', () => {
+  const start = fixture();
+  const left = findCell(start, 'left');
+  const changed = applyOperation(start, { kind: 'move-placement', molecule: 'm3', at: { x: 0.2 } });
+  assert.ok(changed.ok);
+  assert.equal(findCell(changed.lattice, 'left'), left, 'the untouched tile is the same object');
+  assert.notEqual(findCell(changed.lattice, 'right'), findCell(start, 'right'));
+});
+
+test('replaceCell leaves the tree alone when the id is not in it', () => {
+  const start = fixture();
+  assert.equal(replaceCell(start.root, 'nope', { kind: 'mount', id: 'x', molecule: null }), start.root);
+});
+
+test('a batch stops at the first refusal and says which one', () => {
+  const result = applyOperations(fixture(), [
+    { kind: 'place-molecule', cell: 'left', molecule: molecule('m5') },
+    { kind: 'set-arrangement', cell: 'right', arrangement: 'hex' },
+    { kind: 'place-molecule', cell: 'left', molecule: molecule('m6') },
+  ]);
+  assert.equal(result.ok, false);
+  assert.equal((result as { at: number }).at, 1);
+});
+
+test('a refusal names the operation it did not understand rather than throwing', () => {
+  const result = applyOperation(fixture(), { kind: 'warp-cell' } as never);
+  assert.equal(result.ok, false);
+  assert.match((result as { reason: string }).reason, /unknown operation warp-cell/);
+});
+
+// --- the atom contract ---------------------------------------------------
+
+const schema: AtomSchema = {
+  metric: { type: 'enum', description: 'What to show', values: ['gpu.temp', 'gpu.load'], default: 'gpu.load' },
+  label: { type: 'string', description: 'Caption' },
+  ceiling: { type: 'number', description: 'Top of the scale', default: 100, min: 1, max: 1000 },
+  compact: { type: 'boolean', description: 'Smaller', default: false },
+  needed: { type: 'string', description: 'No default', required: true },
+};
+
+test('props resolve to defaults, and every problem is reported with the atom still usable', () => {
+  const { props, problems } = resolveProps(schema, { metric: 'nonsense', ceiling: 5000, stray: 1 });
+  assert.equal(props.metric, 'gpu.load', 'a bad enum falls back to the default rather than vanishing');
+  assert.equal(props.ceiling, 1000, 'and a number out of range is clamped');
+  assert.equal(props.compact, false);
+  const problem = (property: string) => problems.find((entry) => entry.property === property)?.problem;
+  assert.match(problem('metric') ?? '', /one of gpu\.temp, gpu\.load/);
+  assert.match(problem('ceiling') ?? '', /at most 1000/);
+  assert.equal(problem('stray'), 'not a property of this atom');
+  assert.equal(problem('needed'), 'required');
+});
+
+test('defaultProps is what the Reactor places an atom with', () => {
+  assert.deepEqual(defaultProps(schema), { metric: 'gpu.load', ceiling: 100, compact: false });
+});
+
+test('search ranks the catalogue rather than filtering it to nothing', () => {
+  const spec = (id: string, title: string, keywords: string[], category: string): AtomSpec => ({
+    id, title, description: 'An atom.', keywords, category, origin: 'native',
+    accepts: {}, size: { width: 0.3, height: 0.3 }, repeatable: true,
+  });
+  const catalogue = [
+    spec('vitals.gauge', 'GPU gauge', ['gpu', 'temperature', 'vram'], 'vitals'),
+    spec('chat.composer', 'Composer', ['prompt', 'message'], 'chat'),
+    spec('vitals.queue', 'Queue depth', ['queue', 'jobs'], 'vitals'),
+  ];
+  assert.deepEqual(searchAtoms(catalogue, 'gpu temperature').map((entry) => entry.id), ['vitals.gauge']);
+  // Two terms, only one of which matches anything: still an ordered answer, not an empty one.
+  assert.deepEqual(searchAtoms(catalogue, 'vitals nothingmatches').map((entry) => entry.id),
+    ['vitals.gauge', 'vitals.queue']);
+  assert.equal(searchAtoms(catalogue, '').length, 3);
+  assert.deepEqual(searchAtoms(catalogue, 'zzz'), []);
+});
