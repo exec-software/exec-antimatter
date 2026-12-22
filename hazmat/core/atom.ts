@@ -10,6 +10,7 @@
  * that has never seen this atom decide whether to use it, and know what to pass. See HAZ-0001.
  */
 
+import { rank } from './search';
 /** A deliberately small schema dialect: enough to describe an atom's props, and no more. */
 export interface PropertySpec {
   type: 'string' | 'number' | 'boolean' | 'enum';
@@ -136,22 +137,5 @@ export const defaultProps = (schema: AtomSchema): Record<string, unknown> =>
  * closest atoms in order, not an empty list because nothing matched all three words.
  */
 export function searchAtoms(catalogue: readonly AtomSpec[], query: string): AtomSpec[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return [...catalogue];
-  const scored = catalogue.map((spec) => {
-    const haystack = [spec.id, spec.title, spec.description, spec.category, ...spec.keywords]
-      .join(' ').toLowerCase();
-    let score = 0;
-    for (const term of terms) {
-      if (spec.title.toLowerCase().includes(term)) score += 4;
-      else if (spec.keywords.some((keyword) => keyword.toLowerCase().includes(term))) score += 3;
-      else if (spec.category.toLowerCase().includes(term)) score += 2;
-      else if (haystack.includes(term)) score += 1;
-    }
-    return { spec, score };
-  });
-  return scored
-    .filter((entry) => entry.score > 0)
-    .sort((first, second) => second.score - first.score || first.spec.title.localeCompare(second.spec.title))
-    .map((entry) => entry.spec);
+  return rank(catalogue, query);
 }

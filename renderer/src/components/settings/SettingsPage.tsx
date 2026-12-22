@@ -29,6 +29,7 @@ import { VoicePreferencesPanel } from './VoicePreferencesPanel';
 import { MachineWideSection } from './MachineWideSection';
 import { ScreenCaptureSection } from './ScreenCaptureSection';
 import { HardwareAccelerationSection } from './HardwareAccelerationSection';
+import { HazmatSection } from './HazmatSection';
 import { CodeGraphSection } from './CodeGraphSection';
 import { FileHistorySection } from './FileHistorySection';
 import { GuardrailsSection } from './GuardrailsSection';
@@ -161,6 +162,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 <HardwareAccelerationSection />
                 <FileHistorySection />
                 <CodeGraphSection />
+            <HazmatSection />
                 <WhiteboardSection />
                 <ImpulseSection sources={sources} />
               </>}</div>

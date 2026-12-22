@@ -107,3 +107,33 @@ and what an agent is told is on screen is what is on screen, by construction.
 - **Anomalous packaging.** The document format is deliberately plain data with no React, no DOM
   and no Node in `hazmat/core`, so Antimatter Next can read it from Matrix. Nothing more about
   the ABI is assumed here.
+
+## One surface, not many
+
+The clearest statement of the premise is OneNote. Not its features — its model: an unbounded page
+where anything can be put anywhere, where a container exists because something was put there
+rather than because a window was opened, and where there is no "which window is this in" because
+there is one page.
+
+That is what changes after AI. The windows a desktop spends its machinery managing exist to let a
+person go and find things; once retrieval and assembly are something you ask for, most of those
+windows stop being opened at all. A terminal that used to be a permanent fixture becomes something
+that appears when a command runs and is read once. Several separate surfaces to tab between starts
+to feel like an answer to a question nobody is asking any more.
+
+So Hazmat is one surface. The lattice is one document; cells divide it but do not multiply it.
+Field cells, not splits, are the heart of this — a split is the familiar way in, and the thing it
+is a way in to is a page you can put anything on.
+
+## The command palette
+
+Pre-AI, a palette was a confession that the menus had lost: a search box over commands nobody
+could find. It reads differently now, for the same reason the windows do. When the surface is one
+page and the parts are atoms, there is no menu bar to hunt through, and naming the thing you want
+is faster than navigating to it — which is also exactly how a person talks to a model.
+
+It costs very little here, and that is a consequence of the design rather than luck. Because every
+change is an `Operation`, a command is a name attached to one, and `hazmat/core/commands.ts` is a
+list rather than a subsystem. The palette, a dragged divider and an instruction from an agent are
+three expressions of the same act. It also searches the atom catalogue, with the same ranking the
+Reactor uses, so knowing what you want never requires knowing which drawer it is in.

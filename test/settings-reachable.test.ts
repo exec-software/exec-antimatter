@@ -20,7 +20,7 @@ import { DEFAULT_GUARDRAILS } from '../src/main/guardrails';
  */
 
 /** Flags that gate something a person can see, and must therefore be switchable in Settings. */
-const SETTINGS_FLAGS = ['hardwareAcceleration', 'fileHistory', 'codeGraph', 'whiteboard', 'guardrails', 'impulse'] as const;
+const SETTINGS_FLAGS = ['hardwareAcceleration', 'fileHistory', 'codeGraph', 'hazmat', 'whiteboard', 'guardrails', 'impulse'] as const;
 
 /** `autoContinue` is deliberately absent: it is turn behaviour and lives on the Developer page. */
 const DEVELOPER_PAGE_FLAGS = ['autoContinue', 'screenCapture', 'machineWide'] as const;
@@ -40,6 +40,7 @@ test('each Settings flag has a section mounted on the page', () => {
     hardwareAcceleration: 'HardwareAccelerationSection',
     fileHistory: 'FileHistorySection',
     codeGraph: 'CodeGraphSection',
+    hazmat: 'HazmatSection',
     whiteboard: 'WhiteboardSection',
     guardrails: 'GuardrailsSection',
     impulse: 'ImpulseSection',

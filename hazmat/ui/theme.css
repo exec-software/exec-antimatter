@@ -1,0 +1,92 @@
+/*
+ * Hazmat's roles, per HAZ-0002. Values live here; nothing else in hazmat/ names a colour.
+ *
+ * Scoped to the Hazmat root rather than :root, so switching shells cannot leave the legacy
+ * interface wearing half of this.
+ */
+.hazmat {
+  --haz-field: 42 40 38;
+  --haz-field-edge: 28 26 24;
+  --haz-line: 120 116 110;
+  --haz-ink: 232 229 224;
+  --haz-ink-dim: 150 146 140;
+  --haz-accent: 196 78 58;
+  --haz-accent-ink: 255 250 248;
+  --haz-vignette: 0.42;
+}
+
+.hazmat[data-hazmat-theme='light'] {
+  /* The variant that was designed first: warm bone, corners falling away. */
+  --haz-field: 238 235 229;
+  --haz-field-edge: 206 201 192;
+  --haz-line: 150 145 138;
+  --haz-ink: 72 68 64;
+  --haz-ink-dim: 150 145 138;
+  --haz-accent: 158 58 48;
+  --haz-accent-ink: 250 246 243;
+  --haz-vignette: 0.3;
+}
+
+.hazmat {
+  position: relative;
+  background: rgb(var(--haz-field));
+  color: rgb(var(--haz-ink));
+}
+
+/*
+ * The vignette. A radial wash rather than a border, so the surface reads as a field that falls
+ * away at the edges instead of as a box with something drawn in it.
+ */
+.hazmat::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    transparent 45%,
+    rgb(var(--haz-field-edge) / var(--haz-vignette)) 100%
+  );
+}
+
+.haz-ink { color: rgb(var(--haz-ink)); }
+.haz-dim { color: rgb(var(--haz-ink-dim)); }
+.haz-accent { color: rgb(var(--haz-accent)); }
+.haz-line { border-color: rgb(var(--haz-line) / 0.45); }
+
+/* Tabular figures, tightened. The stand-in for a condensed display face. */
+.haz-figures {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.haz-display {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+  font-weight: 300;
+}
+
+/* A bar: two rectangles, no border, no radius, no gradient. */
+.haz-bar {
+  height: 3px;
+  background: rgb(var(--haz-line) / 0.3);
+}
+.haz-bar > span {
+  display: block;
+  height: 100%;
+  background: rgb(var(--haz-accent));
+}
+
+/*
+ * Cell chrome appears on hover or keyboard focus and is invisible otherwise. Twenty atoms cannot
+ * afford twenty title bars.
+ */
+.haz-cell > .haz-chrome { opacity: 0; transition: opacity 120ms ease-out; }
+.haz-cell:hover > .haz-chrome,
+.haz-cell:focus-within > .haz-chrome { opacity: 1; }
+
+.haz-selected { outline: 1px solid rgb(var(--haz-accent) / 0.8); outline-offset: -1px; }
+.haz-drop { outline: 1px dashed rgb(var(--haz-accent) / 0.9); outline-offset: -3px; }
+
+.haz-divider { background: rgb(var(--haz-line) / 0.25); }
+.haz-divider:hover { background: rgb(var(--haz-accent) / 0.6); }

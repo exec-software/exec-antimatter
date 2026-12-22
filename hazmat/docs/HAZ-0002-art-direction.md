@@ -1,0 +1,82 @@
+# HAZ-0002: Zen with data
+
+Hazmat has to put more on screen than the current interface does and feel calmer doing it. Those
+pull against each other. The resolution is borrowed rather than invented, and it was checked
+against the source rather than taken from the brief alone.
+
+## Where this comes from
+
+**Glyphica** supplies the visual discipline, by way of this house's own brief for Cribaal
+(`cribaal/SEED_PROMPT.md` §6) and a look at the game itself. The brief names a near-empty
+vignetted field, a restricted palette with one accent, flat geometric shapes, concentric rings,
+thin lines and dashed circles, and tall condensed display type. All of that holds. Two things are
+worth correcting or sharpening, because they change what the code does:
+
+**The field is light.** Warm bone, with the vignette darkening the corners — not the near-black a
+reading of "vignetted field" suggests. Hazmat is a global theme with light and dark variants, so
+this document names roles rather than hex values, but light is the one that was designed first and
+dark is the variant.
+
+**There are almost no containers.** This is the actual mechanism behind "huge amounts of
+information, calmly presented", and it is the part a brief does not convey. Nothing on that screen
+sits in a card. There are no panel borders, no headers, no rounded rectangles. Labels, numbers and
+readings sit directly on the field, and hierarchy comes from **size and opacity** instead: the
+clock is enormous, the active words are mid-grey, the ambient numbers are barely there. A reader
+takes in the important things first and can find the rest by looking harder.
+
+That is the single most important thing to carry over, because it is the opposite of what a
+dashboard normally does, and the opposite of what the current Antimatter interface does.
+
+**Half-Life** supplies the register — the name already nods to it, Hazmat being the HEV suit:
+industrial, legible under pressure, hazard markings used as information rather than decoration. A
+reading that matters is a bar with a number on it, not a gradient.
+
+Cribaal deliberately avoided parchment and neutral greys "which read as Glyphica" and went gold on
+black. Hazmat must not borrow Cribaal's gold either, or two products in this house become one.
+
+## The roles
+
+Named, not valued, because light and dark both have to satisfy them and a third variation may come
+later.
+
+| Role | What it is for |
+| --- | --- |
+| `field` | The surface. Softly vignetted toward the edges. Carries no texture. |
+| `line` | Hairline geometry: rings, dashed circles, connectors, dividers. Lighter than body text. |
+| `ink` | Body text and labels. |
+| `ink-dim` | Ambient figures: present, readable on purpose, never competing. |
+| `display` | The one or two numbers a glance is for. Largest thing on screen. |
+| `accent` | **One** colour. Live values, the selected cell, hazard states, and nothing else. |
+
+Accent discipline is the rule most likely to be broken and most costly to break: on the reference
+screen a rough eighth of the pixels carry it. A surface where six atoms each chose a colour is
+precisely what this is a reaction against.
+
+## What this means for a lattice
+
+**Cells draw no chrome at rest.** No border, no title bar, no background. A cell's controls appear
+on hover or keyboard focus and are invisible otherwise. A surface holding twenty atoms cannot
+afford twenty title bars competing for attention.
+
+**Empty is a state, not a gap.** An empty cell is quiet field with its affordance at the centre,
+not a dashed box labelled "empty". A lattice with room in it should look composed, not unfinished.
+
+**Numbers are typeset, not decorated.** Tabular figures, aligned, unit smaller and dimmer. A
+reading earns a ring only when the ring carries the reading.
+
+**Bars are flat and chromeless.** Two rectangles, no border, no radius, no gradient — as under the
+clock and under each hotbar slot on the reference screen.
+
+**Rings and dashed circles are the house motif**, and they are already in this codebase:
+`AtomIndicator` draws an elliptical orbit and the avatar's `Reactor` draws a containment ring with
+control rods. Hazmat's chrome should look like it came from the same hand.
+
+**Density is earned by hierarchy, not by shrinking.** Below an atom's `minPixels`, the atom is not
+drawn small — the cell shows its name and its single most important number. That is what
+`SizeHint.minPixels` is for.
+
+## Not yet decided
+
+The display face. Nothing is bundled, and a condensed face has to be licensed or generated and
+logged the way Cribaal logs its assets in `ASSETS.md`. Until then Hazmat uses the existing type
+with tightened tracking on figures, which is a stand-in and reads as one.

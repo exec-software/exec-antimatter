@@ -7,6 +7,9 @@ import {
 } from '../hazmat/core/lattice';
 import { applyOperation, applyOperations } from '../hazmat/core/operations';
 import { type AtomSchema, type AtomSpec, defaultProps, resolveProps, searchAtoms } from '../hazmat/core/atom';
+import { commands } from '../hazmat/core/commands';
+import { rank } from '../hazmat/core/search';
+import { PRESETS } from '../hazmat/core/presets';
 
 const molecule = (id: string, atom = 'vitals.gauge'): Molecule => ({
   id, atoms: [{ id: `${id}-a`, atom, props: {} }],
@@ -283,4 +286,57 @@ test('search ranks the catalogue rather than filtering it to nothing', () => {
     ['vitals.gauge', 'vitals.queue']);
   assert.equal(searchAtoms(catalogue, '').length, 3);
   assert.deepEqual(searchAtoms(catalogue, 'zzz'), []);
+});
+
+// --- commands and ranking ------------------------------------------------
+
+test('a command resolves to operations, so the palette needs no path of its own', () => {
+  const lattice = fixture();
+  const context = { lattice, selected: 'left', canUndo: false, canRedo: true };
+  const list = commands().filter((command) => command.available(context));
+
+  const split = list.find((command) => command.id === 'lattice.split-down');
+  assert.ok(split);
+  const effect = split.run(context);
+  assert.deepEqual(effect.operations, [{ kind: 'split-cell', cell: 'left', direction: 'column' }]);
+  // And the operation it names is one the document actually accepts.
+  assert.equal(applyOperation(lattice, effect.operations![0], { nextId: ids() }).ok, true);
+});
+
+test('a tile command rearranges a tile and converts anything else', () => {
+  const lattice = fixture();
+  const tile = commands().find((command) => command.id === 'lattice.tile-hex')!;
+  assert.deepEqual(
+    tile.run({ lattice, selected: 'left', canUndo: false, canRedo: false }).operations,
+    [{ kind: 'set-arrangement', cell: 'left', arrangement: 'hex' }],
+    'left is already a tile, so it is rearranged rather than rebuilt',
+  );
+  assert.deepEqual(
+    tile.run({ lattice, selected: 'right', canUndo: false, canRedo: false }).operations,
+    [{ kind: 'convert-cell', cell: 'right', to: 'tile', arrangement: 'hex' }],
+  );
+});
+
+test('a command that cannot run now is hidden rather than shown broken', () => {
+  const context = { lattice: fixture(), selected: null, canUndo: false, canRedo: false };
+  const ids = commands().filter((command) => command.available(context)).map((command) => command.id);
+  assert.ok(!ids.includes('lattice.split-down'), 'splitting needs a selected region');
+  assert.ok(!ids.includes('edit.undo'), 'with nothing to undo, undo is not offered');
+  assert.ok(ids.includes('shell.legacy'), 'but the way back is always available');
+});
+
+test('every preset builds a valid lattice', () => {
+  for (const preset of PRESETS) {
+    assert.deepEqual(validateLattice(preset.build()), [], `${preset.id} is not valid`);
+  }
+});
+
+test('the Reactor and the palette rank by one function', () => {
+  const entries = [
+    { id: 'a', title: 'Terminal', description: 'A shell.', category: 'Panels', keywords: ['shell'] },
+    { id: 'b', title: 'Vitals', description: 'Readings from the terminal machine.', category: 'Panels', keywords: [] },
+  ];
+  assert.deepEqual(rank(entries, 'terminal').map((entry) => entry.id), ['a', 'b'],
+    'a title match outranks the same word in prose');
+  assert.equal(rank(entries, '').length, 2);
 });

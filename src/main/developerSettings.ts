@@ -151,6 +151,26 @@ export function normalizeCodeGraph(value: unknown): CodeGraphSettings {
   return { enabled: source.enabled === true };
 }
 
+/**
+ * Hazmat, the next interface.
+ *
+ * Off, and not on its way to being on by default: this is the switch that lets it be developed in
+ * the real application rather than in a sandbox. Hazmat replaces the whole shell, so the choice is
+ * read once at mount and changing it reloads the window -- two shells alive at once would both
+ * believe they owned it. The way back is in Hazmat's own settings, which is the same switch read
+ * from the other side.
+ */
+export interface HazmatSettings {
+  enabled: boolean;
+}
+
+export const DEFAULT_HAZMAT: HazmatSettings = { enabled: false };
+
+export function normalizeHazmat(value: unknown): HazmatSettings {
+  const source = (value && typeof value === 'object' ? value : {}) as Partial<HazmatSettings>;
+  return { enabled: source.enabled === true };
+}
+
 export const DEFAULT_WHITEBOARD: WhiteboardSettings = { enabled: false };
 
 export function normalizeWhiteboard(value: unknown): WhiteboardSettings {
@@ -168,6 +188,7 @@ export interface DeveloperSettings {
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
   codeGraph: CodeGraphSettings;
+  hazmat: HazmatSettings;
   /**
    * Experimental: a heartbeat that lets a model begin a turn itself.
    *
@@ -221,6 +242,7 @@ export const DEFAULT_DEVELOPER_SETTINGS: DeveloperSettings = {
   fileHistory: DEFAULT_FILE_HISTORY,
   whiteboard: DEFAULT_WHITEBOARD,
   codeGraph: DEFAULT_CODE_GRAPH,
+  hazmat: DEFAULT_HAZMAT,
   impulse: DEFAULT_IMPULSE,
 };
 
@@ -244,6 +266,7 @@ export function normalize(value: unknown): DeveloperSettings {
     fileHistory: normalizeFileHistory(source.fileHistory),
     whiteboard: normalizeWhiteboard(source.whiteboard),
     codeGraph: normalizeCodeGraph(source.codeGraph),
+    hazmat: normalizeHazmat(source.hazmat),
     impulse: normalizeImpulse(source.impulse),
   };
 }

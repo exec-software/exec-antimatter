@@ -1,0 +1,190 @@
+/**
+ * What this surface can be asked to do, as a list.
+ *
+ * The palette is thin on purpose. Nearly every command is one `Operation`, which is the whole
+ * point of HAZ-0001: because the arrangement only ever changes one way, a command palette, a
+ * dragged divider and an agent's instruction are the same act expressed three ways, and the
+ * palette needs no privileged path of its own.
+ *
+ * A command is declared here, without React, so the same list can be answered to a model. What a
+ * command does when it is not an operation — reload, change theme — is supplied by the shell.
+ */
+import type { Searchable } from './search';
+import type { Lattice } from './lattice';
+import { type Operation } from './operations';
+import { PRESETS } from './presets';
+
+export interface CommandContext {
+  lattice: Lattice;
+  /** The cell the person has selected, if any. Commands that need one say so. */
+  selected: string | null;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+export interface CommandEffect {
+  /** Changes to apply, in order. */
+  operations?: Operation[];
+  /** Something only the shell can do: 'undo' | 'redo' | 'reactor' | 'legacy' | 'forget' | a preset id. */
+  shell?: string;
+  /** A whole arrangement to adopt. */
+  lattice?: Lattice;
+}
+
+export interface Command extends Searchable {
+  /** False hides it: a command that cannot run now is worse than absent, because it reads as broken. */
+  available(context: CommandContext): boolean;
+  run(context: CommandContext): CommandEffect;
+}
+
+const needsCell = (context: CommandContext) => context.selected !== null;
+
+/**
+ * Built fresh per call rather than held as a constant, so a command's availability is always
+ * asked of the current arrangement instead of a remembered one.
+ */
+export function commands(): Command[] {
+  const list: Command[] = [
+    {
+      id: 'lattice.split-across',
+      title: 'Split across',
+      description: 'Divide the selected region left and right.',
+      category: 'Arrangement',
+      keywords: ['split', 'vertical', 'pane', 'divide', 'column'],
+      available: needsCell,
+      run: ({ selected }) => ({ operations: [{ kind: 'split-cell', cell: selected!, direction: 'row' }] }),
+    },
+    {
+      id: 'lattice.split-down',
+      title: 'Split down',
+      description: 'Divide the selected region top and bottom.',
+      category: 'Arrangement',
+      keywords: ['split', 'horizontal', 'pane', 'divide', 'row'],
+      available: needsCell,
+      run: ({ selected }) => ({ operations: [{ kind: 'split-cell', cell: selected!, direction: 'column' }] }),
+    },
+    {
+      id: 'lattice.close-cell',
+      title: 'Close this region',
+      description: 'Remove the selected region and give its space to its neighbour.',
+      category: 'Arrangement',
+      keywords: ['close', 'collapse', 'remove', 'pane'],
+      available: needsCell,
+      run: ({ selected }) => ({ operations: [{ kind: 'collapse-cell', cell: selected! }] }),
+    },
+    {
+      id: 'lattice.as-field',
+      title: 'Make this region a field',
+      description: 'Place things freely, where you drop them.',
+      category: 'Arrangement',
+      keywords: ['field', 'free', 'dashboard', 'float', 'scatter'],
+      available: needsCell,
+      run: ({ selected }) => ({ operations: [{ kind: 'convert-cell', cell: selected!, to: 'field' }] }),
+    },
+  ];
+
+  for (const arrangement of ['stack', 'columns', 'grid', 'hex'] as const) {
+    list.push({
+      id: `lattice.tile-${arrangement}`,
+      title: {
+        stack: 'Tile in a stack', columns: 'Tile in columns',
+        grid: 'Tile in a grid', hex: 'Tile as a honeycomb',
+      }[arrangement],
+      description: 'Let the region arrange its own contents, reflowing as they are added.',
+      category: 'Arrangement',
+      keywords: ['tile', 'arrange', arrangement, arrangement === 'hex' ? 'honeycomb' : 'rule'],
+      available: needsCell,
+      run: ({ lattice, selected }) => {
+        const cell = findKind(lattice, selected!);
+        // Already a tile: change how it arranges. Anything else: convert, carrying its contents.
+        return {
+          operations: [cell === 'tile'
+            ? { kind: 'set-arrangement', cell: selected!, arrangement }
+            : { kind: 'convert-cell', cell: selected!, to: 'tile', arrangement }],
+        };
+      },
+    });
+  }
+
+  list.push(
+    {
+      id: 'edit.undo',
+      title: 'Undo',
+      description: 'Step the arrangement back.',
+      category: 'Edit',
+      keywords: ['undo', 'back', 'revert'],
+      available: ({ canUndo }) => canUndo,
+      run: () => ({ shell: 'undo' }),
+    },
+    {
+      id: 'edit.redo',
+      title: 'Redo',
+      description: 'Step the arrangement forward again.',
+      category: 'Edit',
+      keywords: ['redo', 'forward'],
+      available: ({ canRedo }) => canRedo,
+      run: () => ({ shell: 'redo' }),
+    },
+    {
+      id: 'shell.reactor',
+      title: 'Open the Reactor',
+      description: 'Search every atom and drag one onto the surface.',
+      category: 'Hazmat',
+      keywords: ['reactor', 'atoms', 'add', 'widget', 'palette', 'insert'],
+      available: () => true,
+      run: () => ({ shell: 'reactor' }),
+    },
+    {
+      id: 'shell.theme',
+      title: 'Switch between light and dark',
+      description: 'Hazmat is a theme as much as a layout.',
+      category: 'Hazmat',
+      keywords: ['theme', 'light', 'dark', 'appearance', 'contrast'],
+      available: () => true,
+      run: () => ({ shell: 'theme' }),
+    },
+    {
+      id: 'shell.forget',
+      title: 'Start this arrangement again',
+      description: 'Forget what is stored and reload from the default.',
+      category: 'Hazmat',
+      keywords: ['reset', 'forget', 'default', 'start again'],
+      available: () => true,
+      run: () => ({ shell: 'forget' }),
+    },
+    {
+      id: 'shell.legacy',
+      title: 'Return to the current interface',
+      description: 'Hand the window back to the legacy shell. Hazmat stays available in Settings.',
+      category: 'Hazmat',
+      keywords: ['legacy', 'back', 'classic', 'old', 'leave', 'exit'],
+      available: () => true,
+      run: () => ({ shell: 'legacy' }),
+    },
+  );
+
+  for (const preset of PRESETS) {
+    list.push({
+      id: `preset.${preset.id}`,
+      title: `Load “${preset.name}”`,
+      description: preset.description,
+      category: 'Arrangement',
+      keywords: ['preset', 'layout', 'load', preset.name.toLowerCase()],
+      available: () => true,
+      run: () => ({ lattice: preset.build() }),
+    });
+  }
+
+  return list;
+}
+
+/** The kind of a cell by id, so a tile command can tell converting from rearranging. */
+function findKind(lattice: Lattice, id: string): string | null {
+  const stack = [lattice.root];
+  while (stack.length) {
+    const cell = stack.pop()!;
+    if (cell.id === id) return cell.kind;
+    if (cell.kind === 'split') for (const child of cell.children) stack.push(child.cell);
+  }
+  return null;
+}

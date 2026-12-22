@@ -1,0 +1,102 @@
+/**
+ * The Reactor: where atoms come from.
+ *
+ * Search ranks rather than filters (see `searchAtoms`), because a catalogue that empties as you
+ * type teaches you nothing about what it holds. Items are dragged onto the lattice, or placed
+ * into the selected cell by keyboard for anyone not using a pointer.
+ */
+import { useMemo, useState, useSyncExternalStore } from 'react';
+import { searchAtoms, type AtomSpec } from '../core/atom';
+import { ATOM_MIME } from './Cells';
+import { catalogue, subscribeCatalogue } from './registry';
+
+interface Props {
+  open: boolean;
+  onClose(): void;
+  /** Where a keyboard placement goes. Null means nothing is selected and placement is refused. */
+  target: string | null;
+  onPlace(atom: string): void;
+}
+
+export function Reactor({ open, onClose, target, onPlace }: Props) {
+  const specs = useSyncExternalStore(subscribeCatalogue, catalogue, catalogue);
+  const [query, setQuery] = useState('');
+
+  const groups = useMemo(() => {
+    const found = searchAtoms(specs, query);
+    const byCategory = new Map<string, AtomSpec[]>();
+    for (const spec of found) {
+      const bucket = byCategory.get(spec.category);
+      if (bucket) bucket.push(spec);
+      else byCategory.set(spec.category, [spec]);
+    }
+    return [...byCategory.entries()];
+  }, [specs, query]);
+
+  if (!open) return null;
+
+  return (
+    <aside
+      className="absolute right-0 top-0 z-50 flex h-full w-[280px] flex-col"
+      style={{
+        background: 'rgb(var(--haz-field))',
+        borderLeft: '1px solid rgb(var(--haz-line) / 0.35)',
+      }}
+      aria-label="Reactor"
+    >
+      <div className="flex items-center gap-2 px-3 py-2">
+        <span className="text-[10px] uppercase haz-dim" style={{ letterSpacing: '0.16em' }}>Reactor</span>
+        <button type="button" className="ml-auto text-[11px] haz-dim hover:text-[rgb(var(--haz-accent))]" onClick={onClose}>
+          close
+        </button>
+      </div>
+      <input
+        autoFocus
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        placeholder="search atoms"
+        className="mx-3 mb-2 bg-transparent pb-1 text-[12px] outline-none haz-ink"
+        style={{ borderBottom: '1px solid rgb(var(--haz-line) / 0.4)' }}
+      />
+      <div className="min-h-0 flex-1 overflow-auto px-1 pb-3">
+        {groups.length === 0 && (
+          <p className="px-2 py-4 text-[11px] haz-dim">Nothing matches “{query}”.</p>
+        )}
+        {groups.map(([category, members]) => (
+          <section key={category} className="mb-3">
+            <h3 className="px-2 py-1 text-[9px] uppercase haz-dim" style={{ letterSpacing: '0.16em' }}>
+              {category}
+            </h3>
+            {members.map((spec) => (
+              <div
+                key={spec.id}
+                draggable
+                onDragStart={(event) => {
+                  event.dataTransfer.setData(ATOM_MIME, spec.id);
+                  event.dataTransfer.effectAllowed = 'copy';
+                }}
+                role="button"
+                tabIndex={0}
+                title={target ? `Enter places this in ${target}` : 'Select a cell first, or drag this onto one'}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  event.preventDefault();
+                  onPlace(spec.id);
+                }}
+                className="group cursor-grab px-2 py-1.5 hover:bg-[rgb(var(--haz-line)/0.12)]"
+              >
+                <div className="flex items-baseline gap-2">
+                  <span className="text-[12px] haz-ink">{spec.title}</span>
+                  {spec.origin === 'adapted' && (
+                    <span className="text-[9px] haz-dim opacity-70">panel</span>
+                  )}
+                </div>
+                <p className="text-[10px] leading-snug haz-dim">{spec.description}</p>
+              </div>
+            ))}
+          </section>
+        ))}
+      </div>
+    </aside>
+  );
+}

@@ -244,6 +244,10 @@ export interface CodeGraphSettings {
   enabled: boolean;
 }
 
+export interface HazmatSettings {
+  enabled: boolean;
+}
+
 /** Per-hour ceilings on what the impulse loop may spend. Mirrors `src/api/impulse.ts`. */
 export interface ImpulseBudget {
   deliberationsPerHour: number;
@@ -352,6 +356,7 @@ export interface DeveloperSettings {
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
   codeGraph: CodeGraphSettings;
+  hazmat: HazmatSettings;
   impulse: ImpulseSettings;
 }
 
