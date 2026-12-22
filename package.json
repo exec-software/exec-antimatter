@@ -18,6 +18,7 @@
   "scripts": {
     "dev": "vite",
     "test": "node scripts/test.mjs",
+    "test:node24": "ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/test.mjs",
     "test:code-review": "node scripts/smoke-code-review.mjs",
     "test:hag-ui": "node scripts/smoke-hag-conversation.mjs",
     "test:hag-opt-in": "node scripts/smoke-hag-opt-in.mjs",

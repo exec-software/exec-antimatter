@@ -227,6 +227,7 @@ import { createTracker, registerTracker } from './orchestrator/tracker';
 import { loadWorkflow } from './orchestrator/workflow';
 import { ensureWorkspace, workspaceKey } from './orchestrator/workspace';
 import { ensureWorkspaceHistory, scratchDir } from '../api/fileHistory';
+import { codeGraphEnabled, disableCodeGraph, enableCodeGraph } from '../api/codeGraph';
 import * as libraryOrder from './libraryOrder';
 import * as whiteboard from './whiteboard';
 import * as universes from './universes';
@@ -2930,6 +2931,21 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
         // A workspace that cannot hold the store still has to be usable. Capture stays off,
         // because the directory it keys on was never created.
         console.error('[history] could not prepare local file history:', error);
+      }
+    }
+    // The code graph keys on its directory for the same reason, so the setting has to be
+    // reconciled in both directions here: creating the directory is what switches `explore_code`
+    // on, and leaving it behind after the setting is turned off would leave the tool answering
+    // from an index nobody asked it to keep.
+    if (useTools && workspaceConfirmed) {
+      const wanted = developerSettings.read().codeGraph.enabled;
+      try {
+        if (wanted && !codeGraphEnabled(workspace)) enableCodeGraph(workspace);
+        else if (!wanted && codeGraphEnabled(workspace)) disableCodeGraph(workspace);
+      } catch (error) {
+        // Same rule as history: a workspace that cannot hold the index is still a usable
+        // workspace, and the tool reports itself off because the directory is not there.
+        console.error('[codegraph] could not reconcile the code graph directory:', error);
       }
     }
     runtime = useTools ? await mcp.createWorkspaceRuntime(workspace, controller.signal) : null;

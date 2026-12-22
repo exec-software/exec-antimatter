@@ -236,6 +236,14 @@ export interface WhiteboardSettings {
   enabled: boolean;
 }
 
+/**
+ * Experimental: a queryable graph of the workspace's own code, so the model can ask for a symbol
+ * instead of grepping for a string. Off by default; writes an index into `.antimatter/codegraph`.
+ */
+export interface CodeGraphSettings {
+  enabled: boolean;
+}
+
 /** Per-hour ceilings on what the impulse loop may spend. Mirrors `src/api/impulse.ts`. */
 export interface ImpulseBudget {
   deliberationsPerHour: number;
@@ -343,6 +351,7 @@ export interface DeveloperSettings {
   hardwareAcceleration: HardwareAccelerationSettings;
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
+  codeGraph: CodeGraphSettings;
   impulse: ImpulseSettings;
 }
 

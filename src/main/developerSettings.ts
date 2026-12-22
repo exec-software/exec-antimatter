@@ -132,6 +132,25 @@ export interface WhiteboardSettings {
   enabled: boolean;
 }
 
+/**
+ * Experimental: a code graph the model queries instead of grepping.
+ *
+ * Off by default. It writes an index of the workspace into `.antimatter/codegraph` — roughly five
+ * times the size of the source it indexes — and adds `explore_code`, which answers where a name
+ * is defined, what calls it, and what imports it in one call. Turning it off deletes the index;
+ * nothing is lost, because every byte of it was extracted from the workspace's own source.
+ */
+export interface CodeGraphSettings {
+  enabled: boolean;
+}
+
+export const DEFAULT_CODE_GRAPH: CodeGraphSettings = { enabled: false };
+
+export function normalizeCodeGraph(value: unknown): CodeGraphSettings {
+  const source = (value && typeof value === 'object' ? value : {}) as Partial<CodeGraphSettings>;
+  return { enabled: source.enabled === true };
+}
+
 export const DEFAULT_WHITEBOARD: WhiteboardSettings = { enabled: false };
 
 export function normalizeWhiteboard(value: unknown): WhiteboardSettings {
@@ -148,6 +167,7 @@ export interface DeveloperSettings {
   hardwareAcceleration: HardwareAccelerationSettings;
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
+  codeGraph: CodeGraphSettings;
   /**
    * Experimental: a heartbeat that lets a model begin a turn itself.
    *
@@ -200,6 +220,7 @@ export const DEFAULT_DEVELOPER_SETTINGS: DeveloperSettings = {
   hardwareAcceleration: DEFAULT_HARDWARE_ACCELERATION,
   fileHistory: DEFAULT_FILE_HISTORY,
   whiteboard: DEFAULT_WHITEBOARD,
+  codeGraph: DEFAULT_CODE_GRAPH,
   impulse: DEFAULT_IMPULSE,
 };
 
@@ -222,6 +243,7 @@ export function normalize(value: unknown): DeveloperSettings {
     hardwareAcceleration: normalizeHardwareAcceleration(source.hardwareAcceleration),
     fileHistory: normalizeFileHistory(source.fileHistory),
     whiteboard: normalizeWhiteboard(source.whiteboard),
+    codeGraph: normalizeCodeGraph(source.codeGraph),
     impulse: normalizeImpulse(source.impulse),
   };
 }

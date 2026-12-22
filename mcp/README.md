@@ -11,6 +11,8 @@ so the tool set is versioned with this repository and does not drift.
 | `workspace.ts` | workspace resolution and path confinement |
 | `types.ts` | the `ToolDef` shape and output clipping |
 | `tools/files.ts` | read, write, edit, list, find, search, stat |
+| `tools/codeGraph.ts` | `explore_code`, `code_graph_status`: the experimental code graph |
+| `codeGraph/` | extraction, the durable records, and the query index behind those two tools |
 | `tools/git.ts` | status, log, diff |
 | `tools/goetic.ts` | Goetic work tracking: boards, cards, lifecycle moves |
 | `goetic.ts` | the Goetic client and credential, shared with the Goetic tool window |
@@ -41,6 +43,21 @@ required and the same path works in a packaged build.
 - **Goetic owns its own authorization.** These tools hold one scoped agent credential and cannot
   mint, rotate or widen it; what they may touch is Goetic's per-board decision, which no
   Antimatter permission mode changes.
+
+## The code graph
+
+`explore_code` answers where a symbol is defined, what calls it, what it calls, and which files
+import it, in one call. It is off unless the workspace holds a `.antimatter/codegraph` directory,
+which Antimatter creates from the Settings switch — the same directory-as-signal that local file
+history uses, and for the same reason: this process has no view of the application's settings, and
+a setting read over IPC would need the server to reconnect before a toggle took effect. Unlike
+history's check this one is not cached, because the service creates its own directories and a
+stale `true` would turn the feature back on behind the person's back.
+
+Three layers, described in `codeGraph/service.ts`. Extraction goes to durable records, one per
+file, in a format Antimatter Next can read; the SQLite index is derived and disposable; the
+settings live under Enigma Lite's ceilings. `node:sqlite` is a builtin of the Node that Electron
+bundles but is newer than Rollup's list of them, so `vite.config.ts` declares it external.
 
 `run_command` is deliberately unrestricted, and is classified as `danger` in
 `src/main/toolPolicy.ts`: it requires explicit approval under "Ask first" and is refused

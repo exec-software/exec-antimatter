@@ -10,6 +10,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { ALL_TOOLS, toolsByName } from './tools/index';
 import { activeWriteCount } from './tools/files';
+import { closeCodeGraph } from './tools/codeGraph';
 import { workspaceRoot } from './workspace';
 
 const server = new Server({ name: 'antimatter-tools', version: '1.0.0' }, { capabilities: { tools: {} } });
@@ -62,6 +63,9 @@ function requestExit(signal: NodeJS.Signals): void {
       return;
     }
     exiting = true;
+    // The graph holds an open SQLite handle per workspace; closing it checkpoints the WAL so the
+    // next process does not start by recovering a journal this one could have finished.
+    closeCodeGraph();
     process.exit(0);
   };
   defer(0);

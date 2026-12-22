@@ -7,6 +7,7 @@ import { goeticTools } from './goetic';
 import { imageTools } from './images';
 import { imageEditorTools } from './imageEditor';
 import { audioEditorTools } from './audioEditor';
+import { codeGraphTools } from './codeGraph';
 import { modelStudioTools } from './modelStudio';
 import { nibEngineTools } from './nibEngine';
 import { movieTools } from './movie';
@@ -19,6 +20,7 @@ import { whiteboardTools } from './whiteboard';
 /** Every tool Antimatter's own MCP server exposes, in the order they are listed to the model. */
 export const ALL_TOOLS: ToolDef[] = [
   ...fileTools,
+  ...codeGraphTools,
   ...accessTools,
   ...gitTools,
   ...goeticTools,

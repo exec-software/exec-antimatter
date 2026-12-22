@@ -86,7 +86,11 @@ export default defineConfig({
           build: {
             outDir: '../../dist-electron/mcp',
             rollupOptions: {
-              external: ['electron'],
+              // node:sqlite is a real builtin of the Node that Electron bundles, but it is newer
+              // than Rollup's list of them, so Rollup tries to resolve it as a package and fails
+              // the build. The code graph's index opens it at runtime through Electron's own
+              // Node, where it exists.
+              external: ['electron', 'node:sqlite'],
             },
           },
         },
