@@ -153,6 +153,12 @@ export function installShipped(): void {
         gives: ['text'],
       },
       {
+        id: 'plugin-strip',
+        atom: 'antimatter.plugin-strip',
+        title: 'Plugin strip',
+        does: 'What plugins add to a toolbar, for the ones that draw their own.',
+      },
+      {
         id: 'tree',
         atom: 'antimatter.conversation-tree',
         title: 'Conversations and projects',

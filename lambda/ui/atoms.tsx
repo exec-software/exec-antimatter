@@ -12,6 +12,7 @@
  */
 import { DoomCard } from './atoms/doom';
 import { Composer, Conversations, Status, Transcript, Tree } from './atoms/chat';
+import { PluginStrip } from './atoms/plugins';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
@@ -230,6 +231,25 @@ export function registerChatAtoms(): void {
     origin: 'native',
     keywords: ['chat', 'conversation', 'messages', 'transcript', 'history'],
   }, ({ instance }) => <Transcript instance={instance} />);
+
+  registerAtom({
+    id: 'antimatter.plugin-strip',
+    title: 'Plugin strip',
+    description: 'What plugins add to one of the application\u2019s toolbars, as a card.',
+    category: 'Antimatter',
+    accepts: {
+      where: {
+        type: 'enum',
+        description: 'Which strip to collect',
+        values: ['workspace', 'chat', 'developer'],
+        default: 'workspace',
+      },
+    },
+    repeatable: true,
+    size: { width: 0.3, height: 0.1, minPixels: { width: 200, height: 56 } },
+    origin: 'adapted',
+    keywords: ['plugin', 'toolbar', 'strip', 'extension', 'contribution'],
+  }, ({ props }) => <PluginStrip props={props} />);
 
   registerAtom({
     id: 'antimatter.conversation-tree',

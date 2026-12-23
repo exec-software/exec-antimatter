@@ -90,7 +90,8 @@ Checked in a running install unless marked.
   the application's own tree, handed over whole as a card beside the light list.
 - **Plugin panels** -- thirteen of them -- as atoms, each plugin a package with a default
   arrangement.
-- **Plugin actions**, as commands in the palette, filed under the menu they came from.
+- **Plugin actions**, as commands in the palette, filed under the menu they came from -- and
+  whatever a plugin draws itself, as a "Plugin strip" card set to the strip it contributes to.
 - **Overlays**: first-run setup, delete confirmation, chat recovery, source loading, the restart
   dim, toasts.
 - **The inference debug overlay**, on the conversation it is about.
@@ -110,7 +111,6 @@ were deliberately not carried across, and one that nothing installed here exerci
 | Docked prompt | The composer docking to an edge of the window | Lambda's answer is that you put the card where you want it, which is the same freedom by another route. Deliberately not ported. |
 | Tool windows | Dock, stripe, floating layer | Replaced, not missing: every panel is an atom and goes where you drop it. |
 | Window chrome | The legacy title bar | Replaced by Lambda's bar. |
-| A plugin's custom toolbar | A plugin may contribute a React component to a toolbar, not only actions | Its *actions* are commands; a component has no command to be. Nothing installed uses one, so this is a gap on paper -- but the first plugin that does will be invisible, and the fix is a toolbar's component as an atom. |
 
 ## The documents themselves
 
