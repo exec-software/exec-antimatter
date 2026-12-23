@@ -624,7 +624,12 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       */}
       {!rolled && (
         <div className="relative min-h-0 min-w-0 flex-1">
-          <Framed frame={molecule.layout ? 'none' : 'corners'}>
+          {/*
+            Marks on every floating card, a layout card included. They used to be left off one
+            holding a region, because the ring round the card was already drawing its boundary
+            and two boundaries is one too many. The ring is gone, so this is the boundary.
+          */}
+          <Framed frame="corners">
             <MoleculeView molecule={molecule} />
           </Framed>
         </div>

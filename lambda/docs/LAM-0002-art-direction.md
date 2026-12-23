@@ -159,6 +159,26 @@ should mean something -- how far back a layer is, how much attention a thing is 
 much a background is being held back. Blur to taste, but if an opacity cannot be explained in a
 sentence, it is decoration, and this interface does not do decoration.
 
+## What the browser draws, and the line Lambda drew itself
+
+Two things get a colour nobody here chose.
+
+The first is the browser. A dropdown's list, a checkbox, a slider, a text selection and a focus
+ring are drawn by the engine, from its own palette, and `color-scheme: dark` does not reach most
+of them. A dropdown is the loudest: its list takes its colour from the `select` and its
+`option`s, and a transparent background resolves to white, so opening one on a dark field is a
+flash of white at the exact moment you are looking straight at it. All of them are now said
+outright in `theme.css`, against `--lam-accent` and `--lam-field`. The closed control is the
+colour of the field rather than transparent -- indistinguishable on a flat field, and unlike
+transparent it is a colour the list can inherit.
+
+The second was ours. A floating card had a hairline ring on all four sides, and a rectangle
+with a line round it is a window whatever the rest of this document says. It was doing the work
+the corner marks are for, in the manner of the thing Lambda exists to replace. What says *card*
+now is what should have been saying it: near-solid where the surface behind it is not, a
+shadow, and the three marks. A card holding a whole application and a card holding a clock are
+the same object, which is the point of there being one kind of card.
+
 ## What this cannot reach, here
 
 **Scope: application.** Lambda styles what it draws. Antimatter's existing panels were written for

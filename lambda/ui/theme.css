@@ -34,6 +34,81 @@
 }
 
 /*
+ * Native controls.
+ *
+ * A dropdown's list is drawn by the browser, and it takes its colours from the `select` and its
+ * `option`s rather than from anything around them. Left alone with a transparent background
+ * that resolves to white, so opening one on a dark field is a flash of white in the face --
+ * which is also the one moment you are looking straight at it.
+ *
+ * `color-scheme` is already dark here and does not reach the list, so the colours are said
+ * outright. The closed control stays the colour of the field behind it, which is what keeps the
+ * bar reading as a row of words rather than a row of boxes: the field is a flat colour, so
+ * matching it is indistinguishable from being transparent, and unlike transparent it is a
+ * colour the list can inherit.
+ */
+.lambda select,
+.lambda select option,
+.lambda select optgroup {
+  background-color: rgb(var(--lam-field));
+  color: rgb(var(--lam-ink));
+}
+
+.lambda select option:checked {
+  background-color: rgb(var(--lam-accent));
+  color: rgb(var(--lam-accent-ink));
+}
+
+/*
+ * The rest of what the browser draws for itself.
+ *
+ * A checkbox, a slider, a selection and a focus ring all come with a colour of their own, and
+ * none of them is this one. LAM-0002 says one accent; four more arriving unasked is four more
+ * than the document allows, and the surface stops reading as one thing.
+ */
+.lambda {
+  accent-color: rgb(var(--lam-accent));
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--lam-line) / 0.55) transparent;
+}
+
+.lambda ::selection {
+  background: rgb(var(--lam-accent) / 0.35);
+  color: rgb(var(--lam-ink));
+}
+
+/*
+ * A scrollbar is a reading of how much there is and where you are in it, which is information,
+ * so it is drawn like the rest of the information here: a mark, no track, and nothing to say
+ * when there is nothing to scroll. The track is the field showing through.
+ */
+.lambda ::-webkit-scrollbar { width: 9px; height: 9px; }
+.lambda ::-webkit-scrollbar-track { background: transparent; }
+.lambda ::-webkit-scrollbar-corner { background: transparent; }
+.lambda ::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--lam-line) / 0.55);
+  border-radius: 9999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+.lambda ::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(var(--lam-ink-dim) / 0.8);
+  background-clip: content-box;
+}
+
+/*
+ * Where the keyboard is.
+ *
+ * Only on `:focus-visible`, so it appears for somebody navigating by keyboard and never for
+ * somebody who has just clicked something. Left alone the browser draws its own, in its own
+ * colour, which is the one thing a surface with a single accent cannot have.
+ */
+.lambda :focus-visible {
+  outline: 1px solid rgb(var(--lam-accent));
+  outline-offset: 2px;
+}
+
+/*
  * The vignette. A radial wash rather than a border, so the surface reads as a field that falls
  * away at the edges instead of as a box with something drawn in it.
  */
@@ -465,8 +540,20 @@
   gone anywhere and nothing behind it is waiting -- so it is near-solid, with just enough left to
   say the desktop continues underneath.
 */
+/*
+  No line around it.
+
+  There was one -- a hairline ring on all four sides -- and a rectangle with a line round it is a
+  window, whatever the rest of the document says. It was doing the work the corner marks are for
+  (LAM-0002: marks, not outlines) and doing it the way the thing this is meant to replace does.
+
+  What is left says the same without drawing a box: the card is near-solid where the surface
+  behind it is not, it casts a shadow, and it wears the three marks every card wears. A card
+  holding a whole application and a card holding a clock are then the same object, which is the
+  point of there being one kind of card.
+*/
 .lam-cell[data-floating='true'] {
-  box-shadow: 0 0 0 1px rgb(var(--lam-line) / 0.55), 0 8px 24px rgb(0 0 0 / 0.28);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
   border-radius: 2px;
   background: rgb(var(--lam-field) / 0.97);
   backdrop-filter: blur(6px);
