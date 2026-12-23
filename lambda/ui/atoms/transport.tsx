@@ -11,10 +11,50 @@
  * connection indicator with five states would be a monitoring application wearing a card, and
  * the thing a person needs to know here is only ever: is it named right, and has anything come
  * through.
+ *
+ * With one exception, and only in the empty state. "Nothing has arrived" has two causes that
+ * look identical and want opposite responses: the name is wrong, or there is nobody else to
+ * send. A channel is only a name, so a typo can never be detected -- but whether another
+ * instance is even running is a fact, it is cheap to ask for, and knowing it is the difference
+ * between re-reading the name and going to start the other window. That is one line, shown only
+ * while there is nothing better to show, which is the test for whether a thing belongs on a card
+ * this small.
  */
 import { useEffect, useState } from 'react';
-import { lastOn, listen, send } from '../channels';
+import { lastOn, listen, reach, send } from '../channels';
 import { publish, useInput } from '../flow';
+import type { RelayStatus } from '../../../src/api/lambdaRelay';
+
+/**
+ * Whether anybody else is out there, asked only while it would change what you do.
+ *
+ * Polled rather than pushed: the answer changes when a whole other application starts or stops,
+ * which is rare enough that four seconds is responsive and often enough that asking once at
+ * mount would go stale. `active` is false the moment a value arrives, because then the question
+ * is answered by the value.
+ */
+function useReach(active: boolean): RelayStatus | null {
+  const [status, setStatus] = useState<RelayStatus | null>(null);
+  useEffect(() => {
+    if (!active) return undefined;
+    let alive = true;
+    const ask = () => { void reach().then((next) => { if (alive) setStatus(next); }); };
+    ask();
+    const timer = setInterval(ask, 4000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [active]);
+  return status;
+}
+
+/** One sentence, or nothing at all when there is nothing worth saying. */
+function elsewhere(status: RelayStatus | null): string | null {
+  if (!status) return null;
+  if (status.peers > 0) {
+    return `${status.peers} other instance${status.peers === 1 ? ' is' : 's are'} running and can reach this name.`;
+  }
+  if (status.role === 'client') return 'Another instance is running and can reach this name.';
+  return 'No other instance is running, so only this window can send to it.';
+}
 
 const ago = (at: number): string => {
   const seconds = Math.round((Date.now() - at) / 1000);
@@ -61,6 +101,7 @@ export function Send({ instance, props }: { instance: { id: string }; props: Rec
 export function Receive({ instance, props }: { instance: { id: string }; props: Record<string, unknown> }) {
   const channel = typeof props.channel === 'string' ? props.channel : '';
   const [carried, setCarried] = useState(() => (channel ? lastOn(channel) : undefined));
+  const others = elsewhere(useReach(Boolean(channel) && carried === undefined));
 
   useEffect(() => {
     if (!channel) return undefined;
@@ -87,9 +128,11 @@ export function Receive({ instance, props }: { instance: { id: string }; props: 
         )
         : (
           <span className="text-[10px] lam-dim">
-            {channel
-              ? 'Nothing yet. A name that nobody is sending to looks exactly like this.'
-              : 'Give it the same name as a Send somewhere else.'}
+            {!channel
+              ? 'Give it the same name as a Send somewhere else.'
+              : others
+                ? `Nothing yet. ${others}`
+                : 'Nothing yet. A name that nobody is sending to looks exactly like this.'}
           </span>
         )}
     </div>
