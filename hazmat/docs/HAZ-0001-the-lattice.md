@@ -307,6 +307,36 @@ level -- which is what lets complicated shapes get built on a surface that is ot
 They are not three implementations of one idea. Snapping joins cards, docking divides regions, and
 a layout card is a card that contains regions. The page is what makes all three live together.
 
+## Compression
+
+**Scope: universal.** The goal under all of this, and the one to measure a control against.
+
+Nearly every control in a current interface was designed for a person or for a program, and
+almost none were designed for both. A file dialog is for a person; a path argument is for a
+program. A preferences pane is for a person; a config file is for a program. A toolbar is for a
+person; an API is for a program. Where an interface serves both, it usually does it by having two
+of everything, and then the two drift.
+
+Now that AI is the other half of the equation rather than a feature inside one half, having two of
+everything is not a compromise, it is a defect. So the work is to **take the controls that exist,
+work out what they were actually for, and compress them into one thing that both halves can
+use**. An atom is the first example of it: an id, a title, a description, keywords, a schema --
+that is a catalogue entry a person can search and a tool definition a model can call, and it is
+one object, not two views of one.
+
+The analogy is functional programming, and Haskell specifically. The shift there was to stop
+writing code that walks over individual units and start describing the whole: you say what the
+collection becomes, not how to visit each element, and everything gets smaller and more composable
+at once. **This is the same move, applied to interface and to data.** Not fifty controls for fifty
+units -- a description of the whole, from which the particular is derived when something needs it.
+
+That is why the vocabulary is small and why it keeps being possible to say "this already exists".
+Snapping needed no new concept because a cluster was already a molecule. Properties need no new
+concept because an atom already declares a schema. A page tab needed no new concept because a
+saved arrangement already is one. When the model is compressed properly, new features keep turning
+out to be the old model used honestly -- and when a proposal needs a genuinely new concept, that
+is the signal to check whether the model is wrong rather than to add the concept.
+
 ## Everything becomes context
 
 **Scope: desktop.** Where this ends up, and the reason the universal parts are shaped as they

@@ -6,6 +6,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nati
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
 import { DesktopPreferencesStore, registerDesktopPreferencesIpc } from './desktopPreferences';
 import { DoomSaveStore, registerDoomIpc } from './doom';
+import { BackgroundStore, registerHazmatBackgroundIpc } from './hazmatBackground';
+import { BACKGROUND_SCHEME } from '../api/hazmatBackground';
 import { FeatureStore } from './features/store';
 import { FeatureService } from './features/service';
 import { SecurityService } from './security/service';
@@ -674,6 +676,8 @@ const MEDIA_SCHEME = 'antimatter-media';
 try {
   protocol.registerSchemesAsPrivileged([
     { scheme: MEDIA_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+    // The background. `stream` for the same reason: a looping video cannot be seeked without it.
+    { scheme: BACKGROUND_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
   ]);
 } catch (error) {
   // Already registered (a second import, a test harness). The scheme is still usable.
@@ -6301,6 +6305,9 @@ registerDoomIpc({ ipcMain, authorize: requireTrustedMain, dialog, getWindow: () 
   runtimeDirectory: app.isPackaged ? join(process.resourcesPath, 'doom')
     : process.env.ANTIMATTER_DOOM_RUNTIME || join(app.getAppPath(), 'resources', 'doom'),
   saves: new DoomSaveStore(join(app.getPath('userData'), 'doom-saves')) });
+const backgroundStore = new BackgroundStore(join(app.getPath('userData'), 'hazmat-background'));
+registerHazmatBackgroundIpc({ ipcMain, authorize: requireTrustedMain, dialog,
+  getWindow: () => mainWindow, store: backgroundStore });
 ipcMain.handle('features:get', (event) => { requireTrustedMain(event); return features.get(); });
 const handleConnection = (channel: string, callback: (...args: any[]) => unknown) => ipcMain.handle(`connections:${channel}`, (event, ...args) => {
   requireTrustedMain(event); assertNotCommittingAutomaticRestart(); return callback(...args);
@@ -6803,6 +6810,19 @@ if (primaryInstance) {
       });
     } catch (error) {
       console.error('[universes] media scheme handler was not installed:', error);
+    }
+    // The Hazmat background. Same shape, same uniform 404: this scheme must not become a way to
+    // find out what exists outside the one directory it serves.
+    try {
+      protocol.handle(BACKGROUND_SCHEME, async (request) => {
+        try {
+          return await net.fetch(pathToFileURL(backgroundStore.resolve(request.url)).toString());
+        } catch {
+          return new Response('Not found', { status: 404 });
+        }
+      });
+    } catch (error) {
+      console.error('[hazmat] background scheme handler was not installed:', error);
     }
     // A suspended machine wakes with a timer that may be hours stale, and the clock can be
     // changed by hand or by NTP. Re-resolving is idempotent, so just redo it on every such event.

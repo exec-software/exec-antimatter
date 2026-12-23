@@ -26,6 +26,8 @@ import {
   SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
 } from './icons';
 import { Reactor } from './Reactor';
+import { Background } from './Background';
+import { BackgroundSettings } from './BackgroundSettings';
 import { Stage } from './Stage';
 import { WindowKeys, dragRegion, noDragRegion, useWindowFrame } from './WindowFrame';
 import { Screensaver, idleSeconds, useIdle } from './Screensaver';
@@ -195,7 +197,7 @@ function Strip({ onReactor, onPalette, onViews, selected, snapMode, onSnapMode }
 
       {menu && (
         <div
-          className="absolute right-2 top-full mt-1 w-[260px] p-3 text-[11px]"
+          className="absolute right-2 top-full mt-1 max-h-[80vh] w-[280px] overflow-auto p-3 text-[11px]"
           style={{ background: 'rgb(var(--haz-field))', border: '1px solid rgb(var(--haz-line) / 0.4)' }}
         >
           <p className="mb-1 text-[9px] uppercase haz-dim" style={{ letterSpacing: '0.16em' }}>Arrangements</p>
@@ -216,6 +218,8 @@ function Strip({ onReactor, onPalette, onViews, selected, snapMode, onSnapMode }
           >
             forget this arrangement and start again
           </button>
+          <p className="mb-1 mt-3 text-[9px] uppercase haz-dim" style={{ letterSpacing: '0.16em' }}>Background</p>
+          <BackgroundSettings />
           <p className="mb-1 mt-3 text-[9px] uppercase haz-dim" style={{ letterSpacing: '0.16em' }}>Interface</p>
           <button
             type="button"
@@ -339,7 +343,13 @@ function Surface({ onTheme, snapMode, onSnapMode }: {
         snapMode={snapMode}
         onSnapMode={onSnapMode}
       />
-      <main className="relative min-h-0 flex-1">
+      {/*
+        `isolation` makes the frame a stacking context of its own, which is what lets the
+        background sit at a negative depth -- behind the page's static contents as well as its
+        cards -- without slipping behind the window and disappearing.
+      */}
+      <main className="relative min-h-0 flex-1" style={{ isolation: 'isolate' }}>
+        <Background />
         <CellView cell={lattice.root} />
         <Stage />
         <Reactor open={reactor} onClose={() => setReactor(false)} target={selected} onPlace={place} />

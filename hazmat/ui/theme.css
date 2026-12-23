@@ -95,3 +95,41 @@
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+
+/*
+ * The CRT treatment.
+ *
+ * Scan lines are drawn in device pixels rather than CSS pixels, because a scan line that lands on
+ * a half pixel moirés as the window resizes -- which looks like a bug and reads as one. The
+ * flicker is slow and shallow on purpose: a 60Hz strobe is historically accurate and gives people
+ * headaches.
+ */
+.haz-crt-lines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 0.22) 0px,
+    rgb(0 0 0 / 0.22) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: multiply;
+  animation: haz-crt-flicker 5.5s ease-in-out infinite;
+}
+
+/* Phosphor bloom in the middle, the fall-off of a curved tube at the edges. */
+.haz-crt-glow {
+  background:
+    radial-gradient(ellipse at 50% 50%, rgb(var(--haz-accent) / 0.05), transparent 55%),
+    radial-gradient(ellipse at 50% 50%, transparent 55%, rgb(0 0 0 / 0.38) 100%);
+}
+
+@keyframes haz-crt-flicker {
+  0%, 100% { opacity: 0.85; }
+  47% { opacity: 0.92; }
+  50% { opacity: 0.78; }
+  53% { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .haz-crt-lines { animation: none; }
+}

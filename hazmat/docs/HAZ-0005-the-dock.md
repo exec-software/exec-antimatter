@@ -54,3 +54,52 @@ rendered by the system, in the system's visual language, from what the module de
 not draw its own properties panel, and it does not get to. That is how a surface holding modules
 from four different vendors stays legible -- the same control in the same place, whoever wrote the
 thing it controls.
+
+## The system dock
+
+**Scope: universal. Not built.**
+
+System tools -- a terminal, Settings, the theme, whatever the system considers its own -- open as
+cards by default. That stays the default, because a card is the honest answer: the thing is on
+your page, where you put it, and it behaves like everything else on the page.
+
+But there is a second place they can live, for people who want it, and it is a setting rather than
+the default. **An area that slides out from any side of the content frame**, holding the things
+you want permanently to hand. On Anomalous that is Settings, the theme, the system tools. It is a
+dock: not a page, not a card, not a window -- an edge you pull.
+
+Any of the four sides, and the side is the person's choice, with one consequence that is not just
+cosmetic.
+
+### The Reaction dock
+
+**If the dock is placed at the top, it merges into the bar.** It does not stack above it, below it
+or beside it -- it becomes part of it, and the result is the one bar that holds everything: system
+tools, the Reactor, the window keys where there is a window, whatever a package has contributed.
+The **Reaction dock**, the universal dock.
+
+That merge is the reason the side matters. The top bar is always available, in both products, and
+it is the only part of the surface that is. A thing that lives in it is a thing you never have to
+go and find. So the top is not one of four equal choices: it is the choice that says "this is
+always with me", and merging rather than stacking is what keeps that true -- two bars at the top
+is two things to look past, and the second one would make the first a decoration.
+
+## More than one application, full screen
+
+**Scope: universal. Partly built.** The stage already holds several cards and arranges them by
+split or picture in picture ([HAZ-0001](HAZ-0001-the-lattice.md)). What is not worked out is the
+docked case: several full-screen *applications*, each of which believes it has the display, each
+with its own idea of what full screen means, and a person who needs to get between them without
+the surface becoming a window manager again. That is an open problem and it is named here so it
+does not get discovered late.
+
+## Moving between desktops
+
+**Scope: universal. Cheap, and not built.** A hotkey that scrolls through saved arrangements the
+way you flip through albums -- one gesture, held, with the arrangements going past, rather than a
+list to open and an item to pick. The overview exists; what is missing is the hands-on-keys way
+through it.
+
+And each arrangement wants **a description under its name**. A grid of schematics tells you what
+shape an arrangement is, which is not the same as what it is *for*, and a month later the shape is
+not enough to tell "3D work" from "3D review".
