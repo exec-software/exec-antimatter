@@ -12,6 +12,7 @@
  */
 import { DoomCard } from './atoms/doom';
 import { Composer, Conversations, Transcript } from './atoms/chat';
+import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
@@ -169,6 +170,32 @@ export function registerDoomAtom(): void {
     supersedes: ['doom'],
     size: { width: 0.42, height: 0.42, minPixels: { width: 320, height: 260 } },
   }, () => <DoomCard />);
+
+  registerAtom({
+    id: 'lambda.send',
+    title: 'Send',
+    category: 'Transport',
+    description: 'Carries a value to another desktop, by name.',
+    keywords: ['transport', 'channel', 'publish', 'broadcast', 'across'],
+    origin: 'native',
+    accepts: { channel: { type: 'string', description: 'A name both ends agree on' } },
+    size: { width: 0.17, height: 0.12, minPixels: { width: 150, height: 70 } },
+    repeatable: true,
+    ports: [{ id: 'value', title: 'Value', direction: 'in', carries: ['text', 'number', 'instant', 'conversation'] }],
+  }, ({ instance, props }) => <Send instance={instance} props={props} />);
+
+  registerAtom({
+    id: 'lambda.receive',
+    title: 'Receive',
+    category: 'Transport',
+    description: 'Gives whatever arrives on a named channel from another desktop.',
+    keywords: ['transport', 'channel', 'subscribe', 'listen', 'across'],
+    origin: 'native',
+    accepts: { channel: { type: 'string', description: 'A name both ends agree on' } },
+    size: { width: 0.17, height: 0.12, minPixels: { width: 150, height: 70 } },
+    repeatable: true,
+    ports: [{ id: 'value', title: 'Value', direction: 'out', carries: ['text', 'number', 'instant', 'conversation'] }],
+  }, ({ instance, props }) => <Receive instance={instance} props={props} />);
 
   registerAtom({
     id: 'lambda.matrix',

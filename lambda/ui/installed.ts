@@ -68,6 +68,20 @@ export function installShipped(): void {
         gives: ['text'],
       },
       {
+        id: 'send',
+        atom: 'lambda.send',
+        title: 'Send',
+        does: 'Carries a value to another desktop, by name. Wire anything into it.',
+        takes: ['text', 'number', 'instant', 'conversation'],
+      },
+      {
+        id: 'receive',
+        atom: 'lambda.receive',
+        title: 'Receive',
+        does: 'Gives whatever arrives on that name, so one desktop can report on another.',
+        gives: ['text', 'number', 'instant', 'conversation'],
+      },
+      {
         id: 'doom',
         atom: 'lambda.doom',
         title: 'Doom',
