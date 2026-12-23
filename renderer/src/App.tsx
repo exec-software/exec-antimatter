@@ -1,6 +1,7 @@
 import { mergeTypedGuidance, settleRestoredTypedGuidance } from '../../src/api/typedGuidance';
 import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
 import { ChatSurfaceProvider, type ChatSurface, type HostPage, type PageControls } from './chatSurface';
+import { CHAT_VIEW_MODES } from './components/layout/ViewModeSwitch';
 import { LambdaShell } from '../../lambda/ui/LambdaShell';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
@@ -2464,7 +2465,42 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     cannot drift: there is one composer and one transcript, and both shells show that one.
   */
   const chatSurface: ChatSurface = {
-    transcript: activeThread ? renderConversation(activeThread) : null,
+    /*
+      The conversation area, not only the messages.
+
+      An empty conversation is a state the application has something to say about -- what this
+      install can do, whether a model is configured, where the workspace is -- and handing over
+      only `renderConversation` meant Lambda showed a blank card to exactly the person who needs
+      that most: somebody opening Antimatter for the first time.
+    */
+    transcript: emptyState
+      ? (
+        <EmptyState
+          seed={activeThread?.createdAt ?? 0}
+          hasSources={providers.length > 0}
+          workspace={access.directory}
+          name={person?.name || null}
+        />
+      )
+      : renderConversation(activeThread!),
+    /* What the application is saying about this turn: speed, context, and anything that failed. */
+    status: (
+      <ChatHeader
+        assistantName={assistant.name}
+        stats={activeTurn.stats}
+        inference={activeInferenceEvents[activeInferenceEvents.length - 1]?.metrics}
+        sessionStartedAt={sessionStartedAt}
+        error={activeTurn.error}
+        context={activeTurn.context}
+        thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
+        onRecover={activeThread?.messages.length ? openRecovery : undefined}
+        source={activeTurn.runId ? activeTurn.source : resolvedProvider ?? null}
+        modelId={selectedModel?.id ?? ''}
+        viewMode={viewMode}
+        onChangeViewMode={handleChangeViewMode}
+      />
+    ),
+    error: activeTurn.error,
     composer: composerElement,
     conversations: threads.map((thread) => ({
       id: thread.id,
@@ -2484,6 +2520,11 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     pin: handlePinThread,
     streaming: activeThreadIsStreaming,
     title: activeThread?.title || 'New conversation',
+    view: {
+      mode: viewMode,
+      modes: CHAT_VIEW_MODES.map(({ id, label, description }) => ({ id, label, description })),
+      set: (mode) => handleChangeViewMode(mode as ViewMode),
+    },
     pages: hostPages,
   };
 
@@ -2610,16 +2651,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
                     // clear of it; in the band it has its own row and needs none.
                     className={`relative flex-1 overflow-hidden ${promptDock ? '' : 'pb-28'}`}
                     style={!promptDock && resolvedProvider?.id === HAG_SOURCE_ID ? { paddingBottom: hagComposerHeight + 16 } : undefined}>
-                      {emptyState ? (
-                        <EmptyState
-                          seed={activeThread?.createdAt ?? 0}
-                          hasSources={providers.length > 0}
-                          workspace={access.directory}
-                          name={person?.name || null}
-                        />
-                      ) : (
-                        renderConversation(activeThread)
-                      )}
+                      {/* The same node Lambda is handed: one conversation area, two shells. */}
+                      {chatSurface.transcript}
 
                       {activeThread && !coordinationOpen && !emptyState && (
                         <ConversationOverlay panelShown={panelShown} panelWidth={panelWidth} sheetWidth={sheetWidth}

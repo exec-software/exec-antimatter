@@ -69,8 +69,27 @@ export interface HostPage {
 }
 
 export interface ChatSurface {
-  /** The transcript for the active conversation, in whichever view mode is selected. */
+  /**
+   * The conversation area for the active conversation, in whichever view mode is selected.
+   *
+   * The area rather than the messages: an empty conversation is a state the application has
+   * something to say about, and a surface that was handed only the messages would show a blank
+   * card to the person who needs that most.
+   */
   transcript: ReactNode;
+  /**
+   * What the application is saying about the current turn: speed, context, what failed.
+   *
+   * Rendered by the host because it is dense, numeric and changes several times a second, and
+   * re-deriving it in the surface would be a second telemetry display free to disagree with the
+   * first.
+   */
+  status?: ReactNode;
+  /**
+   * The current turn's failure, as a sentence, for a surface that wants to raise it rather than
+   * only display it. Empty when nothing has failed.
+   */
+  error?: string;
   /** The composer, already wired to the active conversation's draft and send path. */
   composer: ReactNode;
   /**
@@ -104,6 +123,23 @@ export interface ChatSurface {
   streaming: boolean;
   /** The active conversation's title, for a card that wants to name itself. */
   title: string;
+  /**
+   * How the transcript is being read, and the other ways it could be.
+   *
+   * The transcript handed over is already drawn in the chosen mode, so a surface that cannot
+   * change the mode shows one of five readings and hides the rest. The legacy shell has had this
+   * control in its chat header since the modes existed; Lambda had the modes and no way to ask
+   * for one.
+   *
+   * One setting for the host, not one per card: two transcript cards claiming different modes
+   * would be two answers to a question the host answers once, and the one that lost would be
+   * silently wrong.
+   */
+  view?: {
+    mode: string;
+    modes: readonly { id: string; label: string; description: string }[];
+    set(mode: string): void;
+  };
   /**
    * The application's own pages, for a surface that can place them.
    *

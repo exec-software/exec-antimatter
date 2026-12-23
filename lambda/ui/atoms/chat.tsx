@@ -21,7 +21,10 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useChatSurface, type ChatEntry } from '../../../renderer/src/chatSurface';
+import { clearNotice, raiseNotice } from '../attention';
+import { findAtom } from '../../core/lattice';
 import { publish, useInput } from '../flow';
+import { useLatticeStore } from '../lattice-state';
 
 /*
   These atoms declare ports, so they have to honour them.
@@ -43,6 +46,9 @@ function Unhosted({ what }: { what: string }) {
 
 export function Transcript({ instance }: { instance: { id: string } }) {
   const chat = useChatSurface();
+  /* Which card this is, so a notice about the turn can live on it rather than in a corner. */
+  const { lattice } = useLatticeStore();
+  const molecule = findAtom(lattice, instance.id)?.molecule.id;
   /*
     Hooks before the early return, which is not negotiable in React and is also the right shape
     here: an unhosted transcript still has an identity and still has ports, it just has nothing
@@ -52,6 +58,24 @@ export function Transcript({ instance }: { instance: { id: string } }) {
   useEffect(() => {
     if (asked && chat && asked !== chat.active) chat.select(asked);
   }, [asked, chat]);
+  /*
+    A failed turn, on the card it failed in.
+
+    In the legacy shell the error lives in the chat header, which Lambda does not draw. Without
+    this a turn could fail and the surface would say nothing at all -- the one failure mode a
+    chat application cannot have. The notice is keyed per conversation, so the same failure
+    recurring is one notice rather than a pile, and it is cleared when the error clears.
+
+    `subject` is the molecule, which is what makes the card itself go amber rather than a corner
+    message that leaves you working out which card it meant (LAM-0002).
+  */
+  const failed = chat?.error;
+  useEffect(() => {
+    const key = `chat.turn.${instance.id}`;
+    if (!failed) { clearNotice(key); return; }
+    raiseNotice({ key, level: 'alert', message: failed, subject: molecule });
+  }, [failed, instance.id, molecule]);
+
   /* The last reply, for anything downstream -- a log, a note, a program. */
   useEffect(() => {
     if (!chat) return;
@@ -60,7 +84,62 @@ export function Transcript({ instance }: { instance: { id: string } }) {
   }, [chat?.active, chat?.streaming, instance.id, chat]);
 
   if (!chat) return <Unhosted what="The transcript" />;
-  return <div className="lam-hosted h-full min-h-0 overflow-auto">{chat.transcript}</div>;
+  const view = chat.view;
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {/*
+        The five readings of one conversation, where the legacy shell keeps them: at the top of
+        the transcript, because that is what they are about. The transcript handed over is
+        already drawn in the chosen mode, so without this control Lambda showed one reading and
+        hid the other four -- it had the modes and no way to ask for one.
+
+        A strip rather than the menu the old header uses. There are five, they are one word
+        each, and a card wide enough to read a conversation in is wide enough to show them.
+      */}
+      {view && view.modes.length > 1 && (
+        <div className="flex shrink-0 flex-wrap items-baseline gap-2 px-2 py-1">
+          {view.modes.map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              className={`text-[10px] uppercase transition-colors ${
+                mode.id === view.mode ? 'lam-accent' : 'lam-dim hover:text-[rgb(var(--lam-accent))]'}`}
+              style={{ letterSpacing: '0.12em' }}
+              title={mode.description}
+              aria-pressed={mode.id === view.mode}
+              onClick={() => view.set(mode.id)}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {/*
+        Positioned, so that what the host hands over is contained by this box rather than by the
+        card. The conversation views fill their container absolutely -- in the legacy shell the
+        container is the whole chat area -- and without this the transcript drew over the strip
+        above it, which looked like the strip was missing rather than covered.
+      */}
+      <div className="lam-hosted relative min-h-0 flex-1 overflow-auto">{chat.transcript}</div>
+    </div>
+  );
+}
+
+/**
+ * What the application is saying about the current turn.
+ *
+ * Rendered by the host: it is dense, numeric and changes several times a second, and a second
+ * telemetry display derived in the surface would be free to disagree with the first.
+ *
+ * A card of its own rather than chrome above the transcript, because that is what this
+ * interface does with chrome -- and because on a desktop you can put it where you want it, or
+ * nowhere, which is the honest answer for a readout most people glance at twice a day.
+ */
+export function Status() {
+  const chat = useChatSurface();
+  if (!chat) return <Unhosted what="The turn readout" />;
+  if (!chat.status) return <div className="p-3 text-[11px] lam-dim">This host reports nothing about its turns.</div>;
+  return <div className="lam-hosted relative h-full min-h-0 overflow-auto">{chat.status}</div>;
 }
 
 export function Composer() {

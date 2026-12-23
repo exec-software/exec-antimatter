@@ -11,7 +11,7 @@
  * exists to show what a reading should look like under LAM-0002.
  */
 import { DoomCard } from './atoms/doom';
-import { Composer, Conversations, Transcript } from './atoms/chat';
+import { Composer, Conversations, Status, Transcript } from './atoms/chat';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
@@ -230,6 +230,18 @@ export function registerChatAtoms(): void {
     origin: 'native',
     keywords: ['chat', 'conversation', 'messages', 'transcript', 'history'],
   }, ({ instance }) => <Transcript instance={instance} />);
+
+  registerAtom({
+    id: 'lambda.chat.status',
+    title: 'Turn readout',
+    description: 'What the application is saying about the current turn: speed, context, failures.',
+    category: 'Chat',
+    accepts: {},
+    repeatable: false,
+    size: { width: 0.4, height: 0.12, minPixels: { width: 300, height: 60 } },
+    origin: 'native',
+    keywords: ['status', 'turn', 'tokens', 'speed', 'context', 'error', 'telemetry'],
+  }, () => <Status />);
 
   registerAtom({
     id: 'lambda.chat.composer',

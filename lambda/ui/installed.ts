@@ -153,6 +153,12 @@ export function installShipped(): void {
         gives: ['text'],
       },
       {
+        id: 'status',
+        atom: 'lambda.chat.status',
+        title: 'Turn readout',
+        does: 'Speed, context and failures for the turn in flight.',
+      },
+      {
         id: 'matrix',
         atom: 'lambda.matrix',
         title: 'Matrix program',
