@@ -15,6 +15,7 @@ import { Composer, Conversations, Transcript } from './atoms/chat';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
+import { PaletteCard } from './cards';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
 import { acceptAtomSwap } from './hot';
@@ -78,6 +79,25 @@ export function registerNativeAtoms(): void {
       <Identity name={typeof props.name === 'string' && props.name ? props.name : DEFAULT_IDENTITY} />
     </div>
   ));
+
+  registerAtom({
+    /*
+      The palette, pinned.
+
+      As an overlay it is summoned, used once and dismissed, which is right for "what was that
+      called" and wrong for working from it. As a card it stays open and clears itself after
+      each command, ready for the next.
+    */
+    id: 'lambda.palette',
+    title: 'Commands',
+    description: 'Everything you can do here, searchable, kept open.',
+    keywords: ['palette', 'commands', 'search', 'do', 'run', 'actions'],
+    category: 'Lambda',
+    origin: 'native',
+    accepts: {},
+    size: { width: 0.26, height: 0.5, minPixels: { width: 240, height: 180 } },
+    repeatable: false,
+  }, () => <PaletteCard />);
 
   registerAtom({
     /*

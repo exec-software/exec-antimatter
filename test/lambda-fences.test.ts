@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { arrange, grouped, kindOf, nameOf } from '../lambda/core/fences';
-import type { Molecule } from '../lambda/core/lattice';
+import { emptyLattice, visibleAtom, type Lattice, type Molecule } from '../lambda/core/lattice';
+import { applyOperation } from '../lambda/core/operations';
 
 const m = (id: string, atom: string, title?: string): Molecule => ({
   id, title, atoms: [{ id: `${id}-a`, atom, props: {} }],
@@ -74,4 +75,49 @@ test('headings are ignored unless sorting by kind', () => {
 
 test('an empty region groups to nothing rather than an empty heading', () => {
   assert.deepEqual(grouped([], { sort: 'kind', heading: true }), []);
+});
+
+test('clearing the surface cannot leave you with no bar', () => {
+  /*
+    The lockout this guards: a bar card makes the chrome bar stand down, and clearing the surface
+    hides the bar card. Asked as "is there a bar" both are true at once and there is no bar on
+    screen at all. Asked as "can I see one", clearing gives the chrome back.
+  */
+  const withBar: Lattice = {
+    ...emptyLattice('t', 'Test'),
+    root: {
+      kind: 'field', id: 'f',
+      placements: [{
+        x: 0, y: 0, width: 0.5, height: 0.1, z: 1,
+        molecule: { id: 'm-bar', atoms: [{ id: 'a-bar', atom: 'lambda.bar', props: {} }] },
+      }],
+    },
+  };
+  assert.equal(visibleAtom(withBar, 'lambda.bar'), true);
+
+  const cleared = applyOperation(withBar, { kind: 'clear-surface', cleared: true });
+  assert.ok(cleared.ok);
+  if (!cleared.ok) return;
+  assert.equal(visibleAtom(cleared.lattice, 'lambda.bar'), false, 'so the chrome bar comes back');
+});
+
+test('an atom inside a layout card counts as on the surface', () => {
+  // A bar placed inside a dashboard is still a bar you can see.
+  const nested: Lattice = {
+    ...emptyLattice('t', 'Test'),
+    root: {
+      kind: 'field', id: 'f',
+      placements: [{
+        x: 0, y: 0, width: 0.5, height: 0.5, z: 1,
+        molecule: {
+          id: 'm-holder',
+          layout: {
+            kind: 'mount', id: 'c',
+            molecule: { id: 'm-bar', atoms: [{ id: 'a-bar', atom: 'lambda.bar', props: {} }] },
+          },
+        },
+      }],
+    },
+  };
+  assert.equal(visibleAtom(nested, 'lambda.bar'), true);
 });

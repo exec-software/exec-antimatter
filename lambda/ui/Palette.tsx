@@ -31,7 +31,25 @@ interface Props {
   onPlaceAtom(atom: string): void;
 }
 
-export function Palette({ open, onClose, context, onCommand, onPlaceAtom }: Props) {
+/**
+ * The palette itself: a box you type into and a list of what that matches.
+ *
+ * Separate from the overlay that usually contains it, because the palette is wanted in two
+ * homes. As an overlay it is summoned, used once and dismissed. As a card it stays open, and
+ * choosing something leaves it there ready for the next thing -- which is the difference between
+ * "what was that command called" and actually working from it.
+ *
+ * `onDone` is what differs: the overlay closes itself, the card clears the query and waits.
+ */
+export function PaletteBody({ context, onCommand, onPlaceAtom, onDone, autoFocus = true }: {
+  context: CommandContext;
+  onCommand(id: string): void;
+  onPlaceAtom(atom: string): void;
+  onDone(): void;
+  autoFocus?: boolean;
+}) {
+  const open = true;
+  const onClose = onDone;
   const specs = useSyncExternalStore(subscribeCatalogue, catalogue, catalogue);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -40,6 +58,7 @@ export function Palette({ open, onClose, context, onCommand, onPlaceAtom }: Prop
   useEffect(() => {
     if (open) { setQuery(''); setCursor(0); }
   }, [open]);
+
 
   const actions = useMemo<PaletteAction[]>(() => {
     const available = commands().filter((command) => command.available(context));
@@ -71,28 +90,24 @@ export function Palette({ open, onClose, context, onCommand, onPlaceAtom }: Prop
     if (cursor >= actions.length) setCursor(Math.max(actions.length - 1, 0));
   }, [actions.length, cursor]);
 
-  if (!open) return null;
-
   const choose = (index: number) => {
     const action = actions[index];
     if (!action) return;
+    /*
+      Cleared here, not by whoever is hosting. The overlay gets this for free by unmounting, so
+      it was never written down -- and a pinned palette would have sat there afterwards still
+      showing the query you had finished with, which reads as "nothing happened".
+    */
+    setQuery('');
+    setCursor(0);
     onClose();
     action.run();
   };
 
   return (
-    <div
-      className="absolute inset-0 z-[60] flex items-start justify-center pt-[12vh]"
-      style={{ background: 'rgb(var(--lam-field-edge) / 0.45)' }}
-      onMouseDown={onClose}
-    >
-      <div
-        className="flex max-h-[60vh] w-[520px] flex-col"
-        style={{ background: 'rgb(var(--lam-field))', border: '1px solid rgb(var(--lam-line) / 0.4)' }}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
+    <div className="flex h-full min-h-0 w-full flex-col">
         <input
-          autoFocus
+          autoFocus={autoFocus}
           value={query}
           placeholder="what would you like to do?"
           className="bg-transparent px-4 py-3 text-[13px] outline-none lam-ink"
@@ -134,6 +149,35 @@ export function Palette({ open, onClose, context, onCommand, onPlaceAtom }: Prop
             </button>
           ))}
         </div>
+    </div>
+  );
+}
+
+/**
+ * The palette as an overlay: summoned, used once, dismissed.
+ *
+ * The backdrop is part of being summoned -- it says the surface is waiting on you, and clicking
+ * it is the fastest way to say never mind.
+ */
+export function Palette({ open, onClose, context, onCommand, onPlaceAtom }: Props) {
+  if (!open) return null;
+  return (
+    <div
+      className="absolute inset-0 z-[60] flex items-start justify-center pt-[12vh]"
+      style={{ background: 'rgb(var(--lam-field-edge) / 0.45)' }}
+      onMouseDown={onClose}
+    >
+      <div
+        className="flex max-h-[60vh] w-[520px] flex-col"
+        style={{ background: 'rgb(var(--lam-field))', border: '1px solid rgb(var(--lam-line) / 0.4)' }}
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <PaletteBody
+          context={context}
+          onCommand={onCommand}
+          onPlaceAtom={onPlaceAtom}
+          onDone={onClose}
+        />
       </div>
     </div>
   );

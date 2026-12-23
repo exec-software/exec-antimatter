@@ -1,0 +1,78 @@
+/**
+ * The overlays, as cards.
+ *
+ * Components only -- see LAM-0006.
+ *
+ * ## Why these exist
+ *
+ * The palette, the arrangements overview, the launcher and Settings are summoned things: they
+ * cover the surface, you use one, it goes away. That is right for a thing you want occasionally
+ * and wrong for a thing you are working from. Somebody building an arrangement wants the
+ * launcher open beside the desktop, not reopened thirty times.
+ *
+ * So each is also an atom. Same body in both homes, following the bar (LAM-0009): the overlay
+ * supplies the backdrop and the dismissal, the card supplies a frame you can move, and the body
+ * does not know or care which one it is in.
+ *
+ * ## What differs between the homes
+ *
+ * One thing: what happens after you choose. An overlay closes -- you summoned it for one answer
+ * and you got it. A card stays, clears itself, and waits for the next, because a palette that
+ * vanished after every command would be a worse overlay rather than a card.
+ *
+ * ## Why they read the shell rather than take props
+ *
+ * An atom is rendered by the registry, which knows nothing about the shell and should not. The
+ * shell publishes the few things only it can do, and these read them -- see `shell.ts`.
+ */
+import { useMemo, useSyncExternalStore } from 'react';
+import type { CommandContext } from '../core/commands';
+import { useLatticeStore } from './lattice-state';
+import { PaletteBody } from './Palette';
+import { shellControls, shellRevision, subscribeShell } from './shell';
+
+/** Said once, where a card needs a surface behind it and has not got one. */
+function Adrift({ what }: { what: string }) {
+  return <div className="px-3 py-2 text-[10px] lam-dim">The {what} needs a surface to act on.</div>;
+}
+
+export function PaletteCard() {
+  useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
+  const shell = shellControls();
+  const { lattice, canUndo, canRedo } = useLatticeStore();
+
+  /*
+    Built here rather than published, because it is derived: everything in it already lives in
+    the lattice store or the shell handle, and a second copy would be a second answer to the same
+    question, free to disagree.
+  */
+  const context = useMemo<CommandContext>(() => ({
+    lattice,
+    selected: shell?.selected ?? null,
+    canUndo,
+    canRedo,
+    staged: lattice.stage?.molecules ?? [],
+  }), [lattice, shell?.selected, canUndo, canRedo]);
+
+  if (!shell) return <Adrift what="palette" />;
+  return (
+    <PaletteBody
+      context={context}
+      onCommand={shell.runCommand}
+      onPlaceAtom={shell.placeAtom}
+      /*
+        Nothing. The card is already where it was and already showing what it shows -- the only
+        thing a pinned palette owes you after a command is to be ready for the next one, and
+        PaletteBody clears its own query.
+      */
+      onDone={() => {}}
+      /*
+        A card does not steal the caret on mount. An overlay may: you pressed a chord and are
+        already typing. A card appears because you placed it, perhaps minutes ago, and a card
+        that grabs the keyboard when a saved arrangement opens is a card that eats the first
+        thing you type somewhere else.
+      */
+      autoFocus={false}
+    />
+  );
+}

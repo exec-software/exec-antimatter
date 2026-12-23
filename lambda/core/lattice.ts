@@ -512,3 +512,41 @@ export function anyCleared(lattice: Lattice): boolean {
   }
   return false;
 }
+
+/**
+ * Is an atom of this kind on the surface *and* visible?
+ *
+ * The visibility is the point. `clear-surface` hides every loose card, which includes a bar card
+ * -- and the chrome bar stands down when a bar card exists. Asked without the visibility, those
+ * two facts combine into no bar at all: the card hidden, the chrome still standing down, and the
+ * only way back a chord you would have to already know.
+ *
+ * So the question the shell actually wants is not "does a bar exist" but "can I see one", which
+ * is the same rule the clear gesture itself follows: ask the page, not a flag.
+ */
+export function visibleAtom(lattice: Lattice, atom: string): boolean {
+  for (const cell of walkCells(lattice.root)) {
+    if (cell.kind === 'field') {
+      for (const placement of cell.placements) {
+        if (placement.cleared) continue;
+        if (atomsOf(placement.molecule).some((one) => one.atom === atom)) return true;
+        if (placement.molecule.layout && within(placement.molecule.layout, atom)) return true;
+      }
+      continue;
+    }
+    for (const molecule of moleculesOf(cell)) {
+      if (atomsOf(molecule).some((one) => one.atom === atom)) return true;
+    }
+  }
+  return false;
+}
+
+/** The same question inside a layout card's own region, where nothing can be cleared. */
+function within(cell: Cell, atom: string): boolean {
+  for (const inner of walkCells(cell)) {
+    for (const molecule of moleculesOf(inner)) {
+      if (atomsOf(molecule).some((one) => one.atom === atom)) return true;
+    }
+  }
+  return false;
+}

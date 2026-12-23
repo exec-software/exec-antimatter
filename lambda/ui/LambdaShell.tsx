@@ -31,7 +31,7 @@ import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
 import { useWires } from './flow';
 import { Launcher } from './Launcher';
-import { anyCleared, findCell } from '../core/lattice';
+import { anyCleared, findCell, visibleAtom } from '../core/lattice';
 import { actionFor } from '../core/keys';
 import { Bar, WindowCorner } from './Bar';
 import { publishShell } from './shell';
@@ -283,13 +283,19 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     snapMode,
     setSnapMode: onSnapMode,
     selected,
+    runCommand,
+    placeAtom: place,
   });
 
-  // Is there a bar on the surface already? If so the chrome one stands down.
-  const barOnSurface = useMemo(
-    () => inspect(lattice).atoms.some((one) => one.atom === 'lambda.bar'),
-    [lattice],
-  );
+  /*
+    Is there a bar I can *see*? If so the chrome one stands down.
+
+    Visible, not merely present. Clearing the surface hides a bar card, and asking only whether
+    one exists left the chrome standing down over a hidden bar -- no bar at all, recoverable only
+    by a chord you would have to already know. Same rule as the clear gesture itself: ask the
+    page.
+  */
+  const barOnSurface = useMemo(() => visibleAtom(lattice, 'lambda.bar'), [lattice]);
 
 
   return (

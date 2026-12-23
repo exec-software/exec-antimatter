@@ -42,6 +42,15 @@ export interface ShellControls {
   setSnapMode(next: boolean): void;
   /** What the person has selected, which decides whether the region controls appear. */
   selected: string | null;
+  /**
+   * Run a command by id, and place an atom into the selected region.
+   *
+   * Here rather than reachable from the lattice store, because neither is only a lattice change:
+   * a command can open Settings, leave full screen, or reload the surface. The shell is the only
+   * thing that can do all of what a command may ask for, so the shell is what offers it.
+   */
+  runCommand(id: string): void;
+  placeAtom(atom: string): void;
 }
 
 let controls: ShellControls | null = null;
