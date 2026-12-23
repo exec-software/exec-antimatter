@@ -190,6 +190,15 @@ export function commands(): Command[] {
       run: () => ({ shell: 'views' }),
     },
     {
+      id: 'shell.snap',
+      title: 'Snap cards together, or stop',
+      description: 'When snap is on, dragging a card beside another joins them into one.',
+      category: 'Cards',
+      keywords: ['snap', 'magnet', 'join', 'cluster', 'stick', 'align'],
+      available: () => true,
+      run: () => ({ shell: 'snap' }),
+    },
+    {
       id: 'shell.theme',
       title: 'Switch between light and dark',
       description: 'Hazmat is a theme as much as a layout.',

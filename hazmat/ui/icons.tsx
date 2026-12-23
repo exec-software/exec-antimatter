@@ -1,0 +1,116 @@
+/**
+ * Hazmat's glyphs.
+ *
+ * One file, so the set stays a set. Iconography is the part of an interface people learn once and
+ * then read without looking, which only works if every glyph was drawn to the same rules -- a
+ * borrowed icon beside a bespoke one reads as a mistake even when nobody can say why.
+ *
+ * The rules, from HAZ-0002: flat geometric shapes, thin lines, concentric rings, nothing rounded
+ * off, no fills except where a fill is the meaning. Everything is one stroke weight on a 16-unit
+ * grid and inherits `currentColor`, so a glyph is dim, lit, or accented purely by the text colour
+ * around it. Squared caps rather than round: this is drafting, not handwriting.
+ */
+import type { ReactNode } from 'react';
+
+function Glyph({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"
+      fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="square" strokeLinejoin="miter"
+    >
+      <title>{label}</title>
+      {children}
+    </svg>
+  );
+}
+
+export const UndoIcon = () => (
+  <Glyph label="Undo">
+    <path d="M2.5 6.5h7a3.5 3.5 0 0 1 0 7H6" />
+    <path d="M5.5 3.5 2.5 6.5l3 3" />
+  </Glyph>
+);
+
+export const RedoIcon = () => (
+  <Glyph label="Redo">
+    <path d="M13.5 6.5h-7a3.5 3.5 0 0 0 0 7H10" />
+    <path d="M10.5 3.5l3 3-3 3" />
+  </Glyph>
+);
+
+/** Two cards closing on each other. The gesture, drawn literally. */
+export const SnapIcon = () => (
+  <Glyph label="Snap">
+    <rect x="1.5" y="4.5" width="5" height="7" />
+    <rect x="9.5" y="4.5" width="5" height="7" />
+    <path d="M7.2 8h1.6" />
+  </Glyph>
+);
+
+/**
+ * A nucleus and one orbit.
+ *
+ * It had two crossed orbits, which is the more obvious drawing of an atom and completely
+ * illegible at fourteen pixels -- the strokes cross four times inside a few pixels and the whole
+ * thing reads as a smudge. One ellipse, which is also what `AtomIndicator` already draws.
+ */
+export const ReactorIcon = () => (
+  <Glyph label="Reactor">
+    <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none" />
+    <ellipse cx="8" cy="8" rx="6.5" ry="3.2" transform="rotate(-20 8 8)" />
+  </Glyph>
+);
+
+/** Saved arrangements: a page with one of them chosen. */
+export const ArrangementsIcon = () => (
+  <Glyph label="Arrangements">
+    <rect x="1.5" y="2.5" width="5.5" height="4.5" />
+    <rect x="9" y="2.5" width="5.5" height="4.5" />
+    <rect x="1.5" y="9" width="5.5" height="4.5" />
+    <rect x="9" y="9" width="5.5" height="4.5" fill="currentColor" stroke="none" opacity="0.5" />
+  </Glyph>
+);
+
+/** A prompt. What you type into, rather than what you click. */
+export const CommandsIcon = () => (
+  <Glyph label="Commands">
+    <path d="M3 4.5 6.5 8 3 11.5" />
+    <path d="M8 12h5" />
+  </Glyph>
+);
+
+/** A gear as a ring with notches, because this set does not do cogs. */
+export const SettingsIcon = () => (
+  <Glyph label="Settings">
+    <circle cx="8" cy="8" r="3" />
+    <circle cx="8" cy="8" r="6" strokeDasharray="2 2.6" />
+  </Glyph>
+);
+
+export const SplitAcrossIcon = () => (
+  <Glyph label="Split across">
+    <rect x="1.5" y="2.5" width="13" height="11" />
+    <path d="M8 2.5v11" />
+  </Glyph>
+);
+
+export const SplitDownIcon = () => (
+  <Glyph label="Split down">
+    <rect x="1.5" y="2.5" width="13" height="11" />
+    <path d="M1.5 8h13" />
+  </Glyph>
+);
+
+export const CloseRegionIcon = () => (
+  <Glyph label="Close region">
+    <rect x="1.5" y="2.5" width="13" height="11" />
+    <path d="M5.5 5.5l5 5M10.5 5.5l-5 5" />
+  </Glyph>
+);
+
+/** Corner brackets: the card takes the whole surface. */
+export const FullScreenIcon = () => (
+  <Glyph label="Full screen">
+    <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
+  </Glyph>
+);

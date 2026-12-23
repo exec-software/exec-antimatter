@@ -80,3 +80,30 @@ drawn small — the cell shows its name and its single most important number. Th
 The display face. Nothing is bundled, and a condensed face has to be licensed or generated and
 logged the way Cribaal logs its assets in `ASSETS.md`. Until then Hazmat uses the existing type
 with tightened tracking on figures, which is a stand-in and reads as one.
+
+## The bar
+
+One bar, at the top, built the way a DAW builds one: small square controls of equal weight,
+grouped by what they do, with a hairline between groups. No words where a glyph will do, and no
+glyph without a title -- the tooltip is how the set gets learned the first time.
+
+A control is dim at rest, and **lit in the accent when it is doing something**. That is the whole
+state model, and it is why snap is a visible toggle rather than a preference: a mode you cannot
+see the state of is a mode that will surprise you. Region controls appear only when a region is
+selected, because a control that cannot act is worse than an absent one.
+
+## Iconography
+
+The glyphs are in `hazmat/ui/icons.tsx`, in one file, so the set stays a set. A borrowed icon
+beside a bespoke one reads as a mistake even when nobody can say why, and icons are the part of an
+interface people learn once and then read without looking -- which only works if every one of them
+was drawn to the same rules.
+
+The rules are this document's: one stroke weight on a 16-unit grid, squared caps rather than round
+because this is drafting and not handwriting, no fills except where a fill is the meaning, and
+`currentColor` throughout so a glyph is dim, lit or accented purely by the text colour around it.
+
+Legibility at size beats accuracy of metaphor. The Reactor glyph was two crossed orbits, which is
+the more obvious drawing of an atom and completely illegible at fourteen pixels: the strokes cross
+four times within a few pixels and it reads as a smudge. One orbit, which is also what the
+existing `AtomIndicator` draws.

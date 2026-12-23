@@ -7,7 +7,7 @@
  * Two full shells must never be alive at once — both would subscribe to the same stores and both
  * would think they owned the window.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 // Importing the plugin barrel is what puts the builtin plugins in the registry; the legacy shell
 // does the same. Without it Hazmat adopts an empty list and the Reactor holds only native atoms.
 import '../../renderer/src/plugins';
@@ -21,6 +21,10 @@ import { type CommandContext, commands } from '../core/commands';
 import { CellView, MoleculeView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
 import { LatticeProvider, forgetStoredLattice, useLatticeStore } from './lattice-state';
+import {
+  ArrangementsIcon, CloseRegionIcon, CommandsIcon, ReactorIcon, RedoIcon, SettingsIcon,
+  SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
+} from './icons';
 import { Reactor } from './Reactor';
 import { Screensaver, idleSeconds, useIdle } from './Screensaver';
 import { Views } from './Views';
@@ -29,6 +33,7 @@ import { adoptPluginToolWindows } from './registry';
 import './theme.css';
 
 const THEME_KEY = 'antimatter.hazmat.theme';
+const SNAP_KEY = 'antimatter.hazmat.snap';
 
 function useTheme() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -41,6 +46,18 @@ function useTheme() {
   return [theme, choose] as const;
 }
 
+/** Snapping is off until asked for: placing a card should put it where you let go. */
+function useSnapMode() {
+  const [snapMode, setSnapMode] = useState<boolean>(() => {
+    try { return window.localStorage.getItem(SNAP_KEY) === 'on'; } catch { return false; }
+  });
+  const choose = useCallback((next: boolean) => {
+    setSnapMode(next);
+    try { window.localStorage.setItem(SNAP_KEY, next ? 'on' : 'off'); } catch { /* not persisted */ }
+  }, []);
+  return [snapMode, choose] as const;
+}
+
 /** Hands the window back to the current interface. The mirror of the switch in legacy Settings. */
 async function returnToLegacy(): Promise<void> {
   const developer = window.electronAPI?.developer;
@@ -50,44 +67,88 @@ async function returnToLegacy(): Promise<void> {
   window.location.reload();
 }
 
-function Strip({ onReactor, onPalette, onViews, selected }: {
+/** One control in the bar. Square, quiet, and lit only when it is doing something. */
+function Key({ onClick, title, active, disabled, children }: {
+  onClick(): void; title: string; active?: boolean; disabled?: boolean; children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex h-6 w-6 items-center justify-center disabled:opacity-25"
+      style={{
+        color: active ? 'rgb(var(--haz-accent))' : 'rgb(var(--haz-ink-dim))',
+        background: active ? 'rgb(var(--haz-accent) / 0.1)' : 'transparent',
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+const Rule = () => (
+  <span className="mx-1 h-4 w-px shrink-0" style={{ background: 'rgb(var(--haz-line) / 0.3)' }} />
+);
+
+function Strip({ onReactor, onPalette, onViews, selected, snapMode, onSnapMode }: {
   onReactor(): void; onPalette(): void; onViews(): void; selected: string | null;
+  snapMode: boolean; onSnapMode(next: boolean): void;
 }) {
   const { lattice, dispatch, undo, redo, canUndo, canRedo, replace, refusal, clearRefusal } = useLatticeStore();
   const [menu, setMenu] = useState(false);
   const cell = selected ? findCell(lattice, selected) : null;
 
   return (
-    <header className="relative z-40 flex shrink-0 items-center gap-3 px-3 py-1.5 text-[11px]">
-      <span className="haz-dim" style={{ letterSpacing: '0.16em' }}>{lattice.name.toUpperCase()}</span>
+    <header
+      className="relative z-40 flex shrink-0 items-center gap-0.5 px-2 py-1 text-[11px]"
+      style={{ borderBottom: '1px solid rgb(var(--haz-line) / 0.2)' }}
+    >
+      <span className="haz-dim mr-2 max-w-[14ch] truncate" style={{ letterSpacing: '0.16em' }}>
+        {lattice.name.toUpperCase()}
+      </span>
 
-      <button type="button" disabled={!canUndo} onClick={undo} className="haz-dim disabled:opacity-30">undo</button>
-      <button type="button" disabled={!canRedo} onClick={redo} className="haz-dim disabled:opacity-30">redo</button>
+      <Key onClick={undo} title="Undo" disabled={!canUndo}><UndoIcon /></Key>
+      <Key onClick={redo} title="Redo" disabled={!canRedo}><RedoIcon /></Key>
+
+      <Rule />
+
+      <Key
+        onClick={() => onSnapMode(!snapMode)}
+        title={snapMode ? 'Snap: cards join when dragged together' : 'Snap: off, cards stay where you drop them'}
+        active={snapMode}
+      >
+        <SnapIcon />
+      </Key>
 
       {cell && !isSplit(cell) && (
         <>
-          <span className="haz-dim opacity-40">|</span>
-          <button
-            type="button" className="haz-dim hover:text-[rgb(var(--haz-accent))]"
+          <Rule />
+          <Key
             onClick={() => dispatch({ kind: 'split-cell', cell: cell.id, direction: 'row' })}
+            title="Split this region across"
           >
-            split across
-          </button>
-          <button
-            type="button" className="haz-dim hover:text-[rgb(var(--haz-accent))]"
+            <SplitAcrossIcon />
+          </Key>
+          <Key
             onClick={() => dispatch({ kind: 'split-cell', cell: cell.id, direction: 'column' })}
+            title="Split this region down"
           >
-            split down
-          </button>
-          <button
-            type="button" className="haz-dim hover:text-[rgb(var(--haz-accent))]"
+            <SplitDownIcon />
+          </Key>
+          <Key
             onClick={() => dispatch({ kind: 'collapse-cell', cell: cell.id })}
+            title="Close this region"
           >
-            close
-          </button>
+            <CloseRegionIcon />
+          </Key>
           <select
             value={cell.kind === 'tile' ? `tile:${cell.arrangement}` : cell.kind}
-            className="bg-transparent haz-dim outline-none"
+            title="How this region holds what is in it"
+            className="ml-1 bg-transparent text-[10px] haz-dim outline-none"
             onChange={(event) => {
               const [kind, arrangement] = event.target.value.split(':');
               if (kind === 'tile' && isTile(cell)) {
@@ -100,32 +161,21 @@ function Strip({ onReactor, onPalette, onViews, selected }: {
               }
             }}
           >
-            <option value="field">field</option>
+            <option value="field">free</option>
             <option value="mount">single</option>
-            <option value="tile:stack">tiled — stack</option>
-            <option value="tile:columns">tiled — columns</option>
-            <option value="tile:grid">tiled — grid</option>
-            <option value="tile:hex">tiled — honeycomb</option>
+            <option value="tile:stack">stack</option>
+            <option value="tile:columns">columns</option>
+            <option value="tile:grid">grid</option>
+            <option value="tile:hex">honeycomb</option>
           </select>
         </>
       )}
 
-      <button
-        type="button" className="ml-auto haz-dim hover:text-[rgb(var(--haz-accent))]"
-        onClick={onViews} title="ctrl-shift-K"
-      >
-        arrangements
-      </button>
-      <button
-        type="button" className="haz-dim hover:text-[rgb(var(--haz-accent))]"
-        onClick={onPalette} title="ctrl-K"
-      >
-        commands
-      </button>
-      <button type="button" className="haz-accent" onClick={onReactor}>reactor</button>
-      <button type="button" className="haz-dim hover:text-[rgb(var(--haz-accent))]" onClick={() => setMenu((open) => !open)}>
-        settings
-      </button>
+      <span className="ml-auto" />
+      <Key onClick={onViews} title="Arrangements (ctrl-shift-K)"><ArrangementsIcon /></Key>
+      <Key onClick={onPalette} title="Commands (ctrl-K)"><CommandsIcon /></Key>
+      <Key onClick={onReactor} title="Reactor: every atom you can place"><ReactorIcon /></Key>
+      <Key onClick={() => setMenu((open) => !open)} title="Settings" active={menu}><SettingsIcon /></Key>
 
       {menu && (
         <div
@@ -176,7 +226,9 @@ function Strip({ onReactor, onPalette, onViews, selected }: {
   );
 }
 
-function Surface({ onTheme }: { onTheme(): void }) {
+function Surface({ onTheme, snapMode, onSnapMode }: {
+  onTheme(): void; snapMode: boolean; onSnapMode(next: boolean): void;
+}) {
   const store = useLatticeStore();
   const { lattice, dispatch, undo, redo, canUndo, canRedo, replace } = store;
   const [selected, setSelected] = useState<string | null>(null);
@@ -233,11 +285,12 @@ function Surface({ onTheme }: { onTheme(): void }) {
       case 'reactor': setReactor(true); break;
       case 'views': setViews(true); break;
       case 'theme': onTheme(); break;
+      case 'snap': onSnapMode(!snapMode); break;
       case 'forget': forgetStoredLattice(); window.location.reload(); break;
       case 'legacy': void returnToLegacy(); break;
       default: break;
     }
-  }, [context, dispatch, replace, undo, redo, onTheme]);
+  }, [context, dispatch, replace, undo, redo, onTheme, onSnapMode, snapMode]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -257,7 +310,7 @@ function Surface({ onTheme }: { onTheme(): void }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [dispatch]);
 
-  const selection = useMemo(() => ({ selected, onSelect: setSelected }), [selected]);
+  const selection = useMemo(() => ({ selected, onSelect: setSelected, snapMode }), [selected, snapMode]);
   const focused = lattice.focused ? findMolecule(lattice, lattice.focused) : null;
 
   return (
@@ -267,6 +320,8 @@ function Surface({ onTheme }: { onTheme(): void }) {
         onPalette={() => setPalette(true)}
         onViews={() => setViews(true)}
         selected={selected}
+        snapMode={snapMode}
+        onSnapMode={onSnapMode}
       />
       <main className="relative min-h-0 flex-1">
         {focused
@@ -305,6 +360,7 @@ function Surface({ onTheme }: { onTheme(): void }) {
 
 export function HazmatShell() {
   const [theme, chooseTheme] = useTheme();
+  const [snapMode, chooseSnapMode] = useSnapMode();
   const { plugins } = usePluginRegistry();
 
   // Native atoms first, then the panels. A plugin switched on while Hazmat is open re-runs this,
@@ -341,7 +397,11 @@ export function HazmatShell() {
     <div className="hazmat flex h-screen w-screen flex-col overflow-hidden" data-hazmat-theme={theme}>
       <PluginHostProvider context={context}>
         <LatticeProvider>
-          <Surface onTheme={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')} />
+          <Surface
+            onTheme={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}
+            snapMode={snapMode}
+            onSnapMode={chooseSnapMode}
+          />
         </LatticeProvider>
       </PluginHostProvider>
     </div>

@@ -31,6 +31,15 @@ export const ATOM_MIME = 'application/x-hazmat-atom';
 interface SelectionValue {
   selected: string | null;
   onSelect(id: string): void;
+  /**
+   * Whether dragging a card next to another joins them.
+   *
+   * Off by default, and a mode rather than a constant, because the two gestures want opposite
+   * things: placing a card freely means putting it exactly where you let go, and snapping means
+   * the surface overriding that. A DAW makes the same choice for the same reason, and puts the
+   * switch where you can see its state without hunting.
+   */
+  snapMode: boolean;
 }
 
 /** Where a drag would land: one region, one zone, for the whole surface. */
@@ -52,7 +61,8 @@ interface ShellValue extends SelectionValue {
 }
 
 const SelectionContext = createContext<ShellValue>({
-  selected: null, onSelect: () => {}, dock: null, setDock: () => {}, snap: null, setSnap: () => {},
+  selected: null, onSelect: () => {}, snapMode: false,
+  dock: null, setDock: () => {}, snap: null, setSnap: () => {},
 });
 
 export function SelectionProvider({ value, children }: { value: SelectionValue; children: ReactNode }) {
@@ -268,7 +278,7 @@ function Placed({ molecule, rect, z, cellId, siblings }: {
   siblings: readonly { id: string; rect: { x: number; y: number; width: number; height: number } }[];
 }) {
   const { dispatch, dispatchAll } = useLatticeStore();
-  const { setDock, setSnap } = useSelection();
+  const { setDock, setSnap, snapMode } = useSelection();
   const frame = useRef<HTMLDivElement>(null);
   const landing = useRef<DockState | null>(null);
   const joining = useRef<SnapState | null>(null);
@@ -306,7 +316,9 @@ function Placed({ molecule, rect, z, cellId, siblings }: {
        * the outer band of its own region.
        */
       const here = { x: origin.x + dx, y: origin.y + dy, width: origin.width, height: origin.height };
-      const near = snapFor(here, siblings.filter((other) => other.id !== molecule.id), box);
+      const near = snapMode
+        ? snapFor(here, siblings.filter((other) => other.id !== molecule.id), box)
+        : null;
       if (near) {
         const state = { ...near, cell: cellId };
         joining.current = state;

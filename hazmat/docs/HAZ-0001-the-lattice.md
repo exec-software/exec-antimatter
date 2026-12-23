@@ -281,6 +281,12 @@ side are one two-atom molecule arranged in columns.
 dragged one thing next to another because they belong together. A cluster arranges itself by one
 rule, so it makes rows, columns and grids -- not arbitrary shapes.
 
+Snap is a **mode, and it is off by default**. The two gestures want opposite things: placing a
+card freely means putting it exactly where you let go, and snapping means the surface overriding
+that. Having the second happen unasked, in the middle of the first, is how a surface earns a
+reputation for fighting you. A DAW makes the same choice for the same reason and puts the switch
+where its state is visible.
+
 **A layout card** holds a region of its own and can nest splits to any depth. Deliberate and
 exact, and the answer whenever a cluster is not enough: an L, a sidebar inside a panel, a
 dashboard inside a dashboard.
