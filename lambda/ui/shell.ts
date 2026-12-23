@@ -45,6 +45,14 @@ export interface ShellControls {
   /** What the person has selected, which decides whether the region controls appear. */
   selected: string | null;
   /**
+   * The card they last touched, which the properties pane is about (LAM-0005).
+   *
+   * Published rather than read from the selection context, for the reason this whole handle
+   * exists: a card is rendered by the registry, and the launcher drawn as a card must see the
+   * same focus as the launcher drawn as an overlay.
+   */
+  card: string | null;
+  /**
    * Run a command by id, and place an atom into the selected region.
    *
    * Here rather than reachable from the lattice store, because neither is only a lattice change:

@@ -38,6 +38,16 @@ interface SelectionValue {
   selected: string | null;
   onSelect(id: string): void;
   /**
+   * The card you last touched, wherever it lives.
+   *
+   * Distinct from `selected`, which is a *region*. A region is where a new piece would go; a
+   * card is a thing with properties, connections and a state -- and LAM-0005 asks for one pane
+   * that is always about the card you are looking at. Keeping them apart is also what lets you
+   * select a region and still see what the card you came from was set to.
+   */
+  card: string | null;
+  onCard(id: string): void;
+  /**
    * Whether dragging a card next to another joins them.
    *
    * Off by default, and a mode rather than a constant, because the two gestures want opposite
@@ -67,7 +77,7 @@ interface ShellValue extends SelectionValue {
 }
 
 const SelectionContext = createContext<ShellValue>({
-  selected: null, onSelect: () => {}, snapMode: false,
+  selected: null, onSelect: () => {}, card: null, onCard: () => {}, snapMode: false,
   dock: null, setDock: () => {}, snap: null, setSnap: () => {},
 });
 
@@ -227,6 +237,19 @@ export function useAttentionClass(molecule: string): string {
 
 export function MoleculeView({ molecule }: { molecule: Molecule }) {
   const attention = useAttentionClass(molecule.id);
+  const { onCard } = useSelection();
+  /*
+    Touching a card makes it the one the properties pane is about (LAM-0005).
+
+    On the capture phase and without stopping anything, exactly like bringing a card to the
+    front: noticing which card you touched is a side effect of having touched it, not a
+    consumption of the click, so every control inside the card still works.
+
+    Here rather than on `Placed`, because a card is a card in every home. The first wiring of
+    bringing-to-front made that mistake and the shipped arrangement -- mounts all the way down --
+    was left out of it entirely.
+  */
+  const touch = () => onCard(molecule.id);
   /*
     Here rather than only on a free-floating card. A molecule in a mount is just as capable of
     having something wrong with it, and the first wiring put this on `Placed` alone -- so the
@@ -257,6 +280,8 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
   // A layout card is its region. Rendering it through the same CellView is what makes a dashboard
   // inside a dashboard behave exactly like one at the top level, splitting and all.
   if (molecule.layout) {
+    // A layout card is a region wearing a card. What you touch inside it is a card of its own,
+    // and that is the one the pane should follow, so this one does not claim the touch.
     return (
       <div ref={frame} className={`h-full min-h-0 w-full min-w-0 ${attention}`}>
         <CellView cell={molecule.layout} />
@@ -266,7 +291,11 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
 
   const many = atomsOf(molecule).length > 1;
   return (
-    <div ref={frame} className={`flex h-full min-h-0 w-full min-w-0 flex-col ${attention}`}>
+    <div
+      ref={frame}
+      className={`flex h-full min-h-0 w-full min-w-0 flex-col ${attention}`}
+      onPointerDownCapture={touch}
+    >
       {atomsOf(molecule).map((instance) => {
         const spec = atomSpec(instance.atom);
         const minimum = spec?.size.minPixels;

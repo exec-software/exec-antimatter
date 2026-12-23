@@ -92,7 +92,7 @@ export function LauncherCard() {
   useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
   const shell = shellControls();
   if (!shell) return <Adrift what="launcher" />;
-  return <Launcher open onClose={() => {}} target={shell.selected} home="card" />;
+  return <Launcher open onClose={() => {}} target={shell.selected} focused={shell.card} home="card" />;
 }
 
 /**

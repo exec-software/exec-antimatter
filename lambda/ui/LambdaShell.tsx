@@ -32,7 +32,7 @@ import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
 import { useWires } from './flow';
 import { Launcher } from './Launcher';
-import { anyCleared, findCell, firstFieldOf, visibleAtom } from '../core/lattice';
+import { anyCleared, findCell, findMolecule, firstFieldOf, visibleAtom } from '../core/lattice';
 import { atomSpec } from './registry';
 import { actionFor } from '../core/keys';
 import { Bar, WindowCorner } from './Bar';
@@ -181,6 +181,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   }, []);
 
   const [selected, setSelected] = useState<string | null>(null);
+  /** The card the properties pane is about: the last one touched. See LAM-0005. */
+  const [card, setCard] = useState<string | null>(null);
   const [reactor, setReactor] = useState(false);
   const [palette, setPalette] = useState(false);
   // Read once: changing how long the window waits should not depend on a live settings channel
@@ -245,6 +247,15 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   useEffect(() => {
     if (selected && !findCell(lattice, selected)) setSelected(null);
   }, [lattice, selected]);
+
+  /*
+    The same for the focused card: a card can be closed, detached or undone away, and a pane
+    still offering settings for one that is gone is worse than a pane offering none -- every
+    control in it would refuse with "no atom <id>".
+  */
+  useEffect(() => {
+    if (card && !findMolecule(lattice, card)) setCard(null);
+  }, [lattice, card]);
 
   const context = useMemo<CommandContext>(
     () => ({
@@ -330,7 +341,10 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     return () => window.removeEventListener('keydown', onKey);
   }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo, flickTo]);
 
-  const selection = useMemo(() => ({ selected, onSelect: setSelected, snapMode }), [selected, snapMode]);
+  const selection = useMemo(
+    () => ({ selected, onSelect: setSelected, card, onCard: setCard, snapMode }),
+    [selected, card, snapMode],
+  );
 
   /*
     What the bar can do, published for whichever bar is drawing -- the chrome one, or a card on
@@ -351,6 +365,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     snapMode,
     setSnapMode: onSnapMode,
     selected,
+    card,
     runCommand,
     placeAtom: place,
     theme,
@@ -402,7 +417,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         <Background />
         <CellView cell={lattice.root} />
         {layer === 'wiring' && <Wiring lattice={lattice} />}
-        <Launcher open={reactor} onClose={() => setReactor(false)} target={selected} />
+        <Launcher open={reactor} onClose={() => setReactor(false)} target={selected} focused={card} />
         {developer && instruments && harness && (
           <Instruments harness={harness} onClose={() => setInstruments(false)} />
         )}

@@ -21,7 +21,9 @@
  */
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { type Block, type ShippedView, defaultView, search, packagesRevision, subscribePackages } from '../core/packages';
+import { findMolecule } from '../core/lattice';
 import { useLatticeStore } from './lattice-state';
+import { Properties } from './Properties';
 import { catalogue, subscribeCatalogue } from './registry';
 import { searchAtoms } from '../core/atom';
 import { CloseIcon } from './icons';
@@ -73,11 +75,22 @@ function ViewRow({ view, onOpen }: { view: ShippedView; onOpen(view: ShippedView
   );
 }
 
-export function Launcher({ open, onClose, target, home = 'overlay' }: {
+export function Launcher({ open, onClose, target, focused, home = 'overlay' }: {
   open: boolean;
   onClose(): void;
   /** The selected cell, if there is one: a piece should land where you were looking. */
   target: string | null;
+  /**
+   * The card you last touched, whose properties this leads with.
+   *
+   * LAM-0005 says the pane *becomes* that card's properties and goes back to being the catalogue
+   * when nothing is focused. Softened here to leading with them, because the two are not
+   * exclusive in practice: the commonest reason this is open at all is to put another piece next
+   * to the one you are looking at, and a pane that hid the catalogue the moment you touched a
+   * card would make that impossible. The ordering carries the same claim -- what you are looking
+   * at comes first.
+   */
+  focused?: string | null;
   /**
    * Which home this is drawing in.
    *
@@ -89,6 +102,7 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
   home?: 'overlay' | 'card';
 }) {
   const { dispatch, adopt, lattice } = useLatticeStore();
+  const card = focused ? findMolecule(lattice, focused)?.molecule ?? null : null;
   const [query, setQuery] = useState('');
   const [opened, setOpened] = useState<string | null>(null);
   /*
@@ -175,6 +189,20 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
             className="lam-dim hover:text-[rgb(var(--lam-accent))]"><CloseIcon /></button>
         )}
       </header>
+
+      {/*
+        What you are looking at, before what you could add.
+
+        An atom's schema has always been there and nothing could write to it: see
+        `Properties.tsx`. This is where it is reachable from, because the pane that answers
+        "what about this thing" and the pane that answers "what could be here" are the same pane
+        in LAM-0005, and building two would be two places to look for one control.
+      */}
+      {card && (
+        <div className="shrink-0" style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.2)' }}>
+          <Properties molecule={card} lattice={lattice} />
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 p-3">
         {found.length === 0 && unclaimed.length === 0 && (

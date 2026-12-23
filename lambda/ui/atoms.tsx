@@ -189,7 +189,19 @@ export function registerNativeAtoms(): void {
     keywords: ['clock', 'time', 'zone', 'utc'],
     category: 'Lambda',
     origin: 'native',
-    accepts: { zone: { type: 'string', description: 'An IANA time zone, or blank for this machine' } },
+    /*
+      Three properties, of three types, because until the properties pane existed a schema with
+      anything but a string in it would have been a declaration nobody could reach. A clock that
+      can only be 24-hour and can only show seconds is not a clock somebody chose; it is the one
+      that happened to be written.
+    */
+    accepts: {
+      zone: { type: 'string', description: 'An IANA time zone, or blank for this machine' },
+      hours: {
+        type: 'enum', description: 'How the hour is counted', values: ['24', '12'], default: '24',
+      },
+      seconds: { type: 'boolean', description: 'Show seconds', default: true },
+    },
     size: { width: 0.18, height: 0.16, minPixels: { width: 130, height: 70 } },
     repeatable: true,
   }, ({ instance, props }) => <Clock instance={instance} props={props} />);

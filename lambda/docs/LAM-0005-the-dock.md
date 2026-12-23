@@ -58,9 +58,22 @@ question is "what could be here", and with something selected it is "what about 
 exactly what a properties pane renders. It was written for a different reason and turns out to be
 the right shape, which usually means the model was right.
 
-What is missing is the live half: a pane showing a card's *state* rather than only its settings,
-and -- per [LAM-0003](LAM-0003-controls.md) -- an agent able to put something in it that the
-author of the card never anticipated.
+**Built**, as `lambda/ui/Properties.tsx`, leading the Reactor rather than replacing it: the two
+are not exclusive in practice, because the commonest reason the pane is open at all is to put
+another piece next to the one you are looking at, and a pane that hid the catalogue the moment
+you touched a card would make that impossible. The ordering carries the claim instead.
+
+What it cost to build was nothing, and that is the point worth recording: the schema was already
+declared, `set-atom-props` was already an operation, already classified by policy and already
+covered by tests. The only missing piece was something a person could touch. Until it existed,
+**every atom's schema was unreachable** -- the Reactor placed everything with `props: {}`, so two
+clocks showing the same time zone was not a missing feature, it was the only possible outcome.
+The first thing the pane revealed is that no shipped atom declared anything but a string, which
+is what a schema dialect looks like when three quarters of it has never been used.
+
+What is still missing is the live half: a pane showing a card's *state* rather than only its
+settings, and -- per [LAM-0003](LAM-0003-controls.md) -- an agent able to put something in it
+that the author of the card never anticipated.
 
 ### What this asks of a package
 
@@ -107,11 +120,18 @@ does not get discovered late.
 
 ## Moving between desktops
 
-**Scope: universal. Cheap, and not built.** A hotkey that scrolls through saved arrangements the
-way you flip through albums -- one gesture, held, with the arrangements going past, rather than a
-list to open and an item to pick. The overview exists; what is missing is the hands-on-keys way
-through it.
+**Scope: universal. Built.** ctrl-alt-left and ctrl-alt-right walk the shelf, borrowed from the
+chord every Linux desktop already uses for the thing an arrangement most resembles. A switcher
+shows the shape you landed on, the ones either side of it, the name, the note and where you are
+in the shelf, and fades -- because a flick with nothing to look at asks you to work out where you
+are from the surface itself, which is exactly what flicking is meant to avoid.
 
-And each arrangement wants **a description under its name**. A grid of schematics tells you what
-shape an arrangement is, which is not the same as what it is *for*, and a month later the shape is
-not enough to tell "3D work" from "3D review".
+The shelf is a ring. An album has a last page, but with two or three arrangements a hard stop
+means the same chord works going one way and does nothing coming back, which reads as a broken
+key rather than as an edge.
+
+Each arrangement also carries **a description under its name**. A grid of schematics tells you
+what shape an arrangement is, which is not the same as what it is *for*, and a month later the
+shape is not enough to tell "3D work" from "3D review". The field had been in `View` and in the
+search index since the shelf existed, with nothing able to write one: every arrangement was
+findable by a description none of them could have.
