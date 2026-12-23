@@ -15,7 +15,7 @@ import { Composer, Conversations, Transcript } from './atoms/chat';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
-import { LauncherCard, PaletteCard } from './cards';
+import { LauncherCard, PaletteCard, ViewsCard } from './cards';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
 import { acceptAtomSwap } from './hot';
@@ -79,6 +79,24 @@ export function registerNativeAtoms(): void {
       <Identity name={typeof props.name === 'string' && props.name ? props.name : DEFAULT_IDENTITY} />
     </div>
   ));
+
+  registerAtom({
+    /*
+      The arrangements, on a shelf rather than in an album.
+
+      Switching from a card does not dismiss it, which is what makes comparing two arrangements
+      possible: back and forth, rather than committing to one and summoning the list again.
+    */
+    id: 'lambda.views',
+    title: 'Arrangements',
+    description: 'Every arrangement you have saved, to open, rename or search.',
+    keywords: ['arrangements', 'views', 'saved', 'dashboards', 'layouts', 'switch'],
+    category: 'Lambda',
+    origin: 'native',
+    accepts: {},
+    size: { width: 0.28, height: 0.5, minPixels: { width: 260, height: 180 } },
+    repeatable: false,
+  }, () => <ViewsCard />);
 
   registerAtom({
     /*

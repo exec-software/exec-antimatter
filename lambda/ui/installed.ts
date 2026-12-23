@@ -47,6 +47,12 @@ export function installShipped(): void {
         does: 'Everything you can do here, searchable, kept open rather than summoned.',
       },
       {
+        id: 'arrangements',
+        atom: 'lambda.views',
+        title: 'Arrangements',
+        does: 'Every arrangement you have saved, on a shelf rather than in an album.',
+      },
+      {
         id: 'installed',
         atom: 'lambda.launcher',
         title: 'Installed',

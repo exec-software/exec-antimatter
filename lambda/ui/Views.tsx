@@ -87,14 +87,24 @@ const ago = (at: number): string => {
   return `${Math.round(hours / 24)}d ago`;
 };
 
-export function Views({ open, onClose }: { open: boolean; onClose(): void }) {
+export function Views({ open, onClose, home = 'overlay' }: {
+  open: boolean;
+  onClose(): void;
+  /**
+   * As an overlay this is the album you flick through and leave. As a card it is a shelf: the
+   * arrangements you keep, in view, one click from any of them. Switching does not dismiss it,
+   * which is the point -- comparing two arrangements means going back and forth.
+   */
+  home?: 'overlay' | 'card';
+}) {
   const { views, activeId, open: openView, saveAs, rename, remove, search } = useLatticeStore();
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
 
   const found = useMemo(() => (query ? search(query) : views), [query, search, views]);
 
-  if (!open) return null;
+  const overlay = home === 'overlay';
+  if (overlay && !open) return null;
 
   return (
     <div
@@ -104,31 +114,38 @@ export function Views({ open, onClose }: { open: boolean; onClose(): void }) {
         part of the surface that is always meant to be available (LAM-0005). Settings learned
         this first; this is the same lesson, applied where it was missed.
       */
-      className="absolute inset-0 z-[80] flex flex-col overflow-auto"
-      style={{ background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }}
-      onMouseDown={onClose}
+      className={overlay
+        ? 'absolute inset-0 z-[80] flex flex-col overflow-auto'
+        : 'flex h-full min-h-0 w-full flex-col overflow-auto'}
+      style={overlay
+        ? { background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }
+        : undefined}
+      onMouseDown={overlay ? onClose : undefined}
     >
       <div className="flex items-center gap-3 px-4 py-3" onMouseDown={(event) => event.stopPropagation()}>
         <span className="text-[10px] uppercase lam-dim" style={{ letterSpacing: '0.18em' }}>Arrangements</span>
         <input
-          autoFocus
+          autoFocus={overlay}
           value={query}
           placeholder="search"
           className="ml-2 w-[260px] bg-transparent pb-1 text-[12px] outline-none lam-ink"
           style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.4)' }}
           onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => { if (event.key === 'Escape') onClose(); }}
+          onKeyDown={(event) => { if (overlay && event.key === 'Escape') onClose(); }}
         />
         <button
           type="button"
-          className="ml-auto text-[11px] lam-accent"
+          className="ml-auto shrink-0 text-[11px] lam-accent"
           onClick={() => saveAs(`Arrangement ${views.length + 1}`)}
         >
           save this one
         </button>
-        <button type="button" className="text-[11px] lam-dim hover:text-[rgb(var(--lam-accent))]" onClick={onClose}>
-          close
-        </button>
+        {/* A card closes by its own frame. A second close that did nothing would be worse than none. */}
+        {overlay && (
+          <button type="button" className="text-[11px] lam-dim hover:text-[rgb(var(--lam-accent))]" onClick={onClose}>
+            close
+          </button>
+        )}
       </div>
 
       <div
@@ -149,7 +166,7 @@ export function Views({ open, onClose }: { open: boolean; onClose(): void }) {
                 border: `1px solid rgb(var(--lam-${view.id === activeId ? 'accent' : 'line'}) / ${view.id === activeId ? 0.9 : 0.35})`,
                 background: 'rgb(var(--lam-field))',
               }}
-              onClick={() => { openView(view.id); onClose(); }}
+              onClick={() => { openView(view.id); if (overlay) onClose(); }}
               title={`Open ${view.name}`}
             >
               <div className="h-full w-full p-2">

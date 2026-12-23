@@ -30,6 +30,7 @@ import type { CommandContext } from '../core/commands';
 import { useLatticeStore } from './lattice-state';
 import { Launcher } from './Launcher';
 import { PaletteBody } from './Palette';
+import { Views } from './Views';
 import { shellControls, shellRevision, subscribeShell } from './shell';
 
 /** Said once, where a card needs a surface behind it and has not got one. */
@@ -90,4 +91,18 @@ export function LauncherCard() {
   const shell = shellControls();
   if (!shell) return <Adrift what="launcher" />;
   return <Launcher open onClose={() => {}} target={shell.selected} home="card" />;
+}
+
+/**
+ * The arrangements, on a shelf.
+ *
+ * As an overlay it is an album you flick through and leave. As a card it stays, and switching
+ * does not dismiss it -- which is the point, because comparing two arrangements means going back
+ * and forth rather than committing to one.
+ *
+ * It needs no shell: saving, renaming and opening an arrangement are all lattice-store work, and
+ * the store is available anywhere the surface renders.
+ */
+export function ViewsCard() {
+  return <Views open onClose={() => {}} home="card" />;
 }
