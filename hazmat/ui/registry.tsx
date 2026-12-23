@@ -91,8 +91,21 @@ export function renderAtom(instance: AtomInstance, cramped: boolean): ReactNode 
  * Called once at shell start and again whenever the plugin registry changes, since a plugin can
  * be switched on while Hazmat is open.
  */
+/** Tool window ids that a registered native atom has claimed. */
+function superseded(): Set<string> {
+  const claimed = new Set<string>();
+  for (const spec of catalogue()) {
+    for (const id of spec.supersedes ?? []) claimed.add(id);
+  }
+  return claimed;
+}
+
 export function adoptPluginToolWindows(): void {
-  for (const definition of toolWindows()) adoptToolWindow(definition);
+  const claimed = superseded();
+  for (const definition of toolWindows()) {
+    if (claimed.has(definition.id)) continue;
+    adoptToolWindow(definition);
+  }
 }
 
 /**

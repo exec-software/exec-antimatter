@@ -7,6 +7,7 @@
  * show what a reading should look like under HAZ-0002.
  */
 import { useEffect, useState } from 'react';
+import { registerDoomAtom } from './atoms/doom';
 import { allAtoms, walkCells } from '../core/lattice';
 import { useLatticeStore } from './lattice-state';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
@@ -94,6 +95,7 @@ function Clock({ props }: { props: Record<string, unknown> }) {
 }
 
 export function registerNativeAtoms(): void {
+  registerDoomAtom();
   registerAtom({
     id: 'hazmat.pending',
     title: 'Pending',

@@ -58,6 +58,15 @@ export interface AtomSpec {
   category: string;
   origin: AtomOrigin;
   accepts: AtomSchema;
+  /**
+   * Tool windows this atom replaces.
+   *
+   * Scope: application. An adapted panel is a legacy panel wearing a card; a native atom is the
+   * thing drawn properly. While both exist the Reactor would offer two of everything that has
+   * been done twice, so a native atom says which panel it supersedes and the adapter skips it.
+   * On Anomalous there are no panels to supersede and this does nothing.
+   */
+  supersedes?: readonly string[];
   size: SizeHint;
   /** True when several instances showing different things make sense — a gauge, not a composer. */
   repeatable: boolean;
