@@ -36,6 +36,7 @@ import { LAYERS, LAYER_SAYS, LAYER_TITLE, type Layer, layerThisSession, remember
 import { storedDeveloper, storeDeveloper } from './developer';
 import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
+import { useWires } from './flow';
 import { Wiring } from './Wiring';
 import { Notices } from './Notices';
 import { reportReloadsToImpulse } from './impulse-reload';
@@ -296,6 +297,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     permission belongs here rather than in the model being asked to behave.
   */
   /* What is on the page right now, so a notice can tell whether it has a card to live on. */
+  /* Values flow outside React, so the bus is told the connections rather than reading them. */
+  useWires(lattice.bonds);
+
   const present = useMemo(
     () => new Set(inspect(lattice).molecules.map((molecule) => molecule.id)),
     [lattice],

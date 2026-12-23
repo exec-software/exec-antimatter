@@ -94,7 +94,7 @@ export function registerNativeAtoms(): void {
     accepts: { zone: { type: 'string', description: 'An IANA time zone, or blank for this machine' } },
     size: { width: 0.18, height: 0.16, minPixels: { width: 130, height: 70 } },
     repeatable: true,
-  }, ({ props }) => <Clock props={props} />);
+  }, ({ instance, props }) => <Clock instance={instance} props={props} />);
 }
 
 export function registerChatAtoms(): void {

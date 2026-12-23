@@ -14,6 +14,7 @@
 import { useEffect, useState } from 'react';
 import { allAtoms, walkCells } from '../../core/lattice';
 import { useLatticeStore } from '../lattice-state';
+import { publish, useInput } from '../flow';
 
 export function Pending({ props }: { props: Record<string, unknown> }) {
   const of = typeof props.of === 'string' ? props.of : 'This';
@@ -46,17 +47,33 @@ export function LatticeReadout() {
 /** Text that stays where you put it. The simplest thing that proves props persist. */
 export function Note({ instance, props }: { instance: { id: string }; props: Record<string, unknown> }) {
   const { dispatch } = useLatticeStore();
-  const text = typeof props.text === 'string' ? props.text : '';
+  const own = typeof props.text === 'string' ? props.text : '';
+  /*
+    Wired input wins over typed text while something is feeding it, and the note says so rather
+    than quietly refusing to accept typing -- a text box that ignores the keyboard with no
+    explanation is the worst version of this.
+  */
+  const fed = useInput<string>(instance.id, 'text');
+  const text = fed !== undefined ? String(fed) : own;
+  useEffect(() => { publish(instance.id, 'written', text); }, [instance.id, text]);
   return (
+    <>
+    {fed !== undefined && (
+      <span className="pointer-events-none absolute right-1.5 top-1 z-10 text-[9px] uppercase tracking-wider lam-dim">
+        wired
+      </span>
+    )}
     <textarea
       className="h-full w-full resize-none bg-transparent px-3 py-2 text-[12px] outline-none lam-ink"
       style={{ border: 'none' }}
       value={text}
       placeholder="…"
+      readOnly={fed !== undefined}
       onChange={(event) => dispatch({
         kind: 'set-atom-props', atom: instance.id, props: { ...props, text: event.target.value },
       })}
     />
+    </>
   );
 }
 
@@ -65,12 +82,21 @@ export function Note({ instance, props }: { instance: { id: string }; props: Rec
  * secondary information smaller and dimmer beneath. Repeatable, so two of them with different
  * zones demonstrate that one atom type is many instances.
  */
-export function Clock({ props }: { props: Record<string, unknown> }) {
+export function Clock({ instance, props }: { instance: { id: string }; props: Record<string, unknown> }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
+  /*
+    Publishing is one line, and it should stay one line.
+
+    Anything an atom already computes for itself can be offered to the rest of the surface at
+    almost no cost, and the moment producing a value costs an atom real work -- a schema, a
+    registration, a lifecycle -- the honest answer for most atoms becomes "not worth it" and the
+    wiring layer stays empty.
+  */
+  useEffect(() => { publish(instance.id, 'time', now.toISOString()); }, [instance.id, now]);
   const zone = typeof props.zone === 'string' && props.zone ? props.zone : undefined;
   let time: string;
   let label: string;
