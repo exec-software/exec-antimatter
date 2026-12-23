@@ -12,7 +12,7 @@ import { storedUnderEitherName } from './renamed';
 // Importing the plugin barrel is what puts the builtin plugins in the registry; the legacy shell
 // does the same. Without it Lambda adopts an empty list and the Reactor holds only native atoms.
 import '../../renderer/src/plugins';
-import { PluginHostProvider, usePluginRegistry } from '../../renderer/src/plugins/host';
+import { PluginHostProvider, usePluginHost, usePluginRegistry } from '../../renderer/src/plugins/host';
 import type { AppPage } from '../../renderer/src/types';
 import type { PluginActionContext } from '../../renderer/src/plugins/types';
 import { Album } from './Album';
@@ -49,6 +49,7 @@ import { Views } from './Views';
 import { registerNativeAtoms } from './atoms';
 import { adoptPluginToolWindows } from './registry';
 import { adoptHostPages } from './host-pages';
+import { adoptPluginActions } from './plugin-commands';
 import { useChatSurface } from '../../renderer/src/chatSurface';
 import { installPluginPackages } from './plugin-packages';
 import './theme.css';
@@ -332,7 +333,23 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           break;
         }
         // Escape is what everyone already presses to leave something that filled the screen.
-        case 'leave': dispatch({ kind: 'unstage-molecule', molecule: null }); break;
+        /*
+          Escape closes what is on top, and only then leaves full screen.
+
+          The keymap already says leaving "is the one thing that must work from inside a text
+          box -- it is what people press when they feel stuck". That was half true: Escape got
+          through, and then unstaged a card while the palette stayed open on top of it, which is
+          exactly the trapped feeling the rule was written against. Innermost first, one press at
+          a time, because a key that dismisses four things at once is a key you learn to fear.
+        */
+        case 'leave':
+          if (palette) setPalette(false);
+          else if (reactor) setReactor(false);
+          else if (views) showViews(false);
+          else if (instruments) setInstruments(false);
+          else if (settings) setSettings(false);
+          else dispatch({ kind: 'unstage-molecule', molecule: null });
+          break;
         case 'stage': if (selected) dispatch({ kind: 'stage-molecule', molecule: selected }); break;
         case 'clear': dispatch({ kind: 'clear-surface', cleared: !anyCleared(lattice) }); break;
         case 'undo': undo(); break;
@@ -341,7 +358,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo, flickTo]);
+  }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo, flickTo,
+      palette, reactor, instruments]);
 
   const selection = useMemo(
     () => ({ selected, onSelect: setSelected, card, onCard: setCard, snapMode }),
@@ -501,6 +519,20 @@ export function LambdaShell() {
     // `hostPages` is deliberately absent: the signature is what decides, see above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pageSignature]);
+
+  /*
+    A plugin's actions, into the palette.
+
+    The legacy shell gives them a menu bar and a toolbar; Lambda draws neither, so without this
+    a plugin that contributes only actions is installed, running and unreachable. Re-adopted
+    whenever the plugin registry changes, which is when plugins are installed, enabled or
+    switched off -- the commands go with them.
+  */
+  const pluginRegistry = usePluginRegistry();
+  const pluginHost = usePluginHost();
+  useEffect(() => {
+    adoptPluginActions(pluginRegistry, pluginHost);
+  }, [pluginRegistry, pluginHost]);
 
   /**
    * A partial shell context, honestly partial.

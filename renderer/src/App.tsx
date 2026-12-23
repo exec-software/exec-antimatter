@@ -1690,15 +1690,30 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     // typing goes. Deferred a frame: the composer may have just been mounted by setPage.
     requestAnimationFrame(() => composerRef.current?.focus());
   };
+  /*
+    The desktop hotkeys, and which of them this shell is entitled to.
+
+    They are bound in the capture phase and stop propagation, so whatever they claim, no other
+    handler ever sees. Under Lambda three of the four claimed chords that point at chrome Lambda
+    does not draw: Mod+K focused a sidebar search box that is not on the page, Mod+B toggled a
+    sidebar that does not exist, and Mod+, opened the legacy settings page over a surface with
+    settings of its own. Worse, all three are chords Lambda publishes in its own keymap -- so the
+    palette's documented shortcut silently did nothing, which reads as a broken keymap rather
+    than as two layers disagreeing.
+
+    An action that is left out is skipped by the loop, and the press carries on to the surface.
+    `newChat` stays in both, because a new conversation is the application's, not the shell's.
+  */
+  const lambdaSurface = surface === 'lambda';
   useDesktopHotkeys({
     newChat: handleNewThread,
-    searchChats: () => {
+    searchChats: lambdaSurface ? undefined : () => {
       setSidebarOpen(true);
       if (page === 'environment') setPage('chat');
       requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-chat-search]')?.focus());
     },
-    settings: () => openSettings(),
-    toggleSidebar: () => setSidebarOpen((visible) => !visible),
+    settings: lambdaSurface ? undefined : () => openSettings(),
+    toggleSidebar: lambdaSurface ? undefined : () => setSidebarOpen((visible) => !visible),
   });
 
   // A review or skill action drafts its own message; it never overwrites an existing draft or sends.
@@ -2071,6 +2086,51 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     than duplicating its props is the whole point of the bridge: there is one way to send a
     message, and a change to it cannot land in one shell and miss the other.
   */
+  /*
+    The two things that live with the composer rather than in it: a steer waiting to be delivered
+    to a running turn, and the voice panel. They are defined here, beside the composer, because
+    both shells need them and the surface that was handed only the composer could neither steer a
+    turn in flight nor speak -- two controls that exist, are reachable by keyboard, and had
+    nowhere to appear.
+  */
+  const steerElement = activeTurn.steer && activeTurn.steer.runId === activeTurn.runId ? (
+    <div className="px-4">
+      <div className="mx-auto w-full max-w-3xl">
+        <PendingSteer
+          note={activeTurn.steer.note}
+          delivered={activeTurn.steer.delivered}
+          onEdit={() => {
+            const note = activeTurn.steer?.note ?? '';
+            handleCancelSteer();
+            composerRef.current?.setText(note);
+          }}
+          onCancel={handleCancelSteer}
+          onSteerNow={handleSteerNow}
+        />
+      </div>
+    </div>
+  ) : null;
+
+  const voiceElement = voiceOpen ? (
+    <div className="mx-auto max-h-[48vh] w-full max-w-3xl shrink-0 overflow-y-auto px-4 pb-2">
+      {voiceLoadError && <p role="alert" className="mb-2 text-xs text-danger">{voiceLoadError} <button onClick={loadVoice} className="underline">Retry</button></p>}
+      {!voiceConfiguration ? <p className="text-xs text-ink-3">Loading voice sources…</p> : (
+        <>
+          <p className="mb-1 px-1 text-[10px] text-ink-3">Input: {voiceConfiguration.settings.inputModel || 'not configured'} · Replies: {voiceConfiguration.settings.speechEnabled ? voiceConfiguration.settings.speechModel : 'text only'} · Coding: {selectedModel?.name ?? selectedModel?.id ?? 'choose a chat model'}</p>
+          <VoicePanel
+            voice={voice}
+            onClose={() => setVoiceOpen(false)}
+            onOpenSettings={() => { voice.stop(); openSettings({ section: 'voice' }); }}
+            onInsertDraft={(text) => {
+              const draft = composerRef.current?.currentDraft().text ?? '';
+              composerRef.current?.setText([draft, text].filter(Boolean).join('\n\n'));
+            }}
+          />
+        </>
+      )}
+    </div>
+  ) : null;
+
   const composerElement = (
   <ChatComposer
     variant={promptDock ? 'band' : 'float'}
@@ -2501,7 +2561,14 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       />
     ),
     error: activeTurn.error,
-    composer: composerElement,
+    /* The prompt area: the composer, and the two things that live with it. */
+    composer: (
+      <>
+        {steerElement}
+        {voiceElement}
+        {composerElement}
+      </>
+    ),
     conversations: threads.map((thread) => ({
       id: thread.id,
       title: thread.title || 'New conversation',
@@ -2674,37 +2741,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
 
                   <ChatDiagnostics messages={activeThread?.messages ?? []} />
 
-                  {activeTurn.steer && activeTurn.steer.runId === activeTurn.runId && (
-                    <div className="px-4">
-                      <div className="mx-auto w-full max-w-3xl">
-                        <PendingSteer
-                          note={activeTurn.steer.note}
-                          delivered={activeTurn.steer.delivered}
-                          onEdit={() => {
-                            const note = activeTurn.steer?.note ?? '';
-                            handleCancelSteer();
-                            composerRef.current?.setText(note);
-                          }}
-                          onCancel={handleCancelSteer}
-                          onSteerNow={handleSteerNow}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {voiceOpen && <div className="mx-auto max-h-[48vh] w-full max-w-3xl shrink-0 overflow-y-auto px-4 pb-2">
-                    {voiceLoadError && <p role="alert" className="mb-2 text-xs text-danger">{voiceLoadError} <button onClick={loadVoice} className="underline">Retry</button></p>}
-                    {!voiceConfiguration ? <p className="text-xs text-ink-3">Loading voice sources…</p> : <>
-                      <p className="mb-1 px-1 text-[10px] text-ink-3">Input: {voiceConfiguration.settings.inputModel || 'not configured'} · Replies: {voiceConfiguration.settings.speechEnabled ? voiceConfiguration.settings.speechModel : 'text only'} · Coding: {selectedModel?.name ?? selectedModel?.id ?? 'choose a chat model'}</p>
-                      <VoicePanel voice={voice} onClose={() => setVoiceOpen(false)} onOpenSettings={() => {
-                        voice.stop(); openSettings({ section: 'voice' });
-                      }}
-                        onInsertDraft={(text) => {
-                          const draft = composerRef.current?.currentDraft().text ?? '';
-                          composerRef.current?.setText([draft, text].filter(Boolean).join('\n\n'));
-                        }} />
-                    </>}
-                  </div>}
+                  {steerElement}
+                  {voiceElement}
                   <PromptSurface docked={promptDock} layout={toolWindows}>
                   {composerElement}
                   </PromptSurface>

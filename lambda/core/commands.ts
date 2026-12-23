@@ -58,6 +58,25 @@ export interface Command extends Searchable {
 const needsCell = (context: CommandContext) => context.selected !== null;
 
 /**
+ * Commands contributed from outside this file, by source.
+ *
+ * The palette is where an action goes when the interface that used to hold it is gone. Lambda
+ * draws no menu bar and no toolbar, so a plugin's actions -- which the legacy shell put in both
+ * -- would otherwise have nowhere at all to appear, and a plugin contributing only actions would
+ * be installed, running and completely unreachable.
+ *
+ * Keyed by source so re-adopting replaces rather than piles up, and so a plugin switched off
+ * takes its commands with it. Same shape as the package and atom registries, for the same
+ * reason: topology stays out of this repository.
+ */
+const adopted = new Map<string, readonly Command[]>();
+
+export function adoptCommands(source: string, list: readonly Command[]): void {
+  if (list.length === 0) adopted.delete(source);
+  else adopted.set(source, list);
+}
+
+/**
  * Built fresh per call rather than held as a constant, so a command's availability is always
  * asked of the current arrangement instead of a remembered one.
  */
@@ -309,6 +328,8 @@ export function commands(): Command[] {
       run: () => ({ lattice: preset.build() }),
     });
   }
+
+  for (const contributed of adopted.values()) list.push(...contributed);
 
   return list;
 }
