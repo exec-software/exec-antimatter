@@ -110,6 +110,33 @@ the more obvious drawing of an atom and completely illegible at fourteen pixels:
 four times within a few pixels and it reads as a smudge. One orbit, which is also what the
 existing `AtomIndicator` draws.
 
+## Let the eye close the shape
+
+The buffer card's frame is four corner marks with nothing joining them, and people read a window
+there anyway. They fill in the four edges that were never drawn, and they do it without noticing
+they are doing it.
+
+That is worth naming because it is the most useful trick available here, and it is not a trick --
+it is how seeing works. Given enough of a shape, the eye supplies the rest, and the supplied part
+is perceived just as strongly as the drawn part. Four corners carry a rectangle. Two ticks carry
+an axis. A gap in a line is still a line.
+
+What it buys is the thing this whole document is trying to buy: **the quiet of drawing almost
+nothing, with the legibility of having drawn it all**. Every edge not drawn is one less line
+competing for attention, and nothing is lost, because the shape still arrives.
+
+It buys something else that matters more for where this is going. A closed rectangle makes a
+promise -- a title bar, controls, a thing you manage. Corner marks make no promise, so a card
+shaped enough to be picked up instantly is still free to become something that is not a window at
+all. People bring forty years of window habits and those habits mostly work; then the thing turns
+out to snap to other cards, go full screen without taking over, and hold a region of its own, and
+none of that contradicts the shape they read. A new idea got picked up without anyone being
+asked to learn it.
+
+So the rule, when a shape is needed: **draw the corners, the ends, the joints -- the places the
+eye actually looks -- and leave the spans alone.** Draw the whole outline only when the outline is
+the information.
+
 ## What this cannot reach, here
 
 **Scope: application.** Hazmat styles what it draws. Antimatter's existing panels were written for
