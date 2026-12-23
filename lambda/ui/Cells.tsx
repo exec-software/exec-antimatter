@@ -374,7 +374,7 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
   rolled?: boolean;
 }) {
   const { dispatch, dispatchAll, dispatchQuietly } = useLatticeStore();
-  const { setDock, setSnap, snapMode } = useSelection();
+  const { onCard, setDock, setSnap, snapMode } = useSelection();
   const frame = useRef<HTMLDivElement>(null);
   const landing = useRef<DockState | null>(null);
 
@@ -538,6 +538,13 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
         what it holds paints to its own edges.
       */}
       <div
+        /*
+          Taking hold of a card by its handle is touching that card, and until the handle had
+          space of its own nobody could: `touch` is on the card's contents, and the strip is not
+          its contents. So the one gesture that is unambiguously about a card -- grabbing it --
+          was the one that did not tell the pane which card you meant.
+        */
+        onPointerDownCapture={() => onCard(molecule.id)}
         className="lam-chrome relative z-20 flex shrink-0 items-center gap-2 px-1.5 text-[10px] lam-dim"
         style={{ height: CARD_CHROME }}
       >

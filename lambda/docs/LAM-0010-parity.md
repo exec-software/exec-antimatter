@@ -182,9 +182,13 @@ The quickest honest pass, in order, because each step leaves you somewhere the n
 4. Press Ctrl-K and type what you want. Press Escape.
 5. Press Ctrl-O and drop a panel on the page. Drag it somewhere. Press Ctrl-Shift-F to take it
    full screen, Escape to put it back.
-6. Save the arrangement, make another, describe it, and flick between them with Ctrl-Alt-Left
+6. Leave full screen and take the application apart: grab the card by the strip along its top
+   edge, press the middle button. The rail, the transcript and the composer become three cards
+   exactly where they already were. Move one. Put them back with "Put the cards on this page
+   together" in the palette -- move nothing first and you get the card you started with.
+7. Save the arrangement, make another, describe it, and flick between them with Ctrl-Alt-Left
    and Ctrl-Alt-Right.
-7. Open Settings from the bar: that is Lambda's own. The application's settings are a card --
+8. Open Settings from the bar: that is Lambda's own. The application's settings are a card --
    find "Settings" in the Reactor under Antimatter screens, or in the palette.
-8. Break something on purpose: stop the model mid-turn, or point it at a source that is down.
+9. Break something on purpose: stop the model mid-turn, or point it at a source that is down.
    The card should go amber and say why.

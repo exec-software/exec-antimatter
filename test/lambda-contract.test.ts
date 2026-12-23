@@ -150,3 +150,38 @@ test('the surface is given the pages, and Lambda is the only thing that reads th
   assert.match(hostLiteral(host), /pages:\s*hostPages/);
   assert.match(read('lambda/ui/LambdaShell.tsx'), /adoptHostPages/);
 });
+
+/**
+ * A card's handle is part of the card.
+ *
+ * This is a source check for the same reason the others are, and it exists because the gap it
+ * guards was invisible and cost two commands. `touch` -- which tells the surface which card you
+ * mean -- sits on the card's *contents*. The strip of controls along the top is not its
+ * contents, so for as long as the strip was an overlay nobody could reach it anyway and it did
+ * not matter. The moment the strip became space you are meant to grab, grabbing a card by it
+ * stopped telling anything which card you had grabbed, and every command about "this card"
+ * silently went missing from the palette.
+ */
+test('taking hold of a card by its handle says which card you mean', () => {
+  const cells = read('lambda/ui/Cells.tsx');
+  const strip = cells.slice(cells.indexOf('lam-chrome relative'));
+  assert.ok(strip, 'the chrome strip should still be in Cells.tsx');
+
+  /* The handler on the strip itself, not inherited from a parent that may stop seeing it. */
+  const opening = strip.slice(0, strip.indexOf('>'));
+  const before = cells.slice(0, cells.indexOf('lam-chrome relative'));
+  const declaration = before.lastIndexOf('<div');
+  const element = cells.slice(declaration, cells.indexOf('>', cells.indexOf('lam-chrome relative')));
+  assert.match(element + opening, /onPointerDownCapture=\{\(\) => onCard\(molecule\.id\)\}/,
+    'the strip has to report the touch itself; its contents cannot do it for it');
+});
+
+test('the strip reserves its space rather than covering what the card holds', () => {
+  const cells = read('lambda/ui/Cells.tsx');
+  /* The grip in the bottom corner is absolute on purpose -- it is a corner, not a strip. */
+  const overlaid = (cells.match(/lam-chrome absolute[^"]*/g) ?? []).filter((found) => /top-0/.test(found));
+  assert.deepEqual(overlaid, [],
+    'an overlaid strip is a drag handle sitting on top of whatever the card is showing');
+  assert.match(cells, /style=\{\{ height: CARD_CHROME \}\}/, 'and the same height on every card');
+  assert.match(read('lambda/ui/frame.tsx'), /export const CARD_CHROME = \d+;/);
+});
