@@ -78,6 +78,14 @@ export interface ChatSurface {
    */
   transcript: ReactNode;
   /**
+   * The application's own conversation tree, with its projects.
+   *
+   * `conversations` is a list to draw however a surface likes; this is the filing system --
+   * projects, drag between them, the import sections -- and rebuilding it would be a second
+   * implementation free to disagree with the first about where a conversation actually is.
+   */
+  tree?: ReactNode;
+  /**
    * What the application is saying about the current turn: speed, context, what failed.
    *
    * Rendered by the host because it is dense, numeric and changes several times a second, and

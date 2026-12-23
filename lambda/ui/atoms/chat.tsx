@@ -142,6 +142,21 @@ export function Status() {
   return <div className="lam-hosted relative h-full min-h-0 overflow-auto">{chat.status}</div>;
 }
 
+/**
+ * The application's own conversation tree, with its projects.
+ *
+ * Beside the light list, not instead of it. The list is for finding a conversation, which is
+ * most of what anyone does with one; this is for filing it, which is rarer and has no honest
+ * reinterpretation -- a project manager rebuilt in the surface would be a second answer to
+ * "where is this conversation" and the wrong one half the time.
+ */
+export function Tree() {
+  const chat = useChatSurface();
+  if (!chat) return <Unhosted what="The conversation tree" />;
+  if (!chat.tree) return <div className="p-3 text-[11px] lam-dim">This host files its conversations elsewhere.</div>;
+  return <div className="lam-hosted relative h-full min-h-0 overflow-hidden">{chat.tree}</div>;
+}
+
 export function Composer() {
   const chat = useChatSurface();
   if (!chat) return <Unhosted what="The composer" />;

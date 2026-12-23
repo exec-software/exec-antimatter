@@ -11,7 +11,7 @@
  * exists to show what a reading should look like under LAM-0002.
  */
 import { DoomCard } from './atoms/doom';
-import { Composer, Conversations, Status, Transcript } from './atoms/chat';
+import { Composer, Conversations, Status, Transcript, Tree } from './atoms/chat';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
@@ -230,6 +230,18 @@ export function registerChatAtoms(): void {
     origin: 'native',
     keywords: ['chat', 'conversation', 'messages', 'transcript', 'history'],
   }, ({ instance }) => <Transcript instance={instance} />);
+
+  registerAtom({
+    id: 'antimatter.conversation-tree',
+    title: 'Conversations and projects',
+    description: "The application's own filing: projects, pinned, imported, and dragging between them.",
+    category: 'Antimatter',
+    accepts: {},
+    repeatable: false,
+    size: { width: 0.22, height: 0.8, minPixels: { width: 220, height: 280 } },
+    origin: 'adapted',
+    keywords: ['projects', 'folders', 'filing', 'sidebar', 'conversations', 'pinned', 'imported'],
+  }, () => <Tree />);
 
   registerAtom({
     id: 'lambda.chat.status',

@@ -1,6 +1,8 @@
 import { mergeTypedGuidance, settleRestoredTypedGuidance } from '../../src/api/typedGuidance';
 import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
 import { ChatSurfaceProvider, type ChatSurface, type HostPage, type PageControls } from './chatSurface';
+import Sidebar from './components/Sidebar/Sidebar';
+import { loadSidebarVisibility, SIDEBAR_VISIBILITY_EVENT, SIDEBAR_VISIBILITY_KEY } from './lib/sidebarVisibility';
 import { CHAT_VIEW_MODES } from './components/layout/ViewModeSwitch';
 import { LambdaShell } from '../../lambda/ui/LambdaShell';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -2131,6 +2133,66 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     </div>
   ) : null;
 
+  /*
+    The conversation tree: the application's own, with its projects.
+
+    Lambda's conversation list is a reinterpretation -- search, pins, groups, and the three
+    things you can do to a conversation. What it is not is a project manager: creating a project,
+    renaming one, dragging a conversation into it, and the import sections all live in this
+    component and nowhere else. Rebuilding that in the surface would be a second implementation
+    of the application's filing system, free to disagree with the first about where a
+    conversation actually is.
+
+    So it is handed over whole, the way the sixteen screens are, and Lambda offers both: the
+    light list for finding something, and this for filing it.
+  */
+  const [sidebarSections, setSidebarSections] = useState(loadSidebarVisibility);
+  useEffect(() => {
+    const local = () => setSidebarSections(loadSidebarVisibility());
+    const remote = (event: StorageEvent) => { if (event.key === SIDEBAR_VISIBILITY_KEY || event.key === null) local(); };
+    window.addEventListener(SIDEBAR_VISIBILITY_EVENT, local);
+    window.addEventListener('storage', remote);
+    return () => { window.removeEventListener(SIDEBAR_VISIBILITY_EVENT, local); window.removeEventListener('storage', remote); };
+  }, []);
+
+  /*
+    Which sections the tree shows, read from the same place the rail reads it and kept in step
+    with the box in Settings. Read once on mount and never again, and ticking "Projects" would
+    take effect on the next reload -- the setting is a chokepoint only if something listens.
+  */
+  const conversationTree = (
+    <div className="flex h-full min-h-0 flex-col">
+      <input
+        value={threadSearch}
+        placeholder="Search conversations"
+        onChange={(event) => setThreadSearch(event.target.value)}
+        className="m-2 shrink-0 rounded border border-line bg-surface-2 px-2 py-1 text-xs text-ink outline-none focus:border-primary"
+      />
+      <div className="min-h-0 flex-1 overflow-auto">
+        <Sidebar
+          visibility={sidebarSections}
+          threads={threads}
+          projects={sidebarWorkspace.state.projects}
+          pinned={pinned}
+          activeProjectId={activeProjectId}
+          activeThreadId={activeThreadId}
+          search={threadSearch}
+          workspace={sidebarWorkspace}
+          drafts={drafts}
+          working={workingThreads}
+          onSelectThread={handleSelectThread}
+          onSelectProject={handleSelectProject}
+          onOpenPinned={handleOpenPinned}
+          onUnpin={handleUnpin}
+          onDeleteThread={(id) => setPendingDelete(threads.find((thread) => thread.id === id) ?? null)}
+          onRenameThread={handleRenameThread}
+          onPinThread={handlePinThread}
+          onImportChats={(source) => { setImportSource(source); navigatePage('imports'); }}
+        />
+      </div>
+    </div>
+  );
+
   const composerElement = (
   <ChatComposer
     variant={promptDock ? 'band' : 'float'}
@@ -2561,6 +2623,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       />
     ),
     error: activeTurn.error,
+    tree: conversationTree,
     /* The prompt area: the composer, and the two things that live with it. */
     composer: (
       <>

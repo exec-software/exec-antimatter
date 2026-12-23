@@ -60,6 +60,7 @@ draw it its own way.
 | The sixteen screens | content | Settings, Comms, Cluster, Whiteboard and the rest, each with a `leave` and an `open`. |
 | The turn readout | content | Dense, numeric, several changes a second. A second telemetry display would be free to disagree with the first. |
 | The conversation list | data | Titles, groups, pins, which is streaming. A list is presentation. |
+| The conversation tree | content | Projects, dragging between them, the import sections. Rebuilding the filing system would be a second answer to "where is this conversation". |
 | Models, workloads, the active conversation | data | Same. |
 | View mode, and the modes there are | data + a setter | One setting for the host, so two transcript cards cannot disagree. |
 | Rename, pin, delete | optional callbacks | Drawn only when offered: a delete button for a host with no delete teaches that the list is broken. |
@@ -80,6 +81,8 @@ Checked in a running install unless marked.
 - **Writing and sending**, with attachments, the model picker, access, folders; steering a
   running turn; the voice panel.
 - **The sixteen screens**, each as a card, each still able to leave and to open another.
+- **Projects**: created, renamed, filed into by dragging, with the imported-chat sections --
+  the application's own tree, handed over whole as a card beside the light list.
 - **Plugin panels** -- thirteen of them -- as atoms, each plugin a package with a default
   arrangement.
 - **Plugin actions**, as commands in the palette, filed under the menu they came from.
@@ -100,7 +103,6 @@ Named, with what it would take, so nobody has to rediscover them.
 | Subagent inspector | The overlay in the legacy chat area for following an agent's work | The Agents panel is adopted and shows the same runs. Needs the overlay to stop measuring the legacy layout before it can be a card. |
 | Connected chats | The coordination panel, for a chat that is talking to another | Not reachable under Lambda at all: the panel is drawn by the legacy chat area, and the readout is handed over without its toggle rather than with a button that opens nothing. The honest fix is the panel as an atom. |
 | Chat diagnostics | A developer overlay on the transcript | Developer-only; the instruments panel covers most of it. |
-| Project management | Creating, renaming and moving projects | The rail *groups* by project and the dialog is not wired. One screen away from parity, and the commonest real gap. |
 | Docked prompt | The composer docking to an edge of the window | Lambda's answer is that you put the card where you want it, which is the same freedom by another route. Deliberately not ported. |
 | Tool windows | Dock, stripe, floating layer | Replaced, not missing: every panel is an atom and goes where you drop it. |
 | Window chrome | The legacy title bar | Replaced by Lambda's bar. |

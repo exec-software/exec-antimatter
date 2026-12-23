@@ -153,6 +153,12 @@ export function installShipped(): void {
         gives: ['text'],
       },
       {
+        id: 'tree',
+        atom: 'antimatter.conversation-tree',
+        title: 'Conversations and projects',
+        does: "The application's own filing, for when the light list is not enough.",
+      },
+      {
         id: 'status',
         atom: 'lambda.chat.status',
         title: 'Turn readout',
