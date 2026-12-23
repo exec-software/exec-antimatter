@@ -170,6 +170,8 @@ who has not seen the code:
 - [LAM-0009](LAM-0009-desktop-is-the-root.md) -- the desktop is the root; Antimatter is a card on
   it.
 - This one -- what shipping means.
+- [LAM-0011](LAM-0011-programs-are-shapes.md) -- what a program is: a shape rather than a thing
+  you run, and why the system is a harness rather than a place programs live.
 
 ## Trying it
 

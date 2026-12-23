@@ -113,6 +113,43 @@ the point of installing something is that it is new. Installing a package *expan
 driving it, post-cutoff, with no retraining. This knowledge cannot live in the model, because the
 model shipped first.
 
+### 2.5a Data is shapes, and the system is a harness
+
+The size of the change, stated plainly: this is a C-to-Haskell shift, not a refactor. The unit
+of thought stops being the program -- a fixed executable with an entry point, a window it owns
+and a boundary nobody crosses -- and becomes the shape.
+
+So the system is not a place programs live. It is a **harness**. Programs expose functionality
+(*export this through that*), what sits behind an export is a node, and nodes connect to other
+nodes the way Blueprints and Scratch blocks do. A virtual desktop is a **testbench**: somewhere
+a workflow is assembled out of whole program molecules or out of single pieces pulled from other
+applications.
+
+Data stops being something we organise. Organising it -- folders, formats, import, export, "save
+as" -- was always the overhead of a person being the only thing that could tell what a pile of
+bytes was. With AI as a co-partner rather than a feature inside one of the windows, that is a
+human coping strategy, not infrastructure. **Data is shapes**, and people are already learning to
+see them that way after two years of asking for outcomes instead of operating tools.
+
+The apple is the whole of it. Not the list of what an apple is made of, but: what *is* an apple,
+what does an apple *give* me, how do I *use* this apple somewhere else. Nothing in those three
+questions is about the file it arrived in or the application that wrote it.
+
+And it is the security model, not just the metaphor. Once functionality moves between programs
+the boundary that used to be the process is gone, so the check moves to the edge: every
+connection is a transaction, authenticated and authorised the whole way down through the kernel.
+A permission chain checked at every link is what lets a kit be taken apart safely; a wall round
+a program is what makes taking it apart impossible.
+
+**An entry is a dynamic unit.** Drag it and you get the whole program in its default view. Open
+it and you get what it exposes, piece by piece, with its layouts beside them -- the developer's
+shipped layouts, tagged and often already wired, and your own saved under the same entry. Which
+forces the ordering: the default view of a package is its **pieces**, and the assembled
+application is a layout you can take. A kit whose default is the glued-together model is not a
+kit.
+
+Long version: [LAM-0011](lambda/docs/LAM-0011-programs-are-shapes.md).
+
 ### 2.6 One pool, tagged
 
 Anomalous has no protected directories because it has no meaningful directories. Every file is a
@@ -189,7 +226,8 @@ lambda/ui/        React. Components-only modules are separate from registration 
   installed.ts    Antimatter declaring itself as a package
 lambda/sdk/       specification-only TypeScript. The OS's APIs, pseudo-coded here so the
                   logic is worked out before anything implements it.
-lambda/docs/      LAM-0000..0010. Read LAM-0000 first (scope markers).
+lambda/docs/      LAM-0000..0011. Read LAM-0000 first (scope markers), then LAM-0011
+                  for what a program is here and why the system is a harness.
 src/main/matrix.ts  compiles and runs Matrix programs via the NIL SDK
 ```
 
