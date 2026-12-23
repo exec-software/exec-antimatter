@@ -43,6 +43,13 @@ export type Operation =
   | { kind: 'collapse-cell'; cell: string }
   /** Fill the surface with one card, or clear that. A view of the page, not a change to it. */
   | { kind: 'focus-molecule'; molecule: string | null }
+  /**
+   * Snap one card onto another: they become a cluster, which is simply a molecule with more atoms.
+   * `before` puts the arriving atoms first, for a snap to the left or above.
+   */
+  | { kind: 'merge-molecules'; source: string; target: string; arrangement?: TileArrangement; before?: boolean }
+  /** Take an atom back out of a cluster, as its own card again. */
+  | { kind: 'detach-atom'; atom: string; at?: Rect }
   | { kind: 'resize-split'; cell: string; fractions: number[] }
   | { kind: 'set-arrangement'; cell: string; arrangement: TileArrangement }
   /** Change what kind of region a cell is, carrying its molecules across. */
@@ -290,6 +297,45 @@ export function applyOperation(
       }
       if (!findMolecule(lattice, operation.molecule)) return refuse(`no card ${operation.molecule}`);
       return settle(lattice.root, { focused: operation.molecule });
+    }
+
+    case 'merge-molecules': {
+      if (operation.source === operation.target) return refuse('a card cannot snap to itself');
+      const source = findMolecule(lattice, operation.source);
+      if (!source) return refuse(`no card ${operation.source}`);
+      const target = findMolecule(lattice, operation.target);
+      if (!target) return refuse(`no card ${operation.target}`);
+      // A layout card holds a region rather than atoms, so there is nothing to merge into it
+      // without silently throwing one of the two away.
+      if (source.molecule.layout || target.molecule.layout) {
+        return refuse('a layout card holds a region, so it does not snap together with a card');
+      }
+      const arriving = source.molecule.atoms;
+      const lifted = withoutMolecule(lattice.root, operation.source);
+      return settle(mapMolecule(lifted, operation.target, (molecule) => ({
+        ...molecule,
+        atoms: operation.before ? [...arriving, ...molecule.atoms] : [...molecule.atoms, ...arriving],
+        arrangement: operation.arrangement ?? molecule.arrangement ?? 'stack',
+      })));
+    }
+
+    case 'detach-atom': {
+      const found = findAtom(lattice, operation.atom);
+      if (!found) return refuse(`no atom ${operation.atom}`);
+      if (found.molecule.atoms.length < 2) return refuse('that card is already on its own');
+      const atom = found.molecule.atoms.find((entry) => entry.id === operation.atom)!;
+      const thinned = mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
+        ...molecule, atoms: molecule.atoms.filter((entry) => entry.id !== operation.atom),
+      }));
+      // findCell takes a lattice; here the tree has already been changed, so walk that.
+      const cell = [...walkCells(thinned)].find((entry) => entry.id === found.cell.id);
+      if (!cell) return refuse(`no cell ${found.cell.id}`);
+      const placed = intoCell(cell, {
+        id: `${operation.atom}-card`,
+        title: found.molecule.title,
+        atoms: [atom],
+      }, operation.at as Rect | undefined, undefined);
+      return typeof placed === 'string' ? refuse(placed) : settle(replaceCell(thinned, cell.id, placed));
     }
 
     case 'collapse-cell': {

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   type Cell, type Lattice, type Molecule,
-  LATTICE_VERSION, allAtoms, emptyLattice, findCell, findMolecule, isField, isSplit, isTile,
-  parentOf, replaceCell, validateLattice,
+  LATTICE_VERSION, allAtoms, emptyLattice, findAtom, findCell, findMolecule, isField, isSplit,
+  isTile, parentOf, replaceCell, validateLattice,
 } from '../hazmat/core/lattice';
 import { applyOperation, applyOperations } from '../hazmat/core/operations';
 import { type AtomSchema, type AtomSpec, defaultProps, resolveProps, searchAtoms } from '../hazmat/core/atom';
@@ -15,6 +15,7 @@ import {
   activeView, addView, libraryOf, readLibrary, recordActive, removeView, searchViews,
 } from '../hazmat/core/library';
 import { defaultLattice } from '../hazmat/core/presets';
+import { snapFor } from '../hazmat/core/snapping';
 
 const molecule = (id: string, atom = 'vitals.gauge'): Molecule => ({
   id, atoms: [{ id: `${id}-a`, atom, props: {} }],
@@ -492,4 +493,97 @@ test('the single arrangement stored before the shelf existed is kept, not discar
   // And anything unreadable falls back rather than throwing.
   assert.equal(readLibrary('{{{', defaultLattice).views.length, 1);
   assert.equal(readLibrary(null, defaultLattice).views.length, 1);
+});
+
+// --- snapping cards into clusters -----------------------------------------
+
+const card = (id: string, x: number, y: number, width = 0.2, height = 0.2) =>
+  ({ id, rect: { x, y, width, height } });
+
+test('a card snaps to the neighbour whose edge it is nearest', () => {
+  const box = { width: 1000, height: 800 };
+  // Sitting just to the right of a card at 0.2..0.4, and lined up with it.
+  const dragged = { x: 0.405, y: 0.3, width: 0.2, height: 0.2 };
+  const snap = snapFor(dragged, [card('a', 0.2, 0.3), card('b', 0.8, 0.8)], box);
+  assert.ok(snap);
+  assert.equal(snap.target, 'a');
+  assert.equal(snap.side, 'right');
+  assert.equal(snap.arrangement, 'columns', 'side by side makes a row');
+  const close = (actual: number, expected: number) => assert.ok(Math.abs(actual - expected) < 1e-9,
+    `${actual} is not ${expected}`);
+  close(snap.union.x, 0.2);
+  close(snap.union.y, 0.3);
+  close(snap.union.width, 0.405);
+  close(snap.union.height, 0.2);
+});
+
+test('stacking makes a column, and nothing near enough makes no snap', () => {
+  const box = { width: 1000, height: 800 };
+  const below = snapFor({ x: 0.2, y: 0.505, width: 0.2, height: 0.2 }, [card('a', 0.2, 0.3)], box);
+  assert.equal(below?.side, 'below');
+  assert.equal(below?.arrangement, 'stack');
+
+  assert.equal(snapFor({ x: 0.7, y: 0.7, width: 0.2, height: 0.2 }, [card('a', 0.2, 0.3)], box), null);
+});
+
+test('cards that do not line up do not snap, however close their edges are', () => {
+  const box = { width: 1000, height: 800 };
+  // Touching on the x axis, but barely overlapping vertically: not what anyone meant.
+  const grazing = snapFor({ x: 0.405, y: 0.49, width: 0.2, height: 0.2 }, [card('a', 0.2, 0.3)], box);
+  assert.equal(grazing, null);
+});
+
+test('snapping merges two cards into one cluster, and the cluster can be taken apart', () => {
+  const start = fixture();
+  const merged = applyOperation(start, {
+    kind: 'merge-molecules', source: 'm2', target: 'm1', arrangement: 'columns',
+  });
+  assert.ok(merged.ok);
+  assert.equal(findMolecule(merged.lattice, 'm2'), null, 'the card that moved is gone');
+  const cluster = findMolecule(merged.lattice, 'm1')?.molecule;
+  assert.equal(cluster?.atoms.length, 2, 'and its atoms are now in the one it joined');
+  assert.equal(cluster?.arrangement, 'columns');
+  assert.deepEqual(validateLattice(merged.lattice), []);
+
+  const detached = applyOperation(merged.lattice, { kind: 'detach-atom', atom: 'm2-a' });
+  assert.ok(detached.ok);
+  assert.equal(findMolecule(detached.lattice, 'm1')?.molecule.atoms.length, 1);
+  assert.equal(findAtom(detached.lattice, 'm2-a')?.cell.id, 'left', 'back on its own, where it was');
+  assert.deepEqual(validateLattice(detached.lattice), []);
+});
+
+test('snapping to the left puts the arriving atoms first, as the eye expects', () => {
+  const merged = applyOperation(fixture(), {
+    kind: 'merge-molecules', source: 'm2', target: 'm1', arrangement: 'columns', before: true,
+  });
+  assert.ok(merged.ok);
+  assert.deepEqual(
+    findMolecule(merged.lattice, 'm1')?.molecule.atoms.map((atom) => atom.id),
+    ['m2-a', 'm1-a'],
+  );
+});
+
+test('the refusals that keep a cluster sane', () => {
+  const start = fixture();
+  assert.match(
+    (applyOperation(start, { kind: 'merge-molecules', source: 'm1', target: 'm1' }) as { reason: string }).reason,
+    /cannot snap to itself/,
+  );
+  assert.match(
+    (applyOperation(start, { kind: 'detach-atom', atom: 'm1-a' }) as { reason: string }).reason,
+    /already on its own/,
+  );
+
+  // A layout card holds a region, not atoms; merging one would throw a whole region away.
+  const withLayout = applyOperation(start, {
+    kind: 'place-molecule', cell: 'left',
+    molecule: { id: 'lay', atoms: [], layout: { kind: 'mount', id: 'lay-in', molecule: null } },
+  });
+  assert.ok(withLayout.ok);
+  assert.match(
+    (applyOperation(withLayout.lattice, {
+      kind: 'merge-molecules', source: 'm1', target: 'lay',
+    }) as { reason: string }).reason,
+    /layout card holds a region/,
+  );
 });

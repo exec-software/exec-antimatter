@@ -95,6 +95,33 @@ export function adoptPluginToolWindows(): void {
   for (const definition of toolWindows()) adoptToolWindow(definition);
 }
 
+/**
+ * Which drawer an adapted panel goes in.
+ *
+ * You should be able to go to System and find the activity monitor, rather than scroll one
+ * undifferentiated list of everything the application happens to contain. A tool window does not
+ * declare a category -- it never needed one, because the current interface anchors each panel to a
+ * fixed place instead -- so this maps the ones that exist and falls back for the rest. The honest
+ * fix is a `category` on ToolWindowDef, and that belongs in the plugin API rather than here.
+ */
+const PANEL_CATEGORIES: { match: RegExp; category: string }[] = [
+  { match: /^(terminal|vitals|snitch)\b/, category: 'System' },
+  { match: /^(inference|model-?studio|nib)/i, category: 'Models' },
+  { match: /^(agents|tasks|roster|goetic|code-review|fixes|reply)/, category: 'Work' },
+  { match: /^(preview|3d|doom)/i, category: 'Media' },
+];
+
+function categoryFor(id: string, title: string): string {
+  // Tool window ids are sometimes qualified ("terminal.shell") and sometimes bare ("doom"), and
+  // sometimes the id says nothing useful at all -- the sources panel is called "Inference" and
+  // identified as neither -- so the title is tried too.
+  const name = id.includes('.') ? id.slice(id.indexOf('.') + 1) : id;
+  for (const { match, category } of PANEL_CATEGORIES) {
+    if (match.test(name) || match.test(id) || match.test(title)) return category;
+  }
+  return 'Panels';
+}
+
 function adoptToolWindow(definition: ToolWindowDef): void {
   const width = definition.floatSize?.width ?? definition.defaultSize ?? 420;
   const height = definition.floatSize?.height ?? 320;
@@ -105,7 +132,7 @@ function adoptToolWindow(definition: ToolWindowDef): void {
       description: definition.description
         ?? `The ${definition.title} panel, as it appears in the current interface.`,
       keywords: ['panel', 'plugin', definition.anchor],
-      category: 'Panels',
+      category: categoryFor(definition.id, definition.title),
       origin: 'adapted',
       accepts: {},
       size: {

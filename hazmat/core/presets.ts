@@ -18,12 +18,15 @@ export interface PresetSpec {
 }
 
 /**
- * The default: a page, with the time in the middle of it.
+ * The default: a blank page.
  *
- * On Anomalous this is the desktop, so it starts the way a desktop starts -- quiet, with the one
- * reading you always want, and room. No labelled seats marking where things will go one day: an
- * empty page that says it is empty is worse than an empty page, and the Reactor is how you fill
- * it. What goes here is whatever you put here.
+ * Nothing on it. Not a tidied-away default arrangement, not a welcome card -- blank, the way a new
+ * document is blank, because what belongs here is whatever you put here and anything shipped in
+ * this spot is a guess about someone else's work. The Reactor is one key away and the page fills
+ * in seconds.
+ *
+ * On Anomalous this is the desktop. A desktop that arrives already arranged by its author is the
+ * thing this whole design is a reaction against.
  */
 export function defaultLattice(): Lattice {
   return {
@@ -31,20 +34,7 @@ export function defaultLattice(): Lattice {
     id: 'hazmat.page',
     name: 'Desktop',
     revision: 0,
-    root: {
-      kind: 'field',
-      id: 'page',
-      placements: [
-        {
-          molecule: {
-            id: 'p-clock',
-            title: 'Clock',
-            atoms: [{ id: 'p-clock-a', atom: 'hazmat.clock', props: {} }],
-          },
-          x: 0.35, y: 0.4, width: 0.3, height: 0.16, z: 1,
-        },
-      ],
-    },
+    root: { kind: 'field', id: 'page', placements: [] },
   };
 }
 
@@ -107,7 +97,7 @@ export const PRESETS: PresetSpec[] = [
   {
     id: 'hazmat.page',
     name: 'Desktop',
-    description: 'A quiet page with the time in the middle. The default.',
+    description: 'A blank page. Everything starts here.',
     build: defaultLattice,
   },
   {

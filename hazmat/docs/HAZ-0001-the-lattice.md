@@ -243,3 +243,67 @@ was fixed, every class Tailwind has to generate -- every arbitrary value, `text-
 only because the same string happened to appear in the other interface. The markup looks correct
 while this is happening, which is what makes it worth writing down: anything added outside
 `renderer/src` and `hazmat/` needs the same entry in `tailwind.config.js`.
+
+## A window is a node
+
+The shortest statement of the thesis, and worth keeping at the top of anyone's mind while working
+on this:
+
+> Windows essentially = nodes.
+
+Windows did not get better. They stopped being containers to manage and became things you place
+and join -- the way a node editor in a game engine works, where the surface is flat and unbounded
+and the structure is whatever you connect. The page is blank, you drag what you need onto it, and
+pieces snap together into assemblies. Mac OS X's Dashboard supplies the widget, a monitoring
+dashboard supplies the density, OneNote supplies the surface. None of them supplies a window.
+
+### The words
+
+The generic terms map cleanly, and this is the mapping to use:
+
+| Said generically | Here | What it is |
+| --- | --- | --- |
+| node, window, widget, card | **Molecule** | the thing you drag; one card |
+| the pieces inside it | **Atom** | one indivisible piece of interface |
+| cluster, group | **Molecule**, again | cards snapped together *are* one card |
+| the surface, canvas, board | **Lattice** | the page, and the document behind it |
+| region, pane | **Cell** | a division of the page |
+| the drawer you drag from | **Reactor** | the catalogue |
+
+The third row is the one that pays. A molecule was already defined as "atoms bound into a unit
+that moves and saves as one", which is exactly what a cluster is, so snapping needed no new
+concept -- only a gesture for one the model already had. Two single-atom cards snapped side by
+side are one two-atom molecule arranged in columns.
+
+### The three ways to assemble, and when each is right
+
+**Snap** two cards together and they become a cluster. Quick, loose, and the common case: you
+dragged one thing next to another because they belong together. A cluster arranges itself by one
+rule, so it makes rows, columns and grids -- not arbitrary shapes.
+
+**A layout card** holds a region of its own and can nest splits to any depth. Deliberate and
+exact, and the answer whenever a cluster is not enough: an L, a sidebar inside a panel, a
+dashboard inside a dashboard.
+
+**Dock** a card hard against an edge and the region divides, the way an OS or an IDE divides. The
+familiar gesture, kept because it is familiar, and available anywhere rather than only at the top
+level -- which is what lets complicated shapes get built on a surface that is otherwise a page.
+
+They are not three implementations of one idea. Snapping joins cards, docking divides regions, and
+a layout card is a card that contains regions. The page is what makes all three live together.
+
+## Everything becomes context
+
+The far end of this, on Anomalous: there are no folders. One root directory, and things are
+tagged -- install, admin, user -- rather than filed. Which is the same move, made on storage, that
+the lattice makes on the interface, and the analogy for it is the one from programming:
+
+> Like going from old school to functional. We're going functional in nature.
+
+Place stops being identity. A file is not "the thing at this path" any more than a card is "the
+thing in this window"; both are described by what they are and found by asking. Hierarchy was how
+you narrowed a search by hand, and narrowing by hand is the part that stopped being necessary.
+
+This interface already works that way, which is a good sign rather than a coincidence. An atom
+declares keywords and a category and is found by ranking, not by being in the right menu. An
+arrangement is searched, not filed. Nothing in `hazmat/core` has a path in it.

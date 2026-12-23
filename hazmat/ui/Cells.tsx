@@ -14,6 +14,7 @@ import {
   type Cell, type Molecule, type TileArrangement, isField, isMount, isSplit, isTile,
 } from '../core/lattice';
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
+import { type Snap, snapFor } from '../core/snapping';
 import { atomSpec, renderAtom } from './registry';
 import { useLatticeStore } from './lattice-state';
 
@@ -38,18 +39,26 @@ export interface DockState {
   zone: DockZone;
 }
 
+/** Where a card would join another. Set while dragging, drawn where it would land. */
+export interface SnapState extends Snap {
+  cell: string;
+}
+
 interface ShellValue extends SelectionValue {
   dock: DockState | null;
   setDock(next: DockState | null): void;
+  snap: SnapState | null;
+  setSnap(next: SnapState | null): void;
 }
 
 const SelectionContext = createContext<ShellValue>({
-  selected: null, onSelect: () => {}, dock: null, setDock: () => {},
+  selected: null, onSelect: () => {}, dock: null, setDock: () => {}, snap: null, setSnap: () => {},
 });
 
 export function SelectionProvider({ value, children }: { value: SelectionValue; children: ReactNode }) {
   const [dock, setDock] = useState<DockState | null>(null);
-  const shell = { ...value, dock, setDock };
+  const [snap, setSnap] = useState<SnapState | null>(null);
+  const shell = { ...value, dock, setDock, snap, setSnap };
   return <SelectionContext.Provider value={shell}>{children}</SelectionContext.Provider>;
 }
 
@@ -183,6 +192,7 @@ function DockPreview({ zone }: { zone: DockZone }) {
  * clothes.
  */
 export function MoleculeView({ molecule }: { molecule: Molecule }) {
+  const { dispatch } = useLatticeStore();
   const frame = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
 
@@ -217,7 +227,24 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
         const cramped = !!minimum && box.width > 0
           && (box.width < minimum.width || box.height < minimum.height);
         return (
-          <div key={instance.id} className={`min-h-0 min-w-0 ${many ? 'flex-1' : 'h-full'} overflow-hidden`}>
+          <div
+            key={instance.id}
+            className={`group/atom relative min-h-0 min-w-0 ${many ? 'flex-1' : 'h-full'} overflow-hidden`}
+          >
+            {/*
+              A cluster you cannot take apart is a trap, so every atom in one can leave. Only
+              shown when there is more than one: a card on its own has nothing to detach from.
+            */}
+            {many && (
+              <button
+                type="button"
+                className="absolute right-1 top-1 z-20 text-[9px] opacity-0 transition-opacity group-hover/atom:opacity-100 haz-dim hover:text-[rgb(var(--haz-accent))]"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => dispatch({ kind: 'detach-atom', atom: instance.id })}
+              >
+                detach
+              </button>
+            )}
             {cramped
               ? (
                 <div className="flex h-full flex-col justify-center px-2">
@@ -233,13 +260,18 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
 }
 
 /** A molecule in a field: positioned, draggable by its surface, resizable from the corner. */
-function Placed({ molecule, rect, z }: {
-  molecule: Molecule; rect: { x: number; y: number; width: number; height: number }; z: number;
+function Placed({ molecule, rect, z, cellId, siblings }: {
+  molecule: Molecule;
+  rect: { x: number; y: number; width: number; height: number };
+  z: number;
+  cellId: string;
+  siblings: readonly { id: string; rect: { x: number; y: number; width: number; height: number } }[];
 }) {
   const { dispatch, dispatchAll } = useLatticeStore();
-  const { setDock } = useSelection();
+  const { setDock, setSnap } = useSelection();
   const frame = useRef<HTMLDivElement>(null);
   const landing = useRef<DockState | null>(null);
+  const joining = useRef<SnapState | null>(null);
 
   const begin = (event: React.PointerEvent, mode: 'move' | 'resize') => {
     // Only a plain primary drag on the frame itself, so a control inside the atom still works.
@@ -266,6 +298,26 @@ function Placed({ molecule, rect, z }: {
           });
 
       if (mode !== 'move') return;
+
+      /*
+       * Snapping first. It is the more local and more deliberate of the two gestures -- you are
+       * aiming at a particular card, not at the side of the window -- and in practice the two
+       * ranges barely overlap, because a neighbour close enough to snap to is rarely sitting in
+       * the outer band of its own region.
+       */
+      const here = { x: origin.x + dx, y: origin.y + dy, width: origin.width, height: origin.height };
+      const near = snapFor(here, siblings.filter((other) => other.id !== molecule.id), box);
+      if (near) {
+        const state = { ...near, cell: cellId };
+        joining.current = state;
+        setSnap(state);
+        landing.current = null;
+        setDock(null);
+        return;
+      }
+      joining.current = null;
+      setSnap(null);
+
       /*
        * Dragging a card against the edge of any region offers to dock it there, which is how a
        * page becomes a grid. Free placement in the middle of a field is untouched, and the
@@ -288,8 +340,21 @@ function Placed({ molecule, rect, z }: {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', done);
       const target = landing.current;
+      const join = joining.current;
       landing.current = null;
+      joining.current = null;
       setDock(null);
+      setSnap(null);
+      if (mode === 'move' && join) {
+        dispatch({
+          kind: 'merge-molecules',
+          source: molecule.id,
+          target: join.target,
+          arrangement: join.arrangement,
+          before: join.side === 'left' || join.side === 'above',
+        });
+        return;
+      }
       if (mode === 'move' && target && target.zone !== 'center') {
         dispatchAll(dockOperations(target.cell, target.zone, molecule.id));
       }
@@ -398,8 +463,31 @@ function Vacant({ hint }: { hint: string }) {
   );
 }
 
+/** The shape two cards will make once they are one. Drawn before the drop, like the dock preview. */
+function SnapPreview({ union }: { union: { x: number; y: number; width: number; height: number } }) {
+  return (
+    <div
+      className="pointer-events-none absolute z-40 transition-all duration-75 ease-out"
+      style={{
+        left: `${union.x * 100}%`, top: `${union.y * 100}%`,
+        width: `${union.width * 100}%`, height: `${union.height * 100}%`,
+        outline: '1px solid rgb(var(--haz-accent) / 0.9)',
+        outlineOffset: '2px',
+        background: 'rgb(var(--haz-accent) / 0.06)',
+      }}
+    />
+  );
+}
+
 export function CellView({ cell }: { cell: Cell }) {
-  const { selected, onSelect } = useSelection();
+  const { selected, onSelect, snap } = useSelection();
+  // Every card in this field, as the snap maths wants them. Cheap, and only a field has any.
+  const siblings = isField(cell)
+    ? cell.placements.map((placement) => ({
+        id: placement.molecule.id,
+        rect: { x: placement.x, y: placement.y, width: placement.width, height: placement.height },
+      }))
+    : [];
   const accepts = !isSplit(cell);
   const { zone, handlers } = useDropTarget(cell.id, accepts);
 
@@ -429,8 +517,11 @@ export function CellView({ cell }: { cell: Cell }) {
               molecule={placement.molecule}
               rect={{ x: placement.x, y: placement.y, width: placement.width, height: placement.height }}
               z={placement.z}
+              cellId={cell.id}
+              siblings={siblings}
             />
           ))}
+          {snap && snap.cell === cell.id && <SnapPreview union={snap.union} />}
         </div>
       )}
     </div>
