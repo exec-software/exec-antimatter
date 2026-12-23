@@ -10,7 +10,7 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode,
 } from 'react';
 import { type Lattice, validateLattice } from '../core/lattice';
-import { type Operation, applyOperation } from '../core/operations';
+import { type Operation, applyOperation, applyOperations } from '../core/operations';
 import { defaultLattice } from '../core/presets';
 
 const STORAGE_KEY = 'antimatter.hazmat.lattice';
@@ -20,6 +20,14 @@ export interface LatticeStore {
   lattice: Lattice;
   /** Applies an operation. Returns null on success, or why it was refused. */
   dispatch(operation: Operation): string | null;
+  /**
+   * Applies several as one step: all of them or none.
+   *
+   * Docking a card is a split and a move, and half of that is not a state anyone should be able to
+   * reach -- a region divided for a card that never arrived. It is also one undo, which is what
+   * someone who made one gesture expects.
+   */
+  dispatchAll(operations: Operation[]): string | null;
   /** The last refusal, for showing the person what the surface would not do. */
   refusal: string | null;
   clearRefusal(): void;
@@ -90,6 +98,23 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
     return outcome;
   }, []);
 
+  const dispatchAll = useCallback((operations: Operation[]): string | null => {
+    let outcome: string | null = null;
+    setLattice((current) => {
+      const result = applyOperations(current, operations);
+      if (!result.ok) {
+        outcome = result.reason;
+        return current;
+      }
+      past.current = [...past.current.slice(-(UNDO_DEPTH - 1)), current];
+      future.current = [];
+      return result.lattice;
+    });
+    setDepths({ past: past.current.length, future: future.current.length });
+    setRefusal(outcome);
+    return outcome;
+  }, []);
+
   const replace = useCallback((next: Lattice): string | null => {
     const problems = validateLattice(next);
     if (problems.length) {
@@ -135,9 +160,9 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
   }, [lattice]);
 
   const store = useMemo<LatticeStore>(() => ({
-    lattice, dispatch, refusal, clearRefusal: () => setRefusal(null),
+    lattice, dispatch, dispatchAll, refusal, clearRefusal: () => setRefusal(null),
     undo, redo, canUndo: depths.past > 0, canRedo: depths.future > 0, replace,
-  }), [lattice, dispatch, refusal, undo, redo, depths, replace]);
+  }), [lattice, dispatch, dispatchAll, refusal, undo, redo, depths, replace]);
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }

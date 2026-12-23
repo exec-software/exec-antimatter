@@ -18,90 +18,94 @@ export interface PresetSpec {
 }
 
 /**
- * The default: a working surface rather than a demonstration.
+ * The default: a page.
+ *
+ * One field, cards placed on it. This is the OneNote reading of the brief and it is the default
+ * deliberately: the page is the surface, and a card exists where something was put, not because a
+ * window was opened. Splitting is still here, but it is what happens when you dock a card against
+ * an edge -- a second way to use the page, not the way the page starts.
  *
  * The brief asks for a chat composer, the conversation and the chat list. Those atoms are not
- * written yet — the conversation is held by the legacy shell's own state — so this preset places
- * the parts that do exist today and marks the chat seats with a placeholder that says what belongs
- * there. A default made of pretend chat would be worse: it would look finished and teach the
- * wrong thing about what Hazmat can currently do.
+ * written yet, because the conversation is held by the legacy shell's own state, so the seats are
+ * marked pending and say so. A default made of pretend chat would look finished and teach the
+ * wrong thing about how far Hazmat has got.
  */
 export function defaultLattice(): Lattice {
+  const seat = (id: string, of: string, x: number, y: number, width: number, height: number, z: number) => ({
+    molecule: {
+      id: `p-${id}`,
+      title: of,
+      atoms: [{ id: `p-${id}-a`, atom: 'hazmat.pending', props: { of } }],
+    },
+    x, y, width, height, z,
+  });
+
   return {
     version: LATTICE_VERSION,
-    id: 'hazmat.default',
-    name: 'Antimatter',
+    id: 'hazmat.page',
+    name: 'Page',
     revision: 0,
     root: {
-      kind: 'split',
-      id: 'd-root',
-      direction: 'row',
-      children: [
+      kind: 'field',
+      id: 'page',
+      placements: [
+        seat('chats', 'The chat list', 0.02, 0.04, 0.2, 0.9, 1),
+        seat('conversation', 'The conversation', 0.24, 0.04, 0.5, 0.62, 2),
+        seat('composer', 'The composer', 0.24, 0.7, 0.5, 0.24, 3),
         {
-          fraction: 0.22,
-          cell: {
-            kind: 'tile', id: 'd-rail', arrangement: 'stack',
-            contents: [{
-              id: 'd-chats',
-              title: 'Chats',
-              atoms: [{ id: 'd-chats-a', atom: 'hazmat.pending', props: { of: 'The chat list' } }],
-            }],
+          molecule: {
+            id: 'p-lattice',
+            title: 'This arrangement',
+            atoms: [{ id: 'p-lattice-a', atom: 'hazmat.lattice', props: {} }],
           },
-        },
-        {
-          fraction: 0.56,
-          cell: {
-            kind: 'split', id: 'd-centre', direction: 'column',
-            children: [
-              {
-                fraction: 0.72,
-                cell: {
-                  kind: 'mount', id: 'd-conversation',
-                  molecule: {
-                    id: 'd-conversation-m',
-                    title: 'Conversation',
-                    atoms: [{ id: 'd-conversation-a', atom: 'hazmat.pending', props: { of: 'The conversation' } }],
-                  },
-                },
-              },
-              {
-                fraction: 0.28,
-                cell: {
-                  kind: 'mount', id: 'd-composer',
-                  molecule: {
-                    id: 'd-composer-m',
-                    title: 'Composer',
-                    atoms: [{ id: 'd-composer-a', atom: 'hazmat.pending', props: { of: 'The composer' } }],
-                  },
-                },
-              },
-            ],
-          },
-        },
-        {
-          fraction: 0.22,
-          cell: {
-            kind: 'tile', id: 'd-side', arrangement: 'stack',
-            contents: [{
-              id: 'd-lattice-m',
-              title: 'This arrangement',
-              atoms: [{ id: 'd-lattice-a', atom: 'hazmat.lattice', props: {} }],
-            }],
-          },
+          x: 0.76, y: 0.04, width: 0.22, height: 0.4, z: 4,
         },
       ],
     },
   };
 }
 
-/** A field, for someone who wants to start from Dashboard rather than from panes. */
+/** An empty page, for starting from nothing. */
 export function openFieldLattice(): Lattice {
   return {
     version: LATTICE_VERSION,
-    id: 'hazmat.field',
-    name: 'Open field',
+    id: 'hazmat.empty',
+    name: 'Empty page',
     revision: 0,
     root: { kind: 'field', id: 'f-root', placements: [] },
+  };
+}
+
+/** The IDE reading: panes all the way down, for someone who wants structure imposed first. */
+export function panesLattice(): Lattice {
+  return {
+    version: LATTICE_VERSION,
+    id: 'hazmat.panes',
+    name: 'Panes',
+    revision: 0,
+    root: {
+      kind: 'split', id: 'd-root', direction: 'row',
+      children: [
+        {
+          fraction: 0.24,
+          cell: { kind: 'tile', id: 'd-rail', arrangement: 'stack', contents: [] },
+        },
+        {
+          fraction: 0.52,
+          cell: {
+            kind: 'split', id: 'd-centre', direction: 'column',
+            children: [
+              { fraction: 0.72, cell: { kind: 'mount', id: 'd-conversation', molecule: null } },
+              { fraction: 0.28, cell: { kind: 'mount', id: 'd-composer', molecule: null } },
+            ],
+          },
+        },
+        {
+          fraction: 0.24,
+          cell: { kind: 'tile', id: 'd-side', arrangement: 'stack', contents: [] },
+        },
+      ],
+    },
   };
 }
 
@@ -118,16 +122,22 @@ export function honeycombLattice(): Lattice {
 
 export const PRESETS: PresetSpec[] = [
   {
-    id: 'hazmat.default',
-    name: 'Antimatter',
-    description: 'Chat seats down the middle, the chat list to the left, this arrangement to the right.',
+    id: 'hazmat.page',
+    name: 'Page',
+    description: 'One page. Cards where you put them. The default.',
     build: defaultLattice,
   },
   {
-    id: 'hazmat.field',
-    name: 'Open field',
-    description: 'One empty field. Put things where you want them.',
+    id: 'hazmat.empty',
+    name: 'Empty page',
+    description: 'The same, with nothing on it yet.',
     build: openFieldLattice,
+  },
+  {
+    id: 'hazmat.panes',
+    name: 'Panes',
+    description: 'Structure first: a rail, a middle split in two, and a second rail.',
+    build: panesLattice,
   },
   {
     id: 'hazmat.honeycomb',

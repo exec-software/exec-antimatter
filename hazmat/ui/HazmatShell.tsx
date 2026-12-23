@@ -14,11 +14,11 @@ import '../../renderer/src/plugins';
 import { PluginHostProvider, usePluginRegistry } from '../../renderer/src/plugins/host';
 import type { AppPage } from '../../renderer/src/types';
 import type { PluginActionContext } from '../../renderer/src/plugins/types';
-import { type TileArrangement, isSplit, isTile } from '../core/lattice';
+import { type TileArrangement, findMolecule, isSplit, isTile } from '../core/lattice';
 import { findCell } from '../core/lattice';
 import { PRESETS } from '../core/presets';
 import { type CommandContext, commands } from '../core/commands';
-import { CellView } from './Cells';
+import { CellView, MoleculeView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
 import { LatticeProvider, forgetStoredLattice, useLatticeStore } from './lattice-state';
 import { Reactor } from './Reactor';
@@ -196,7 +196,7 @@ function Surface({ onTheme }: { onTheme(): void }) {
   }, [lattice, selected]);
 
   const context = useMemo<CommandContext>(
-    () => ({ lattice, selected, canUndo, canRedo }),
+    () => ({ lattice, selected, canUndo, canRedo, focused: lattice.focused ?? null }),
     [lattice, selected, canUndo, canRedo],
   );
 
@@ -231,20 +231,39 @@ function Surface({ onTheme }: { onTheme(): void }) {
         event.preventDefault();
         setPalette((open) => !open);
       }
+      // Escape is what everyone already presses to leave something that filled the screen.
+      if (event.key === 'Escape') dispatch({ kind: 'focus-molecule', molecule: null });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [dispatch]);
+
+  const selection = useMemo(() => ({ selected, onSelect: setSelected }), [selected]);
+  const focused = lattice.focused ? findMolecule(lattice, lattice.focused) : null;
 
   return (
-    <>
+    <SelectionProvider value={selection}>
       <Strip
         onReactor={() => setReactor((open) => !open)}
         onPalette={() => setPalette(true)}
         selected={selected}
       />
       <main className="relative min-h-0 flex-1">
-        <CellView cell={lattice.root} selected={selected} onSelect={setSelected} />
+        {focused
+          ? (
+            <div className="relative h-full w-full">
+              <MoleculeView molecule={focused.molecule} />
+              <button
+                type="button"
+                className="absolute right-2 top-2 z-10 px-2 py-1 text-[10px] haz-dim hover:text-[rgb(var(--haz-accent))]"
+                style={{ background: 'rgb(var(--haz-field))', border: '1px solid rgb(var(--haz-line) / 0.4)' }}
+                onClick={() => dispatch({ kind: 'focus-molecule', molecule: null })}
+              >
+                leave full screen &middot; esc
+              </button>
+            </div>
+          )
+          : <CellView cell={lattice.root} />}
         <Reactor open={reactor} onClose={() => setReactor(false)} target={selected} onPlace={place} />
         <Palette
           open={palette}
@@ -254,7 +273,7 @@ function Surface({ onTheme }: { onTheme(): void }) {
           onPlaceAtom={place}
         />
       </main>
-    </>
+    </SelectionProvider>
   );
 }
 

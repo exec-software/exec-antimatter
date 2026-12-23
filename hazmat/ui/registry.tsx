@@ -11,7 +11,7 @@ import { PluginContributionBoundary } from '../../renderer/src/plugins/PluginCon
 import { toolWindows } from '../../renderer/src/plugins/registry';
 import type { ToolWindowDef } from '../../renderer/src/plugins/types';
 import { type AtomInstance } from '../core/lattice';
-import { type AtomSpec, DEFAULT_SIZE, resolveProps } from '../core/atom';
+import { type AtomSpec, resolveProps } from '../core/atom';
 
 export interface AtomRenderProps {
   instance: AtomInstance;
@@ -129,5 +129,3 @@ export function resetAtoms(): void {
   entries.clear();
   publish();
 }
-
-export { DEFAULT_SIZE };

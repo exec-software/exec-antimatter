@@ -137,3 +137,62 @@ change is an `Operation`, a command is a name attached to one, and `hazmat/core/
 list rather than a subsystem. The palette, a dragged divider and an instruction from an agent are
 three expressions of the same act. It also searches the atom catalogue, with the same ranking the
 Reactor uses, so knowing what you want never requires knowing which drawer it is in.
+
+## Why the hierarchy goes
+
+The deeper reason Anomalous is built this way, and the reason Antimatter is where it gets proven:
+directories, files and nested blobs are a human answer to a human problem. They exist because a
+person has to be able to find something again, and sorting into a tree is how a person does that.
+With a model as an equal participant, finding is not the expensive part any more. A file manager
+for exploring fifty directories is solving a problem that has largely stopped being one.
+
+What is left is small: me, you, and the hardware -- the host and its install directory. That is
+the whole of the organisation that has to survive.
+
+What becomes scarce instead is the workload. Workloads now are vast and dynamic, and the question
+is not how to show data in small units but how to assemble the one arrangement that suits the work
+and the person doing it. Which produces the constraint this whole design answers:
+
+> If an operating system is going to be one contained root surface, it has to be adjustable to you.
+
+Not adjustable as a preference screen is adjustable. Adjustable as the primary way it is used. A
+single surface that someone else arranged is worse than windows, not better; one that assembles
+around the work is the point of giving up the windows in the first place.
+
+## Cards
+
+A card is what a molecule looks like on the page. The data model keeps the atomic names -- atoms
+bind into molecules -- and `card` is the word for the thing you actually move, because that is
+what it is to use. On Anomalous an application or a game opens as a card, which is also how
+anything built for a whole window stays usable: a card can go **full screen**.
+
+Full screen is a view of the page rather than a change to it. The card keeps its place and its
+size, so leaving full screen needs nothing remembered, and `focused` is cleared automatically if
+the card it names stops existing -- otherwise the surface is filled with nothing and there is no
+way back.
+
+### Layout cards
+
+A card can hold a region of its own. That is what lets a dashboard house other dashboards, and it
+is why the recursion runs through the card and not only through the cell tree: on the page the
+card is the unit you move, so a card holding a split has to move as one thing.
+
+It costs almost nothing, because every traversal descends into it. A cell inside a layout card is
+an ordinary cell -- found by id, split, resized, dropped into -- with no code anywhere that knows
+it is nested. The one thing that needed saying out loud is that such a card is complete without
+atoms: its region is its content.
+
+## Docking
+
+The page is the default and splitting is the other gesture, not the starting state: you get a grid
+by dragging a card against an edge. Both readings of the brief are therefore live at once, and
+neither is a mode you switch into.
+
+The hard part is not the splitting, it is making the detection feel right -- the common complaint
+about IDEs, where drop targets "always feel off", is nearly always one bug wearing different
+clothes. The zone under the pointer gets recomputed from scratch on every move, so a pointer near
+a boundary flickers between two answers and the preview strobes; hand tremor becomes a decision.
+`hazmat/core/docking.ts` answers it with hysteresis and is kept pure and tested for exactly that
+reason: a zone already chosen is harder to leave than it was to enter, so there is a dead band
+where nothing changes. The other half is showing the result before the drop, so that letting go is
+never a guess.

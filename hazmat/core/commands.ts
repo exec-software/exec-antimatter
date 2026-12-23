@@ -20,7 +20,13 @@ export interface CommandContext {
   selected: string | null;
   canUndo: boolean;
   canRedo: boolean;
+  /** The card filling the surface, if one is. */
+  focused?: string | null;
 }
+
+/** Ids for the parts a command invents. Short, and unique enough for one surface. */
+const fresh = (prefix: string): string =>
+  `${prefix}-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 
 export interface CommandEffect {
   /** Changes to apply, in order. */
@@ -107,6 +113,46 @@ export function commands(): Command[] {
   }
 
   list.push(
+    {
+      id: 'card.layout',
+      title: 'Add a layout card',
+      description: 'A card that holds a region of its own, so a dashboard can house other dashboards.',
+      category: 'Cards',
+      keywords: ['layout', 'card', 'nested', 'dashboard', 'split', 'group', 'container'],
+      available: needsCell,
+      run: ({ selected }) => {
+        const card = fresh('card');
+        return {
+          operations: [{
+            kind: 'place-molecule',
+            cell: selected!,
+            molecule: {
+              id: card,
+              title: 'Layout',
+              atoms: [],
+              // A split of two empty regions: something you can immediately drop into on both
+              // sides, rather than an empty box that has to be configured before it does anything.
+              layout: {
+                kind: 'split', id: fresh('cell'), direction: 'row',
+                children: [
+                  { fraction: 0.5, cell: { kind: 'mount', id: fresh('cell'), molecule: null } },
+                  { fraction: 0.5, cell: { kind: 'mount', id: fresh('cell'), molecule: null } },
+                ],
+              },
+            },
+          }],
+        };
+      },
+    },
+    {
+      id: 'card.leave-full-screen',
+      title: 'Leave full screen',
+      description: 'Put the card back where it was on the page.',
+      category: 'Cards',
+      keywords: ['full screen', 'leave', 'restore', 'escape', 'minimise'],
+      available: ({ focused }) => !!focused,
+      run: () => ({ operations: [{ kind: 'focus-molecule', molecule: null }] }),
+    },
     {
       id: 'edit.undo',
       title: 'Undo',

@@ -8,34 +8,95 @@
  *
  * Chrome is per HAZ-0002: nothing at rest, controls on hover or focus, no cards.
  */
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { honeycombRows } from '../../renderer/src/plugins/WidgetBand';
 import {
   type Cell, type Molecule, type TileArrangement, isField, isMount, isSplit, isTile,
 } from '../core/lattice';
+import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { atomSpec, renderAtom } from './registry';
 import { useLatticeStore } from './lattice-state';
 
 /** The atom id a Reactor drag carries. */
 export const ATOM_MIME = 'application/x-hazmat-atom';
 
-interface CellProps {
-  cell: Cell;
+/**
+ * Which region is selected, by context rather than by props.
+ *
+ * A layout card holds a region, so cells nest inside cards which nest inside cells. Threading the
+ * selection down that alternation by hand would mean every card renderer had to carry state it has
+ * no interest in, and would have to be re-threaded each time a new kind of container appeared.
+ */
+interface SelectionValue {
   selected: string | null;
   onSelect(id: string): void;
 }
 
+/** Where a drag would land: one region, one zone, for the whole surface. */
+export interface DockState {
+  cell: string;
+  zone: DockZone;
+}
+
+interface ShellValue extends SelectionValue {
+  dock: DockState | null;
+  setDock(next: DockState | null): void;
+}
+
+const SelectionContext = createContext<ShellValue>({
+  selected: null, onSelect: () => {}, dock: null, setDock: () => {},
+});
+
+export function SelectionProvider({ value, children }: { value: SelectionValue; children: ReactNode }) {
+  const [dock, setDock] = useState<DockState | null>(null);
+  const shell = { ...value, dock, setDock };
+  return <SelectionContext.Provider value={shell}>{children}</SelectionContext.Provider>;
+}
+
+export const useSelection = (): ShellValue => useContext(SelectionContext);
+
+/**
+ * The region under a point, ignoring anything being dragged.
+ *
+ * `elementsFromPoint` rather than `elementFromPoint`, because the card under the pointer is the
+ * one being dragged and would otherwise shadow every region beneath it.
+ */
+export function cellAt(x: number, y: number, ignore?: Element | null): { id: string; box: DOMRect } | null {
+  for (const element of document.elementsFromPoint(x, y)) {
+    if (ignore && ignore.contains(element)) continue;
+    const region = (element as HTMLElement).closest?.('[data-haz-cell]');
+    if (region && !(ignore && ignore.contains(region))) {
+      return { id: region.getAttribute('data-haz-cell')!, box: region.getBoundingClientRect() };
+    }
+  }
+  return null;
+}
+
+/** Docking a card: divide the region, then move the card into the half it was dropped on. */
+export function dockOperations(cell: string, zone: Exclude<DockZone, 'center'>, molecule: string) {
+  const landing = `cell-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const { direction, insert } = splitFor(zone);
+  return [
+    { kind: 'split-cell' as const, cell, direction, insert, id: landing, as: 'mount' as const },
+    { kind: 'move-molecule' as const, molecule, cell: landing },
+  ];
+}
+
 /** Molecules carry their own drags; a cell only hears about drops it can accept. */
 function useDropTarget(cellId: string, accepts: boolean) {
-  const { dispatch } = useLatticeStore();
-  const [over, setOver] = useState(false);
+  const { dispatch, dispatchAll } = useLatticeStore();
+  const { dock, setDock } = useSelection();
+  const zone = dock && dock.cell === cellId ? dock.zone : null;
 
   const onDragOver = useCallback((event: React.DragEvent) => {
     if (!accepts || !event.dataTransfer.types.includes(ATOM_MIME)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
-    setOver(true);
-  }, [accepts]);
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    // The previous answer for this same region is what makes the next one stable.
+    const next = zoneFor(box, event.clientX, event.clientY, zone);
+    if (!dock || dock.cell !== cellId || dock.zone !== next) setDock({ cell: cellId, zone: next });
+  }, [accepts, cellId, dock, zone, setDock]);
 
   const onDrop = useCallback((event: React.DragEvent) => {
     if (!accepts) return;
@@ -43,7 +104,8 @@ function useDropTarget(cellId: string, accepts: boolean) {
     if (!atom) return;
     event.preventDefault();
     event.stopPropagation();
-    setOver(false);
+    const landing = zone ?? 'center';
+    setDock(null);
 
     const spec = atomSpec(atom);
     const stamp = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
@@ -52,7 +114,19 @@ function useDropTarget(cellId: string, accepts: boolean) {
       title: spec?.title,
       atoms: [{ id: `a-${stamp}`, atom, props: {} }],
     };
-    // A drop into a field lands where it was dropped, as a fraction of the cell.
+
+    if (landing !== 'center') {
+      // Dropped against an edge: divide the region and put the card in the new half. One step,
+      // so a refusal cannot leave a region split for a card that never arrived.
+      const cellIdFor = `cell-${stamp}`;
+      const { direction, insert } = splitFor(landing);
+      dispatchAll([
+        { kind: 'split-cell', cell: cellId, direction, insert, id: cellIdFor, as: 'mount' },
+        { kind: 'place-molecule', cell: cellIdFor, molecule },
+      ]);
+      return;
+    }
+
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     const width = spec?.size.width ?? 0.3;
     const height = spec?.size.height ?? 0.3;
@@ -67,12 +141,38 @@ function useDropTarget(cellId: string, accepts: boolean) {
         height,
       },
     });
-  }, [accepts, cellId, dispatch]);
+  }, [accepts, cellId, dispatch, dispatchAll, zone, setDock]);
 
   return {
-    over,
-    handlers: { onDragOver, onDrop, onDragLeave: () => setOver(false) },
+    zone,
+    handlers: {
+      onDragOver,
+      onDrop,
+      onDragLeave: () => { if (dock?.cell === cellId) setDock(null); },
+    },
   };
+}
+
+/**
+ * What a drop would do, drawn before it happens.
+ *
+ * Seeing the result is the other half of making docking feel right: with a preview nobody has to
+ * drop and undo to find out what a gesture meant.
+ */
+function DockPreview({ zone }: { zone: DockZone }) {
+  const rect = previewRect(zone);
+  return (
+    <div
+      className="pointer-events-none absolute z-30 transition-all duration-100 ease-out"
+      style={{
+        left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
+        width: `${rect.width * 100}%`, height: `${rect.height * 100}%`,
+        background: 'rgb(var(--haz-accent) / 0.12)',
+        outline: '1px solid rgb(var(--haz-accent) / 0.8)',
+        outlineOffset: '-1px',
+      }}
+    />
+  );
 }
 
 /**
@@ -82,7 +182,7 @@ function useDropTarget(cellId: string, accepts: boolean) {
  * cramped cell shows the name instead, because a gauge at 40 pixels is noise wearing a gauge's
  * clothes.
  */
-function MoleculeView({ molecule }: { molecule: Molecule }) {
+export function MoleculeView({ molecule }: { molecule: Molecule }) {
   const frame = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
 
@@ -95,6 +195,16 @@ function MoleculeView({ molecule }: { molecule: Molecule }) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+
+  // A layout card is its region. Rendering it through the same CellView is what makes a dashboard
+  // inside a dashboard behave exactly like one at the top level, splitting and all.
+  if (molecule.layout) {
+    return (
+      <div ref={frame} className="h-full min-h-0 w-full min-w-0">
+        <CellView cell={molecule.layout} />
+      </div>
+    );
+  }
 
   const many = molecule.atoms.length > 1;
   return (
@@ -126,8 +236,10 @@ function MoleculeView({ molecule }: { molecule: Molecule }) {
 function Placed({ molecule, rect, z }: {
   molecule: Molecule; rect: { x: number; y: number; width: number; height: number }; z: number;
 }) {
-  const { dispatch } = useLatticeStore();
+  const { dispatch, dispatchAll } = useLatticeStore();
+  const { setDock } = useSelection();
   const frame = useRef<HTMLDivElement>(null);
+  const landing = useRef<DockState | null>(null);
 
   const begin = (event: React.PointerEvent, mode: 'move' | 'resize') => {
     // Only a plain primary drag on the frame itself, so a control inside the atom still works.
@@ -139,7 +251,9 @@ function Placed({ molecule, rect, z }: {
     const startY = event.clientY;
     const origin = { ...rect };
     event.stopPropagation();
-    (event.target as HTMLElement).setPointerCapture?.(event.pointerId);
+    // Capture is an optimisation, not a requirement: the drag is tracked on window either way,
+    // and a pointer id the element never saw makes this throw.
+    try { (event.target as HTMLElement).setPointerCapture?.(event.pointerId); } catch { /* fine */ }
 
     const move = (motion: PointerEvent) => {
       const dx = (motion.clientX - startX) / Math.max(box.width, 1);
@@ -150,10 +264,35 @@ function Placed({ molecule, rect, z }: {
             kind: 'move-placement', molecule: molecule.id,
             at: { width: origin.width + dx, height: origin.height + dy },
           });
+
+      if (mode !== 'move') return;
+      /*
+       * Dragging a card against the edge of any region offers to dock it there, which is how a
+       * page becomes a grid. Free placement in the middle of a field is untouched, and the
+       * preview is what keeps the two from being confused: an edge drop is never a surprise,
+       * because the shape it would make is already on screen before the button comes up.
+       */
+      const under = cellAt(motion.clientX, motion.clientY, frame.current);
+      if (!under) {
+        landing.current = null;
+        setDock(null);
+        return;
+      }
+      const previous = landing.current?.cell === under.id ? landing.current.zone : null;
+      const zone = zoneFor(under.box, motion.clientX, motion.clientY, previous);
+      const next = { cell: under.id, zone };
+      landing.current = next;
+      setDock(next);
     };
     const done = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', done);
+      const target = landing.current;
+      landing.current = null;
+      setDock(null);
+      if (mode === 'move' && target && target.zone !== 'center') {
+        dispatchAll(dockOperations(target.cell, target.zone, molecule.id));
+      }
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', done);
@@ -178,6 +317,13 @@ function Placed({ molecule, rect, z }: {
         <button
           type="button"
           className="ml-auto hover:text-[rgb(var(--haz-accent))]"
+          onClick={() => dispatch({ kind: 'focus-molecule', molecule: molecule.id })}
+        >
+          full screen
+        </button>
+        <button
+          type="button"
+          className="hover:text-[rgb(var(--haz-accent))]"
           onClick={() => dispatch({ kind: 'remove-molecule', molecule: molecule.id })}
         >
           remove
@@ -252,19 +398,22 @@ function Vacant({ hint }: { hint: string }) {
   );
 }
 
-export function CellView({ cell, selected, onSelect }: CellProps) {
+export function CellView({ cell }: { cell: Cell }) {
+  const { selected, onSelect } = useSelection();
   const accepts = !isSplit(cell);
-  const { over, handlers } = useDropTarget(cell.id, accepts);
+  const { zone, handlers } = useDropTarget(cell.id, accepts);
 
-  if (isSplit(cell)) return <SplitView cell={cell} selected={selected} onSelect={onSelect} />;
+  if (isSplit(cell)) return <SplitView cell={cell} />;
 
   const isSelected = selected === cell.id;
   return (
     <div
-      className={`haz-cell relative h-full min-h-0 w-full min-w-0 ${over ? 'haz-drop' : ''} ${isSelected ? 'haz-selected' : ''}`}
+      data-haz-cell={cell.id}
+      className={`haz-cell relative h-full min-h-0 w-full min-w-0 ${isSelected ? 'haz-selected' : ''}`}
       onMouseDown={() => onSelect(cell.id)}
       {...handlers}
     >
+      {zone && <DockPreview zone={zone} />}
       {isMount(cell) && (cell.molecule
         ? <MoleculeView molecule={cell.molecule} />
         : <Vacant hint="drop an atom here" />)}
@@ -288,9 +437,7 @@ export function CellView({ cell, selected, onSelect }: CellProps) {
   );
 }
 
-function SplitView({ cell, selected, onSelect }: {
-  cell: Extract<Cell, { kind: 'split' }>; selected: string | null; onSelect(id: string): void;
-}) {
+function SplitView({ cell }: { cell: Extract<Cell, { kind: 'split' }> }) {
   const { dispatch } = useLatticeStore();
   const frame = useRef<HTMLDivElement>(null);
   const row = cell.direction === 'row';
@@ -327,7 +474,7 @@ function SplitView({ cell, selected, onSelect }: {
       {cell.children.map((child, index) => (
         <div key={child.cell.id} className="contents">
           <div className="min-h-0 min-w-0" style={{ flex: `${child.fraction} 1 0%` }}>
-            <CellView cell={child.cell} selected={selected} onSelect={onSelect} />
+            <CellView cell={child.cell} />
           </div>
           {index < cell.children.length - 1 && (
             <div

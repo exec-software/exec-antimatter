@@ -36,7 +36,7 @@ function LatticeReadout() {
     <div className="flex h-full flex-col justify-center gap-2 px-3">
       <div className="haz-display text-3xl">{atoms}</div>
       <div className="text-[10px] uppercase haz-dim" style={{ letterSpacing: '0.14em' }}>atoms placed</div>
-      <div className="mt-2 space-y-1 text-[10px] haz-dim">
+      <div className="haz-figures mt-2 space-y-1 text-[10px] haz-dim">
         <div>{cells} cells</div>
         <div>revision {lattice.revision}</div>
         <div>{canUndo ? 'undo available' : 'nothing to undo'}{canRedo ? ', redo available' : ''}</div>

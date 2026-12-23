@@ -10,6 +10,7 @@ import { type AtomSchema, type AtomSpec, defaultProps, resolveProps, searchAtoms
 import { commands } from '../hazmat/core/commands';
 import { rank } from '../hazmat/core/search';
 import { PRESETS } from '../hazmat/core/presets';
+import { previewRect, splitFor, zoneFor } from '../hazmat/core/docking';
 
 const molecule = (id: string, atom = 'vitals.gauge'): Molecule => ({
   id, atoms: [{ id: `${id}-a`, atom, props: {} }],
@@ -339,4 +340,102 @@ test('the Reactor and the palette rank by one function', () => {
   assert.deepEqual(rank(entries, 'terminal').map((entry) => entry.id), ['a', 'b'],
     'a title match outranks the same word in prose');
   assert.equal(rank(entries, '').length, 2);
+});
+
+// --- docking --------------------------------------------------------------
+
+const BOX = { left: 0, top: 0, width: 1000, height: 800 };
+
+test('a pointer near an edge docks to it, and the middle is the region itself', () => {
+  assert.equal(zoneFor(BOX, 50, 400, null), 'left');
+  assert.equal(zoneFor(BOX, 950, 400, null), 'right');
+  assert.equal(zoneFor(BOX, 500, 40, null), 'top');
+  assert.equal(zoneFor(BOX, 500, 760, null), 'bottom');
+  assert.equal(zoneFor(BOX, 500, 400, null), 'center');
+});
+
+test('a chosen zone is harder to leave than it was to enter', () => {
+  // Just inside the band: entering from nowhere picks the edge.
+  const entering = zoneFor(BOX, 270, 400, null);
+  assert.equal(entering, 'left');
+
+  // The same pointer, a little further in, would not have been enough to enter from the middle...
+  assert.equal(zoneFor(BOX, 300, 400, 'center'), 'center');
+  // ...but having already chosen left, it holds. This dead band is what stops the strobing.
+  assert.equal(zoneFor(BOX, 300, 400, 'left'), 'left');
+});
+
+test('a region too small to divide only accepts the whole of itself', () => {
+  const small = { left: 0, top: 0, width: 90, height: 600 };
+  assert.equal(zoneFor(small, 2, 300, null), 'center',
+    'splitting a 90-pixel pane gives two 45-pixel panes, and neither can show anything');
+});
+
+test('the preview and the split agree about which side the new card lands on', () => {
+  assert.deepEqual(previewRect('left'), { x: 0, y: 0, width: 0.5, height: 1 });
+  assert.deepEqual(splitFor('left'), { direction: 'row', insert: 'before' });
+  assert.deepEqual(splitFor('bottom'), { direction: 'column', insert: 'after' });
+  assert.deepEqual(previewRect('center'), { x: 0, y: 0, width: 1, height: 1 });
+});
+
+test('a docked drop is a split and a move, and the page stays valid', () => {
+  const start = fixture();
+  const { direction, insert } = splitFor('right');
+  const batch = applyOperations(start, [
+    { kind: 'split-cell', cell: 'right', direction, insert, id: 'docked', as: 'mount' },
+    { kind: 'move-molecule', molecule: 'm1', cell: 'docked' },
+  ], { nextId: ids() });
+  assert.ok(batch.ok, batch.ok ? '' : batch.reason);
+  assert.equal(findMolecule(batch.lattice, 'm1')?.cell.id, 'docked');
+  assert.deepEqual(validateLattice(batch.lattice), []);
+});
+
+// --- layout cards and full screen -----------------------------------------
+
+test('a card can hold a region, and operations reach inside it', () => {
+  const start = fixture();
+  const card = {
+    id: 'layout', title: 'Layout', atoms: [],
+    layout: {
+      kind: 'split' as const, id: 'inner', direction: 'row' as const,
+      children: [
+        { fraction: 0.5, cell: { kind: 'mount' as const, id: 'inner-a', molecule: null } },
+        { fraction: 0.5, cell: { kind: 'mount' as const, id: 'inner-b', molecule: null } },
+      ],
+    },
+  };
+  const placed = applyOperation(start, { kind: 'place-molecule', cell: 'left', molecule: card });
+  assert.ok(placed.ok);
+  assert.deepEqual(validateLattice(placed.lattice), [], 'a card with a layout and no atoms is valid');
+
+  // The cell inside the card is an ordinary cell: it is found, placed into, and split.
+  assert.ok(findCell(placed.lattice, 'inner-b'));
+  const inside = applyOperation(placed.lattice, {
+    kind: 'place-molecule', cell: 'inner-b', molecule: molecule('deep'),
+  });
+  assert.ok(inside.ok);
+  assert.equal(findMolecule(inside.lattice, 'deep')?.cell.id, 'inner-b');
+
+  const split = applyOperation(inside.lattice, {
+    kind: 'split-cell', cell: 'inner-b', direction: 'column',
+  }, { nextId: ids() });
+  assert.ok(split.ok, 'a dashboard inside a dashboard splits like any other region');
+  assert.deepEqual(validateLattice(split.lattice), []);
+});
+
+test('full screen is a view of the page, and never outlives the card', () => {
+  const start = fixture();
+  const full = applyOperation(start, { kind: 'focus-molecule', molecule: 'm3' });
+  assert.ok(full.ok);
+  assert.equal(full.lattice.focused, 'm3');
+  assert.deepEqual(validateLattice(full.lattice), []);
+  // The card keeps its place and size, so leaving full screen needs nothing remembered.
+  assert.deepEqual(findMolecule(full.lattice, 'm3')?.molecule, findMolecule(start, 'm3')?.molecule);
+
+  const removed = applyOperation(full.lattice, { kind: 'remove-molecule', molecule: 'm3' });
+  assert.ok(removed.ok);
+  assert.equal(removed.lattice.focused, null,
+    'otherwise the surface is filled with nothing and there is no way back');
+
+  assert.equal(applyOperation(start, { kind: 'focus-molecule', molecule: 'nope' }).ok, false);
 });

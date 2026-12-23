@@ -86,7 +86,6 @@
 .haz-cell:focus-within > .haz-chrome { opacity: 1; }
 
 .haz-selected { outline: 1px solid rgb(var(--haz-accent) / 0.8); outline-offset: -1px; }
-.haz-drop { outline: 1px dashed rgb(var(--haz-accent) / 0.9); outline-offset: -3px; }
 
 .haz-divider { background: rgb(var(--haz-line) / 0.25); }
 .haz-divider:hover { background: rgb(var(--haz-accent) / 0.6); }

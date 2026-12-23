@@ -41,6 +41,8 @@ export type Operation =
     }
   /** Remove a cell from its parent split, giving its space to the siblings. */
   | { kind: 'collapse-cell'; cell: string }
+  /** Fill the surface with one card, or clear that. A view of the page, not a change to it. */
+  | { kind: 'focus-molecule'; molecule: string | null }
   | { kind: 'resize-split'; cell: string; fractions: number[] }
   | { kind: 'set-arrangement'; cell: string; arrangement: TileArrangement }
   /** Change what kind of region a cell is, carrying its molecules across. */
@@ -135,12 +137,31 @@ function blankCell(kind: CellKind, id: string, arrangement: TileArrangement = 'g
   }
 }
 
+/**
+ * Every id in use: cells, cards and atoms together.
+ *
+ * One namespace, because validation enforces one -- and because a layout card arrives carrying
+ * cells of its own, so placing one can collide with a cell id as easily as with a card id.
+ */
 function moleculeIds(lattice: Lattice): Set<string> {
   const ids = new Set<string>();
   for (const cell of walkCells(lattice.root)) {
+    ids.add(cell.id);
     for (const molecule of moleculesOf(cell)) {
       ids.add(molecule.id);
       for (const atom of molecule.atoms) ids.add(atom.id);
+    }
+  }
+  return ids;
+}
+
+/** The ids a card brings with it, its own layout included. */
+function idsWithin(molecule: Molecule): string[] {
+  const ids = [molecule.id, ...molecule.atoms.map((atom) => atom.id)];
+  if (molecule.layout) {
+    for (const cell of walkCells(molecule.layout)) {
+      ids.push(cell.id);
+      for (const nested of moleculesOf(cell)) ids.push(...idsWithin(nested));
     }
   }
   return ids;
@@ -174,24 +195,35 @@ export function applyOperation(
   lattice: Lattice, operation: Operation, options: ApplyOptions = {},
 ): OperationResult {
   const nextId = options.nextId ?? defaultNextId;
-  const settle = (root: Cell, name = lattice.name): OperationResult =>
-    ({ ok: true, lattice: { ...lattice, name, root, revision: lattice.revision + 1 } });
+  /**
+   * Builds the result, and enforces one invariant in the single place it can be enforced: a card
+   * that is full screen but no longer on the page stops being full screen. Removing a focused card
+   * would otherwise leave the surface filled with nothing and no way back, and every operation
+   * that can remove a card would have to remember to check.
+   */
+  const settle = (root: Cell, patch: Partial<Lattice> = {}): OperationResult => {
+    const next: Lattice = { ...lattice, ...patch, root, revision: lattice.revision + 1 };
+    if (next.focused && !findMolecule(next, next.focused)) next.focused = null;
+    return { ok: true, lattice: next };
+  };
 
   switch (operation.kind) {
     case 'rename': {
       const name = operation.name.trim();
-      return name ? settle(lattice.root, name) : refuse('a lattice needs a name');
+      return name ? settle(lattice.root, { name }) : refuse('a lattice needs a name');
     }
 
     case 'place-molecule': {
       const target = findCell(lattice, operation.cell);
       if (!target) return refuse(`no cell ${operation.cell}`);
       const taken = moleculeIds(lattice);
-      if (taken.has(operation.molecule.id)) return refuse(`${operation.molecule.id} is already on this lattice`);
-      for (const atom of operation.molecule.atoms) {
-        if (taken.has(atom.id)) return refuse(`${atom.id} is already on this lattice`);
+      for (const id of idsWithin(operation.molecule)) {
+        if (taken.has(id)) return refuse(`${id} is already on this lattice`);
       }
-      if (!operation.molecule.atoms.length) return refuse('a molecule holds at least one atom');
+      // A layout card carries a region instead of atoms, and is complete without them.
+      if (!operation.molecule.atoms.length && !operation.molecule.layout) {
+        return refuse('a molecule holds at least one atom, or a layout');
+      }
       const placed = intoCell(target, operation.molecule, operation.at, operation.index);
       return typeof placed === 'string' ? refuse(placed) : settle(replaceCell(lattice.root, target.id, placed));
     }
@@ -250,6 +282,14 @@ export function applyOperation(
         children: operation.insert === 'before' ? [added, kept] : [kept, added],
       };
       return settle(replaceCell(lattice.root, target.id, split));
+    }
+
+    case 'focus-molecule': {
+      if (operation.molecule === null) {
+        return lattice.focused ? settle(lattice.root, { focused: null }) : refuse('nothing is full screen');
+      }
+      if (!findMolecule(lattice, operation.molecule)) return refuse(`no card ${operation.molecule}`);
+      return settle(lattice.root, { focused: operation.molecule });
     }
 
     case 'collapse-cell': {
@@ -343,8 +383,11 @@ export function applyOperation(
       const found = findAtom(lattice, operation.atom);
       if (!found) return refuse(`no atom ${operation.atom}`);
       // Removing the last atom removes the molecule: an empty molecule is not a legal lattice,
-      // and leaving a titled husk behind would be a thing on screen with nothing in it.
-      if (found.molecule.atoms.length === 1) return settle(withoutMolecule(lattice.root, found.molecule.id));
+      // and leaving a titled husk behind would be a thing on screen with nothing in it. A layout
+      // card is the exception -- its region is its content, so it survives losing every atom.
+      if (found.molecule.atoms.length === 1 && !found.molecule.layout) {
+        return settle(withoutMolecule(lattice.root, found.molecule.id));
+      }
       return settle(mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
         ...molecule, atoms: molecule.atoms.filter((atom) => atom.id !== operation.atom),
       })));

@@ -40,6 +40,16 @@ export interface Molecule {
   atoms: AtomInstance[];
   /** How a multi-atom molecule lays its own atoms out. Single-atom molecules ignore it. */
   arrangement?: TileArrangement;
+  /**
+   * A layout card: a card that holds a region of its own.
+   *
+   * This is what lets a dashboard house other dashboards. The recursion deliberately runs through
+   * the card rather than only through the cell tree, because on the page a card is the unit you
+   * move, and a card holding a split has to move as one thing. Every traversal below descends into
+   * it, so an operation addressed to a cell inside a layout card is the same operation as anywhere
+   * else -- splitting, resizing and placing all work in there without a line of special code.
+   */
+  layout?: Cell;
 }
 
 export interface SplitChild {
@@ -104,6 +114,15 @@ export type Cell = SplitCell | FieldCell | TileCell | MountCell;
 export type CellKind = Cell['kind'];
 
 export interface Lattice {
+  /**
+   * The card filling the surface, if one is.
+   *
+   * Full screen is a view of the page, not a change to it: the card keeps its place and its size,
+   * and leaving full screen puts it back without anything having to be remembered. That matters
+   * most for the case it exists to serve -- on Anomalous an application or a game opens as a card,
+   * and going full screen is how something built for a whole window gets one.
+   */
+  focused?: string | null;
   version: typeof LATTICE_VERSION;
   id: string;
   name: string;
@@ -119,7 +138,41 @@ export const isMount = (cell: Cell): cell is MountCell => cell.kind === 'mount';
 
 /** Children of a cell, in document order. A field's children come from its placements. */
 export function childCells(cell: Cell): Cell[] {
-  return isSplit(cell) ? cell.children.map((child) => child.cell) : [];
+  const direct = isSplit(cell) ? cell.children.map((child) => child.cell) : [];
+  const nested = moleculesOf(cell).flatMap((molecule) => (molecule.layout ? [molecule.layout] : []));
+  return [...direct, ...nested];
+}
+
+/**
+ * Rebuilds a cell with every molecule passed through `fn`, sharing whatever did not change.
+ *
+ * The one place that knows how each kind of region stores its molecules, so nothing else has to.
+ */
+export function mapMolecules(cell: Cell, fn: (molecule: Molecule) => Molecule): Cell {
+  if (isField(cell)) {
+    let changed = false;
+    const placements = cell.placements.map((placement) => {
+      const molecule = fn(placement.molecule);
+      if (molecule === placement.molecule) return placement;
+      changed = true;
+      return { ...placement, molecule };
+    });
+    return changed ? { ...cell, placements } : cell;
+  }
+  if (isTile(cell)) {
+    let changed = false;
+    const contents = cell.contents.map((molecule) => {
+      const next = fn(molecule);
+      if (next !== molecule) changed = true;
+      return next;
+    });
+    return changed ? { ...cell, contents } : cell;
+  }
+  if (isMount(cell) && cell.molecule) {
+    const molecule = fn(cell.molecule);
+    return molecule === cell.molecule ? cell : { ...cell, molecule };
+  }
+  return cell;
 }
 
 export function moleculesOf(cell: Cell): Molecule[] {
@@ -181,7 +234,14 @@ export function allAtoms(lattice: Lattice): AtomInstance[] {
  */
 export function replaceCell(root: Cell, id: string, next: Cell): Cell {
   if (root.id === id) return next;
-  if (!isSplit(root)) return root;
+  if (!isSplit(root)) {
+    // A layout card holds a region, so the cell being replaced may be inside one.
+    return mapMolecules(root, (molecule) => {
+      if (!molecule.layout) return molecule;
+      const replaced = replaceCell(molecule.layout, id, next);
+      return replaced === molecule.layout ? molecule : { ...molecule, layout: replaced };
+    });
+  }
   let changed = false;
   const children = root.children.map((child) => {
     const replaced = replaceCell(child.cell, id, next);
@@ -244,8 +304,13 @@ export function validateLattice(value: unknown): ValidationProblem[] {
 
   const checkMolecule = (molecule: Molecule, path: string): void => {
     claim(molecule?.id, `${path}.id`);
-    if (!Array.isArray(molecule?.atoms) || !molecule.atoms.length) {
-      problems.push({ path: `${path}.atoms`, problem: 'a molecule holds at least one atom' });
+    if (molecule?.layout) checkCell(molecule.layout, `${path}.layout`);
+    const atoms = Array.isArray(molecule?.atoms) ? molecule.atoms : [];
+    if (!atoms.length) {
+      // A layout card carries a region instead of atoms, and is complete without them.
+      if (!molecule?.layout) {
+        problems.push({ path: `${path}.atoms`, problem: 'a molecule holds at least one atom, or a layout' });
+      }
       return;
     }
     molecule.atoms.forEach((atom, index) => {
@@ -257,6 +322,14 @@ export function validateLattice(value: unknown): ValidationProblem[] {
         problems.push({ path: `${path}.atoms[${index}].props`, problem: 'not an object' });
       }
     });
+  };
+
+  const checkFocus = (): void => {
+    if (!lattice?.focused) return;
+    // Checked after the walk, so `seen` holds every id on the page.
+    if (!seen.has(lattice.focused)) {
+      problems.push({ path: 'focused', problem: `no card ${lattice.focused}` });
+    }
   };
 
   const checkCell = (cell: Cell, path: string): void => {
@@ -315,6 +388,7 @@ export function validateLattice(value: unknown): ValidationProblem[] {
   };
 
   checkCell(lattice.root as Cell, 'root');
+  checkFocus();
   return problems;
 }
 
