@@ -307,6 +307,39 @@ level -- which is what lets complicated shapes get built on a surface that is ot
 They are not three implementations of one idea. Snapping joins cards, docking divides regions, and
 a layout card is a card that contains regions. The page is what makes all three live together.
 
+## Fences: a region that sorts itself
+
+**Scope: universal. Partly built.** Stardock's Fences, on Windows XP, and worth taking seriously
+rather than treating as nostalgia: it is the only mainstream attempt to make a desktop organise
+itself that people actually kept using. Labelled translucent areas on the desktop, holding things,
+sorting them, rolled up when you do not need them, hidden entirely with a double-click.
+
+A programmer wants a group of widgets that can be organised, sorted, listed and grouped. That is
+the request, and the first thing to check -- per compression, below -- is whether the model
+already has it.
+
+Mostly, it does. A **layout card** is a card that holds a region of its own, it has a title, it
+moves and saves as one thing, and the region inside can be a tile with an arrangement. That is a
+fence: a named container on the page holding other things in an arrangement. Nothing new is
+needed for the container itself.
+
+What is missing is the part that makes a fence a fence rather than a box:
+
+- **A region that arranges itself by a rule.** Today an arrangement says *how* things are laid out
+  -- stack, columns, grid, honeycomb -- but not *which* things, or in what order. A fence wants a
+  rule: sort by name, by when it was last touched, by what it is; group by package, by kind, by
+  tag. The cards inside stop being placed and start being *selected*, which is the same move the
+  whole system makes everywhere else -- describe the whole, derive the particular.
+- **Rolling up.** A fence you can collapse to its title bar and expand again. A card can already
+  go full screen; it cannot yet go the other way.
+- **Clearing the surface.** Fences' double-click-to-hide-everything, which is the fastest way
+  anyone has built to get a desktop out of the way without losing it.
+
+The rule is the interesting one and the other two are small. It also has an obvious second
+reader: a rule is something an agent can write. "Group these by the package they came from" is a
+sentence, and a sentence that resolves to a rule is a fence somebody got without arranging
+anything.
+
 ## Compression
 
 **Scope: universal.** The goal under all of this, and the one to measure a control against.

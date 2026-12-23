@@ -137,6 +137,28 @@ So the rule, when a shape is needed: **draw the corners, the ends, the joints --
 eye actually looks -- and leave the spans alone.** Draw the whole outline only when the outline is
 the information.
 
+## Transparency, which is not a decoration
+
+**Scope: universal.** Translucency is a tool here, and it is load-bearing rather than pretty.
+
+The reason is what Anomalous is. It treats an operating system as **a harness for AI** -- and a
+harness that cannot be seen into is not a harness, it is a box with something in it. Things will
+be happening on this surface that nobody typed: an agent arranging cards, a module reporting from
+the backdrop, work proceeding behind the thing you are looking at. **The ability to see through a
+layer is the ability to supervise it.**
+
+So depth is expressed by letting light through rather than by stacking opaque rectangles. A thing
+in front does not delete what is behind it; it sits over it, and what is behind stays legible
+enough to be noticed changing. That is also the honest reading of the stage
+([HAZ-0001](HAZ-0001-the-lattice.md)): full screen is not exclusive, and a surface where nothing
+can ever fully hide the system is a surface you can trust with an agent.
+
+The discipline that keeps this from becoming a Vista pastiche is the one already in this
+document: **transparency carries information, never atmosphere.** How much light comes through
+should mean something -- how far back a layer is, how much attention a thing is asking for, how
+much a background is being held back. Blur to taste, but if an opacity cannot be explained in a
+sentence, it is decoration, and this interface does not do decoration.
+
 ## What this cannot reach, here
 
 **Scope: application.** Hazmat styles what it draws. Antimatter's existing panels were written for
