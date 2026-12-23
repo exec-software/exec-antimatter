@@ -1,5 +1,7 @@
 # HAZ-0001: The lattice
 
+> **Scope: universal**, unless a section says otherwise. See [HAZ-0000](HAZ-0000-scope.md).
+
 Hazmat is Antimatter's next interface, and the prototype of Anomalous's desktop layer. It is
 developed beside the current interface, never on top of it: the legacy shell is untouched, and
 either one can restore the other from its own settings.
@@ -220,6 +222,11 @@ one loads it into the root page. Nothing is ever beside anything else.
 
 ## Idle: the page as an always-on display
 
+**Scope: universal in intent, application in form.** On Anomalous this is the desktop going
+quiet, which is what an always-on display is. Here it is an application drawing a screensaver
+inside its own window, which is a slightly odd thing for an application to do -- it is here
+because this is where the idea is being developed, not because Antimatter needed one.
+
 On Anomalous the page is the desktop, so in Antimatter -- where it is a window -- the same thing
 becomes a screensaver. The reference is Android's AOD, and what that does is worth copying
 exactly:
@@ -236,6 +243,8 @@ exactly:
 It draws over the page and never changes it, so coming back needs nothing restored.
 
 ## A note on the build
+
+**Scope: application.** A build trap of this repository, not a property of the design.
 
 Hazmat lives outside `renderer/src`, which is the only place Tailwind was told to look. Until that
 was fixed, every class Tailwind has to generate -- every arbitrary value, `text-[18vh]`,
@@ -299,6 +308,9 @@ They are not three implementations of one idea. Snapping joins cards, docking di
 a layout card is a card that contains regions. The page is what makes all three live together.
 
 ## Everything becomes context
+
+**Scope: desktop.** Where this ends up, and the reason the universal parts are shaped as they
+are. Nothing in this section is built.
 
 The far end of this, on Anomalous: there are no folders. One root directory, and things are
 tagged -- install, admin, user -- rather than filed. Which is the same move, made on storage, that

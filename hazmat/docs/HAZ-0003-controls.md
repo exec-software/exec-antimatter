@@ -1,5 +1,7 @@
 # HAZ-0003: Controls
 
+> **Scope: universal**, unless a section says otherwise. See [HAZ-0000](HAZ-0000-scope.md).
+
 Not built yet, except where this says otherwise. Written down because the decision is made and
 the reasoning is the part that gets lost.
 
@@ -47,6 +49,8 @@ change how it looks. Dynamic content inside a fixed visual language is a system 
 you usefully. Dynamic content in a dynamic language is a system you cannot read.
 
 ## What counts as a system tool here
+
+**Scope: split, and that is the point.** The mechanism is universal; the list is not.
 
 On Anomalous this is the host's list: console, monitors, whatever the operating system considers
 always-available. On Antimatter the honest equivalent is the side panels the current interface

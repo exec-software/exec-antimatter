@@ -1,5 +1,7 @@
 # HAZ-0002: Zen with data
 
+> **Scope: universal**, unless a section says otherwise. See [HAZ-0000](HAZ-0000-scope.md).
+
 Hazmat has to put more on screen than the current interface does and feel calmer doing it. Those
 pull against each other. The resolution is borrowed rather than invented, and it was checked
 against the source rather than taken from the brief alone.
@@ -107,3 +109,19 @@ Legibility at size beats accuracy of metaphor. The Reactor glyph was two crossed
 the more obvious drawing of an atom and completely illegible at fourteen pixels: the strokes cross
 four times within a few pixels and it reads as a smudge. One orbit, which is also what the
 existing `AtomIndicator` draws.
+
+## What this cannot reach, here
+
+**Scope: application.** Hazmat styles what it draws. Antimatter's existing panels were written for
+the current interface and are adapted rather than redrawn, so inside a card they keep their own
+borders, their own buttons and their own type -- which is a direct violation of the no-containers
+rule a few paragraphs up, visible in any card holding one.
+
+That is a limit of being a guest, not a decision. An application cannot make another part of
+itself obey a theme it did not write, and rewriting thirteen panels to prove a point about
+borders would be a poor trade while the design is still moving.
+
+**Scope: desktop.** On Anomalous the same idea is not a compromise at all. There the theme belongs
+to the system, applications do not get to opt out, and a card holding an application is drawn by
+the surface rather than by whatever the application thought a window should look like. The design
+is identical; the power to enforce it is not. See [HAZ-0000](HAZ-0000-scope.md).
