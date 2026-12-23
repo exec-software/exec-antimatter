@@ -179,6 +179,54 @@ export function antimatterLattice(): Lattice {
   };
 }
 
+/**
+ * The free desktop reading: the same application, taken apart.
+ *
+ * The point of the whole design, as something you can open rather than something written down.
+ * Antimatter's three pieces are three cards here, not one. The conversations rail can go
+ * anywhere. The transcript can be made twice the size of everything else. The composer can sit
+ * at the bottom of the screen like a chat bar, or beside the rail, or nowhere -- and a clock and
+ * the command palette sit on the same desktop as equals, because at this level they are.
+ *
+ * Nothing here is a different *kind* of thing from the shipped arrangement. It is the same
+ * pieces with different placements, which is the claim LAM-0009 makes and this is the proof of
+ * it: if taking the application apart needed new code, the pieces were never really pieces.
+ *
+ * Sizes are checked against each atom's declared minimum at a 1200-pixel-wide window, the
+ * smallest the surface is expected to run at, because a shipped arrangement that opens cramped
+ * teaches the wrong lesson about what the desktop can do.
+ */
+export function deskLattice(): Lattice {
+  const card = (
+    id: string, title: string, atom: string,
+    x: number, y: number, width: number, height: number, z: number,
+  ) => ({
+    x, y, width, height, z,
+    molecule: { id, title, atoms: [{ id: `${id}-a`, atom, props: {} }] },
+  });
+
+  return {
+    version: LATTICE_VERSION,
+    id: 'lambda.desk',
+    name: 'Desk',
+    revision: 0,
+    root: {
+      kind: 'field',
+      id: 'desk',
+      placements: [
+        // The bar, placed rather than assumed. With one here the chrome bar stands down, so the
+        // desktop has exactly one and it is the one on the desktop.
+        card('d-bar', 'Bar', 'lambda.bar', 0.02, 0.02, 0.54, 0.05, 1),
+        card('d-conversations', 'Conversations', 'lambda.chat.conversations', 0.02, 0.09, 0.21, 0.72, 2),
+        card('d-transcript', 'Transcript', 'lambda.chat.transcript', 0.25, 0.09, 0.44, 0.58, 3),
+        card('d-composer', 'Composer', 'lambda.chat.composer', 0.25, 0.69, 0.44, 0.19, 4),
+        card('d-clock', 'Clock', 'lambda.clock', 0.71, 0.09, 0.16, 0.11, 5),
+        card('d-commands', 'Commands', 'lambda.palette', 0.71, 0.22, 0.27, 0.5, 6),
+      ],
+    },
+  };
+}
+
 /** An empty page, for starting from nothing. */
 export function openFieldLattice(): Lattice {
   return {

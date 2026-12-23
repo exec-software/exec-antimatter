@@ -2,7 +2,9 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { createPolicy } from '../lambda/core/policy';
 import { control, inspect } from '../lambda/core/control';
-import { antimatterLattice, defaultLattice } from '../lambda/core/presets';
+import { antimatterLattice, defaultLattice, deskLattice } from '../lambda/core/presets';
+import { atomSpec } from '../lambda/ui/registry';
+import { registerNativeAtoms } from '../lambda/ui/atoms';
 import { applyOperation } from '../lambda/core/operations';
 import type { Lattice } from '../lambda/core/lattice';
 
@@ -157,4 +159,47 @@ test('the ledger is bounded, so driving the surface cannot exhaust it', () => {
     policy.decide({ operation: 'lattice.rename', consequence: 'arrangement', actor: PERSON });
   }
   assert.equal(policy.ledger().length, 10);
+});
+
+test('the free desktop reading is the same pieces, placed differently', () => {
+  /*
+    The claim LAM-0009 makes, asserted. If taking the application apart ever needs code the
+    shipped arrangement does not, the pieces were never pieces.
+  */
+  const shipped = inspect(antimatterLattice()).atoms.map((one) => one.atom).sort();
+  const desk = inspect(deskLattice()).atoms.map((one) => one.atom);
+  for (const atom of shipped) {
+    assert.ok(desk.includes(atom), `${atom} should still be on the desk`);
+  }
+  assert.equal(deskLattice().root.kind, 'field');
+  assert.equal(deskLattice().stage ?? null, null, 'nothing is full screen: that is the point');
+});
+
+test('no card in the free desktop opens below its own minimum', () => {
+  /*
+    A shipped arrangement that opens cramped teaches the wrong lesson about what the desktop can
+    do -- the atom draws its own name instead of itself, and it reads as broken rather than
+    small. Checked at 1200x800, the smallest window the surface is expected to run at.
+  */
+  const WINDOW = { width: 1200, height: 800 };
+  // Without this the registry is empty, every spec is undefined, and the loop below checks
+  // nothing while reporting success -- a test that passes because it did not run.
+  registerNativeAtoms();
+  let checked = 0;
+  const root = deskLattice().root;
+  assert.equal(root.kind, 'field');
+  if (root.kind !== 'field') return;
+  for (const placement of root.placements) {
+    const atom = placement.molecule.atoms?.[0];
+    assert.ok(atom);
+    const spec = atomSpec(atom!.atom);
+    const minimum = spec?.size.minPixels;
+    if (!minimum) continue;
+    const width = placement.width * WINDOW.width;
+    const height = placement.height * WINDOW.height;
+    assert.ok(width >= minimum.width, `${atom!.atom} gets ${Math.round(width)}px of ${minimum.width}`);
+    assert.ok(height >= minimum.height, `${atom!.atom} gets ${Math.round(height)}px of ${minimum.height}`);
+    checked += 1;
+  }
+  assert.equal(checked, root.placements.length, 'every card was actually measured');
 });

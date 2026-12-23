@@ -79,8 +79,12 @@ Two questions that look like one: *what does the surface default to* (nothing --
 desktop, `defaultLattice`) and *what is on screen when I open Antimatter* (the kit assembled,
 `shippedLattice`). A package answers the second. Only the platform answers the first.
 
-Chrome is pieces too. The menu bar is an atom; place one on the desktop and the chrome bar
-stands down. The rule that fell out: **what a placeable control carries that belongs to the
+Chrome is pieces too. The menu bar, the command palette, the launcher and the arrangements
+overview are all atoms; place one on the desktop and its overlay counterpart steps aside.
+**Open the "Desk" arrangement to see the whole claim at once**: the same Antimatter, as six free
+cards -- rail, transcript, composer, bar, clock, palette -- with no code that the shipped
+arrangement does not also use. If taking the application apart ever needs new code, the pieces
+were never pieces. The rule that fell out: **what a placeable control carries that belongs to the
 window cannot go with it** -- window buttons on a card you could drag away or delete are worse
 than none, so they return to the corner on their own.
 

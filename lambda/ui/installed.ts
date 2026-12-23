@@ -11,7 +11,7 @@
  * if you just drag the thing on.
  */
 import { install } from '../core/packages';
-import { antimatterLattice, defaultLattice, panesLattice } from '../core/presets';
+import { antimatterLattice, defaultLattice, deskLattice, panesLattice } from '../core/presets';
 
 export function installShipped(): void {
   /*
@@ -177,8 +177,8 @@ export function installShipped(): void {
       {
         id: 'antimatter.desk',
         title: 'Desk',
-        says: 'A blank page. Everything starts here.',
-        build: defaultLattice,
+        says: 'The same application taken apart: the rail, the transcript and the composer as separate cards on the desktop.',
+        build: deskLattice,
       },
       {
         id: 'antimatter.panes',
