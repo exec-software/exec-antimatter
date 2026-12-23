@@ -68,6 +68,7 @@ export type Operation =
   | { kind: 'merge-molecules'; source: string; target: string; arrangement?: TileArrangement; before?: boolean }
   /** Take an atom back out of a cluster, as its own card again. */
   | { kind: 'detach-atom'; atom: string; at?: Rect }
+  | { kind: 'break-molecule'; molecule: string }
   | { kind: 'resize-split'; cell: string; fractions: number[] }
   | { kind: 'set-arrangement'; cell: string; arrangement: TileArrangement }
   /** Change what kind of region a cell is, carrying its molecules across. */
@@ -135,6 +136,54 @@ const DEFAULT_RECT: Rect = { x: 0.1, y: 0.1, width: 0.35, height: 0.35 };
 const clampUnit = (value: number): number => Math.min(Math.max(value, 0), 1);
 
 /** Keeps a placement inside the field it belongs to, whatever the caller asked for. */
+/**
+ * Where each card inside a region actually is, as a fraction of that region.
+ *
+ * Used when a layout card is broken apart: the pieces should land exactly where they already
+ * appear, because a card that jumps on being ungrouped reads as a different card. Splits divide
+ * by their fractions, a field already knows, and a tile is approximated by an even grid --
+ * which is what a tile draws anyway.
+ */
+function placesWithin(cell: Cell, rect: Rect): { molecule: Molecule; rect: Rect }[] {
+  if (isMount(cell)) return cell.molecule ? [{ molecule: cell.molecule, rect }] : [];
+  if (isField(cell)) {
+    return cell.placements.map((placement) => ({
+      molecule: placement.molecule,
+      rect: {
+        x: rect.x + placement.x * rect.width,
+        y: rect.y + placement.y * rect.height,
+        width: placement.width * rect.width,
+        height: placement.height * rect.height,
+      },
+    }));
+  }
+  if (isTile(cell)) {
+    const across = Math.max(1, Math.ceil(Math.sqrt(cell.contents.length)));
+    const down = Math.max(1, Math.ceil(cell.contents.length / across));
+    return cell.contents.map((molecule, index) => ({
+      molecule,
+      rect: {
+        x: rect.x + ((index % across) / across) * rect.width,
+        y: rect.y + (Math.floor(index / across) / down) * rect.height,
+        width: rect.width / across,
+        height: rect.height / down,
+      },
+    }));
+  }
+  const fractions = normalizeFractions(cell.children).map((child) => child.fraction);
+  const places: { molecule: Molecule; rect: Rect }[] = [];
+  let along = 0;
+  cell.children.forEach((child, index) => {
+    const share = fractions[index];
+    const part = cell.direction === 'row'
+      ? { x: rect.x + along * rect.width, y: rect.y, width: share * rect.width, height: rect.height }
+      : { x: rect.x, y: rect.y + along * rect.height, width: rect.width, height: share * rect.height };
+    places.push(...placesWithin(child.cell, part));
+    along += share;
+  });
+  return places;
+}
+
 function clampRect(rect: Rect): Rect {
   const width = Math.min(Math.max(rect.width, 0.05), 1);
   const height = Math.min(Math.max(rect.height, 0.05), 1);
@@ -501,6 +550,65 @@ export function applyOperation(
         atoms: [atom],
       }, operation.at as Rect | undefined, undefined);
       return typeof placed === 'string' ? refuse(placed) : settle(replaceCell(thinned, cell.id, placed));
+    }
+
+    case 'break-molecule': {
+      const found = findMolecule(lattice, operation.molecule);
+      if (!found) return refuse(`no card ${operation.molecule}`);
+      const inside = found.molecule.layout;
+      /*
+        The inverse of `merge-molecules`, and the reason it had to exist: cards could be put
+        together and never taken apart. A layout card is the application as one thing; breaking
+        it gives the desktop back, with the same pieces where they already were.
+
+        A card of atoms is a different question with a different answer -- `detach-atom` pulls
+        one piece out of it -- so this says so rather than doing something approximate.
+      */
+      if (!inside) {
+        return refuse(atomsOf(found.molecule).length > 1
+          ? 'that card holds atoms; pull one out of it instead'
+          : 'that card is a single piece already');
+      }
+      const parts = placesWithin(inside, { x: 0, y: 0, width: 1, height: 1 });
+      if (parts.length === 0) return refuse('there is nothing inside that card to break out');
+
+      const host = found.cell;
+      const lifted = withoutMolecule(lattice.root, operation.molecule);
+      const standing = [...walkCells(lifted)].find((cell) => cell.id === host.id);
+      if (!standing) return refuse(`no cell ${host.id}`);
+
+      if (isField(standing)) {
+        /* Mapped into the space the card itself occupied, so nothing moves on screen. */
+        const was = isField(host)
+          ? host.placements.find((placement) => placement.molecule.id === operation.molecule)
+          : undefined;
+        const frame: Rect = was
+          ? { x: was.x, y: was.y, width: was.width, height: was.height }
+          : { x: 0, y: 0, width: 1, height: 1 };
+        const base = topZ(standing);
+        const placements: Placement[] = parts.map((part, index) => ({
+          molecule: part.molecule,
+          ...clampRect({
+            x: frame.x + part.rect.x * frame.width,
+            y: frame.y + part.rect.y * frame.height,
+            width: part.rect.width * frame.width,
+            height: part.rect.height * frame.height,
+          }),
+          z: base + index,
+        }));
+        return settle(replaceCell(lifted, standing.id, {
+          ...standing, placements: [...standing.placements, ...placements],
+        }));
+      }
+
+      if (isTile(standing)) {
+        return settle(replaceCell(lifted, standing.id, {
+          ...standing, contents: [...standing.contents, ...parts.map((part) => part.molecule)],
+        }));
+      }
+
+      // A mount holds one card, so there is nowhere for the pieces to go but on top of each other.
+      return refuse(`this region holds one card and that one holds ${parts.length}; make the region free first`);
     }
 
     case 'collapse-cell': {

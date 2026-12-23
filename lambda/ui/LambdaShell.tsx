@@ -264,8 +264,10 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     () => ({
       lattice, selected, canUndo, canRedo, staged: lattice.stage?.molecules ?? [],
       arrangements: shelf.length,
+      card,
+      cardIsLayout: !!(card && findMolecule(lattice, card)?.molecule.layout),
     }),
-    [lattice, selected, canUndo, canRedo, shelf.length],
+    [lattice, selected, canUndo, canRedo, shelf.length, card],
   );
 
   /**

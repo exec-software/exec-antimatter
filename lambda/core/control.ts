@@ -50,6 +50,7 @@ export const CONSEQUENCE: Record<Operation['kind'], Consequence> = {
   'raise-card': 'arrangement',
   'merge-molecules': 'arrangement',
   'detach-atom': 'arrangement',
+  'break-molecule': 'arrangement',
   'resize-split': 'arrangement',
   'set-arrangement': 'arrangement',
   'convert-cell': 'arrangement',

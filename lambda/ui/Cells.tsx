@@ -16,7 +16,7 @@ import {
 } from '../core/lattice';
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
-import { AboveIcon, RollIcon, CloseIcon, FullScreenIcon } from './icons';
+import { AboveIcon, BreakApartIcon, RollIcon, CloseIcon, FullScreenIcon } from './icons';
 import { Framed } from './frame';
 import { atomGeneration, atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
 import { useSwapped } from './swapped';
@@ -559,6 +559,25 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
         >
           <AboveIcon />
         </button>
+        {/*
+          Only on a card that holds a region, which is the only kind with pieces to give back.
+
+          Cards could be snapped together and never taken apart, so a page assembled into one
+          card was a page you could not get back -- the gesture had one direction. It sits
+          beside full screen because the two are the same question asked in opposite directions:
+          the application as one thing, or the desk it was made of.
+        */}
+        {molecule.layout && (
+          <button
+            type="button"
+            title="Break apart: put the pieces back on the page"
+            aria-label="Break apart"
+            className="hover:text-[rgb(var(--lam-accent))]"
+            onClick={() => dispatch({ kind: 'break-molecule', molecule: molecule.id })}
+          >
+            <BreakApartIcon />
+          </button>
+        )}
         <button
           type="button"
           title="Full screen"

@@ -31,6 +31,10 @@ export interface CommandContext {
   /** The card filling the surface, if one is. */
   /** The cards filling the surface, if any are. */
   staged?: readonly string[];
+  /** The card the person last touched, which is what a command about "this card" means. */
+  card?: string | null;
+  /** Whether that card holds a region rather than atoms, which is the only kind that can break apart. */
+  cardIsLayout?: boolean;
 }
 
 /** Ids for the parts a command invents. Short, and unique enough for one surface. */
@@ -117,6 +121,20 @@ export function commands(): Command[] {
       keywords: ['field', 'free', 'dashboard', 'float', 'scatter'],
       available: needsCell,
       run: ({ selected }) => ({ operations: [{ kind: 'convert-cell', cell: selected!, to: 'field' }] }),
+    },
+    {
+      id: 'lattice.break-apart',
+      title: 'Break this card apart',
+      description: 'Put the pieces on the page where they already are, and keep the card no longer.',
+      category: 'Cards',
+      keywords: ['break', 'apart', 'ungroup', 'split', 'scatter', 'unmerge', 'free', 'widgets'],
+      /*
+        Cards could be snapped together and never taken apart, which is half a gesture. Offered
+        only for a card that holds a region, because that is the only kind with pieces to put
+        back -- a card of atoms is `detach-atom`'s question.
+      */
+      available: (context) => !!context.card && context.cardIsLayout === true,
+      run: ({ card }) => ({ operations: [{ kind: 'break-molecule', molecule: card! }] }),
     },
   ];
 

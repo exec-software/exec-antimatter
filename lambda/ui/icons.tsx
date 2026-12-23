@@ -108,6 +108,20 @@ export const CloseRegionIcon = () => (
   </Glyph>
 );
 
+/**
+ * One rectangle becoming three: the card gives its pieces back to the page.
+ *
+ * Drawn as the thing after rather than the thing before, because that is what the person is
+ * asking for -- and a single rectangle would have read as "group", which is the opposite.
+ */
+export const BreakApartIcon = () => (
+  <Glyph label="Break apart">
+    <rect x="1.5" y="2.5" width="5" height="11" />
+    <rect x="9.5" y="2.5" width="5" height="4" />
+    <rect x="9.5" y="9.5" width="5" height="4" />
+  </Glyph>
+);
+
 /** Corner brackets: the card takes the whole surface. */
 export const FullScreenIcon = () => (
   <Glyph label="Full screen">
