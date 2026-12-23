@@ -15,7 +15,6 @@
 import { useDoomGame } from '../../../renderer/src/plugins/doom/session';
 import { DOOM_FRAME_HTML } from '../../../renderer/src/plugins/doom/frame';
 import { Buffer } from '../Buffer';
-import { registerAtom } from '../registry';
 
 /** Doom renders 320x200 at a 4:3 display aspect, and has done since 1993. */
 const DOOM_ASPECT = 4 / 3;
@@ -35,7 +34,7 @@ function Action({ onClick, disabled, children }: {
   );
 }
 
-function DoomCard() {
+export function DoomCard() {
   const { wad, setWad, launch, pending, running, error, saved, frame, start, exit, command, chooseWad }
     = useDoomGame();
 
@@ -100,22 +99,4 @@ function DoomCard() {
         )}
     </Buffer>
   );
-}
-
-export function registerDoomAtom(): void {
-  registerAtom({
-    id: 'lambda.doom',
-    title: 'Doom',
-    description: 'A game in a card. The first thing here to host a buffer it does not control.',
-    category: 'Media',
-    keywords: ['doom', 'game', 'buffer', 'freedoom', 'easter egg', 'play'],
-    origin: 'native',
-    // Nothing to configure: a game is a game. The props a buffer card wants are the host's, not
-    // the player's -- which size it gets and whether it is full screen, both of which are the
-    // card's business rather than the atom's.
-    accepts: {},
-    repeatable: false,
-    supersedes: ['doom'],
-    size: { width: 0.42, height: 0.42, minPixels: { width: 320, height: 260 } },
-  }, () => <DoomCard />);
 }

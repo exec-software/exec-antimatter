@@ -6,3 +6,22 @@ declare module '*?raw' {
   const content: string;
   export default content;
 }
+
+/**
+ * The development server's hot-update handle.
+ *
+ * Declared here rather than by referencing `vite/client`, for the reason above and one more: this
+ * is the only part of the bundler's surface that Lambda touches, deliberately. Hot swapping is a
+ * system feature here (LAM-0006) and the transport is meant to be replaceable, so the narrower
+ * the window onto Vite, the less there is to unpick when the transport is Anomalous's own.
+ *
+ * Undefined in a production build, which is why every caller treats it as optional.
+ */
+interface ImportMeta {
+  readonly hot?: {
+    accept(callback: (module: unknown) => void): void;
+    accept(): void;
+    dispose(callback: () => void): void;
+    data: Record<string, unknown>;
+  };
+}

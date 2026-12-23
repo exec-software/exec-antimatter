@@ -14,9 +14,12 @@
  * Which is the argument of the whole interface, tested on the application's own centrepiece: the
  * person decides what chat looks like, by arranging it, and nobody has to ship a layout for the
  * cases they did not think of.
+ *
+ * Components only -- registration is in `../atoms.tsx`. See LAM-0006: a module that exports a
+ * component and something else cannot be hot replaced, and chat is the last thing on this
+ * surface that should need a reload to restyle.
  */
 import { useChatSurface, type ChatEntry } from '../../../renderer/src/chatSurface';
-import { registerAtom } from '../registry';
 
 /** Shown when Lambda is mounted without a host: a fixture, a detached window, a standalone run. */
 function Unhosted({ what }: { what: string }) {
@@ -27,13 +30,13 @@ function Unhosted({ what }: { what: string }) {
   );
 }
 
-function Transcript() {
+export function Transcript() {
   const chat = useChatSurface();
   if (!chat) return <Unhosted what="The transcript" />;
   return <div className="lam-hosted h-full min-h-0 overflow-auto">{chat.transcript}</div>;
 }
 
-function Composer() {
+export function Composer() {
   const chat = useChatSurface();
   if (!chat) return <Unhosted what="The composer" />;
   return <div className="lam-hosted flex h-full min-h-0 flex-col justify-end overflow-hidden">{chat.composer}</div>;
@@ -56,7 +59,7 @@ function Entry({ entry, active, onSelect }: { entry: ChatEntry; active: boolean;
   );
 }
 
-function Conversations() {
+export function Conversations() {
   const chat = useChatSurface();
   if (!chat) return <Unhosted what="The conversation list" />;
 
@@ -88,40 +91,3 @@ function Conversations() {
  * Registered on request rather than on import, as the other atoms are: the surface decides when
  * its catalogue is built, and an import with a side effect decides for it.
  */
-export function registerChatAtoms(): void {
-  registerAtom({
-    id: 'lambda.chat.transcript',
-    title: 'Transcript',
-    description: 'The conversation, as it happens.',
-    category: 'Chat',
-    accepts: {},
-    repeatable: false,
-    size: { width: 0.5, height: 0.62, minPixels: { width: 320, height: 200 } },
-    origin: 'native',
-    keywords: ['chat', 'conversation', 'messages', 'transcript', 'history'],
-  }, () => <Transcript />);
-
-  registerAtom({
-    id: 'lambda.chat.composer',
-    title: 'Composer',
-    description: 'Where a message is written and sent.',
-    category: 'Chat',
-    accepts: {},
-    repeatable: false,
-    size: { width: 0.5, height: 0.2, minPixels: { width: 320, height: 90 } },
-    origin: 'native',
-    keywords: ['compose', 'write', 'send', 'prompt', 'ask', 'message'],
-  }, () => <Composer />);
-
-  registerAtom({
-    id: 'lambda.chat.conversations',
-    title: 'Conversations',
-    description: 'Every conversation, and which one is open.',
-    category: 'Chat',
-    accepts: {},
-    repeatable: false,
-    size: { width: 0.2, height: 0.82, minPixels: { width: 150, height: 160 } },
-    origin: 'native',
-    keywords: ['conversations', 'chats', 'threads', 'history', 'list'],
-  }, () => <Conversations />);
-}

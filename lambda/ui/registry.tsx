@@ -27,13 +27,25 @@ export type AtomRenderer = (props: AtomRenderProps) => ReactNode;
 interface Entry {
   spec: AtomSpec;
   render: AtomRenderer;
+  /**
+   * How many times this id has been bound.
+   *
+   * The registry is the seam everything hot swaps through (LAM-0006), and a swap has to be
+   * observable for two reasons. A card already on the page must repaint with the new code rather
+   * than keep drawing the old -- otherwise the swap happened and nobody saw it. And a card whose
+   * previous implementation threw has to be given another chance, which it only gets if the
+   * boundary around it can tell that the code behind it is not the code that failed.
+   */
+  generation: number;
 }
 
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
 let snapshot: AtomSpec[] = [];
+let revision = 0;
 
 function publish(): void {
+  revision += 1;
   snapshot = [...entries.values()]
     .map((entry) => entry.spec)
     .sort((first, second) => first.category.localeCompare(second.category) || first.title.localeCompare(second.title));
@@ -42,11 +54,25 @@ function publish(): void {
 
 export function registerAtom(spec: AtomSpec, render: AtomRenderer): AtomSpec {
   // Last registration wins rather than throwing: a module reloaded during development must not
-  // leave the surface in a state where the only fix is a restart.
-  entries.set(spec.id, { spec, render });
+  // leave the surface in a state where the only fix is a restart. On Anomalous this is not a
+  // development convenience at all -- it is how an agent replaces a running interface.
+  const previous = entries.get(spec.id);
+  entries.set(spec.id, { spec, render, generation: (previous?.generation ?? 0) + 1 });
   publish();
   return spec;
 }
+
+/**
+ * A number that changes whenever anything in the registry does.
+ *
+ * Subscribed to by everything that draws an atom, so a swap reaches the page. Without it
+ * `renderAtom` would read the new code only when something else happened to cause a repaint,
+ * which is to say: eventually, unpredictably, and not during a demonstration.
+ */
+export const registryRevision = (): number => revision;
+
+/** How many times this atom has been bound. Absent ids report 0 rather than throwing. */
+export const atomGeneration = (id: string): number => entries.get(id)?.generation ?? 0;
 
 export const catalogue = (): AtomSpec[] => snapshot;
 export const atomSpec = (id: string): AtomSpec | undefined => entries.get(id)?.spec;
@@ -74,7 +100,17 @@ export function renderAtom(instance: AtomInstance, cramped: boolean): ReactNode 
   }
   const { props } = resolveProps(entry.spec.accepts, instance.props);
   return (
-    <PluginContributionBoundary label={entry.spec.title} resetKey={instance.id}>
+    /*
+      The reset key carries the generation, so new code gets a fresh chance to run.
+      With a constant key an atom that threw once stayed broken until the page was reloaded,
+      which is exactly wrong here: when the code is being written as you watch -- by a person or
+      by a model -- the normal case is that a version throws and the next one does not. A surface
+      that cannot recover from that without a reload is not a surface you can develop on.
+    */
+    <PluginContributionBoundary
+      label={entry.spec.title}
+      resetKey={`${instance.id}:${entry.generation}`}
+    >
       {entry.render({ instance, spec: entry.spec, props, cramped })}
     </PluginContributionBoundary>
   );

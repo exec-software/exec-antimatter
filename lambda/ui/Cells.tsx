@@ -8,7 +8,7 @@
  *
  * Chrome is per LAM-0002: nothing at rest, controls on hover or focus, no cards.
  */
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { honeycombRows } from '../../renderer/src/plugins/WidgetBand';
 import {
   type Cell, type Molecule, type TileArrangement, isField, isMount, isSplit, isTile,
@@ -17,7 +17,7 @@ import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
 import { AboveIcon, CloseIcon, FullScreenIcon } from './icons';
 import { Framed } from './frame';
-import { atomSpec, renderAtom } from './registry';
+import { atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
 import { useLatticeStore } from './lattice-state';
 
 /** The atom id a Reactor drag carries. */
@@ -209,6 +209,14 @@ function DockPreview({ zone }: { zone: DockZone }) {
  * clothes.
  */
 export function MoleculeView({ molecule }: { molecule: Molecule }) {
+  /*
+    Repaint when the registry changes, so code swapped underneath a card reaches the card.
+    `renderAtom` reads the registry at call time and always has, but nothing was asking it to
+    look again: an atom could be rebound and the page would go on drawing the old one until some
+    unrelated state happened to change. The swap worked and was invisible, which is the worst of
+    both. See LAM-0006.
+  */
+  useSyncExternalStore(subscribeCatalogue, registryRevision, registryRevision);
   const { dispatch } = useLatticeStore();
   const frame = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
