@@ -481,12 +481,10 @@
 */
 .lam-rolled > .lam-chrome {
   /*
-    In flow rather than floating, so the chrome's own height becomes the card's. The card's
-    inline height is dropped when it rolls, and its only other child is absolutely positioned --
-    left alone it would collapse to nothing. Doing it this way means the bar stays the right
-    height if the text size ever changes, which a fixed pixel height would not.
+    A rolled card is the bar and nothing else, so the bar is the one thing it cannot hide. The
+    card's inline height is dropped when it rolls and its content is not rendered at all, so the
+    reserved strip becomes the whole card -- which is why rolling needs no height remembered.
   */
-  position: relative;
   opacity: 1;
 }
 .lam-rolled {

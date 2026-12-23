@@ -17,7 +17,7 @@ import {
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
 import { AboveIcon, BreakApartIcon, RollIcon, CloseIcon, FullScreenIcon } from './icons';
-import { Framed } from './frame';
+import { CARD_CHROME, Framed } from './frame';
 import { atomGeneration, atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
 import { useSwapped } from './swapped';
 import { attentionFor, attentionRevision, isFlashing, subscribeAttention } from './attention';
@@ -511,7 +511,9 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       /* A card in a field floats over whatever is behind it, so it carries its own surface. */
       data-floating="true"
       onPointerDownCapture={front}
-      className={`lam-cell group absolute min-h-0 min-w-0 lam-arriving ${dragging ? '' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
+      /* A column, so the strip the card keeps for itself takes its space out of the content's
+         rather than sitting on top of it. See CARD_CHROME. */
+      className={`lam-cell group absolute flex min-h-0 min-w-0 flex-col lam-arriving ${dragging ? '' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
         width: `${rect.width * 100}%`, zIndex: z,
@@ -529,8 +531,16 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
         that was still here. The atom's own controls sit on the left of this row and the card's
         on the right, so there is one row of controls rather than the application's and the
         system's competing for the same edge.
+
+        In flow rather than over the content, and the same height on every card. Invisible until
+        the pointer arrives, so at rest it reads as the card breathing at the top rather than as
+        a bar -- but the space is always reserved, which is what makes the card grabbable when
+        what it holds paints to its own edges.
       */}
-      <div className="lam-chrome absolute left-0 right-0 top-0 z-20 flex items-center gap-2 px-1.5 py-1 text-[10px] lam-dim">
+      <div
+        className="lam-chrome relative z-20 flex shrink-0 items-center gap-2 px-1.5 text-[10px] lam-dim"
+        style={{ height: CARD_CHROME }}
+      >
         <span
           className="cursor-move truncate"
           onPointerDown={(event) => begin(event, 'move')}
@@ -606,9 +616,11 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
         reason roll-up is offered for cards rather than for anything mid-task.
       */}
       {!rolled && (
-        <Framed frame={molecule.layout ? 'none' : 'corners'}>
-          <MoleculeView molecule={molecule} />
-        </Framed>
+        <div className="relative min-h-0 min-w-0 flex-1">
+          <Framed frame={molecule.layout ? 'none' : 'corners'}>
+            <MoleculeView molecule={molecule} />
+          </Framed>
+        </div>
       )}
       <span
         hidden={rolled}
