@@ -61,6 +61,36 @@ and promoting a few of them into the bar costs nothing but the choosing.
 The choosing is the open question. A bar with every panel in it is a tool bar, which is the thing
 this interface is supposed to be an argument against.
 
+## The menu under the pointer
+
+A right-click opens the commands that act on what is under it. It holds no list of its own: a
+command already says what it is called, what group it is in, whether it applies right now and --
+since this -- what it acts on, so a second list kept beside the first would be a second
+description free to disagree with it. Same rule as the plugin packages and the host pages.
+
+`subject` is the whole of the addition. `'cell'` or `'card'` means the command is about
+something you can point at and belongs in the menu; naming nothing means it changes the surface
+rather than a part of it, and stays in the palette where you went looking for it on purpose. The
+first version filtered by category instead and offered eighteen things, five of which replaced
+the whole arrangement -- a menu that answers every question is a menu you read instead of use.
+
+This is how a division gets deleted. Splitting a region was two clicks and undoing it meant
+selecting the region first and knowing that clicking it had selected it; the command existed and
+was, for practical purposes, unreachable. A right-click names its own subject, which is the one
+thing a right-click is unambiguous about.
+
+It does not take the gesture inside a card, in a text field, or over a selection. A guest
+application has its own menus and the browser has one of its own, and helping ourselves to the
+gesture everywhere would be Lambda taking something it does not own. The strip, the edges and
+the page are Lambda's; the inside of a card is not.
+
+**Keys belong to the menu, not to the window.** The first version listened on the window with
+capture, so Enter ran whatever was highlighted wherever the keystroke was aimed -- press Enter
+in the composer with a menu open behind it and the surface splits itself in two. It did exactly
+that, to a real arrangement, during testing. A menu that can act on a keystroke meant for
+something else is worse than a menu with no keys at all, and this one offers to cut a page
+apart. It takes focus when it opens, handles its own keys, and closes when focus leaves.
+
 ## Where this is going
 
 Anomalous's desktop layer takes this whole folder, not just the lattice. The controls are part of

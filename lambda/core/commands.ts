@@ -57,6 +57,15 @@ export interface CommandEffect {
 
 export interface Command extends Searchable {
   /** False hides it: a command that cannot run now is worse than absent, because it reads as broken. */
+  /**
+   * What this acts on, if it acts on one thing you can point at.
+   *
+   * Only the context menu reads it, and it is the reason that menu needs no list of its own: a
+   * right-click has a subject, so the menu is the commands whose subject is what is under the
+   * pointer. A command that changes the whole surface -- loading an arrangement, switching the
+   * theme -- names nothing here and stays in the palette, where you went looking for it.
+   */
+  subject?: 'cell' | 'card';
   available(context: CommandContext): boolean;
   run(context: CommandContext): CommandEffect;
 }
@@ -90,6 +99,7 @@ export function commands(): Command[] {
   const list: Command[] = [
     {
       id: 'lattice.split-across',
+      subject: 'cell',
       title: 'Split across',
       description: 'Divide the selected region left and right.',
       category: 'Arrangement',
@@ -99,6 +109,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.split-down',
+      subject: 'cell',
       title: 'Split down',
       description: 'Divide the selected region top and bottom.',
       category: 'Arrangement',
@@ -108,6 +119,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.close-cell',
+      subject: 'cell',
       title: 'Close this region',
       description: 'Remove the selected region and give its space to its neighbour.',
       category: 'Arrangement',
@@ -117,6 +129,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.as-field',
+      subject: 'cell',
       title: 'Make this region a field',
       description: 'Place things freely, where you drop them.',
       category: 'Arrangement',
@@ -126,6 +139,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.break-apart',
+      subject: 'card',
       title: 'Break this card apart',
       description: 'Put the pieces on the page where they already are, and keep the card no longer.',
       category: 'Cards',
@@ -140,6 +154,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.gather',
+      subject: 'card',
       title: 'Put the cards on this page together',
       description: 'One card holding the lot, in the arrangement they are already in.',
       category: 'Cards',
@@ -157,6 +172,7 @@ export function commands(): Command[] {
   for (const arrangement of ['stack', 'columns', 'grid', 'hex'] as const) {
     list.push({
       id: `lattice.tile-${arrangement}`,
+      subject: 'cell' as const,
       title: {
         stack: 'Tile in a stack', columns: 'Tile in columns',
         grid: 'Tile in a grid', hex: 'Tile as a honeycomb',
@@ -180,6 +196,7 @@ export function commands(): Command[] {
   list.push(
     {
       id: 'card.layout',
+      subject: 'cell',
       title: 'Add a layout card',
       description: 'A card that holds a region of its own, so a dashboard can house other dashboards.',
       category: 'Cards',
@@ -211,6 +228,7 @@ export function commands(): Command[] {
     },
     {
       id: 'card.leave-full-screen',
+      subject: 'card',
       title: 'Leave full screen',
       description: 'Put the card back where it was on the page.',
       category: 'Cards',

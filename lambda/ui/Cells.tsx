@@ -283,7 +283,7 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
     // A layout card is a region wearing a card. What you touch inside it is a card of its own,
     // and that is the one the pane should follow, so this one does not claim the touch.
     return (
-      <div ref={frame} className={`h-full min-h-0 w-full min-w-0 ${attention}`}>
+      <div ref={frame} data-lam-card={molecule.id} className={`h-full min-h-0 w-full min-w-0 ${attention}`}>
         <CellView cell={molecule.layout} />
       </div>
     );
@@ -293,6 +293,8 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
   return (
     <div
       ref={frame}
+      /* So a right-click can say which card it landed on without guessing from geometry. */
+      data-lam-card={molecule.id}
       className={`flex h-full min-h-0 w-full min-w-0 flex-col ${attention}`}
       onPointerDownCapture={touch}
     >

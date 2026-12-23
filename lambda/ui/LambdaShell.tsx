@@ -16,6 +16,7 @@ import { PluginHostProvider, usePluginHost, usePluginRegistry } from '../../rend
 import type { AppPage } from '../../renderer/src/types';
 import type { PluginActionContext } from '../../renderer/src/plugins/types';
 import { Album } from './Album';
+import { ContextMenu, type ContextTarget } from './Context';
 import { type CommandContext, commands } from '../core/commands';
 import { CellView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
@@ -202,6 +203,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   const [card, setCard] = useState<string | null>(null);
   const [reactor, setReactor] = useState(false);
   const [palette, setPalette] = useState(false);
+  /** Where a right-click landed, and on what. Null when no menu is open. */
+  const [menu, setMenu] = useState<ContextTarget | null>(null);
   // Read once: changing how long the window waits should not depend on a live settings channel
   // that does not exist yet, and a reload is already how Lambda picks up its other choices.
   const [views, setViews] = useState(false);
@@ -293,6 +296,33 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
    * back -- are handled here, and each is named rather than hidden behind a callback, so the list
    * of what the palette can do that the document cannot is short and visible.
    */
+  /*
+    A right-click names its own subject.
+
+    The surface's other actions act on whatever you last touched, which is fine when you touched
+    it on purpose and useless when the thing you want is a division you made twenty minutes ago
+    and never clicked since. Reading the subject out of the DOM is the one way to be sure it is
+    what is under the pointer and not what the surface happened to remember.
+
+    Not taken inside a card's contents, or in anything you can type into. A guest application
+    has its own menus -- a terminal's, a text field's, the browser's own on a selection -- and
+    taking the gesture away from it would be Lambda helping itself to something it does not own.
+    The strip, the edges and the page are Lambda's; the inside of a card is not.
+  */
+  const openMenu = useCallback((event: React.MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest('.lam-hosted, input, textarea, [contenteditable="true"]')) return;
+
+    const host = event.currentTarget.getBoundingClientRect();
+    const cell = target.closest('[data-lam-cell]')?.getAttribute('data-lam-cell') ?? null;
+    const held = target.closest('[data-lam-card]')?.getAttribute('data-lam-card') ?? null;
+    event.preventDefault();
+    if (cell) setSelected(cell);
+    if (held) setCard(held);
+    setMenu({ x: event.clientX - host.left, y: event.clientY - host.top, cell, card: held });
+  }, [setSelected, setCard]);
+
   const runCommand = useCallback((id: string) => {
     const command = commands().find((entry) => entry.id === id);
     if (!command || !command.available(context)) return;
@@ -360,7 +390,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           a time, because a key that dismisses four things at once is a key you learn to fear.
         */
         case 'leave':
-          if (palette) setPalette(false);
+          /* The menu sits over everything, so it is the first thing leaving should leave. */
+          if (menu) setMenu(null);
+          else if (palette) setPalette(false);
           else if (reactor) setReactor(false);
           else if (views) showViews(false);
           else if (instruments) setInstruments(false);
@@ -376,7 +408,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo, flickTo,
-      palette, reactor, instruments]);
+      palette, reactor, instruments, menu]);
 
   const selection = useMemo(
     () => ({ selected, onSelect: setSelected, card, onCard: setCard, snapMode }),
@@ -450,6 +482,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       <main
         className={`relative min-h-0 flex-1 ${surfaceSwapped ? 'lam-swapped' : ''} ${layer === 'wiring' ? 'lam-layer-wiring' : ''}`}
         style={{ isolation: 'isolate' }}
+        onContextMenu={openMenu}
       >
         <Background />
         <CellView cell={lattice.root} />
@@ -495,6 +528,15 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onCommand={runCommand}
           onPlaceAtom={place}
         />
+        {menu && (
+          <ContextMenu
+            at={menu}
+            context={context}
+            onCommand={runCommand}
+            onClose={() => setMenu(null)}
+            onMore={() => setPalette(true)}
+          />
+        )}
       </main>
     </SelectionProvider>
   );
