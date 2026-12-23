@@ -152,6 +152,7 @@ lambda/core/      pure model: no React, no DOM. Antimatter Next reads this.
   attention.ts    notice levels, escalation, what is homeless
   wiring.ts       ports, bonds, compatibility, cycles
   journal.ts      the cross-domain record
+  packages.ts     what is installed: kits, their pieces, their shipped arrangements
   presets.ts      shipped arrangements (antimatterLattice() is the parity one)
 lambda/ui/        React. Components-only modules are separate from registration modules,
                   because a module exporting both is refused Fast Refresh.
@@ -162,6 +163,9 @@ lambda/ui/        React. Components-only modules are separate from registration 
   journal.ts      live journal + console mirroring
   Instruments.tsx the developer panel
   Wiring.tsx      the wiring layer
+  flow.ts         what actually moves along a bond (push, last-value-held)
+  Launcher.tsx    the catalogue: packages, their arrangements, their pieces
+  installed.ts    Antimatter declaring itself as a package
 lambda/sdk/       specification-only TypeScript. The OS's APIs, pseudo-coded here so the
                   logic is worked out before anything implements it.
 lambda/docs/      LAM-0000..0008. Read LAM-0000 first (scope markers).
@@ -199,13 +203,23 @@ Working and verified live: the Lambda surface hosting real Antimatter chat; card
 through the registry with animation and a ledger; the Matrix atom; the harness; card attention
 (amber/red/flashing) with corner toasts; the wiring core with ports, bonds and cycle refusal.
 
-In progress at the cut: developer mode and the instruments panel (`Instruments.tsx` compiles;
-the toolbar toggle is **not yet wired** -- see §4's warning). The wiring layer renders and its
-selector works, but studs had not yet appeared on screen when last driven; the likely cause is
-that no placed atom had ports registered at that moment.
+Also working and verified live since: developer mode and the instruments (journal, code,
+permission, document) reachable from the bar and from `window.lambda`; the wiring layer with
+ports on the shipped chat atoms, a connection dragged and drawn; values actually flowing along a
+bond -- a clock wired into a note, the note showing the time and keeping up; and the launcher,
+which lists Antimatter as a package with its arrangements and its pieces, plus every atom no
+package has claimed yet.
 
-Open and wanted, roughly in the order discussed: an application launcher that browses installed
-functionality like an NPM search, where dragging a whole package onto the canvas launches its
-default view and opening the wiring layer lets you take just one output; transporting data across
-desktop instances; a command palette as a pinnable card; hotkeys; the reaction dock; fences;
-theme and windowing APIs for plugins.
+Open and wanted, roughly in the order discussed: transporting data across desktop instances, so
+one desktop can report on a flow running in another; a command palette as a pinnable, movable
+card; hotkeys for full screen, stage and palette, configurable in settings; the reaction dock
+sliding from any side and merging into the bar; fences, a region that arranges itself by a sort
+or group rule, with roll-up and a clear-the-surface gesture; an album-scroll hotkey through
+arrangements; theme and windowing-layer APIs so plugins can extend card look and feel; multiple
+docked full-screen applications, which the user named as an open problem rather than a task.
+
+Known rough edges: the stud positions in a docked arrangement are tight even with the six-pixel
+stand-off, because two cards genuinely share a boundary; the Matrix atom runs a compiler and its
+output with only a timeout and a temp directory between it and the machine, which is a stopgap
+and not a sandbox; and `window.lambda.atoms()` does not report ports, though the specs carry
+them.

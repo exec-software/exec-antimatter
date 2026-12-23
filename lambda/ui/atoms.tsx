@@ -119,7 +119,7 @@ export function registerChatAtoms(): void {
     size: { width: 0.5, height: 0.62, minPixels: { width: 320, height: 200 } },
     origin: 'native',
     keywords: ['chat', 'conversation', 'messages', 'transcript', 'history'],
-  }, () => <Transcript />);
+  }, ({ instance }) => <Transcript instance={instance} />);
 
   registerAtom({
     id: 'lambda.chat.composer',
@@ -150,7 +150,7 @@ export function registerChatAtoms(): void {
     size: { width: 0.2, height: 0.82, minPixels: { width: 150, height: 160 } },
     origin: 'native',
     keywords: ['conversations', 'chats', 'threads', 'history', 'list'],
-  }, () => <Conversations />);
+  }, ({ instance }) => <Conversations instance={instance} />);
 }
 
 export function registerDoomAtom(): void {

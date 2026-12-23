@@ -20,12 +20,13 @@
  * Dense, monospaced, one line per fact, colour used only for level. Somebody is reading this
  * while something is wrong, and every decoration is a thing between them and the answer.
  */
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Entry, Level, Source } from '../core/journal';
 import { entries, forgetJournal, journalRevision, subscribeJournal, tally } from './journal';
 import { reloadHealth, reloads, subscribeReloads } from './reloads';
 import { atomGeneration, canRevertAtom, catalogue, revertAtom, subscribeCatalogue, registryRevision } from './registry';
 import { useLatticeStore } from './lattice-state';
+import { onTheWires } from './flow';
 import { inspect } from '../core/control';
 import { CloseIcon } from './icons';
 import type { Harness } from './harness';
@@ -305,7 +306,64 @@ function DocumentPanel() {
   );
 }
 
-const TABS = ['Journal', 'Code', 'Permission', 'Document'] as const;
+function WiresPanel() {
+  /*
+    What is on each wire, right now.
+
+    The journal deliberately does not record values crossing bonds -- a once-a-second clock would
+    bury everything else within a minute, and the interesting fact about a wire is almost never
+    its history but its present. So this reads the bus directly and redraws on a timer, which is
+    the honest shape for a question about now.
+  */
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => tick((n) => n + 1), 500);
+    return () => window.clearInterval(timer);
+  }, []);
+  const { lattice } = useLatticeStore();
+  const bonds = lattice.bonds ?? [];
+  const wires = onTheWires();
+
+  return (
+    <div className="min-h-0 flex-1 overflow-auto p-2 text-[11px]">
+      {bonds.length === 0
+        ? (
+          <p className="lam-dim">
+            Nothing is connected. Switch the surface to the wiring layer to join one card to
+            another.
+          </p>
+        )
+        : (
+          <ul className="font-mono text-[10px]">
+            {bonds.map((bond) => {
+              const carried = wires.find((wire) => wire.at === `${bond.to.atom}:${bond.to.port}`);
+              return (
+                <li key={bond.id} className="flex items-baseline gap-2 border-b border-[rgb(var(--lam-line)/0.12)] py-[3px]">
+                  <span className="w-[200px] shrink-0 truncate">{bond.from.atom}:{bond.from.port}</span>
+                  <span className="shrink-0 lam-dim">→</span>
+                  <span className="w-[200px] shrink-0 truncate">{bond.to.atom}:{bond.to.port}</span>
+                  <span className="min-w-0 flex-1 truncate" style={{ color: 'rgb(var(--lam-accent))' }}>
+                    {carried === undefined ? '' : brief(carried.value)}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+    </div>
+  );
+}
+
+/** A value, short enough for one line. The panel is for scanning, not for reading a payload. */
+function brief(value: unknown): string {
+  if (typeof value === 'string') return value.length > 80 ? `${value.slice(0, 80)}…` : value;
+  try {
+    const text = JSON.stringify(value);
+    return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+  } catch { return String(value); }
+}
+
+const TABS = ['Journal', 'Wires', 'Code', 'Permission', 'Document'] as const;
 type Tab = (typeof TABS)[number];
 
 export function Instruments({ harness, onClose }: { harness: Harness; onClose(): void }) {
@@ -341,6 +399,7 @@ export function Instruments({ harness, onClose }: { harness: Harness; onClose():
           className="lam-dim hover:text-[rgb(var(--lam-accent))]"><CloseIcon /></button>
       </header>
       {tab === 'Journal' && <JournalPanel />}
+      {tab === 'Wires' && <WiresPanel />}
       {tab === 'Code' && <CodePanel />}
       {tab === 'Permission' && <PermissionPanel harness={harness} />}
       {tab === 'Document' && <DocumentPanel />}

@@ -19,7 +19,18 @@
  * component and something else cannot be hot replaced, and chat is the last thing on this
  * surface that should need a reload to restyle.
  */
+import { useEffect } from 'react';
 import { useChatSurface, type ChatEntry } from '../../../renderer/src/chatSurface';
+import { publish, useInput } from '../flow';
+
+/*
+  These atoms declare ports, so they have to honour them.
+
+  A port that is declared and never published is worse than no port at all: the launcher offers
+  it, the wiring layer draws it, somebody connects it, and then nothing arrives -- and the thing
+  they conclude is that the wiring does not work, not that this one atom is lying. Each of the
+  three keeps its half of the bargain below.
+*/
 
 /** Shown when Lambda is mounted without a host: a fixture, a detached window, a standalone run. */
 function Unhosted({ what }: { what: string }) {
@@ -30,8 +41,24 @@ function Unhosted({ what }: { what: string }) {
   );
 }
 
-export function Transcript() {
+export function Transcript({ instance }: { instance: { id: string } }) {
   const chat = useChatSurface();
+  /*
+    Hooks before the early return, which is not negotiable in React and is also the right shape
+    here: an unhosted transcript still has an identity and still has ports, it just has nothing
+    to show.
+  */
+  const asked = useInput<string>(instance.id, 'conversation');
+  useEffect(() => {
+    if (asked && chat && asked !== chat.active) chat.select(asked);
+  }, [asked, chat]);
+  /* The last reply, for anything downstream -- a log, a note, a program. */
+  useEffect(() => {
+    if (!chat) return;
+    const last = [...chat.conversations].find((entry) => entry.id === chat.active);
+    if (last?.title) publish(instance.id, 'reply', last.title);
+  }, [chat?.active, chat?.streaming, instance.id, chat]);
+
   if (!chat) return <Unhosted what="The transcript" />;
   return <div className="lam-hosted h-full min-h-0 overflow-auto">{chat.transcript}</div>;
 }
@@ -59,8 +86,13 @@ function Entry({ entry, active, onSelect }: { entry: ChatEntry; active: boolean;
   );
 }
 
-export function Conversations() {
+export function Conversations({ instance }: { instance: { id: string } }) {
   const chat = useChatSurface();
+  /* Which one is being shown, so anything else can follow along. */
+  useEffect(() => {
+    if (chat?.active) publish(instance.id, 'chosen', chat.active);
+  }, [chat?.active, instance.id, chat]);
+
   if (!chat) return <Unhosted what="The conversation list" />;
 
   return (
