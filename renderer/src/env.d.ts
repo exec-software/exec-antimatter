@@ -18,6 +18,11 @@ declare module '*?raw' {
  * Undefined in a production build, which is why every caller treats it as optional.
  */
 interface ImportMeta {
+  /**
+   * Vite's build-time flag. Declared narrowly rather than by pulling in `vite/client`, which
+   * this tree deliberately avoids -- see the note on `hot` below.
+   */
+  readonly env?: { readonly DEV?: boolean };
   readonly hot?: {
     accept(callback: (module: unknown) => void): void;
     accept(): void;

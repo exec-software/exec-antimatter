@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { initializeAppearance } from './appearance';
 import { initializeDesktopPreferences } from './desktopPreferences';
+import { Splash, type Surface, surfaceFromUrl } from './Splash';
 import './index.css';
 
 initializeAppearance(window.electronAPI?.appearance);
@@ -43,10 +44,60 @@ async function chosenShell(): Promise<boolean> {
 
 const root = ReactDOM.createRoot(document.getElementById('root')!);
 
-void chosenShell().then((lambda) => {
+/**
+ * In development, ask before opening.
+ *
+ * Antimatter is the application an agent runs inside, so being unable to get back to the
+ * interface that works is not an inconvenience -- it is the agent losing its hands. Asking at
+ * startup means reverting never depends on the new surface being well enough to show its own
+ * settings screen.
+ *
+ * Bypassed by `?surface=legacy` or `?surface=lambda`, so a script still launches without
+ * anybody present: a prompt that blocks an unattended start would be the same failure arriving
+ * from the other side.
+ */
+const asking = import.meta.env?.DEV === true && surfaceFromUrl() === null;
+
+function mount(surface: Surface): void {
   root.render(
     <React.StrictMode>
-      <App surface={lambda ? 'lambda' : 'legacy'} />
+      <App surface={surface} />
     </React.StrictMode>
   );
-});
+}
+
+if (asking) {
+  root.render(<Splash onChoose={(surface) => { void remember(surface).then(() => mount(surface)); }} />);
+} else {
+  const asked = surfaceFromUrl();
+  if (asked) mount(asked);
+  else {
+    /* The same screen without the choice: there is real work between launch and a usable
+       window, and a blank frame for a second and a half reads as a failed start. */
+    root.render(<Splash />);
+    void chosenShell().then((lambda) => mount(lambda ? 'lambda' : 'legacy'));
+  }
+}
+
+/**
+ * Keep the stored setting in step with the splash.
+ *
+ * Otherwise the two disagree the moment anything else reads the setting -- a packaged build, a
+ * reload that skips the splash, the settings screen itself -- and a choice that does not stick
+ * is worse than no choice at all.
+ */
+async function remember(surface: Surface): Promise<void> {
+  const developer = window.electronAPI?.developer;
+  if (!developer) return;
+  try {
+    /*
+      Read then write the whole settings object, because `set` replaces it. Writing only the
+      field would discard every other developer setting, which is a quiet way to undo somebody's
+      configuration at the one moment they are not looking at it.
+    */
+    const current = await developer.get();
+    await developer.set({ ...current, lambda: { ...current.lambda, enabled: surface === 'lambda' } });
+  } catch (error) {
+    console.warn('Could not record which interface was chosen.', error);
+  }
+}

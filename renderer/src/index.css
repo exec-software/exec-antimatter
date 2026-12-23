@@ -358,3 +358,27 @@
     animation: none;
   }
 }
+
+/*
+  The splash.
+
+  Rings rather than a spinner: a spinner promises a progress bar's worth of information and this
+  cannot honestly report one. Three rates so the eye has something to follow without being told a
+  percentage that would be invented.
+*/
+@keyframes am-turn { to { transform: rotate(360deg); } }
+@keyframes am-breathe { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+@keyframes am-rise { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+
+.am-mark { color: #e8e2da; animation: am-rise 700ms ease both; }
+.am-ring { transform-origin: 52px 52px; }
+.am-ring-slow { animation: am-turn 9s linear infinite; }
+.am-ring-mid { animation: am-turn 5.5s linear infinite reverse; }
+.am-ring-fast { animation: am-turn 3.2s linear infinite; }
+.am-core { animation: am-breathe 2.6s ease-in-out infinite; }
+.am-fade { animation: am-rise 700ms ease both; animation-delay: 160ms; }
+.am-fade-late { animation-delay: 320ms; }
+
+@media (prefers-reduced-motion: reduce) {
+  .am-ring, .am-core, .am-mark, .am-fade { animation: none; }
+}
