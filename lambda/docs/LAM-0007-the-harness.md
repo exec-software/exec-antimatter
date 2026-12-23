@@ -160,3 +160,62 @@ Driven against the running application:
 | Permission asked before validity | A refused actor is never told whether the id existed |
 | Break a module's syntax | `healthy: false`, with the compiler's own message and line |
 | Fix it again | `healthy: true`, surface intact, failures kept as history |
+
+---
+
+## The journal, and a place to look
+
+**Scope: universal. Built.**
+
+Everything above gives an agent control. This is the other half: giving it, and the person beside
+it, the same account of what happened.
+
+### One stream, because the question spans all of them
+
+Every part of this keeps its own record — reloads have a ledger, permission has a ledger, notices
+have a store, the lattice has a revision. Each is correct, and each is useless for the question
+people actually ask, which is **"what happened just before it broke?"** The answer spans all of
+them: a swap landed, an operation was refused, a card went amber, the impulse loop woke up. Four
+records, four shapes, four places to look, and the ordering between them lost.
+
+The subsystem ledgers stay, because each is the right shape for its own job. They also write to
+one stream, where the only things that matter are when it happened and what it was about.
+
+`message` is for a person skimming; `fields` is for anything filtering, counting or correlating.
+Keeping the second structured is the difference between "find the slow ones" being a query and
+being a regular expression someone writes at 2am.
+
+### The console is mirrored into it, always
+
+A frontier interface mostly breaks in ways nobody wrote a handler for, and when it does the
+evidence is a `console.error` in a devtools window an agent cannot see. That is the same
+asymmetry that made Vite's build failures invisible to an agent while being perfectly obvious on
+screen — arriving again by a different route, which is how you know it is structural rather than
+a one-off.
+
+The original is always called, so the browser's own devtools lose nothing.
+
+### Developer mode decides whether you are offered a way to look
+
+Not whether the facts exist. Everything the instruments show is recorded all the time, because
+recording it is cheap and reconstructing it afterwards is impossible.
+
+A debug build would be a different program, which means the thing you inspect is not the thing
+that broke. And the mode is not a gate on the agent: the instruments are reachable from the
+harness whether or not it is on. An interface a person can see but an agent cannot is precisely
+the asymmetry this document exists to remove.
+
+### It is inlaid, not a window
+
+There is no concept of a window here, and a debugger that needed one would be announcing that it
+is not really part of the system.
+
+### What it shows
+
+The journal, filtered by source, level, subject and text; what is on each wire right now; what
+code has been replaced and whether it took; every permission decision with its reason and its
+remedy; and the live document. All of it is exactly what `window.lambda` returns — one record,
+two readers.
+
+An agent and the person next to it can be looking at the same five lines and mean the same thing
+by them, which is the only way a conversation about a fault goes anywhere.
