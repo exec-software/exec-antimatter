@@ -17,6 +17,7 @@
   "main": "./dist-electron/main/index.js",
   "scripts": {
     "dev": "vite",
+    "develop": "ANTIMATTER_INSTANCE=sandbox vite --port 5174 --strictPort",
     "test": "node scripts/test.mjs",
     "test:node24": "ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron scripts/test.mjs",
     "test:code-review": "node scripts/smoke-code-review.mjs",

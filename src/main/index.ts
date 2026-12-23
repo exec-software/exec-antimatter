@@ -1,5 +1,6 @@
 import { LocalInferenceCoordinator, activeInferenceSourceMatches } from './localInferenceCoordinator';
 import { DetachedWindowManager } from './detachedWindows';
+import { useInstanceProfile } from './instance';
 import { INFERENCE_PLAYGROUND_WINDOW_ID } from '../api/inferencePlayground';
 import { registerInferencePlaygroundIpc } from './inferencePlaygroundIpc';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, shell, Tray, type OpenDialogOptions } from 'electron';
@@ -285,6 +286,12 @@ import * as vitalsSources from './vitals/sources';
 // `useConfigPath` runs here rather than at the later settings setup so this read sees the real
 // userData file; `app.getPath('userData')` is valid before ready, and the later call is a
 // harmless repeat that only clears the cache.
+// Before any store is told where it lives, and before the lock below: a named instance gets its
+// own profile, so a second Antimatter can run beside the one an agent is working in. See
+// `instance.ts` for why this does not weaken the lock.
+const INSTANCE = useInstanceProfile(app);
+if (INSTANCE) console.log(`Antimatter instance "${INSTANCE}" — profile at ${app.getPath('userData')}`);
+
 developerSettings.useConfigPath(join(app.getPath('userData'), 'developer.json'));
 if (!developerSettings.read().hardwareAcceleration.enabled) {
   app.disableHardwareAcceleration();
@@ -1187,7 +1194,9 @@ async function createWindow() {
     height: 800,
     minWidth: 640,
     minHeight: 480,
-    title: 'Antimatter',
+    /* A sandbox says so in its own title bar: two identical windows where one is disposable is
+       a mistake waiting to happen, and the mistake is closing the wrong one. */
+    title: INSTANCE ? `Antimatter — ${INSTANCE}` : 'Antimatter',
     frame: desktop.windowStyle === 'native',
     alwaysOnTop: desktop.alwaysOnTop,
     backgroundColor: appearanceBackground(appearanceStore.get()),

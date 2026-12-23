@@ -185,6 +185,10 @@ produces a **self-contained executable**.
   Everything else passing means clean.
 - Commit messages via `git commit -F` (backticks in `-m` get run by zsh).
 - Push straight to master, often.
+- `npm run develop` runs a **second Antimatter** with its own profile
+  (`ANTIMATTER_INSTANCE=sandbox`, port 5174), so the repo can be worked on without restarting the
+  instance an agent is using. Both hold their own single-instance lock; neither can take the
+  other's.
 - Verify live, not just by reading: the app runs under CDP on port 9222 via
   `/tmp/claude-1000/s/738618599751/scratchpad/cdp/launch.sh`, driven by `drive.mjs`
   (verbs: eval, evalfile, click, sleep, screenshot).
