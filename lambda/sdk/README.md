@@ -35,9 +35,12 @@ smaller form, and they are where each of these gets prototyped:
 | --- | --- |
 | `module.ts` -- what a package declares | the plugin API, `renderer/src/plugins/types.ts` |
 | `surface.ts` -- what a module may do to the page | `lambda/core/operations.ts` |
+| `packages` (in `module.ts`) -- the kit and its pieces | `lambda/core/packages.ts`, the launcher |
 | `theme.ts` -- how everything is drawn | `lambda/ui/theme.css` and the frame |
-| `permission.ts` -- what is allowed to flow | nothing yet, and that is the gap |
-| `compose.ts` -- how modules connect | nothing yet; the stringboard proof of concept |
+| `permission.ts` -- what is allowed to flow | `lambda/core/policy.ts` and `control.ts` |
+| `compose.ts` -- how modules connect | `lambda/core/wiring.ts` and the wiring layer |
+| `reload.ts` -- replacing code while it runs | `lambda/ui/registry.tsx`, `hot.ts`, `reloads.ts` |
+| `storage.ts` -- one pool, tagged | nothing yet, and that is the gap |
 
 The rule when these disagree: **this folder is the intent and Antimatter is the experiment.** If
 the experiment found something better, change the specification and say why in the commit. If the
