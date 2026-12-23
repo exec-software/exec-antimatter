@@ -1,0 +1,211 @@
+# Seed
+
+**For whoever picks this up next -- most likely an agent with none of the conversation that
+produced it.** This is the why. The code says what; the design notes in `lambda/docs/` say why
+for each piece; this says why at all, and how the pieces relate.
+
+Written 2026-12-22. If it disagrees with the code, the code is probably right about details and
+this is probably right about intent. Fix whichever is wrong.
+
+---
+
+## 1. What is actually being built
+
+Three things, each the proving ground for the next.
+
+**Antimatter** is a working Electron application -- an AI chat client with model management,
+plugins, tools, agents. It exists, it is used daily, it is what this repository is.
+
+**Lambda** is a new interface for Antimatter, living in `lambda/`. It was called Hazmat until
+2026-12-22. It is not a reskin: it replaces the idea of a window with a surface of cards that can
+be arranged, snapped, staged and -- as of now -- wired together. Antimatter is the host; Lambda
+is the surface. `renderer/src/App.tsx` mounts `<LambdaShell />` instead of its own chrome when
+`surface === 'lambda'`, keeping every provider and all state, which is why real chat runs inside
+Lambda cards today.
+
+**Anomalous** is an operating system. Lambda is its desktop layer, prototyped here because
+Antimatter is a real application with real users and real failure modes, and a desktop paradigm
+that cannot host one is not worth shipping. **Antimatter is the proof of concept for the OS.**
+That sentence explains most of the decisions below: when a choice is between what is convenient
+for Antimatter and what is right for an OS, the OS wins, and Antimatter absorbs the cost.
+
+There is also **Antimatter Next**: a near-identical clone written in the NIL languages, so it can
+run natively once the ELF ABI is finished. This version is allowed to use NIL too -- that is why
+there is a Matrix atom that compiles and runs Matrix programs (`src/main/matrix.ts`).
+
+---
+
+## 2. The ideas, in the order they make sense
+
+### 2.1 The vocabulary is a design philosophy, not a naming scheme
+
+Said explicitly by the user, and it constrains proposals rather than decorating them:
+
+- **Atom** -- indivisible. If it splits into two useful pieces it was two atoms.
+- **Molecule** -- atoms *bonded*. A snapped cluster is a molecule.
+- **Lattice** -- a regular structure with positions and order. The document.
+- **Reactor** -- where atoms come from.
+- **Valence** -- what may bond with what. Snaplogic: a permission question before a visual one.
+
+The discipline runs both ways. If a proposal cannot be said in these terms, the proposal is
+probably wrong. And nothing joins the vocabulary because it sounds good -- no ions, no electron
+shells.
+
+### 2.2 One control, two users
+
+> A control designed for a person *or* a program should be compressed into one thing both can
+> use. (LAM-0003)
+
+This is the single most load-bearing idea in the codebase. On Anomalous the agent is a
+first-class user of the system, not an add-on with a scripting API. Every place where a person
+can see something and an agent cannot is a bug -- that asymmetry is exactly what made Vite's
+build failures invisible to an agent while being perfectly obvious on the user's screen, and it
+is why the journal, the harness and the instruments all read the same records.
+
+### 2.3 Free mode is the substrate
+
+The default is the free desktop: cards where you put them. Snapping, docking, tiles, splits,
+fences and the stage are **extensions inside free mode**, not alternatives to it. The code can be
+misread here -- the cell kinds look like four peers -- but the field is what the surface *is*.
+
+### 2.4 Applications do not exist
+
+The Lego kit is the user's own framing and the clearest one. You buy a kit that builds a flower.
+Follow the instructions, get the flower -- which is what most people want, and is nothing to
+apologise for. But **the pieces are the product**: they come apart, and a section wires into
+another kit entirely.
+
+So a package ships *functionality blocks* (verbs: `export model with texture`) and *prewired
+arrangements* (the instructions). A block need not have a view at all, because the thing most
+likely to call it is not a person. Two supporting analogies: a DAW and its plugins (no VST ships
+its own window manager); SnapLogic (a library of functionality that can be connected).
+
+### 2.5 Programs are shape expansions, and packages ship knowledge
+
+Data for a model is groupings -- shapes -- not individual values. A program, being a sealed
+executable with a boundary, is a strange object against that. So a program is better understood
+as a *shape expansion*: it extends what can be said once installed.
+
+Which means a package ships a **Pensieve database of definitions** alongside its code: what its
+shapes are, what its verbs mean, what its words mean in its own domain. Nobody expects a model to
+have trained on a package that did not exist at its cutoff -- that is the ordinary case, since
+the point of installing something is that it is new. Installing a package *expands* the agent
+driving it, post-cutoff, with no retraining. This knowledge cannot live in the model, because the
+model shipped first.
+
+### 2.6 One pool, tagged
+
+Anomalous has no protected directories because it has no meaningful directories. Every file is a
+base file at the root; a manager tags them; browsing is searching the pool. Hidden and system
+files are tags that get acted on. Specified in `lambda/sdk/storage.ts`.
+
+Consequence for the interface: **the root page is the only location**, not the main one. All
+context comes from it.
+
+### 2.7 Permission belongs in the system, not in the model
+
+The user's argument, close to verbatim, because it is the reason the permission code looks the
+way it does:
+
+> The solution to preventing hacking isn't to put guard rails on models, it's to physically
+> enforce it at software control level. A model doesn't need to block all of reverse engineering
+> and cyber security if the context for the request is physically there.
+
+So an agent should be able to read registers like a reverse engineer when the *system* can see
+that the context is a game the user is debugging on their own machine. The policy answers from
+**facts** -- whose process, who is asking, is anyone watching -- never from judgements about
+intent. `attended` carries most of the policy: an agent somebody is watching may do far more than
+one running alone.
+
+A corollary found while building: a caller that does not say who it is gets the **least**
+authority (`UNNAMED` in `lambda/core/control.ts`). Defaulting to the person would be privilege
+escalation by omission.
+
+### 2.8 Hot reload is functionality, not a feature
+
+Everything must be swappable while running -- from one label up to an entire desktop -- because
+on Anomalous agents run at kernel level and generate interfaces on the fly. The user's own
+example: working on a prompt beside a 3D scene while the model hot-reloads the views.
+
+Vite's HMR was "a throw-together patch, which is why we outlived it". The requirements that came
+out of that: a failed swap must be **visible to an agent**, must **recover**, and when no agent is
+watching must reach the **impulse loop** so the system responds on its own.
+
+### 2.9 Antimatter is itself a harness
+
+The user: *"you should have the same level of control or deeper I would have as a user at a
+keyboard. Anything I can do, you should also be able to do."* Hence `window.lambda` -- inspect,
+apply, ledger, health, reloads, notices, journal, revert -- all honouring the same permission
+chain a person goes through.
+
+---
+
+## 3. Where things are
+
+```
+lambda/core/      pure model: no React, no DOM. Antimatter Next reads this.
+  lattice.ts      the document: cells, molecules, placements, stage, bonds
+  operations.ts   every change, as data. applyOperation is the one path.
+  atom.ts         atom specs, props, search
+  control.ts      consequence classification + the apply path (policy -> validity -> apply)
+  policy.ts       actors, consequences, verdicts, grants, ledger
+  attention.ts    notice levels, escalation, what is homeless
+  wiring.ts       ports, bonds, compatibility, cycles
+  journal.ts      the cross-domain record
+  presets.ts      shipped arrangements (antimatterLattice() is the parity one)
+lambda/ui/        React. Components-only modules are separate from registration modules,
+                  because a module exporting both is refused Fast Refresh.
+  LambdaShell.tsx the surface: bar, layers, inlays, harness installation
+  Cells.tsx       cells, molecules, cards, dragging, attention
+  registry.tsx    atom registry with generations, revert, last-registration-wins
+  harness.ts      window.lambda
+  journal.ts      live journal + console mirroring
+  Instruments.tsx the developer panel
+  Wiring.tsx      the wiring layer
+lambda/sdk/       specification-only TypeScript. The OS's APIs, pseudo-coded here so the
+                  logic is worked out before anything implements it.
+lambda/docs/      LAM-0000..0008. Read LAM-0000 first (scope markers).
+src/main/matrix.ts  compiles and runs Matrix programs via the NIL SDK
+```
+
+NIL toolchain: `/home/nathan/Desktop/exec-nil-framework/sdk`, `nilcompiler -o out in.matrix`
+produces a **self-contained executable**.
+
+---
+
+## 4. House rules
+
+- `npx tsc -b` (never `-p`).
+- `node scripts/test.mjs` (not `node --test`; there is no `tsx`).
+- **One standing failure**: `dirty release rehearsal refuses before installing dependencies...`.
+  Everything else passing means clean.
+- Commit messages via `git commit -F` (backticks in `-m` get run by zsh).
+- Push straight to master, often.
+- Verify live, not just by reading: the app runs under CDP on port 9222 via
+  `/tmp/claude-1000/s/738618599751/scratchpad/cdp/launch.sh`, driven by `drive.mjs`
+  (verbs: eval, evalfile, click, sleep, screenshot).
+
+**The failure mode to watch for**, from the user's memory and seen repeatedly here: building a
+mechanism, testing it, and never connecting it. Grep for the thing's own name before believing it
+works. Twice in this session a feature was complete, compiled and had passing tests while being
+reachable from nowhere.
+
+---
+
+## 5. State as of this writing
+
+Working and verified live: the Lambda surface hosting real Antimatter chat; cards with a
+3px-inset frame and fading corner marks; settings and arrangements as desktop inlays; hot swap
+through the registry with animation and a ledger; the Matrix atom; the harness; card attention
+(amber/red/flashing) with corner toasts; the wiring core with ports, bonds and cycle refusal.
+
+In progress at the cut: developer mode and the instruments panel (`Instruments.tsx` compiles;
+the toolbar toggle is **not yet wired** -- see §4's warning). The wiring layer renders and its
+selector works, but studs had not yet appeared on screen when last driven; the likely cause is
+that no placed atom had ports registered at that moment.
+
+Open and wanted, roughly in the order discussed: an application launcher that browses installed
+functionality like an NPM search, where dragging a whole package onto the canvas launches its
+default view and opening the wiring layer lets you take just one output; transporting data across
+desktop instances; a command palette as a pinnable card; hotkeys; the reaction dock; fences;
+theme and windowing APIs for plugins.

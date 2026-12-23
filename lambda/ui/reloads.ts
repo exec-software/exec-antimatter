@@ -1,3 +1,5 @@
+import { note } from './journal';
+
 /**
  * What happened to the code, as a record both a person and an agent can read.
  *
@@ -46,6 +48,19 @@ export function recordReload(event: Omit<ReloadEvent, 'at'> & { at?: number }): 
   events.push({ at: event.at ?? Date.now(), ...event });
   if (events.length > LIMIT) events.splice(0, events.length - LIMIT);
   for (const listener of listeners) listener();
+  /*
+    Also to the journal, which keeps its own record for a different question. This ledger answers
+    "is the code healthy"; the journal answers "what happened just before it broke", and that
+    answer is only useful if a failed swap appears in the same ordered stream as the operation
+    that ran next and the notice it raised.
+  */
+  note(
+    'reload',
+    event.outcome === 'swapped' ? 'info' : event.outcome === 'reloaded' ? 'warn' : 'error',
+    event.outcome === 'swapped' ? `swapped ${event.subject}` : `${event.outcome}: ${event.subject}`,
+    { outcome: event.outcome, because: event.because, frame: event.frame },
+    event.subject,
+  );
 }
 
 export const reloads = (): readonly ReloadEvent[] => events;

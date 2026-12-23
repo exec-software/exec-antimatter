@@ -297,6 +297,13 @@ function AtomSlot({ instance, many, cramped, spec, dispatch }: {
   const swapped = useSwapped(atomGeneration(instance.atom));
   return (
           <div
+            /*
+              The wiring layer finds its connection points by asking the page where each atom is,
+              rather than keeping a second copy of the geometry. The layout is already solved --
+              by flexbox, by the field's placements, by whatever a split decided -- and a parallel
+              model of it would be a second thing to keep right.
+            */
+            data-atom={instance.id}
             className={`group/atom relative min-h-0 min-w-0 ${many ? 'flex-1' : 'h-full'} overflow-hidden ${swapped ? 'lam-swapped' : ''}`}
           >
             {/*

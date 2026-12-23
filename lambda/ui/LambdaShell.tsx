@@ -22,7 +22,7 @@ import { CellView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
 import { LatticeProvider, forgetStoredLattice, useLatticeStore } from './lattice-state';
 import {
-  ArrangementsIcon, CloseRegionIcon, CommandsIcon, ReactorIcon, RedoIcon, SettingsIcon,
+  ArrangementsIcon, CloseRegionIcon, CommandsIcon, InstrumentsIcon, ReactorIcon, RedoIcon, SettingsIcon,
   SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
 } from './icons';
 import { Reactor } from './Reactor';
@@ -32,6 +32,11 @@ import { createHarness, installHarness } from './harness';
 import { inspect } from '../core/control';
 import { watchRuntimeFailures, watchTransport } from './reloads';
 import { useSurfaceSwapped } from './swapped';
+import { LAYERS, LAYER_SAYS, LAYER_TITLE, type Layer, layerThisSession, rememberLayer } from './layers';
+import { storedDeveloper, storeDeveloper } from './developer';
+import { Instruments } from './Instruments';
+import { mirrorConsole } from './journal';
+import { Wiring } from './Wiring';
 import { Notices } from './Notices';
 import { reportReloadsToImpulse } from './impulse-reload';
 import { storeMotion, storedMotion, type MotionMode } from './motion';
@@ -106,10 +111,15 @@ const Rule = () => (
   <span className="mx-1 h-4 w-px shrink-0" style={{ background: 'rgb(var(--lam-line) / 0.3)' }} />
 );
 
-function Strip({ onReactor, onPalette, onViews, onSettings, settingsOpen, selected, snapMode, onSnapMode }: {
+function Strip({
+  onReactor, onPalette, onViews, onSettings, settingsOpen, selected, snapMode, onSnapMode,
+  layer, onLayer, developer, instrumentsOpen, onInstruments,
+}: {
   onReactor(): void; onPalette(): void; onViews(): void; onSettings(): void;
   settingsOpen: boolean; selected: string | null;
   snapMode: boolean; onSnapMode(next: boolean): void;
+  layer: Layer; onLayer(next: Layer): void;
+  developer: boolean; instrumentsOpen: boolean; onInstruments(): void;
 }) {
   const frame = useWindowFrame();
   const { lattice, dispatch, undo, redo, canUndo, canRedo, refusal, clearRefusal } = useLatticeStore();
@@ -192,6 +202,33 @@ function Strip({ onReactor, onPalette, onViews, onSettings, settingsOpen, select
       )}
 
       <span className="ml-auto" />
+      {/*
+        The layer selector. Named rather than iconic, because switching into wiring is the one
+        control here that changes what the surface *is for*, and an unlabelled glyph would make
+        that a thing you discover by accident.
+      */}
+      <div className="mr-1 flex items-center gap-px" role="group" aria-label="Layer">
+        {LAYERS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            title={LAYER_SAYS[option]}
+            aria-pressed={layer === option}
+            onClick={() => onLayer(option)}
+            className="px-1.5 py-0.5 text-[10px] uppercase tracking-wider transition-colors"
+            style={layer === option
+              ? { color: 'rgb(var(--lam-accent))', boxShadow: 'inset 0 0 0 1px rgb(var(--lam-accent) / 0.5)' }
+              : { color: 'rgb(var(--lam-ink) / 0.45)' }}
+          >
+            {LAYER_TITLE[option]}
+          </button>
+        ))}
+      </div>
+      {developer && (
+        <Key onClick={onInstruments} title="Instruments (ctrl-shift-I)" active={instrumentsOpen}>
+          <InstrumentsIcon />
+        </Key>
+      )}
       <Key onClick={onViews} title="Arrangements (ctrl-shift-K)"><ArrangementsIcon /></Key>
       <Key onClick={onPalette} title="Commands (ctrl-K)"><CommandsIcon /></Key>
       <Key onClick={onReactor} title="Reactor: every atom you can place"><ReactorIcon /></Key>
@@ -227,6 +264,15 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   snapMode: boolean; onSnapMode(next: boolean): void;
 }) {
   const surfaceSwapped = useSurfaceSwapped();
+  /* Which lens. Session-scoped: where your attention is, not what your desktop is. */
+  const [layer, setLayer] = useState<Layer>(layerThisSession);
+  /*
+    Developer mode decides whether the surface offers a way to look, not whether the facts
+    exist. Everything the instruments show is recorded all the time -- see `developer.ts`.
+  */
+  const [developer, setDeveloper] = useState(storedDeveloper);
+  useEffect(mirrorConsole, []);
+  const [instruments, setInstruments] = useState(false);
 
   const [settings, setSettings] = useState(false);
 
@@ -376,6 +422,11 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         selected={selected}
         snapMode={snapMode}
         onSnapMode={onSnapMode}
+        layer={layer}
+        onLayer={(next) => { setLayer(next); rememberLayer(next); }}
+        developer={developer}
+        instrumentsOpen={instruments}
+        onInstruments={() => setInstruments((open) => !open)}
       />
       {/*
         `isolation` makes the frame a stacking context of its own, which is what lets the
@@ -383,11 +434,15 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         cards -- without slipping behind the window and disappearing.
       */}
       <main
-        className={`relative min-h-0 flex-1 ${surfaceSwapped ? 'lam-swapped' : ''}`}
+        className={`relative min-h-0 flex-1 ${surfaceSwapped ? 'lam-swapped' : ''} ${layer === 'wiring' ? 'lam-layer-wiring' : ''}`}
         style={{ isolation: 'isolate' }}
       >
         <Background />
         <CellView cell={lattice.root} />
+        {layer === 'wiring' && <Wiring lattice={lattice} />}
+        {developer && instruments && harness && (
+          <Instruments harness={harness} onClose={() => setInstruments(false)} />
+        )}
         <Stage />
         {/*
           Only what has nowhere better to go. Everything about a card on the page is shown on
@@ -403,6 +458,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onMotion={onMotion}
           snapMode={snapMode}
           onSnapMode={onSnapMode}
+          developer={developer}
+          onDeveloper={(next) => { setDeveloper(next); storeDeveloper(next); if (!next) setInstruments(false); }}
           onLegacy={() => { void returnToLegacy(); }}
         />
         <Reactor open={reactor} onClose={() => setReactor(false)} target={selected} onPlace={place} />

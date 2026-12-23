@@ -11,6 +11,7 @@
  */
 
 import { rank } from './search';
+import type { Port } from './wiring';
 /** A deliberately small schema dialect: enough to describe an atom's props, and no more. */
 export interface PropertySpec {
   type: 'string' | 'number' | 'boolean' | 'enum';
@@ -67,6 +68,15 @@ export interface AtomSpec {
    * On Anomalous there are no panels to supersede and this does nothing.
    */
   supersedes?: readonly string[];
+  /**
+   * What this can be wired to.
+   *
+   * Valence (LAM-0001), and the thing that makes an atom a piece of a kit rather than a widget.
+   * An atom with no ports still works perfectly well on a page -- most do today -- but it cannot
+   * be taken out and joined to something else, which is the advanced path the whole package
+   * model exists to allow.
+   */
+  ports?: readonly Port[];
   size: SizeHint;
   /** True when several instances showing different things make sense — a gauge, not a composer. */
   repeatable: boolean;

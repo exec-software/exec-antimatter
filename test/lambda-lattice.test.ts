@@ -8,6 +8,7 @@ import {
 import { applyOperation, applyOperations } from '../lambda/core/operations';
 import { type AtomSchema, type AtomSpec, defaultProps, resolveProps, searchAtoms } from '../lambda/core/atom';
 import { commands } from '../lambda/core/commands';
+import type { Port } from '../lambda/core/wiring';
 import { rank } from '../lambda/core/search';
 import { PRESETS } from '../lambda/core/presets';
 import { previewRect, splitFor, zoneFor } from '../lambda/core/docking';
@@ -696,4 +697,65 @@ test('a stage naming a card that is not there is a reported problem, not a crash
   assert.ok(problems.some((p) => /no card ghost/.test(p)));
   assert.ok(problems.some((p) => /m1 twice/.test(p)));
   assert.ok(problems.some((p) => /unknown mode nope/.test(p)));
+});
+
+test('two atoms are connected, and the connection is part of the document', () => {
+  const start = fixture();
+  const time: Port = { id: 'time', title: 'Time', direction: 'out', carries: ['instant'] };
+  const at: Port = { id: 'at', title: 'At', direction: 'in', carries: ['instant'] };
+
+  const joined = applyOperation(start, {
+    kind: 'connect',
+    from: { atom: 'm1-a', port: 'time' },
+    to: { atom: 'm3-a', port: 'at' },
+    ports: { from: time, to: at },
+  });
+  assert.ok(joined.ok);
+  assert.equal(joined.lattice.bonds?.length, 1);
+  assert.equal(joined.lattice.revision, 1, 'a connection is a change to the arrangement');
+
+  // Asking for the same connection again is the thing that is already true, not an error.
+  const again = applyOperation(joined.lattice, {
+    kind: 'connect',
+    from: { atom: 'm1-a', port: 'time' },
+    to: { atom: 'm3-a', port: 'at' },
+    ports: { from: time, to: at },
+  });
+  assert.ok(again.ok);
+  assert.equal(again.lattice.bonds?.length, 1);
+
+  const cut = applyOperation(joined.lattice, { kind: 'disconnect', bond: joined.lattice.bonds![0].id });
+  assert.ok(cut.ok);
+  assert.equal(cut.lattice.bonds?.length, 0);
+});
+
+test('a connection to an atom that is gone goes with it', () => {
+  const start = fixture();
+  const joined = applyOperation(start, {
+    kind: 'connect',
+    from: { atom: 'm1-a', port: 'time' },
+    to: { atom: 'm3-a', port: 'at' },
+    ports: {
+      from: { id: 'time', title: 'Time', direction: 'out', carries: ['instant'] },
+      to: { id: 'at', title: 'At', direction: 'in', carries: ['instant'] },
+    },
+  });
+  assert.ok(joined.ok);
+  assert.equal(joined.lattice.bonds?.length, 1);
+
+  // Removing the molecule takes the atom with it, and a bond to nothing would be drawn as a
+  // line to nowhere. Pruned centrally, so no removal path has to remember to do it.
+  const removed = applyOperation(joined.lattice, { kind: 'remove-molecule', molecule: 'm3' });
+  assert.ok(removed.ok);
+  assert.equal(removed.lattice.bonds?.length, 0);
+});
+
+test('connecting refuses an atom that is not there, and says which', () => {
+  const refused = applyOperation(fixture(), {
+    kind: 'connect',
+    from: { atom: 'ghost', port: 'time' },
+    to: { atom: 'm3-a', port: 'at' },
+  });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.match(refused.reason, /ghost/);
 });

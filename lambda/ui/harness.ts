@@ -33,7 +33,7 @@
  * `window.lambda` is this idea at the smallest scale that exists today: full reach, every call
  * answered by the policy, everything recorded.
  */
-import { type Control, type ControlResult, CONSEQUENCE, inspect } from '../core/control';
+import { type Control, type ControlResult, CONSEQUENCE, UNNAMED, inspect } from '../core/control';
 import { applyOperation } from '../core/operations';
 import { type Actor, type Policy, createPolicy } from '../core/policy';
 import type { Lattice } from '../core/lattice';
@@ -41,6 +41,7 @@ import type { Operation } from '../core/operations';
 import { atomGeneration, canRevertAtom, catalogue, revertAtom } from './registry';
 import { reloadHealth, reloads } from './reloads';
 import { clearNotice, currentNotices, raiseNotice } from './attention';
+import { entries, note } from './journal';
 import type { Notice } from '../core/attention';
 
 /**
@@ -51,7 +52,8 @@ import type { Notice } from '../core/attention';
  * and a default that assumes somebody is watching would quietly grant the two consequences the
  * policy exists to hold back. A caller who is in fact being watched can say so, and should.
  */
-const UNNAMED = 'unnamed';
+/** The id an agent gets when it did not give one. The actor built from it is `UNNAMED`. */
+const NO_NAME = 'unnamed';
 
 /** How a caller names itself: a kind, and for an agent an id and whether anybody is watching. */
 export interface ActorRequest {
@@ -88,6 +90,15 @@ export interface Harness extends Control {
    * process is behaving oddly -- and this is how it says so as part of the interface rather than
    * beside it. Given a `subject` the card itself changes; without one it goes to the corner.
    */
+  /**
+   * What happened, across every part of the surface, in order.
+   *
+   * The same entries the developer panel shows -- one record, two readers. An agent asking "what
+   * happened just before it broke" gets the answer a person would get by looking.
+   */
+  journal: typeof entries;
+  /** Write to it. An atom, a plugin or an agent reporting something worth keeping. */
+  note: typeof note;
   notice(notice: Omit<Notice, 'at'> & { at?: number }): void;
   clearNotice(key: string): void;
   notices(): readonly Notice[];
@@ -133,18 +144,43 @@ export function createHarness(
 
   const driver: Control = {
     inspect: () => inspect(current()),
-    apply(operation, actor): ControlResult {
+    /*
+      A caller that does not say who it is gets the least authority, not the most. Defaulting to
+      the person at the keyboard would mean every path that forgot an actor silently acquired
+      full authority -- privilege escalation by omission, which is the bug class this chain
+      exists to prevent. See `UNNAMED` in core/control.ts.
+    */
+    apply(operation, actor = UNNAMED): ControlResult {
       const verdict = policy.decide({
         operation: `lattice.${operation.kind}`,
         consequence: CONSEQUENCE[operation.kind] ?? 'arrangement',
         actor,
         detail: { operation: operation.kind },
       });
-      if (!verdict.allowed) return { ok: false, verdict, reason: 'refused' };
+      if (!verdict.allowed) {
+        /*
+          A refusal is the most interesting thing this records. It is the moment where an agent's
+          intent and the system's policy disagreed, and it is invisible to everyone unless it is
+          written down: the agent gets a verdict it may not report, and the person sees nothing
+          at all because nothing happened.
+        */
+        note('permission', 'warn', `refused ${operation.kind}`, {
+          operation: operation.kind,
+          actor: actor.kind,
+          consequence: CONSEQUENCE[operation.kind] ?? 'arrangement',
+          because: verdict.because,
+          remedy: verdict.remedy,
+        });
+        return { ok: false, verdict, reason: 'refused' };
+      }
       const predicted = applyOperation(current(), operation);
       const refusal = dispatch(operation);
-      if (refusal) return { ok: false, reason: 'invalid', because: refusal };
+      if (refusal) {
+        note('lattice', 'warn', `${operation.kind} would not apply`, { operation: operation.kind, because: refusal });
+        return { ok: false, reason: 'invalid', because: refusal };
+      }
       if (predicted.ok) settled = predicted.lattice;
+      note('lattice', 'info', operation.kind, { operation: operation.kind, actor: actor.kind });
       return { ok: true, verdict, lattice: current() };
     },
     ledger: () => policy.ledger(),
@@ -157,6 +193,8 @@ export function createHarness(
     reloads,
     revert: revertAtom,
     canRevert: canRevertAtom,
+    journal: entries,
+    note,
     notice: raiseNotice,
     clearNotice,
     notices: currentNotices,
@@ -173,7 +211,7 @@ export function createHarness(
           ? { kind: 'host' }
           : {
             kind: 'agent',
-            id: actor.id ?? UNNAMED,
+            id: actor.id ?? NO_NAME,
             attended: actor.attended ?? false,
           };
       return {

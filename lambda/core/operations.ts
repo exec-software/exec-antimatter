@@ -17,6 +17,10 @@ import {
   findAtom, findCell, findMolecule, isField, isMount, isSplit, isTile, moleculesOf,
   normalizeFractions, parentOf, replaceCell, walkCells,
 } from './lattice';
+import {
+  type Bond, type Endpoint, type Port,
+  alreadyBonded, compatible, wouldCycle,
+} from './wiring';
 
 /** Where a molecule lands in a field, as fractions of the cell. */
 export interface Rect {
@@ -60,7 +64,17 @@ export type Operation =
   | { kind: 'convert-cell'; cell: string; to: CellKind; arrangement?: TileArrangement }
   | { kind: 'add-atom'; molecule: string; atom: AtomInstance; index?: number }
   | { kind: 'remove-atom'; atom: string }
-  | { kind: 'set-atom-props'; atom: string; props: Record<string, unknown> };
+  | { kind: 'set-atom-props'; atom: string; props: Record<string, unknown> }
+  /**
+   * Join an output to an input.
+   *
+   * `ports` is how the caller tells the operation what the two ends are. The lattice holds
+   * instances, not specs -- it is a document, and a document that embedded the shape of every
+   * atom it mentions could not be read by anything that did not also have those atoms. So the
+   * surface looks the ports up in the registry and passes them in, and this stays pure.
+   */
+  | { kind: 'connect'; from: Endpoint; to: Endpoint; ports?: { from?: Port; to?: Port } }
+  | { kind: 'disconnect'; bond: string };
 
 export type OperationKind = Operation['kind'];
 
@@ -217,6 +231,18 @@ export function applyOperation(
     if (next.stage) {
       const live = next.stage.molecules.filter((id) => findMolecule(next, id));
       next.stage = live.length ? { ...next.stage, molecules: live } : null;
+    }
+    /*
+      A connection to something that is no longer there is not a connection.
+
+      Pruned here rather than in each removal, for the same reason the stage is: there are
+      several ways for an atom to leave -- removed, detached, its molecule closed, its cell
+      collapsed -- and an operation that forgot to tidy up after itself would leave a bond
+      pointing at nothing, which would then be drawn as a line to nowhere.
+    */
+    if (next.bonds?.length) {
+      const kept = next.bonds.filter((bond) => findAtom(next, bond.from.atom) && findAtom(next, bond.to.atom));
+      if (kept.length !== next.bonds.length) next.bonds = kept;
     }
     return { ok: true, lattice: next };
   };
@@ -489,6 +515,33 @@ export function applyOperation(
       return settle(mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
         ...molecule, atoms: molecule.atoms.filter((atom) => atom.id !== operation.atom),
       })));
+    }
+
+    case 'connect': {
+      const bonds = lattice.bonds ?? [];
+      if (!findAtom(lattice, operation.from.atom)) return refuse(`no atom ${operation.from.atom}`);
+      if (!findAtom(lattice, operation.to.atom)) return refuse(`no atom ${operation.to.atom}`);
+      // Joining the same two things twice is a no-op rather than an error: somebody dragging a
+      // connection onto a target that already has it meant the thing that is already true.
+      if (alreadyBonded(bonds, operation.from, operation.to)) return { ok: true, lattice };
+
+      const fit = compatible(operation.ports?.from, operation.ports?.to, bonds, operation.to);
+      if (!fit.compatible) return refuse(fit.because);
+      if (wouldCycle(bonds, operation.from, operation.to)) {
+        return refuse('that would make a loop, and values here are pushed rather than pulled');
+      }
+      const bond: Bond = {
+        id: `b-${operation.from.atom}-${operation.from.port}-${operation.to.atom}-${operation.to.port}`,
+        from: operation.from,
+        to: operation.to,
+      };
+      return settle(lattice.root, { bonds: [...bonds, bond] });
+    }
+
+    case 'disconnect': {
+      const bonds = lattice.bonds ?? [];
+      if (!bonds.some((bond) => bond.id === operation.bond)) return refuse(`no connection ${operation.bond}`);
+      return settle(lattice.root, { bonds: bonds.filter((bond) => bond.id !== operation.bond) });
     }
 
     case 'set-atom-props': {

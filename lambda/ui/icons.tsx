@@ -165,3 +165,12 @@ export const StagePipIcon = () => (
     <rect x="8.5" y="7.5" width="5" height="4" fill="currentColor" stroke="none" opacity="0.45" />
   </Glyph>
 );
+
+/** Instruments: a gauge. What you look at when you want to know what the machine is doing. */
+export const InstrumentsIcon = () => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+    <path d="M2.5 11a5.5 5.5 0 1 1 11 0" />
+    <path d="M8 11 10.5 7" strokeLinecap="round" />
+    <path d="M2.5 11h2M11.5 11h2" strokeLinecap="round" />
+  </svg>
+);

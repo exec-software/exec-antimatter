@@ -47,6 +47,10 @@ export function registerNativeAtoms(): void {
 
   registerAtom({
     id: 'lambda.note',
+    ports: [
+      { id: 'text', title: 'Text', direction: 'in', carries: ['text', 'instant'], multiple: true },
+      { id: 'written', title: 'Written', direction: 'out', carries: ['text'] },
+    ],
     title: 'Note',
     description: 'Text that stays where you put it.',
     keywords: ['note', 'text', 'scratch', 'memo'],
@@ -75,6 +79,13 @@ export function registerNativeAtoms(): void {
 
   registerAtom({
     id: 'lambda.clock',
+    /*
+      The clock is the obvious first source: it produces something, continuously, that other
+      things can be hung off. A cron dashboard starts here -- a timer feeding a job, a job
+      feeding a log -- and it is worth the surface shipping with at least one of each so that
+      the wiring layer is not an empty room on first open.
+    */
+    ports: [{ id: 'time', title: 'Time', direction: 'out', carries: ['instant'] }],
     title: 'Clock',
     description: 'The time, here or anywhere.',
     keywords: ['clock', 'time', 'zone', 'utc'],

@@ -331,3 +331,67 @@
 @media (prefers-reduced-motion: reduce) {
   .lam-flashing { animation: none; }
 }
+
+/*
+  The wiring layer.
+
+  Studs are small and plain on purpose. They sit on top of somebody's actual work, and a row of
+  bright circles down the side of every card would make the desktop look like equipment even
+  while nobody is wiring anything.
+*/
+.lam-stud {
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: rgb(var(--lam-field));
+  box-shadow: inset 0 0 0 1.5px rgb(var(--lam-accent) / 0.85);
+  transition: transform 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
+}
+.lam-stud:hover {
+  transform: scale(1.5);
+  background: rgb(var(--lam-accent));
+}
+/* Faded rather than hidden: a target that vanishes is a target you cannot ask about. */
+.lam-stud-no {
+  opacity: 0.18;
+}
+.lam-stud-no:hover {
+  opacity: 0.45;
+  box-shadow: inset 0 0 0 1.5px rgb(198 54 44 / 0.9);
+}
+
+.lam-bond-line {
+  opacity: 0.6;
+  transition: opacity 140ms ease, stroke-width 140ms ease;
+}
+.lam-bond:hover .lam-bond-line {
+  opacity: 1;
+  stroke-width: 2.5;
+}
+
+/*
+  Entering the wiring layer.
+
+  The desktop stays fully visible -- this is the same surface, and dimming the work to show the
+  plumbing would say otherwise. What changes is a faint grid, which is the one honest signal that
+  you are somewhere things connect.
+*/
+.lam-layer-wiring::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgb(var(--lam-ink) / 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(var(--lam-ink) / 0.055) 1px, transparent 1px);
+  background-size: 28px 28px;
+  animation: lam-grid-in 220ms ease both;
+}
+@keyframes lam-grid-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+[data-lambda-motion='still'] .lam-layer-wiring::before { animation: none; }

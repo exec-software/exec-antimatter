@@ -57,6 +57,16 @@ export const CONSEQUENCE: Record<Operation['kind'], Consequence> = {
   // Props can hold a program -- a Matrix source, a page to load -- so this is the one operation
   // on the arrangement that can reach past the arrangement.
   'set-atom-props': 'execute',
+  /*
+    Connecting is more than rearranging. It makes data flow between two pieces that never agreed
+    about each other -- usually written by different people, who could not have agreed -- and the
+    person wiring them is the one supplying the consent. That is a decision somebody should be
+    present for, and it is why `connect` is its own link in the permission chain rather than a
+    special case of acting (`lambda/sdk/permission.ts`).
+  */
+  connect: 'execute',
+  /* Cutting a connection only ever stops something happening. */
+  disconnect: 'arrangement',
 };
 
 /** What the surface looks like, as data rather than as pixels. */
@@ -77,7 +87,8 @@ export type ControlResult =
 
 export interface Control {
   inspect(): Inspection;
-  apply(operation: Operation, actor: Actor): ControlResult;
+  /** `actor` may be omitted; omitting it means the weakest actor, never the strongest. */
+  apply(operation: Operation, actor?: Actor): ControlResult;
   ledger(): readonly Entry[];
 }
 
@@ -123,6 +134,13 @@ function* everyMolecule(lattice: Lattice) {
  * Checking permission after validity would leak which ids exist to an actor not allowed to touch
  * them, and applying before asking would make the ledger a record of things already done.
  */
+/**
+ * Who a caller is when it did not say.
+ *
+ * Deliberately the weakest actor in the system. See `apply`.
+ */
+export const UNNAMED: Actor = { kind: 'agent', id: 'unnamed', attended: false };
+
 export function control(
   read: () => Lattice,
   write: (lattice: Lattice) => void,
@@ -130,7 +148,7 @@ export function control(
 ): Control {
   return {
     inspect: () => inspect(read()),
-    apply(operation, actor) {
+    apply(operation, actor = UNNAMED) {
       const verdict = policy.decide({
         operation: `lattice.${operation.kind}`,
         consequence: CONSEQUENCE[operation.kind] ?? 'arrangement',

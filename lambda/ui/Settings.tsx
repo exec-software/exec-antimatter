@@ -45,7 +45,10 @@ function Choice({ title, hint, onClick }: { title: string; hint?: string; onClic
   );
 }
 
-export function Settings({ open, onClose, theme, onTheme, motion, onMotion, snapMode, onSnapMode, onLegacy }: {
+export function Settings({
+  open, onClose, theme, onTheme, motion, onMotion, snapMode, onSnapMode, onLegacy,
+  developer, onDeveloper,
+}: {
   open: boolean;
   onClose(): void;
   theme: string;
@@ -55,6 +58,8 @@ export function Settings({ open, onClose, theme, onTheme, motion, onMotion, snap
   snapMode: boolean;
   onSnapMode(next: boolean): void;
   onLegacy(): void;
+  developer: boolean;
+  onDeveloper(next: boolean): void;
 }) {
   const { lattice, replace } = useLatticeStore();
 
@@ -138,6 +143,13 @@ export function Settings({ open, onClose, theme, onTheme, motion, onMotion, snap
         </Section>
 
         <Section title="Interface">
+          <Choice
+            title={developer ? 'Developer mode is on' : 'Developer mode'}
+            hint={developer
+              ? 'The instruments are in the bar: the journal, permission decisions, what code has been replaced, and the live document.'
+              : 'Adds the instruments to the bar. Everything they show is already being recorded — this only decides whether the surface offers you a way to look.'}
+            onClick={() => onDeveloper(!developer)}
+          />
           <Choice
             title="Return to the current interface"
             hint="Reloads. Lambda stays available in Settings."

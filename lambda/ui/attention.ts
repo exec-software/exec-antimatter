@@ -10,6 +10,7 @@
  * the reload ledger, eventually the system itself -- are not components and must not have to be.
  */
 import { type Level, type Notice, about, clear, flashingFor, homeless, levelFor, live, raise } from '../core/attention';
+import { note } from './journal';
 
 let notices: Notice[] = [];
 let revision = 0;
@@ -43,6 +44,10 @@ export const currentNotices = (): readonly Notice[] => notices;
 export function raiseNotice(notice: Omit<Notice, 'at'> & { at?: number }): void {
   notices = raise(notices, { at: Date.now(), ...notice });
   publish();
+  /* Into the one ordered stream as well, so a card going amber sits next to whatever caused it. */
+  note('attention', notice.level === 'alert' ? 'error' : 'warn', notice.message, {
+    key: notice.key, level: notice.level, escalate: notice.escalate,
+  }, notice.subject);
   // Expiring notices need something to notice they expired; a notice with no end does not.
   if (notice.until !== undefined) {
     const delay = Math.max(notice.until - Date.now(), 0);
