@@ -42,7 +42,7 @@ function Adrift({ what }: { what: string }) {
 export function PaletteCard() {
   useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
   const shell = shellControls();
-  const { lattice, canUndo, canRedo } = useLatticeStore();
+  const { lattice, canUndo, canRedo, views } = useLatticeStore();
 
   /*
     Built here rather than published, because it is derived: everything in it already lives in
@@ -55,7 +55,8 @@ export function PaletteCard() {
     canUndo,
     canRedo,
     staged: lattice.stage?.molecules ?? [],
-  }), [lattice, shell?.selected, canUndo, canRedo]);
+    arrangements: views.length,
+  }), [lattice, shell?.selected, canUndo, canRedo, views.length]);
 
   if (!shell) return <Adrift what="palette" />;
   return (

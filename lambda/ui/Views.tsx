@@ -3,81 +3,18 @@
  *
  * Borrowed from the Linux desktops' activities overview, for the reason that gesture works: you
  * recognise an arrangement by its shape long before you remember what you called it. So each one
- * is drawn, not listed. The drawing is a schematic rather than a live miniature -- rendering a
- * dozen real surfaces to make a dozen thumbnails would cost more than the whole interface, and a
- * schematic is actually better at the job, because what you are recognising is the arrangement.
+ * is drawn rather than listed -- see `Schematic.tsx` for what the drawing is and is not.
+ *
+ * Under each shape, in the person's own words, what it is for. The shapes answer "which one is
+ * it"; a shelf of them a month later also raises "why did I keep this", and nothing on the
+ * surface could answer that until now.
  *
  * Opening one loads it into the root page. There is still only ever one surface.
  */
 import { useMemo, useState } from 'react';
-import { type Cell, isField, isMount, isSplit, isTile } from '../core/lattice';
 import { useLatticeStore } from './lattice-state';
 import { Pin } from './Pin';
-
-/** One leaf: a card, as a thin rectangle. */
-function Leaf({ style }: { style?: React.CSSProperties }) {
-  return (
-    <div
-      className="absolute"
-      style={{
-        border: '1px solid rgb(var(--lam-line) / 0.55)',
-        background: 'rgb(var(--lam-line) / 0.1)',
-        ...style,
-      }}
-    />
-  );
-}
-
-function Schematic({ cell }: { cell: Cell }) {
-  if (isSplit(cell)) {
-    return (
-      <div className={`flex h-full w-full ${cell.direction === 'row' ? 'flex-row' : 'flex-col'}`} style={{ gap: 2 }}>
-        {cell.children.map((child) => (
-          <div key={child.cell.id} className="relative" style={{ flex: `${child.fraction} 1 0%` }}>
-            <Schematic cell={child.cell} />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  if (isField(cell)) {
-    return (
-      <div className="relative h-full w-full">
-        {cell.placements.map((placement) => (
-          <Leaf
-            key={placement.molecule.id}
-            style={{
-              left: `${placement.x * 100}%`, top: `${placement.y * 100}%`,
-              width: `${placement.width * 100}%`, height: `${placement.height * 100}%`,
-            }}
-          />
-        ))}
-      </div>
-    );
-  }
-
-  if (isTile(cell)) {
-    const columns = cell.arrangement === 'columns'
-      ? cell.contents.length
-      : Math.ceil(Math.sqrt(Math.max(cell.contents.length, 1)));
-    return (
-      <div
-        className="grid h-full w-full"
-        style={{ gridTemplateColumns: `repeat(${Math.max(columns, 1)}, minmax(0, 1fr))`, gap: 2 }}
-      >
-        {cell.contents.map((molecule) => (
-          <div key={molecule.id} className="relative">
-            <Leaf style={{ inset: 0 }} />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  // A mount: one card filling it, or an empty region.
-  return <div className="relative h-full w-full">{isMount(cell) && cell.molecule && <Leaf style={{ inset: 0 }} />}</div>;
-}
+import { Schematic } from './Schematic';
 
 const ago = (at: number): string => {
   const minutes = Math.round((Date.now() - at) / 60_000);
@@ -98,8 +35,9 @@ export function Views({ open, onClose, home = 'overlay' }: {
    */
   home?: 'overlay' | 'card';
 }) {
-  const { views, activeId, open: openView, saveAs, rename, remove, search } = useLatticeStore();
+  const { views, activeId, open: openView, saveAs, rename, describe, remove, search } = useLatticeStore();
   const [query, setQuery] = useState('');
+  // Which field of which arrangement is being typed into: `name:<id>` or `note:<id>`.
   const [editing, setEditing] = useState<string | null>(null);
 
   const found = useMemo(() => (query ? search(query) : views), [query, search, views]);
@@ -176,7 +114,7 @@ export function Views({ open, onClose, home = 'overlay' }: {
               </div>
             </button>
             <div className="mt-1.5 flex items-baseline gap-2">
-              {editing === view.id
+              {editing === `name:${view.id}`
                 ? (
                   <input
                     autoFocus
@@ -194,7 +132,7 @@ export function Views({ open, onClose, home = 'overlay' }: {
                   <button
                     type="button"
                     className="min-w-0 flex-1 truncate text-left text-[12px] lam-ink"
-                    onClick={() => setEditing(view.id)}
+                    onClick={() => setEditing(`name:${view.id}`)}
                     title="Rename"
                   >
                     {view.name}
@@ -211,6 +149,44 @@ export function Views({ open, onClose, home = 'overlay' }: {
                 </button>
               )}
             </div>
+            {/*
+              What it is for.
+
+              `View.note` has been in the shape, and in the search index, since the shelf existed,
+              and nothing has ever been able to write one -- so arrangements were searchable by a
+              description none of them could have. A shelf of shapes called "Arrangement 4" is
+              exactly where a sentence earns its space, and the sentence is what you would have
+              wanted when you came back to it a month later.
+
+              Absent rather than empty when there is none: a row of grey placeholders under every
+              shape would cost more attention than the notes are worth.
+            */}
+            {editing === `note:${view.id}`
+              ? (
+                <input
+                  autoFocus
+                  defaultValue={view.note ?? ''}
+                  placeholder="what it is for"
+                  className="mt-0.5 w-full bg-transparent text-[10px] outline-none lam-dim"
+                  style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.4)' }}
+                  onBlur={(event) => { describe(view.id, event.target.value); setEditing(null); }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') { describe(view.id, event.currentTarget.value); setEditing(null); }
+                    if (event.key === 'Escape') setEditing(null);
+                  }}
+                />
+              )
+              : (
+                <button
+                  type="button"
+                  className={`mt-0.5 block w-full truncate text-left text-[10px] lam-dim hover:text-[rgb(var(--lam-accent))] ${
+                    view.note ? '' : 'opacity-0 transition-opacity group-hover:opacity-100'}`}
+                  onClick={() => setEditing(`note:${view.id}`)}
+                  title={view.note ? 'Change what this says' : 'Say what this arrangement is for'}
+                >
+                  {view.note ?? 'describe'}
+                </button>
+              )}
           </section>
         ))}
       </div>

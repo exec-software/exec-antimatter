@@ -20,6 +20,14 @@ export interface CommandContext {
   selected: string | null;
   canUndo: boolean;
   canRedo: boolean;
+  /**
+   * How many arrangements are on the shelf.
+   *
+   * Only so that flicking to the next one can hide itself when there is no next one. A command
+   * that is visible and does nothing reads as broken, which is the whole reason `available`
+   * exists -- and the count is the one thing about the shelf a command needs to know.
+   */
+  arrangements?: number;
   /** The card filling the surface, if one is. */
   /** The cards filling the surface, if any are. */
   staged?: readonly string[];
@@ -32,7 +40,10 @@ const fresh = (prefix: string): string =>
 export interface CommandEffect {
   /** Changes to apply, in order. */
   operations?: Operation[];
-  /** Something only the shell can do: 'undo' | 'redo' | 'reactor' | 'clear-surface' | 'legacy' | 'forget' | a preset id. */
+  /**
+   * Something only the shell can do: 'undo' | 'redo' | 'reactor' | 'clear-surface' | 'legacy' |
+   * 'forget' | 'next-arrangement' | 'previous-arrangement' | a preset id.
+   */
   shell?: string;
   /** A whole arrangement to adopt. */
   lattice?: Lattice;
@@ -203,6 +214,24 @@ export function commands(): Command[] {
       keywords: ['views', 'arrangements', 'overview', 'saved', 'dashboards', 'activities', 'switch'],
       available: () => true,
       run: () => ({ shell: 'views' }),
+    },
+    {
+      id: 'shell.next-arrangement',
+      title: 'Next arrangement',
+      description: 'Flick to the one after this on the shelf, without opening the overview.',
+      category: 'Arrangements',
+      keywords: ['next', 'forward', 'switch', 'arrangement', 'album', 'workspace', 'cycle'],
+      available: (context) => (context.arrangements ?? 0) > 1,
+      run: () => ({ shell: 'next-arrangement' }),
+    },
+    {
+      id: 'shell.previous-arrangement',
+      title: 'Previous arrangement',
+      description: 'Flick back to the one before this on the shelf.',
+      category: 'Arrangements',
+      keywords: ['previous', 'back', 'switch', 'arrangement', 'album', 'workspace', 'cycle'],
+      available: (context) => (context.arrangements ?? 0) > 1,
+      run: () => ({ shell: 'previous-arrangement' }),
     },
     {
       id: 'stage.split',

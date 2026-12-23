@@ -83,7 +83,7 @@ export const chordText = (chord: Chord): string =>
 
 /** Everything a chord can do here. Adding one means answering what it is called. */
 export const ACTIONS = [
-  'palette', 'arrangements', 'launcher', 'settings', 'instruments',
+  'palette', 'arrangements', 'forward', 'back', 'launcher', 'settings', 'instruments',
   'wiring', 'stage', 'leave', 'clear', 'undo', 'redo',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
@@ -91,6 +91,8 @@ export type Action = (typeof ACTIONS)[number];
 export const ACTION_TITLE: Record<Action, string> = {
   palette: 'Commands',
   arrangements: 'Arrangements',
+  forward: 'Next arrangement',
+  back: 'Previous arrangement',
   launcher: 'Installed',
   settings: 'Settings',
   instruments: 'Instruments',
@@ -114,6 +116,13 @@ export type Keymap = Record<Action, Chord>;
 export const DEFAULT_KEYS: Keymap = {
   palette: { key: 'k', ctrl: true },
   arrangements: { key: 'k', ctrl: true, shift: true },
+  /*
+    The chord every Linux desktop already uses to change workspace, for the thing an arrangement
+    most resembles. Borrowed rather than invented: somebody who flicks between two arrangements
+    all day is the person a clever binding costs the most.
+  */
+  forward: { key: 'arrowright', ctrl: true, alt: true },
+  back: { key: 'arrowleft', ctrl: true, alt: true },
   launcher: { key: 'o', ctrl: true },
   settings: { key: ',', ctrl: true },
   instruments: { key: 'i', ctrl: true, shift: true },

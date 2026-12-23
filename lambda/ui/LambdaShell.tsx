@@ -15,6 +15,7 @@ import '../../renderer/src/plugins';
 import { PluginHostProvider, usePluginRegistry } from '../../renderer/src/plugins/host';
 import type { AppPage } from '../../renderer/src/types';
 import type { PluginActionContext } from '../../renderer/src/plugins/types';
+import { Album } from './Album';
 import { type CommandContext, commands } from '../core/commands';
 import { CellView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
@@ -119,7 +120,21 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   const showSettings = (open: boolean) => { setSettings(open); if (open) setViews(false); };
   const showViews = (open: boolean) => { setViews(open); if (open) setSettings(false); };
   const store = useLatticeStore();
-  const { lattice, dispatch, undo, redo, canUndo, canRedo, replace } = store;
+  const { lattice, dispatch, undo, redo, canUndo, canRedo, replace, flick, views: shelf } = store;
+
+  /*
+    How many presses of the album chord there have been.
+
+    The switcher is told a count rather than a destination, and reads where it actually landed
+    from the store. See `Album.tsx`: a press and the render that follows it are not one to one
+    when the chord is held, and a switcher that reported intentions would be wrong exactly when
+    it is being leant on.
+  */
+  const [flicked, setFlicked] = useState(0);
+  const flickTo = useCallback((step: number) => {
+    flick(step);
+    setFlicked((count) => count + 1);
+  }, [flick]);
 
   /*
     The surface, reachable by something that is not a pointer.
@@ -232,8 +247,11 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   }, [lattice, selected]);
 
   const context = useMemo<CommandContext>(
-    () => ({ lattice, selected, canUndo, canRedo, staged: lattice.stage?.molecules ?? [] }),
-    [lattice, selected, canUndo, canRedo],
+    () => ({
+      lattice, selected, canUndo, canRedo, staged: lattice.stage?.molecules ?? [],
+      arrangements: shelf.length,
+    }),
+    [lattice, selected, canUndo, canRedo, shelf.length],
   );
 
   /**
@@ -258,13 +276,15 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
          and the page disagree the moment anything else places a card. */
       case 'clear-surface': dispatch({ kind: 'clear-surface', cleared: !anyCleared(lattice) }); break;
       case 'views': showViews(true); break;
+      case 'next-arrangement': flickTo(1); break;
+      case 'previous-arrangement': flickTo(-1); break;
       case 'theme': onTheme(); break;
       case 'snap': onSnapMode(!snapMode); break;
       case 'forget': forgetStoredLattice(); window.location.reload(); break;
       case 'legacy': void returnToLegacy(); break;
       default: break;
     }
-  }, [context, dispatch, replace, undo, redo, onTheme, onSnapMode, snapMode]);
+  }, [context, dispatch, replace, undo, redo, onTheme, onSnapMode, snapMode, flickTo]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -282,6 +302,13 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       switch (action) {
         case 'palette': setPalette((open) => !open); break;
         case 'arrangements': showViews(!views); break;
+        /*
+          One step along the shelf, with the switcher to say where that was. The overview is for
+          choosing; this is for going back to the one you were in a minute ago, which is most of
+          what switching actually is.
+        */
+        case 'forward': flickTo(1); break;
+        case 'back': flickTo(-1); break;
         case 'launcher': setReactor((open) => !open); break;
         case 'settings': showSettings(!settings); break;
         case 'instruments': if (developer) setInstruments((open) => !open); break;
@@ -301,7 +328,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo]);
+  }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo, flickTo]);
 
   const selection = useMemo(() => ({ selected, onSelect: setSelected, snapMode }), [selected, snapMode]);
 
@@ -401,6 +428,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onLegacy={() => { void returnToLegacy(); }}
         />
         <Views open={views} onClose={() => showViews(false)} />
+        {/* A report on the flick, not a control: it takes no clicks and fades on its own. */}
+        <Album at={flicked} />
         {idle && (
           <Screensaver>
             <CellView cell={lattice.root} />
