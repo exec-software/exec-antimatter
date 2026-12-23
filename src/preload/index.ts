@@ -115,6 +115,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     choose: (kind) => ipcRenderer.invoke('lambda-background:choose', kind),
     clear: () => ipcRenderer.invoke('lambda-background:clear'),
   } satisfies import('../api/lambdaBackground').LambdaBackgroundAPI,
+  /*
+    Carrying a value to another instance of the application.
+
+    `listen` returns its own unsubscribe rather than exposing `removeListener`, because handing
+    the renderer a way to remove listeners it did not add is a way to break another card's
+    wiring from inside yours.
+  */
+  lambdaRelay: {
+    send: (relayed) => ipcRenderer.invoke('lambda-relay:send', relayed),
+    status: () => ipcRenderer.invoke('lambda-relay:status'),
+    listen: (handler) => {
+      const onCarried = (_event: unknown, relayed: import('../api/lambdaRelay').Relayed) => handler(relayed);
+      ipcRenderer.on('lambda-relay:carried', onCarried);
+      return () => { ipcRenderer.removeListener('lambda-relay:carried', onCarried); };
+    },
+  } satisfies import('../api/lambdaRelay').LambdaRelayAPI,
   doom: {
     runtime: () => ipcRenderer.invoke('doom:runtime'),
     chooseWad: () => ipcRenderer.invoke('doom:choose-wad'),

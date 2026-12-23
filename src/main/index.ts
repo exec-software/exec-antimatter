@@ -8,6 +8,7 @@ import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayRea
 import { DesktopPreferencesStore, registerDesktopPreferencesIpc } from './desktopPreferences';
 import { DoomSaveStore, registerDoomIpc } from './doom';
 import { BackgroundStore, registerLambdaBackgroundIpc } from './lambdaBackground';
+import { registerLambdaRelayIpc } from './lambdaRelay';
 import { matrixToolchain, runMatrix } from './matrix';
 import { BACKGROUND_SCHEME } from '../api/lambdaBackground';
 import { FeatureStore } from './features/store';
@@ -6318,6 +6319,19 @@ registerDoomIpc({ ipcMain, authorize: requireTrustedMain, dialog, getWindow: () 
 const backgroundStore = new BackgroundStore(join(app.getPath('userData'), 'lambda-background'));
 registerLambdaBackgroundIpc({ ipcMain, authorize: requireTrustedMain, dialog,
   getWindow: () => mainWindow, store: backgroundStore });
+/*
+  The relay: one value, carried between instances of the application.
+
+  Every window gets everything that arrives, because the renderer already knows how to ignore
+  what it did not subscribe to and the main process does not know which window is showing which
+  channel. Same-instance delivery is not this: `BroadcastChannel` does that, and doing it here
+  as well would deliver everything twice.
+*/
+registerLambdaRelayIpc({
+  ipcMain,
+  authorize: requireTrustedMain,
+  windows: () => BrowserWindow.getAllWindows(),
+});
 /*
   Matrix, compiled and run on request. The capability this hands the renderer is real -- it
   spawns a compiler and then whatever that compiler produced -- and it has no permission chain

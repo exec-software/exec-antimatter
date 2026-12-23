@@ -29,6 +29,8 @@
  * invisibly, agreed to the second.
  */
 
+import type { LambdaRelayAPI, RelayStatus } from '../../src/api/lambdaRelay';
+
 /** What crosses. Values must survive structured cloning, which is most things and not functions. */
 export interface Carried {
   channel: string;
@@ -45,6 +47,38 @@ export interface Carried {
  * id would make them indistinguishable at exactly the moment the distinction matters.
  */
 export const SURFACE = `s-${Math.random().toString(36).slice(2, 9)}`;
+
+/**
+ * The other instances, if this surface is somewhere that has any.
+ *
+ * Read through a cast rather than a declared type, and optional at every use: see the note
+ * above about preloads older than the code running against them.
+ */
+const relay = (): LambdaRelayAPI | undefined =>
+  (globalThis as { electronAPI?: { lambdaRelay?: LambdaRelayAPI } }).electronAPI?.lambdaRelay;
+
+/**
+ * Anything arriving from another instance is delivered exactly as a broadcast would be.
+ *
+ * Subscribed once, for the life of the surface, rather than per channel: the relay carries every
+ * channel and the main process has no idea which window wants which. Filtering here is cheaper
+ * than teaching the boundary about subscriptions, and a good deal harder to get wrong.
+ */
+let relayJoined = false;
+function joinRelay(): void {
+  if (relayJoined) return;
+  const api = relay();
+  if (!api) return;
+  relayJoined = true;
+  api.listen((arrived) => {
+    const carried: Carried = {
+      channel: arrived.channel, value: arrived.value, at: arrived.at, from: arrived.from,
+    };
+    latest.set(carried.channel, carried);
+    const heard = listeners.get(carried.channel);
+    if (heard) for (const listener of heard) listener(carried);
+  });
+}
 
 const channels = new Map<string, BroadcastChannel>();
 const listeners = new Map<string, Set<(carried: Carried) => void>>();
@@ -98,6 +132,11 @@ export function send(channel: string, value: unknown): void {
     }
   }
   try {
+    void relay()?.send({ ...carried, origin: '' });
+  } catch {
+    /* Same reasoning as below: a transport that cannot carry a value is not the sender's fault. */
+  }
+  try {
     open(channel)?.postMessage(carried);
   } catch {
     /*
@@ -111,6 +150,7 @@ export function send(channel: string, value: unknown): void {
 
 export function listen(channel: string, listener: (carried: Carried) => void): () => void {
   open(channel);
+  joinRelay();
   let set = listeners.get(channel);
   if (!set) { set = new Set(); listeners.set(channel, set); }
   set.add(listener);
@@ -129,3 +169,21 @@ export const lastOn = (channel: string): Carried | undefined => latest.get(chann
 
 /** Every channel this surface is listening to, for the instruments. */
 export const listening = (): readonly string[] => [...listeners.keys()];
+
+/**
+ * Whether this surface can reach other instances, and how.
+ *
+ * For the instruments and for the Receive block, which is the only honest place to answer "is
+ * this wired to anything". A channel is just a name, so a typo cannot be detected -- but "there
+ * is nobody else running" and "there are two others and neither has sent anything" are different
+ * problems with different fixes, and a person deserves to know which one they have.
+ */
+export async function reach(): Promise<RelayStatus | null> {
+  const api = relay();
+  if (!api) return null;
+  try {
+    return await api.status();
+  } catch {
+    return null;
+  }
+}

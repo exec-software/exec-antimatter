@@ -106,6 +106,20 @@ export type OperationResult =
 export interface ApplyOptions {
   /** Injected so tests and agents get predictable ids instead of whatever a counter is at. */
   nextId?: () => string;
+  /**
+   * What ports an atom declares, by its registry id.
+   *
+   * Injected because the declaration lives in the registry and the registry is a renderer
+   * concern, while this file has to stay a pure function of a document. Without it `connect` can
+   * still be called -- the caller passes the port descriptors itself, which the wiring layer
+   * does because it is holding them already.
+   *
+   * It exists because that was the *only* way to call it, and that quietly made connecting
+   * something a person could do and an agent could not. An agent has the documented endpoint
+   * shape -- an atom and a port name -- and got told the connection points were "gone" when both
+   * were plainly on the surface. See `connect`.
+   */
+  portsOf?: (atom: string) => readonly Port[] | undefined;
 }
 
 let sequence = 0;
@@ -624,7 +638,27 @@ export function applyOperation(
       // connection onto a target that already has it meant the thing that is already true.
       if (alreadyBonded(bonds, operation.from, operation.to)) return { ok: true, lattice };
 
-      const fit = compatible(operation.ports?.from, operation.ports?.to, bonds, operation.to);
+      /*
+        Ports resolved from the registry when the caller did not bring them.
+
+        The wiring layer passes them because it has them in hand; anything else -- an agent, a
+        shipped arrangement, a command -- names an atom and a port and expects that to be enough,
+        because that is what an endpoint *is*. It was not enough, and the refusal said the points
+        were gone rather than that it had not been told what they were, which sent the reader
+        looking at the surface instead of at the call.
+      */
+      const portOn = (endpoint: Endpoint, given: Port | undefined): Port | undefined => {
+        if (given) return given;
+        const found = findAtom(lattice, endpoint.atom);
+        if (!found) return undefined;
+        return options.portsOf?.(found.atom.atom)?.find((port) => port.id === endpoint.port);
+      };
+      const fromPort = portOn(operation.from, operation.ports?.from);
+      const toPort = portOn(operation.to, operation.ports?.to);
+      if (!fromPort) return refuse(`${operation.from.atom} has no port called ${operation.from.port}`);
+      if (!toPort) return refuse(`${operation.to.atom} has no port called ${operation.to.port}`);
+
+      const fit = compatible(fromPort, toPort, bonds, operation.to);
       if (!fit.compatible) return refuse(fit.because);
       if (wouldCycle(bonds, operation.from, operation.to)) {
         return refuse('that would make a loop, and values here are pushed rather than pulled');

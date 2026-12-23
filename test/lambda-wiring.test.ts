@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { alreadyBonded, compatible, feeding, wouldCycle, type Bond, type Port } from '../lambda/core/wiring';
+import { emptyLattice, type Lattice } from '../lambda/core/lattice';
+import { applyOperation } from '../lambda/core/operations';
 
 const out = (id: string, carries: string[], multiple?: boolean): Port =>
   ({ id, title: id, direction: 'out', carries, multiple });
@@ -101,4 +103,55 @@ test('what feeds an input can be asked for', () => {
     { id: 'b3', from: { atom: 'c', port: 'o' }, to: { atom: 'e', port: 'i' } },
   ];
   assert.deepEqual(feeding(bonds, { atom: 'd', port: 'i' }).map((b) => b.id), ['b1', 'b2']);
+});
+
+test('an agent can connect two atoms by naming them, without carrying port descriptors', () => {
+  /*
+    The bug: `connect` took the port descriptors from the caller and nothing else. The wiring
+    layer passes them because it is holding them during a drag, so connecting worked for a
+    person and was impossible for anybody else -- and the refusal said the connection points
+    were "gone", which sends the reader to look at the surface instead of at the call.
+
+    An endpoint is an atom and a port name. That has to be enough, because that is what the type
+    says an endpoint is.
+  */
+  const lattice: Lattice = {
+    ...emptyLattice('w', 'Wiring'),
+    root: {
+      kind: 'field', id: 'f',
+      placements: [
+        {
+          x: 0, y: 0, width: 0.3, height: 0.3, z: 1,
+          molecule: { id: 'm-clock', atoms: [{ id: 'a-clock', atom: 'lambda.clock', props: {} }] },
+        },
+        {
+          x: 0.4, y: 0, width: 0.3, height: 0.3, z: 2,
+          molecule: { id: 'm-note', atoms: [{ id: 'a-note', atom: 'lambda.note', props: {} }] },
+        },
+      ],
+    },
+  };
+  const ports: Record<string, readonly Port[]> = {
+    'lambda.clock': [{ id: 'time', title: 'Time', direction: 'out', carries: ['instant'] }],
+    'lambda.note': [{ id: 'text', title: 'Text', direction: 'in', carries: ['text', 'instant'] }],
+  };
+
+  const joined = applyOperation(
+    lattice,
+    { kind: 'connect', from: { atom: 'a-clock', port: 'time' }, to: { atom: 'a-note', port: 'text' } },
+    { portsOf: (atom) => ports[atom] },
+  );
+  assert.ok(joined.ok, joined.ok ? '' : joined.reason);
+  if (!joined.ok) return;
+  assert.equal(joined.lattice.bonds?.length, 1);
+
+  // And a port that genuinely is not there says so, naming it, rather than saying it is gone.
+  const wrong = applyOperation(
+    lattice,
+    { kind: 'connect', from: { atom: 'a-clock', port: 'nonsense' }, to: { atom: 'a-note', port: 'text' } },
+    { portsOf: (atom) => ports[atom] },
+  );
+  assert.equal(wrong.ok, false);
+  if (wrong.ok) return;
+  assert.match(wrong.reason, /no port called nonsense/);
 });

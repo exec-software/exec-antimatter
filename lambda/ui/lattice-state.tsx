@@ -16,7 +16,8 @@ import {
   type Library, type View, activeView, addView, libraryOf, openView as openIn, readLibrary,
   recordActive, removeView as removeIn, renameView as renameIn, searchViews,
 } from '../core/library';
-import { type Operation, applyOperation, applyOperations } from '../core/operations';
+import { type ApplyOptions, type Operation, applyOperation, applyOperations } from '../core/operations';
+import { atomSpec } from './registry';
 import { shippedLattice } from '../core/presets';
 
 const renameSavedOrNull = (raw: string | null) => (raw === null ? null : renameSaved(raw));
@@ -25,6 +26,16 @@ const STORAGE_KEY = 'antimatter.lambda.views';
 /** What a single arrangement was stored under before the shelf existed. Read once, then migrated. */
 const LEGACY_KEY = 'antimatter.lambda.lattice';
 const UNDO_DEPTH = 50;
+
+/*
+  Every operation from this store can see what ports an atom declares.
+
+  One place, so that connecting works the same whoever asked -- a drag in the wiring layer, a
+  command, an agent through the harness. The alternative, which is what was there, is that the
+  caller supplies the port descriptors, and then only the caller that happens to be holding them
+  can connect anything.
+*/
+const WITH_REGISTRY: ApplyOptions = { portsOf: (atom) => atomSpec(atom)?.ports };
 
 export interface LatticeStore {
   lattice: Lattice;
@@ -145,18 +156,18 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
   }, [noteDepths]);
 
   const dispatch = useCallback((operation: Operation): string | null => commit((current) => {
-    const result = applyOperation(current, operation);
+    const result = applyOperation(current, operation, WITH_REGISTRY);
     return result.ok ? result.lattice : result.reason;
   }), [commit]);
 
   /** An operation that is saved but not undoable: see `commit`. */
   const dispatchQuietly = useCallback((operation: Operation): string | null => commit((current) => {
-    const result = applyOperation(current, operation);
+    const result = applyOperation(current, operation, WITH_REGISTRY);
     return result.ok ? result.lattice : result.reason;
   }, true), [commit]);
 
   const dispatchAll = useCallback((operations: Operation[]): string | null => commit((current) => {
-    const result = applyOperations(current, operations);
+    const result = applyOperations(current, operations, WITH_REGISTRY);
     return result.ok ? result.lattice : result.reason;
   }), [commit]);
 
