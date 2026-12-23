@@ -46,6 +46,7 @@ export const CONSEQUENCE: Record<Operation['kind'], Consequence> = {
   'stage-molecule': 'arrangement',
   'unstage-molecule': 'arrangement',
   'set-stage-mode': 'arrangement',
+  'bring-to-front': 'arrangement',
   'raise-card': 'arrangement',
   'merge-molecules': 'arrangement',
   'detach-atom': 'arrangement',

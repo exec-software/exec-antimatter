@@ -344,10 +344,29 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
   /** Collapsed to its own title: kept, not lost, and one click from coming back. */
   rolled?: boolean;
 }) {
-  const { dispatch, dispatchAll } = useLatticeStore();
+  const { dispatch, dispatchAll, dispatchQuietly } = useLatticeStore();
   const { setDock, setSnap, snapMode } = useSelection();
   const frame = useRef<HTMLDivElement>(null);
   const landing = useRef<DockState | null>(null);
+
+  /*
+    Clicking a card puts it in front. What every desktop does, and what this one did not: cards
+    could overlap, and the one underneath stayed underneath however many times you clicked it.
+
+    On the capture phase, so it happens before whatever is inside the card handles the click --
+    a button in a card still works, and the card still comes forward. Not `stopPropagation`
+    anywhere, because raising is not consuming the click; it is a side effect of having touched
+    this card at all.
+
+    Quietly, so it is saved without filling the undo stack: a person clicking between two cards
+    has not made six edits.
+  */
+  const front = (event: React.PointerEvent) => {
+    if (event.button !== 0) return;
+    if (siblings.length < 2) return; // Nothing to be in front of.
+    if (z >= siblings.length) return; // Already there.
+    dispatchQuietly({ kind: 'bring-to-front', molecule: molecule.id });
+  };
   const joining = useRef<SnapState | null>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -462,6 +481,7 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       // drag that lags, and that is the one place motion would be lying rather than explaining.
       /* A card in a field floats over whatever is behind it, so it carries its own surface. */
       data-floating="true"
+      onPointerDownCapture={front}
       className={`lam-cell group absolute min-h-0 min-w-0 lam-arriving ${dragging ? '' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,

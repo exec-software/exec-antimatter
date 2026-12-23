@@ -121,3 +121,71 @@ test('an atom inside a layout card counts as on the surface', () => {
   };
   assert.equal(visibleAtom(nested, 'lambda.bar'), true);
 });
+
+function desk(ids: string[]): Lattice {
+  return {
+    ...emptyLattice('t', 'Test'),
+    root: {
+      kind: 'field', id: 'f',
+      placements: ids.map((id, index) => ({
+        x: 0, y: 0, width: 0.3, height: 0.3, z: index + 1,
+        molecule: { id, atoms: [{ id: `${id}-a`, atom: 'lambda.clock', props: {} }] },
+      })),
+    },
+  };
+}
+
+const order = (lattice: Lattice): string[] => {
+  const root = lattice.root;
+  if (root.kind !== 'field') return [];
+  return [...root.placements].sort((a, b) => a.z - b.z).map((p) => p.molecule.id);
+};
+
+test('bringing a card to the front keeps everything else in order', () => {
+  const result = applyOperation(desk(['a', 'b', 'c']), { kind: 'bring-to-front', molecule: 'a' });
+  assert.ok(result.ok);
+  if (!result.ok) return;
+  assert.deepEqual(order(result.lattice), ['b', 'c', 'a']);
+});
+
+test('a card brought to the front twice is not moved the second time', () => {
+  const once = applyOperation(desk(['a', 'b', 'c']), { kind: 'bring-to-front', molecule: 'c' });
+  assert.ok(once.ok);
+  if (!once.ok) return;
+  const twice = applyOperation(once.lattice, { kind: 'bring-to-front', molecule: 'c' });
+  assert.ok(twice.ok);
+  if (!twice.ok) return;
+  assert.deepEqual(order(twice.lattice), ['a', 'b', 'c']);
+});
+
+test('depth numbers stay small however often you click', () => {
+  /*
+    The implementation this rules out is z = highest + 1, which works and counts upwards forever,
+    writing ever-larger numbers into a saved arrangement. Only the order means anything.
+  */
+  let lattice = desk(['a', 'b', 'c']);
+  for (let click = 0; click < 50; click += 1) {
+    const result = applyOperation(lattice, { kind: 'bring-to-front', molecule: click % 2 ? 'a' : 'b' });
+    assert.ok(result.ok);
+    if (!result.ok) return;
+    lattice = result.lattice;
+  }
+  const root = lattice.root;
+  assert.equal(root.kind, 'field');
+  if (root.kind !== 'field') return;
+  assert.deepEqual([...root.placements].map((p) => p.z).sort((x, y) => x - y), [1, 2, 3]);
+});
+
+test('a card in a mount cannot be brought forward, and says so', () => {
+  const mounted: Lattice = {
+    ...emptyLattice('t', 'Test'),
+    root: {
+      kind: 'mount', id: 'm',
+      molecule: { id: 'only', atoms: [{ id: 'only-a', atom: 'lambda.clock', props: {} }] },
+    },
+  };
+  const result = applyOperation(mounted, { kind: 'bring-to-front', molecule: 'only' });
+  assert.equal(result.ok, false);
+  if (result.ok) return;
+  assert.match(result.reason, /free page/);
+});

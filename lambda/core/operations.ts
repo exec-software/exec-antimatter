@@ -54,6 +54,14 @@ export type Operation =
   | { kind: 'set-stage-mode'; mode: StageMode }
   | { kind: 'raise-card'; molecule: string; above: boolean }
   /**
+   * Put a card in front of the others in its field.
+   *
+   * What clicking a card means on any desktop, and separate from `raise-card`, which is "always
+   * on top" -- a standing claim about one card against everything, including what is full
+   * screen. This is the ordinary one: you looked at this, so it is in front now.
+   */
+  | { kind: 'bring-to-front'; molecule: string }
+  /**
    * Snap one card onto another: they become a cluster, which is simply a molecule with more atoms.
    * `before` puts the arriving atoms first, for a snap to the left or above.
    */
@@ -401,6 +409,30 @@ export function applyOperation(
       if (!lattice.stage) return refuse('nothing is full screen');
       if (!STAGE_MODES.includes(operation.mode)) return refuse(`unknown mode ${operation.mode}`);
       return settle(lattice.root, { stage: { ...lattice.stage, mode: operation.mode } });
+    }
+
+    case 'bring-to-front': {
+      const found = findMolecule(lattice, operation.molecule);
+      if (!found) return refuse(`no card ${operation.molecule}`);
+      if (!isField(found.cell)) return refuse('only a card on a free page can be brought forward');
+      /*
+        Renumbered rather than given a bigger number.
+
+        The obvious implementation is z = highest + 1, and it works until you notice that a long
+        session counts upwards forever and writes those numbers into the saved arrangement. The
+        order is what matters, never the values, so the order is what gets stored: everything
+        keeps its relative position and the named card goes last.
+      */
+      const order = [...found.cell.placements].sort((a, b) => a.z - b.z);
+      const moved = [
+        ...order.filter((placement) => placement.molecule.id !== operation.molecule),
+        ...order.filter((placement) => placement.molecule.id === operation.molecule),
+      ];
+      const root = replaceCell(lattice.root, found.cell.id, {
+        ...found.cell,
+        placements: moved.map((placement, index) => ({ ...placement, z: index + 1 })),
+      });
+      return settle(root);
     }
 
     case 'raise-card': {

@@ -38,6 +38,14 @@ export interface LatticeStore {
    * someone who made one gesture expects.
    */
   dispatchAll(operations: Operation[]): string | null;
+  /**
+   * Saved, but not undoable.
+   *
+   * For a change somebody did not experience as an edit -- clicking a card to bring it forward
+   * is part of the arrangement and is kept, but undo has to mean "undo what I changed", not
+   * "undo what I looked at".
+   */
+  dispatchQuietly(operation: Operation): string | null;
   /** The last refusal, for showing the person what the surface would not do. */
   refusal: string | null;
   clearRefusal(): void;
@@ -104,8 +112,18 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
     setDepths({ past: past.current.length, future: future.current.length });
   }, []);
 
-  /** Every change to the open arrangement lands here, so the shelf is written in one place. */
-  const commit = useCallback((change: (current: Lattice) => Lattice | string) => {
+  /**
+   * Every change to the open arrangement lands here, so the shelf is written in one place.
+   *
+   * `quiet` keeps a change out of the undo stack. For things somebody did not experience as an
+   * edit: clicking a card brings it to the front, and that is saved -- it is part of the
+   * arrangement -- but undo has to mean "undo what I just changed", not "undo what I just
+   * looked at". A stack full of raises is a stack you cannot use.
+   *
+   * It leaves the redo future alone for the same reason. Undoing something and then clicking a
+   * card should not cost you the redo.
+   */
+  const commit = useCallback((change: (current: Lattice) => Lattice | string, quiet = false) => {
     let outcome: string | null = null;
     setLibrary((current) => {
       const open = activeView(current);
@@ -115,8 +133,10 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
         outcome = next;
         return current;
       }
-      past.current = [...past.current.slice(-(UNDO_DEPTH - 1)), open.lattice];
-      future.current = [];
+      if (!quiet) {
+        past.current = [...past.current.slice(-(UNDO_DEPTH - 1)), open.lattice];
+        future.current = [];
+      }
       return recordActive(current, next);
     });
     noteDepths();
@@ -128,6 +148,12 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
     const result = applyOperation(current, operation);
     return result.ok ? result.lattice : result.reason;
   }), [commit]);
+
+  /** An operation that is saved but not undoable: see `commit`. */
+  const dispatchQuietly = useCallback((operation: Operation): string | null => commit((current) => {
+    const result = applyOperation(current, operation);
+    return result.ok ? result.lattice : result.reason;
+  }, true), [commit]);
 
   const dispatchAll = useCallback((operations: Operation[]): string | null => commit((current) => {
     const result = applyOperations(current, operations);
@@ -204,10 +230,10 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
   }, [library]);
 
   const store = useMemo<LatticeStore>(() => ({
-    lattice, dispatch, dispatchAll, refusal, clearRefusal: () => setRefusal(null),
+    lattice, dispatch, dispatchAll, dispatchQuietly, refusal, clearRefusal: () => setRefusal(null),
     undo, redo, canUndo: depths.past > 0, canRedo: depths.future > 0, replace,
     views: library.views, activeId: library.activeId, open, saveAs, rename, remove, search,
-  }), [lattice, dispatch, dispatchAll, refusal, undo, redo, depths, replace, library, open, saveAs, rename, remove, search]);
+  }), [lattice, dispatch, dispatchAll, dispatchQuietly, refusal, undo, redo, depths, replace, library, open, saveAs, rename, remove, search]);
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }
