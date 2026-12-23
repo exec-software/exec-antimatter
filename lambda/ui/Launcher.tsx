@@ -88,7 +88,7 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
    */
   home?: 'overlay' | 'card';
 }) {
-  const { dispatch, replace, lattice } = useLatticeStore();
+  const { dispatch, adopt, lattice } = useLatticeStore();
   const [query, setQuery] = useState('');
   const [opened, setOpened] = useState<string | null>(null);
   /*
@@ -117,11 +117,17 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
 
   const openView = (view: ShippedView) => {
     /*
-      Replacing the whole arrangement, which is what "run this" means here and is why it goes
-      through `replace` rather than a pile of operations: the undo stack keeps the page you were
-      on, so trying somebody's shipped view costs one keystroke to regret.
+      Kept as its own arrangement rather than written over the one you are standing in.
+
+      It used to `replace`, on the reasoning that undo keeps the page you were on and so trying
+      somebody's shipped view costs one keystroke to regret. True, and not enough: undo is
+      cleared the moment you switch arrangements, so looking at a package's view and then going
+      to find your own was all it took to lose yours. Found by doing it to a real one.
+
+      It also reads better as a shelf. "Antimatter, as its authors arranged it" is a thing you
+      might want twice.
     */
-    replace(view.build());
+    adopt(view.title, view.build());
     if (overlay) onClose();
   };
 

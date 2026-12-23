@@ -66,6 +66,8 @@ export interface LatticeStore {
   canRedo: boolean;
   /** Replaces the whole arrangement in place -- loading a preset, or an agent proposing one. */
   replace(lattice: Lattice): string | null;
+  /** Keep an arrangement somebody else made, as its own, and open it. */
+  adopt(name: string, lattice: Lattice): string | null;
 
   // The shelf.
   views: View[];
@@ -211,6 +213,32 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
     setLibrary((current) => openIn(current, id));
   }, [forgetHistory]);
 
+  /**
+   * Put an arrangement on the shelf as its own, and open it.
+   *
+   * For trying somebody else's: a package's shipped view, a file, an agent's suggestion. It used
+   * to go through `replace`, which overwrites the arrangement you are standing in. That is
+   * recoverable by undo and only by undo, and undo is cleared the moment you switch
+   * arrangements -- so looking at a package's view and then going to find your own was enough to
+   * lose yours for good. Found by doing exactly that, to a real one.
+   *
+   * The shelf is the right place for it anyway. "Antimatter, as its authors arranged it" is a
+   * thing you might want twice; a thing you can keep, rename or throw away is a better answer
+   * than a thing that silently stands where yours was.
+   */
+  const adopt = useCallback((name: string, lattice: Lattice): string | null => {
+    const problems = validateLattice(lattice);
+    if (problems.length) {
+      const reason = `that arrangement is not valid: ${problems[0].path} ${problems[0].problem}`;
+      setRefusal(reason);
+      return reason;
+    }
+    forgetHistory();
+    setLibrary((current) => addView(current, name, lattice));
+    setRefusal(null);
+    return null;
+  }, [forgetHistory]);
+
   const saveAs = useCallback((name: string) => {
     forgetHistory();
     setLibrary((current) => {
@@ -242,9 +270,9 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
 
   const store = useMemo<LatticeStore>(() => ({
     lattice, dispatch, dispatchAll, dispatchQuietly, refusal, clearRefusal: () => setRefusal(null),
-    undo, redo, canUndo: depths.past > 0, canRedo: depths.future > 0, replace,
+    undo, redo, canUndo: depths.past > 0, canRedo: depths.future > 0, replace, adopt,
     views: library.views, activeId: library.activeId, open, saveAs, rename, remove, search,
-  }), [lattice, dispatch, dispatchAll, dispatchQuietly, refusal, undo, redo, depths, replace, library, open, saveAs, rename, remove, search]);
+  }), [lattice, dispatch, dispatchAll, dispatchQuietly, refusal, undo, redo, depths, replace, adopt, library, open, saveAs, rename, remove, search]);
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }

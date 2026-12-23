@@ -136,9 +136,27 @@ export function createHarness(
     `applyOperation` is pure and both start from the same document.
   */
   let settled: Lattice | null = null;
+  /*
+    The stored document the prediction was made against, held by identity.
+
+    It was a revision number, and that was wrong in a way nothing caught for weeks. Revisions
+    count changes *within* one arrangement, so they say nothing across two. Open a package's
+    shipped view and the store is replaced by a fresh document whose revision starts near zero --
+    lower, for ever, than the revision of whatever was predicted last. The stale copy was then
+    never released, and the harness went on describing an arrangement the person had already left.
+
+    Which is precisely the failure the prediction exists to prevent, arrived at from the other
+    side: an agent reading back a surface that does not exist. Found by opening Vitals from the
+    launcher and being told the desktop still held the chat.
+
+    Identity needs no reasoning about ordering. `read` hands back a ref the renderer writes on
+    every commit, so the object changes exactly when the store has caught up -- which is the
+    question being asked, stated directly instead of inferred from a counter.
+  */
+  let predictedFrom: Lattice | null = null;
   const current = (): Lattice => {
     const stored = read();
-    if (settled && stored.revision >= settled.revision) settled = null;
+    if (settled && stored !== predictedFrom) { settled = null; predictedFrom = null; }
     return settled ?? stored;
   };
 
@@ -179,7 +197,12 @@ export function createHarness(
         note('lattice', 'warn', `${operation.kind} would not apply`, { operation: operation.kind, because: refusal });
         return { ok: false, reason: 'invalid', because: refusal };
       }
-      if (predicted.ok) settled = predicted.lattice;
+      if (predicted.ok) {
+        // The stored document, not `current()`: several operations can be applied before the
+        // store commits once, and all of them are predictions from that same starting point.
+        predictedFrom = read();
+        settled = predicted.lattice;
+      }
       note('lattice', 'info', operation.kind, { operation: operation.kind, actor: actor.kind });
       return { ok: true, verdict, lattice: current() };
     },

@@ -23,13 +23,29 @@ export function subscribeJournal(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
-/** Coalesced: a burst of entries -- and bursts are the normal case -- is one re-render. */
-let pending = 0;
+/**
+ * Coalesced to a frame, or to a microtask where there are no frames.
+ *
+ * A frame is the right unit on a screen: a burst of entries -- and bursts are the normal case --
+ * becomes one re-render, timed to when the screen can show it. Off a screen there is no frame
+ * and the next microtask is the same idea at the only granularity available.
+ *
+ * The fallback is not hypothetical tidiness. This module is reached by anything that writes to
+ * the journal, which includes the harness, so assuming a browser here made every agent-facing
+ * path untestable outside one -- and the harness had no tests at all, which is how it came to
+ * hand out a stale document for weeks.
+ */
+let pending = false;
+const soon = (run: () => void): void => {
+  if (typeof requestAnimationFrame === 'function') { requestAnimationFrame(run); return; }
+  queueMicrotask(run);
+};
 function publish(): void {
   revision += 1;
   if (pending) return;
-  pending = requestAnimationFrame(() => {
-    pending = 0;
+  pending = true;
+  soon(() => {
+    pending = false;
     for (const listener of listeners) listener();
   });
 }
