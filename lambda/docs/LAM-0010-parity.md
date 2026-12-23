@@ -1,0 +1,146 @@
+# LAM-0010: Parity, and what it is not
+
+> **Scope: application.** See [LAM-0000](LAM-0000-scope.md). On Anomalous there is nothing to be
+> at parity with.
+
+Lambda ships as Antimatter's default interface or it does not ship. That is a higher bar than
+"the new one is nicer", and a different one from "the new one does everything the old one does
+the way the old one does it" -- which would be a reimplementation, not a redesign.
+
+This document is what the bar actually means, what is over it, and what is not. It is kept
+honest by being written against the code rather than against the plan: every line below was
+checked in a running install, and the ones that were not say so.
+
+## What parity means here
+
+**Everything the application can do stays reachable.** Not in the same place, not by the same
+gesture, not necessarily drawn by the same code -- but reachable, by somebody who knows the
+application and not this document. A feature that exists, is enabled, is running and cannot be
+got to is worse than one that was never built: the person has no way to tell the difference
+between "moved" and "broken", and they will assume broken, because that is the safer guess.
+
+**Nothing silently does nothing.** A control that is drawn and inert, a shortcut that is
+published and swallowed, a confirmation that never appears: each of these teaches the person
+that the interface lies, and that lesson is not local to the thing that lied.
+
+**The chrome is not the feature.** A sidebar is not a feature; finding a conversation is. A menu
+bar is not a feature; running a plugin's action is. The reinterpretation is the point, and a
+parity check that counts panels will fail a surface that did its job.
+
+## What that ruled out, and why
+
+Three things were tempting and are not parity:
+
+**Drawing the old chrome inside a card.** It works, it is quick, and it ends with Lambda as a
+window manager for the interface it replaces. Where the host's own markup *is* carried over --
+the transcript, the composer, the sixteen screens -- it is because the markup is the
+application's and redrawing it would be a second implementation free to disagree with the first.
+Chrome is not markup: it is where things are, and where things are is what this is changing.
+
+**Matching gesture for gesture.** The old interface has one place a conversation can be opened
+from. Lambda has a rail, the palette, and a card you can put anywhere. That is not three times
+the work; it is one list, reached three ways, and insisting on the single way would be
+preserving a limitation.
+
+**Waiting for everything.** A surface that is better at the twenty things people do hourly and
+missing two they do monthly is worth testing. A surface that is missing one they do hourly is
+not. The division below is drawn on that line, not on effort.
+
+## The mechanism: one definition, two shells
+
+Parity is checkable at all because the two shells are not two implementations. The host
+(`renderer/src/App.tsx`) hands the surface a `ChatSurface`: rendered content where the logic is
+hard and nobody should write it twice, data where the presentation is hard and a surface should
+draw it its own way.
+
+| Handed over | As | Why |
+| --- | --- | --- |
+| The conversation area | content | Transcript, tool calls, five view modes, the empty state. Thousands of lines of the application's own markup. |
+| The prompt area | content | The composer, a steer waiting on a running turn, the voice panel. |
+| The sixteen screens | content | Settings, Comms, Cluster, Whiteboard and the rest, each with a `leave` and an `open`. |
+| The turn readout | content | Dense, numeric, several changes a second. A second telemetry display would be free to disagree with the first. |
+| The conversation list | data | Titles, groups, pins, which is streaming. A list is presentation. |
+| Models, workloads, the active conversation | data | Same. |
+| View mode, and the modes there are | data + a setter | One setting for the host, so two transcript cards cannot disagree. |
+| Rename, pin, delete | optional callbacks | Drawn only when offered: a delete button for a host with no delete teaches that the list is broken. |
+
+The legacy shell renders the same nodes. That is not tidiness: it is what stops the two drifting,
+and it is why "does Lambda have X" is usually answered by reading one file.
+
+## Reached
+
+Checked in a running install unless marked.
+
+- **Conversations.** List, search, pinned first, grouped by project, rename, pin, delete --
+  deleting through the application's own confirmation, not a second one.
+- **The conversation itself.** Transcript, tool calls, streaming, and all five readings:
+  Transcript, Atlas, Research, Code, Flow.
+- **An empty conversation**, with what the application has to say about it.
+- **A failed turn**, as a notice on the transcript's own card.
+- **Writing and sending**, with attachments, the model picker, access, folders; steering a
+  running turn; the voice panel.
+- **The sixteen screens**, each as a card, each still able to leave and to open another.
+- **Plugin panels** -- thirteen of them -- as atoms, each plugin a package with a default
+  arrangement.
+- **Plugin actions**, as commands in the palette, filed under the menu they came from.
+- **Overlays**: first-run setup, delete confirmation, chat recovery, source loading, the restart
+  dim, toasts.
+- **Settings**, both kinds: the application's sixteenth screen, and Lambda's own.
+- **The keyboard**: the palette, the Reactor, arrangements and the ring, full screen, wiring,
+  undo and redo, and Escape closing what is on top.
+- **Arrangements**: saved, named, described, searched, switched by chord with a switcher that
+  says where you landed.
+
+## Not reached
+
+Named, with what it would take, so nobody has to rediscover them.
+
+| Missing | What it is | Why it is survivable, and what it needs |
+| --- | --- | --- |
+| Subagent inspector | The overlay in the legacy chat area for following an agent's work | The Agents panel is adopted and shows the same runs. Needs the overlay to stop measuring the legacy layout before it can be a card. |
+| Connected chats | The coordination panel, for a chat that is talking to another | Not reachable under Lambda at all: the panel is drawn by the legacy chat area, and the readout is handed over without its toggle rather than with a button that opens nothing. The honest fix is the panel as an atom. |
+| Chat diagnostics | A developer overlay on the transcript | Developer-only; the instruments panel covers most of it. |
+| Project management | Creating, renaming and moving projects | The rail *groups* by project and the dialog is not wired. One screen away from parity, and the commonest real gap. |
+| Docked prompt | The composer docking to an edge of the window | Lambda's answer is that you put the card where you want it, which is the same freedom by another route. Deliberately not ported. |
+| Tool windows | Dock, stripe, floating layer | Replaced, not missing: every panel is an atom and goes where you drop it. |
+| Window chrome | The legacy title bar | Replaced by Lambda's bar. |
+
+## The documents themselves
+
+The rest of this folder is the design language, and it is written to be read in order by somebody
+who has not seen the code:
+
+- [LAM-0000](LAM-0000-scope.md) -- which of these decisions belong to Antimatter and which to
+  Anomalous. Read first; every other document leans on it.
+- [LAM-0001](LAM-0001-the-lattice.md) -- the surface and its model: atoms, molecules, lattices,
+  cells, the stage.
+- [LAM-0002](LAM-0002-art-direction.md) -- how it looks, and why almost nothing is in a box.
+- [LAM-0003](LAM-0003-controls.md) -- the things you press, and what a tooltip is for now.
+- [LAM-0004](LAM-0004-packages.md) -- how a thing arrives, and what it brings with it.
+- [LAM-0005](LAM-0005-the-dock.md) -- the pane that follows focus, and the dock idea that was
+  withdrawn.
+- [LAM-0006](LAM-0006-hot-swap.md) -- why a module that exports a component exports nothing else.
+- [LAM-0007](LAM-0007-the-harness.md) -- what an agent may do to the surface, and how that is
+  checked.
+- [LAM-0008](LAM-0008-wiring.md) -- cards connected to cards.
+- [LAM-0009](LAM-0009-desktop-is-the-root.md) -- the desktop is the root; Antimatter is a card on
+  it.
+- This one -- what shipping means.
+
+## Trying it
+
+The quickest honest pass, in order, because each step leaves you somewhere the next one starts:
+
+1. Open a conversation from the rail. Search for one. Pin it, rename it, delete one you do not
+   want -- the confirmation is the application's own.
+2. Read the same conversation five ways from the strip at the top of the transcript.
+3. Send something. Steer it while it runs.
+4. Press Ctrl-K and type what you want. Press Escape.
+5. Press Ctrl-O and drop a panel on the page. Drag it somewhere. Press Ctrl-Shift-F to take it
+   full screen, Escape to put it back.
+6. Save the arrangement, make another, describe it, and flick between them with Ctrl-Alt-Left
+   and Ctrl-Alt-Right.
+7. Open Settings from the bar: that is Lambda's own. The application's settings are a card --
+   find "Settings" in the Reactor under Antimatter screens, or in the palette.
+8. Break something on purpose: stop the model mid-turn, or point it at a source that is down.
+   The card should go amber and say why.

@@ -189,7 +189,7 @@ lambda/ui/        React. Components-only modules are separate from registration 
   installed.ts    Antimatter declaring itself as a package
 lambda/sdk/       specification-only TypeScript. The OS's APIs, pseudo-coded here so the
                   logic is worked out before anything implements it.
-lambda/docs/      LAM-0000..0009. Read LAM-0000 first (scope markers).
+lambda/docs/      LAM-0000..0010. Read LAM-0000 first (scope markers).
 src/main/matrix.ts  compiles and runs Matrix programs via the NIL SDK
 ```
 
