@@ -27,7 +27,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { type Endpoint, type Port, compatible, wouldCycle } from '../core/wiring';
 import type { Lattice } from '../core/lattice';
 import { atomSpec } from './registry';
+import { inspect } from '../core/control';
 import { useLatticeStore } from './lattice-state';
+
+/** How far a stud sits outside its card's edge. See `studs`. */
+const STAND_OFF = 6;
 
 /** A port, where it is on screen, and whose it is. */
 interface Stud {
@@ -38,14 +42,30 @@ interface Stud {
 }
 
 /** Every atom on the page that declares ports, measured where it actually is. */
+/**
+ * The surface the overlay is drawn over.
+ *
+ * The overlay is a sibling of the cards, not their ancestor -- it has to be, or it would be
+ * inside one of them -- so it must look upward to find them. Searching within itself finds
+ * nothing, silently, which is a good way to spend an hour being sure the registry is broken.
+ */
+const surfaceOf = (overlay: HTMLElement): HTMLElement => overlay.parentElement ?? overlay;
+
 function studs(root: HTMLElement, lattice: Lattice): Stud[] {
+  /*
+    Which atom type each instance is, from `inspect` rather than from a walk written here.
+    The first version of this walked the lattice by hand and quietly found nothing -- cells nest
+    four different ways and a second traversal is a second thing to get wrong. There is already
+    one that is tested.
+  */
+  const placed = new Map(inspect(lattice).atoms.map((atom) => [atom.instance, atom.atom]));
   const frame = root.getBoundingClientRect();
   const found: Stud[] = [];
-  for (const node of Array.from(root.querySelectorAll<HTMLElement>('[data-atom]'))) {
+  for (const node of Array.from(surfaceOf(root).querySelectorAll<HTMLElement>('[data-atom]'))) {
     const id = node.dataset.atom;
     if (!id) continue;
-    const instance = atomInstance(lattice, id);
-    const ports = instance ? atomSpec(instance.atom)?.ports : undefined;
+    const instance = placed.get(id);
+    const ports = instance ? atomSpec(instance)?.ports : undefined;
     if (!ports?.length) continue;
 
     const box = node.getBoundingClientRect();
@@ -54,37 +74,23 @@ function studs(root: HTMLElement, lattice: Lattice): Stud[] {
     // Inputs down the left, outputs down the right. Left to right is the direction everything
     // else about this surface already reads in, and a value arriving on the right would be
     // drawing a line backwards across its own card.
+    /*
+      Nudged outward past the card edge, which matters more than it sounds. In a docked
+      arrangement two cards share a boundary, so an input and the neighbouring output land on the
+      same pixel column and become one unhittable target. Six pixels each way is the difference
+      between a connection you can make and one you have to fight for.
+    */
     ins.forEach((port, index) => found.push({
       atom: id, port,
-      x: box.left - frame.left,
+      x: box.left - frame.left - STAND_OFF,
       y: box.top - frame.top + (box.height * (index + 1)) / (ins.length + 1),
     }));
     outs.forEach((port, index) => found.push({
       atom: id, port,
-      x: box.right - frame.left,
+      x: box.right - frame.left + STAND_OFF,
       y: box.top - frame.top + (box.height * (index + 1)) / (outs.length + 1),
     }));
   }
-  return found;
-}
-
-function atomInstance(lattice: Lattice, id: string) {
-  let found: { id: string; atom: string } | undefined;
-  const walk = (cell: unknown): void => {
-    const node = cell as Record<string, unknown>;
-    if (Array.isArray(node.children)) for (const child of node.children) walk((child as { cell: unknown }).cell);
-    const molecules = [
-      ...(Array.isArray(node.contents) ? node.contents : []),
-      ...(Array.isArray(node.placements) ? node.placements.map((p) => (p as { molecule: unknown }).molecule) : []),
-      ...(node.molecule ? [node.molecule] : []),
-    ];
-    for (const molecule of molecules) {
-      const m = molecule as { atoms?: { id: string; atom: string }[]; layout?: unknown };
-      for (const atom of m.atoms ?? []) if (atom.id === id) found = atom;
-      if (m.layout) walk(m.layout);
-    }
-  };
-  walk(lattice.root);
   return found;
 }
 
@@ -115,7 +121,7 @@ export function Wiring({ lattice }: { lattice: Lattice }) {
     if (!root.current) return undefined;
     const observer = new ResizeObserver(measure);
     observer.observe(root.current);
-    for (const node of Array.from(root.current.querySelectorAll('[data-atom]'))) observer.observe(node);
+    for (const node of Array.from(surfaceOf(root.current).querySelectorAll('[data-atom]'))) observer.observe(node);
     window.addEventListener('resize', measure);
     return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
   }, [measure]);

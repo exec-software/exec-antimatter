@@ -100,6 +100,17 @@ export function registerNativeAtoms(): void {
 export function registerChatAtoms(): void {
   registerAtom({
     id: 'lambda.chat.transcript',
+    /*
+      Chat's own pieces have ports for the reason the whole package model exists: somebody who
+      wants only one output of an application should be able to take that output without taking
+      the application. Wanting the replies to feed a log, without wanting the chat window, is
+      exactly the case -- and today that is a feature request to whoever wrote the chat, which is
+      the state of affairs this is built against.
+    */
+    ports: [
+      { id: 'conversation', title: 'Showing', direction: 'in', carries: ['conversation'] },
+      { id: 'reply', title: 'Reply', direction: 'out', carries: ['text'] },
+    ],
     title: 'Transcript',
     description: 'The conversation, as it happens.',
     category: 'Chat',
@@ -112,6 +123,10 @@ export function registerChatAtoms(): void {
 
   registerAtom({
     id: 'lambda.chat.composer',
+    ports: [
+      { id: 'prefill', title: 'Prefill', direction: 'in', carries: ['text'] },
+      { id: 'sent', title: 'Sent', direction: 'out', carries: ['text'] },
+    ],
     title: 'Composer',
     description: 'Where a message is written and sent.',
     category: 'Chat',
@@ -124,6 +139,9 @@ export function registerChatAtoms(): void {
 
   registerAtom({
     id: 'lambda.chat.conversations',
+    ports: [
+      { id: 'chosen', title: 'Chosen', direction: 'out', carries: ['conversation'] },
+    ],
     title: 'Conversations',
     description: 'Every conversation, and which one is open.',
     category: 'Chat',
@@ -154,6 +172,13 @@ export function registerDoomAtom(): void {
 
   registerAtom({
     id: 'lambda.matrix',
+    /* A program with an input and an answer is the plainest possible block: give it something,
+       it gives something back. The shape every functionality block in LAM-0004 has. */
+    ports: [
+      { id: 'input', title: 'Input', direction: 'in', carries: ['text', 'number'] },
+      { id: 'gave', title: 'Gave', direction: 'out', carries: ['number'] },
+      { id: 'said', title: 'Said', direction: 'out', carries: ['text'] },
+    ],
     title: 'Matrix',
     description: 'A Matrix program, compiled and run while the surface is up.',
     keywords: ['matrix', 'nil', 'ny', 'code', 'program', 'run', 'compile', 'language'],

@@ -340,10 +340,10 @@
   while nobody is wiring anything.
 */
 .lam-stud {
-  width: 9px;
-  height: 9px;
-  margin-left: -4.5px;
-  margin-top: -4.5px;
+  width: 11px;
+  height: 11px;
+  margin-left: -5.5px;
+  margin-top: -5.5px;
   border-radius: 50%;
   background: rgb(var(--lam-field));
   box-shadow: inset 0 0 0 1.5px rgb(var(--lam-accent) / 0.85);
