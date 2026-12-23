@@ -9,6 +9,8 @@ import { useMemo, useState, useSyncExternalStore } from 'react';
 import { searchAtoms, type AtomSpec } from '../core/atom';
 import { ATOM_MIME } from './Cells';
 import { catalogue, subscribeCatalogue } from './registry';
+import { useLatticeStore } from './lattice-state';
+import { StagePipIcon, StageSplitIcon } from './icons';
 
 interface Props {
   open: boolean;
@@ -20,6 +22,7 @@ interface Props {
 
 export function Reactor({ open, onClose, target, onPlace }: Props) {
   const specs = useSyncExternalStore(subscribeCatalogue, catalogue, catalogue);
+  const { lattice, dispatch } = useLatticeStore();
   const [query, setQuery] = useState('');
 
   const groups = useMemo(() => {
@@ -59,6 +62,40 @@ export function Reactor({ open, onClose, target, onPlace }: Props) {
         style={{ borderBottom: '1px solid rgb(var(--haz-line) / 0.4)' }}
       />
       <div className="min-h-0 flex-1 overflow-auto px-1 pb-3">
+        {/*
+          Containers for what is already full screen.
+          
+          These are not atoms and are not dragged: there is nothing to place, because the cards
+          exist already and this only says how they share the surface. They live here because the
+          Reactor is where you look for a thing you want, and "put these two side by side" is a
+          thing you want. They are hidden until more than one card is up, since a container for
+          one thing is just the thing.
+        */}
+        {(lattice.stage?.molecules.length ?? 0) > 1 && (
+          <section className="mb-3">
+            <h3 className="px-2 py-1 text-[9px] uppercase haz-dim" style={{ letterSpacing: '0.16em' }}>
+              Full screen
+            </h3>
+            {([
+              { mode: 'split' as const, title: 'Full screen split', hint: 'An equal share each.', Icon: StageSplitIcon },
+              { mode: 'pip' as const, title: 'Picture in picture', hint: 'One in front, the rest in the corner.', Icon: StagePipIcon },
+            ]).map(({ mode, title, hint, Icon }) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => dispatch({ kind: 'set-stage-mode', mode })}
+                className="flex w-full items-start gap-2 px-2 py-1.5 text-left hover:bg-[rgb(var(--haz-line)/0.12)]"
+                style={{ color: lattice.stage?.mode === mode ? 'rgb(var(--haz-accent))' : undefined }}
+              >
+                <span className="mt-0.5 shrink-0"><Icon /></span>
+                <span>
+                  <span className="block text-[12px] haz-ink">{title}</span>
+                  <span className="block text-[10px] leading-snug haz-dim">{hint}</span>
+                </span>
+              </button>
+            ))}
+          </section>
+        )}
         {groups.length === 0 && (
           <p className="px-2 py-4 text-[11px] haz-dim">Nothing matches “{query}”.</p>
         )}

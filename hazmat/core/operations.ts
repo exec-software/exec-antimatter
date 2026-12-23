@@ -12,7 +12,8 @@
  */
 import {
   type AtomInstance, type Cell, type CellKind, type Lattice, type Molecule, type Placement,
-  type SplitCell, type SplitDirection, type TileArrangement, TILE_ARRANGEMENTS,
+  type SplitCell, type SplitDirection, type StageMode, type TileArrangement,
+  STAGE_MODES, TILE_ARRANGEMENTS,
   findAtom, findCell, findMolecule, isField, isMount, isSplit, isTile, moleculesOf,
   normalizeFractions, parentOf, replaceCell, walkCells,
 } from './lattice';
@@ -42,7 +43,10 @@ export type Operation =
   /** Remove a cell from its parent split, giving its space to the siblings. */
   | { kind: 'collapse-cell'; cell: string }
   /** Fill the surface with one card, or clear that. A view of the page, not a change to it. */
-  | { kind: 'focus-molecule'; molecule: string | null }
+  | { kind: 'stage-molecule'; molecule: string; mode?: StageMode }
+  | { kind: 'unstage-molecule'; molecule: string | null }
+  | { kind: 'set-stage-mode'; mode: StageMode }
+  | { kind: 'raise-card'; molecule: string; above: boolean }
   /**
    * Snap one card onto another: they become a cluster, which is simply a molecule with more atoms.
    * `before` puts the arriving atoms first, for a snap to the left or above.
@@ -204,13 +208,16 @@ export function applyOperation(
   const nextId = options.nextId ?? defaultNextId;
   /**
    * Builds the result, and enforces one invariant in the single place it can be enforced: a card
-   * that is full screen but no longer on the page stops being full screen. Removing a focused card
-   * would otherwise leave the surface filled with nothing and no way back, and every operation
-   * that can remove a card would have to remember to check.
+   * that is on the stage but no longer on the page comes off it. Removing a staged card would
+   * otherwise leave the surface filled with nothing and no way back, and every operation that can
+   * remove a card would have to remember to check.
    */
   const settle = (root: Cell, patch: Partial<Lattice> = {}): OperationResult => {
     const next: Lattice = { ...lattice, ...patch, root, revision: lattice.revision + 1 };
-    if (next.focused && !findMolecule(next, next.focused)) next.focused = null;
+    if (next.stage) {
+      const live = next.stage.molecules.filter((id) => findMolecule(next, id));
+      next.stage = live.length ? { ...next.stage, molecules: live } : null;
+    }
     return { ok: true, lattice: next };
   };
 
@@ -291,12 +298,57 @@ export function applyOperation(
       return settle(replaceCell(lattice.root, target.id, split));
     }
 
-    case 'focus-molecule': {
-      if (operation.molecule === null) {
-        return lattice.focused ? settle(lattice.root, { focused: null }) : refuse('nothing is full screen');
-      }
+    case 'stage-molecule': {
       if (!findMolecule(lattice, operation.molecule)) return refuse(`no card ${operation.molecule}`);
-      return settle(lattice.root, { focused: operation.molecule });
+      const already = lattice.stage?.molecules ?? [];
+      if (already.includes(operation.molecule) && !operation.mode) {
+        return refuse(`${operation.molecule} is already full screen`);
+      }
+      const molecules = already.includes(operation.molecule)
+        ? already
+        : [...already, operation.molecule];
+      /*
+       * A second card arriving on a `single` stage means the stage has to become something else,
+       * and splitting is the arrangement that treats them equally. Asking first would be asking
+       * about the obvious; the mode is one click away in either direction afterwards.
+       */
+      const mode = operation.mode
+        ?? (molecules.length > 1 && (lattice.stage?.mode ?? 'single') === 'single' ? 'split' : lattice.stage?.mode)
+        ?? 'single';
+      return settle(lattice.root, { stage: { molecules, mode } });
+    }
+
+    case 'unstage-molecule': {
+      if (!lattice.stage) return refuse('nothing is full screen');
+      if (operation.molecule === null) return settle(lattice.root, { stage: null });
+      if (!lattice.stage.molecules.includes(operation.molecule)) {
+        return refuse(`${operation.molecule} is not full screen`);
+      }
+      const molecules = lattice.stage.molecules.filter((id) => id !== operation.molecule);
+      return settle(lattice.root, {
+        stage: molecules.length ? { ...lattice.stage, molecules } : null,
+      });
+    }
+
+    case 'set-stage-mode': {
+      if (!lattice.stage) return refuse('nothing is full screen');
+      if (!STAGE_MODES.includes(operation.mode)) return refuse(`unknown mode ${operation.mode}`);
+      return settle(lattice.root, { stage: { ...lattice.stage, mode: operation.mode } });
+    }
+
+    case 'raise-card': {
+      const found = findMolecule(lattice, operation.molecule);
+      if (!found) return refuse(`no card ${operation.molecule}`);
+      if (!isField(found.cell)) return refuse('only a card on a free page can be raised');
+      const root = replaceCell(lattice.root, found.cell.id, {
+        ...found.cell,
+        placements: found.cell.placements.map((placement) => (
+          placement.molecule.id === operation.molecule
+            ? { ...placement, above: operation.above }
+            : placement
+        )),
+      });
+      return settle(root);
     }
 
     case 'merge-molecules': {

@@ -14,11 +14,11 @@ import '../../renderer/src/plugins';
 import { PluginHostProvider, usePluginRegistry } from '../../renderer/src/plugins/host';
 import type { AppPage } from '../../renderer/src/types';
 import type { PluginActionContext } from '../../renderer/src/plugins/types';
-import { type TileArrangement, findMolecule, isSplit, isTile } from '../core/lattice';
+import { type TileArrangement, isSplit, isTile } from '../core/lattice';
 import { findCell } from '../core/lattice';
 import { PRESETS } from '../core/presets';
 import { type CommandContext, commands } from '../core/commands';
-import { CellView, MoleculeView, SelectionProvider } from './Cells';
+import { CellView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
 import { LatticeProvider, forgetStoredLattice, useLatticeStore } from './lattice-state';
 import {
@@ -26,6 +26,8 @@ import {
   SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
 } from './icons';
 import { Reactor } from './Reactor';
+import { Stage } from './Stage';
+import { WindowKeys, dragRegion, noDragRegion, useWindowFrame } from './WindowFrame';
 import { Screensaver, idleSeconds, useIdle } from './Screensaver';
 import { Views } from './Views';
 import { registerNativeAtoms } from './atoms';
@@ -83,6 +85,7 @@ function Key({ onClick, title, active, disabled, children }: {
       style={{
         color: active ? 'rgb(var(--haz-accent))' : 'rgb(var(--haz-ink-dim))',
         background: active ? 'rgb(var(--haz-accent) / 0.1)' : 'transparent',
+        ...noDragRegion,
       }}
     >
       {children}
@@ -98,6 +101,7 @@ function Strip({ onReactor, onPalette, onViews, selected, snapMode, onSnapMode }
   onReactor(): void; onPalette(): void; onViews(): void; selected: string | null;
   snapMode: boolean; onSnapMode(next: boolean): void;
 }) {
+  const frame = useWindowFrame();
   const { lattice, dispatch, undo, redo, canUndo, canRedo, replace, refusal, clearRefusal } = useLatticeStore();
   const [menu, setMenu] = useState(false);
   const cell = selected ? findCell(lattice, selected) : null;
@@ -105,7 +109,12 @@ function Strip({ onReactor, onPalette, onViews, selected, snapMode, onSnapMode }
   return (
     <header
       className="relative z-40 flex shrink-0 items-center gap-0.5 px-2 py-1 text-[11px]"
-      style={{ borderBottom: '1px solid rgb(var(--haz-line) / 0.2)' }}
+      style={{ borderBottom: '1px solid rgb(var(--haz-line) / 0.2)', ...dragRegion }}
+      onDoubleClick={(event) => {
+        if (frame.custom && !(event.target as HTMLElement).closest('button,select')) {
+          void frame.action('toggle-maximize');
+        }
+      }}
     >
       <span className="haz-dim mr-2 max-w-[14ch] truncate" style={{ letterSpacing: '0.16em' }}>
         {lattice.name.toUpperCase()}
@@ -148,6 +157,7 @@ function Strip({ onReactor, onPalette, onViews, selected, snapMode, onSnapMode }
           <select
             value={cell.kind === 'tile' ? `tile:${cell.arrangement}` : cell.kind}
             title="How this region holds what is in it"
+            style={noDragRegion}
             className="ml-1 bg-transparent text-[10px] haz-dim outline-none"
             onChange={(event) => {
               const [kind, arrangement] = event.target.value.split(':');
@@ -176,6 +186,12 @@ function Strip({ onReactor, onPalette, onViews, selected, snapMode, onSnapMode }
       <Key onClick={onPalette} title="Commands (ctrl-K)"><CommandsIcon /></Key>
       <Key onClick={onReactor} title="Reactor: every atom you can place"><ReactorIcon /></Key>
       <Key onClick={() => setMenu((open) => !open)} title="Settings" active={menu}><SettingsIcon /></Key>
+      {frame.custom && frame.state && (
+        <>
+          <Rule />
+          <WindowKeys state={frame.state} action={(name) => void frame.action(name)} Key={Key} />
+        </>
+      )}
 
       {menu && (
         <div
@@ -261,7 +277,7 @@ function Surface({ onTheme, snapMode, onSnapMode }: {
   }, [lattice, selected]);
 
   const context = useMemo<CommandContext>(
-    () => ({ lattice, selected, canUndo, canRedo, focused: lattice.focused ?? null }),
+    () => ({ lattice, selected, canUndo, canRedo, staged: lattice.stage?.molecules ?? [] }),
     [lattice, selected, canUndo, canRedo],
   );
 
@@ -299,7 +315,7 @@ function Surface({ onTheme, snapMode, onSnapMode }: {
         setPalette((open) => !open);
       }
       // Escape is what everyone already presses to leave something that filled the screen.
-      if (event.key === 'Escape') dispatch({ kind: 'focus-molecule', molecule: null });
+      if (event.key === 'Escape') dispatch({ kind: 'unstage-molecule', molecule: null });
       // The overview, in the place the desktops put it: one chord away, over everything.
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -311,7 +327,7 @@ function Surface({ onTheme, snapMode, onSnapMode }: {
   }, [dispatch]);
 
   const selection = useMemo(() => ({ selected, onSelect: setSelected, snapMode }), [selected, snapMode]);
-  const focused = lattice.focused ? findMolecule(lattice, lattice.focused) : null;
+
 
   return (
     <SelectionProvider value={selection}>
@@ -324,26 +340,14 @@ function Surface({ onTheme, snapMode, onSnapMode }: {
         onSnapMode={onSnapMode}
       />
       <main className="relative min-h-0 flex-1">
-        {focused
-          ? (
-            <div className="relative h-full w-full">
-              <MoleculeView molecule={focused.molecule} />
-              <button
-                type="button"
-                className="absolute right-2 top-2 z-10 px-2 py-1 text-[10px] haz-dim hover:text-[rgb(var(--haz-accent))]"
-                style={{ background: 'rgb(var(--haz-field))', border: '1px solid rgb(var(--haz-line) / 0.4)' }}
-                onClick={() => dispatch({ kind: 'focus-molecule', molecule: null })}
-              >
-                leave full screen &middot; esc
-              </button>
-            </div>
-          )
-          : <CellView cell={lattice.root} />}
+        <CellView cell={lattice.root} />
+        <Stage />
         <Reactor open={reactor} onClose={() => setReactor(false)} target={selected} onPlace={place} />
         <Views open={views} onClose={() => setViews(false)} />
         {idle && (
           <Screensaver>
-            {focused ? <MoleculeView molecule={focused.molecule} /> : <CellView cell={lattice.root} />}
+            <CellView cell={lattice.root} />
+            <Stage />
           </Screensaver>
         )}
         <Palette

@@ -21,7 +21,8 @@ export interface CommandContext {
   canUndo: boolean;
   canRedo: boolean;
   /** The card filling the surface, if one is. */
-  focused?: string | null;
+  /** The cards filling the surface, if any are. */
+  staged?: readonly string[];
 }
 
 /** Ids for the parts a command invents. Short, and unique enough for one surface. */
@@ -150,8 +151,8 @@ export function commands(): Command[] {
       description: 'Put the card back where it was on the page.',
       category: 'Cards',
       keywords: ['full screen', 'leave', 'restore', 'escape', 'minimise'],
-      available: ({ focused }) => !!focused,
-      run: () => ({ operations: [{ kind: 'focus-molecule', molecule: null }] }),
+      available: ({ staged }) => !!staged?.length,
+      run: () => ({ operations: [{ kind: 'unstage-molecule', molecule: null }] }),
     },
     {
       id: 'edit.undo',
@@ -188,6 +189,33 @@ export function commands(): Command[] {
       keywords: ['views', 'arrangements', 'overview', 'saved', 'dashboards', 'activities', 'switch'],
       available: () => true,
       run: () => ({ shell: 'views' }),
+    },
+    {
+      id: 'stage.split',
+      title: 'Full screen split',
+      description: 'Give every full-screen card an equal share of the surface.',
+      category: 'Full screen',
+      keywords: ['stage', 'split', 'side by side', 'two', 'compare', 'full screen'],
+      available: ({ staged }) => (staged?.length ?? 0) > 1,
+      run: () => ({ operations: [{ kind: 'set-stage-mode', mode: 'split' }] }),
+    },
+    {
+      id: 'stage.pip',
+      title: 'Picture in picture',
+      description: 'One card has the surface; the rest are kept small in the corner.',
+      category: 'Full screen',
+      keywords: ['stage', 'pip', 'picture in picture', 'corner', 'watch', 'full screen'],
+      available: ({ staged }) => (staged?.length ?? 0) > 1,
+      run: () => ({ operations: [{ kind: 'set-stage-mode', mode: 'pip' }] }),
+    },
+    {
+      id: 'stage.single',
+      title: 'One thing full screen',
+      description: 'Back to a single full-screen card.',
+      category: 'Full screen',
+      keywords: ['stage', 'single', 'one', 'full screen'],
+      available: ({ staged }) => (staged?.length ?? 0) > 1,
+      run: () => ({ operations: [{ kind: 'set-stage-mode', mode: 'single' }] }),
     },
     {
       id: 'shell.snap',

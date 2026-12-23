@@ -15,6 +15,7 @@ import {
 } from '../core/lattice';
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
+import { AboveIcon, CloseIcon, FullScreenIcon } from './icons';
 import { atomSpec, renderAtom } from './registry';
 import { useLatticeStore } from './lattice-state';
 
@@ -104,18 +105,23 @@ export function dockOperations(cell: string, zone: Exclude<DockZone, 'center'>, 
 /** Molecules carry their own drags; a cell only hears about drops it can accept. */
 function useDropTarget(cellId: string, accepts: boolean) {
   const { dispatch, dispatchAll } = useLatticeStore();
-  const { dock, setDock } = useSelection();
+  const { dock, setDock, snapMode } = useSelection();
   const zone = dock && dock.cell === cellId ? dock.zone : null;
 
   const onDragOver = useCallback((event: React.DragEvent) => {
     if (!accepts || !event.dataTransfer.types.includes(ATOM_MIME)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
+    // With snap off an atom lands where it is dropped, and no edge lights up on the way there.
+    if (!snapMode) {
+      if (dock) setDock(null);
+      return;
+    }
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     // The previous answer for this same region is what makes the next one stable.
     const next = zoneFor(box, event.clientX, event.clientY, zone);
     if (!dock || dock.cell !== cellId || dock.zone !== next) setDock({ cell: cellId, zone: next });
-  }, [accepts, cellId, dock, zone, setDock]);
+  }, [accepts, cellId, dock, zone, setDock, snapMode]);
 
   const onDrop = useCallback((event: React.DragEvent) => {
     if (!accepts) return;
@@ -123,7 +129,7 @@ function useDropTarget(cellId: string, accepts: boolean) {
     if (!atom) return;
     event.preventDefault();
     event.stopPropagation();
-    const landing = zone ?? 'center';
+    const landing = snapMode ? (zone ?? 'center') : 'center';
     setDock(null);
 
     const spec = atomSpec(atom);
@@ -160,7 +166,7 @@ function useDropTarget(cellId: string, accepts: boolean) {
         height,
       },
     });
-  }, [accepts, cellId, dispatch, dispatchAll, zone, setDock]);
+  }, [accepts, cellId, dispatch, dispatchAll, zone, setDock, snapMode]);
 
   return {
     zone,
@@ -270,12 +276,13 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
 }
 
 /** A molecule in a field: positioned, draggable by its surface, resizable from the corner. */
-function Placed({ molecule, rect, z, cellId, siblings }: {
+function Placed({ molecule, rect, z, cellId, siblings, above }: {
   molecule: Molecule;
   rect: { x: number; y: number; width: number; height: number };
   z: number;
   cellId: string;
   siblings: readonly { id: string; rect: { x: number; y: number; width: number; height: number } }[];
+  above?: boolean;
 }) {
   const { dispatch, dispatchAll } = useLatticeStore();
   const { setDock, setSnap, snapMode } = useSelection();
@@ -335,7 +342,17 @@ function Placed({ molecule, rect, z, cellId, siblings }: {
        * page becomes a grid. Free placement in the middle of a field is untouched, and the
        * preview is what keeps the two from being confused: an edge drop is never a surprise,
        * because the shape it would make is already on screen before the button comes up.
+       *
+       * This is behind the same switch as snapping. Docking is a magnetism too -- the surface
+       * deciding where a card goes instead of you -- so with snap off the page is exactly what it
+       * says it is: cards, dragged, left where they were dropped, and nothing lighting up on the
+       * way. Regions can still be split from the bar, which is the deliberate way to ask.
        */
+      if (!snapMode) {
+        landing.current = null;
+        setDock(null);
+        return;
+      }
       const under = cellAt(motion.clientX, motion.clientY, frame.current);
       if (!under) {
         landing.current = null;
@@ -393,17 +410,32 @@ function Placed({ molecule, rect, z, cellId, siblings }: {
         </span>
         <button
           type="button"
+          title="Keep this card above anything full screen"
+          aria-label="Keep above"
+          aria-pressed={!!above}
           className="ml-auto hover:text-[rgb(var(--haz-accent))]"
-          onClick={() => dispatch({ kind: 'focus-molecule', molecule: molecule.id })}
+          style={{ color: above ? 'rgb(var(--haz-accent))' : undefined }}
+          onClick={() => dispatch({ kind: 'raise-card', molecule: molecule.id, above: !above })}
         >
-          full screen
+          <AboveIcon />
         </button>
         <button
           type="button"
+          title="Full screen"
+          aria-label="Full screen"
+          className="hover:text-[rgb(var(--haz-accent))]"
+          onClick={() => dispatch({ kind: 'stage-molecule', molecule: molecule.id })}
+        >
+          <FullScreenIcon />
+        </button>
+        <button
+          type="button"
+          title="Remove this card"
+          aria-label="Remove"
           className="hover:text-[rgb(var(--haz-accent))]"
           onClick={() => dispatch({ kind: 'remove-molecule', molecule: molecule.id })}
         >
-          remove
+          <CloseIcon />
         </button>
       </div>
       <MoleculeView molecule={molecule} />
@@ -493,9 +525,13 @@ function SnapPreview({ union }: { union: { x: number; y: number; width: number; 
 
 export function CellView({ cell }: { cell: Cell }) {
   const { selected, onSelect, snap } = useSelection();
+  const { lattice } = useLatticeStore();
+  // A staged card is drawn by the stage, so the page leaves a hole where it was. Rendering it in
+  // both places would mean two of it -- and for a card holding a buffer, two running programs.
+  const staged = lattice.stage?.molecules ?? [];
   // Every card in this field, as the snap maths wants them. Cheap, and only a field has any.
   const siblings = isField(cell)
-    ? cell.placements.map((placement) => ({
+    ? cell.placements.filter((placement) => !staged.includes(placement.molecule.id)).map((placement) => ({
         id: placement.molecule.id,
         rect: { x: placement.x, y: placement.y, width: placement.width, height: placement.height },
       }))
@@ -523,12 +559,13 @@ export function CellView({ cell }: { cell: Cell }) {
       {isField(cell) && (
         <div className="relative h-full w-full">
           {cell.placements.length === 0 && <Vacant hint="open field — drop an atom anywhere" />}
-          {cell.placements.map((placement) => (
+          {cell.placements.filter((placement) => !staged.includes(placement.molecule.id)).map((placement) => (
             <Placed
               key={placement.molecule.id}
               molecule={placement.molecule}
               rect={{ x: placement.x, y: placement.y, width: placement.width, height: placement.height }}
-              z={placement.z}
+              z={placement.above ? 60 + placement.z : placement.z}
+              above={placement.above}
               cellId={cell.id}
               siblings={siblings}
             />

@@ -16,6 +16,7 @@ import {
 } from '../hazmat/core/library';
 import { defaultLattice } from '../hazmat/core/presets';
 import { snapFor } from '../hazmat/core/snapping';
+import { stageRects } from '../hazmat/core/stage';
 
 const molecule = (id: string, atom = 'vitals.gauge'): Molecule => ({
   id, atoms: [{ id: `${id}-a`, atom, props: {} }],
@@ -430,19 +431,19 @@ test('a card can hold a region, and operations reach inside it', () => {
 
 test('full screen is a view of the page, and never outlives the card', () => {
   const start = fixture();
-  const full = applyOperation(start, { kind: 'focus-molecule', molecule: 'm3' });
+  const full = applyOperation(start, { kind: 'stage-molecule', molecule: 'm3' });
   assert.ok(full.ok);
-  assert.equal(full.lattice.focused, 'm3');
+  assert.deepEqual(full.lattice.stage, { molecules: ['m3'], mode: 'single' });
   assert.deepEqual(validateLattice(full.lattice), []);
   // The card keeps its place and size, so leaving full screen needs nothing remembered.
   assert.deepEqual(findMolecule(full.lattice, 'm3')?.molecule, findMolecule(start, 'm3')?.molecule);
 
   const removed = applyOperation(full.lattice, { kind: 'remove-molecule', molecule: 'm3' });
   assert.ok(removed.ok);
-  assert.equal(removed.lattice.focused, null,
+  assert.equal(removed.lattice.stage, null,
     'otherwise the surface is filled with nothing and there is no way back');
 
-  assert.equal(applyOperation(start, { kind: 'focus-molecule', molecule: 'nope' }).ok, false);
+  assert.equal(applyOperation(start, { kind: 'stage-molecule', molecule: 'nope' }).ok, false);
 });
 
 // --- the shelf of saved arrangements ---------------------------------------
@@ -586,4 +587,113 @@ test('the refusals that keep a cluster sane', () => {
     }) as { reason: string }).reason,
     /layout card holds a region/,
   );
+});
+
+// --- the stage: what is full screen ---------------------------------------
+
+test('a card goes full screen and comes back to exactly where it was', () => {
+  const start = fixture();
+  const before = findMolecule(start, 'm1');
+  const staged = applyOperation(start, { kind: 'stage-molecule', molecule: 'm1' });
+  assert.ok(staged.ok);
+  assert.deepEqual(staged.lattice.stage, { molecules: ['m1'], mode: 'single' });
+  assert.deepEqual(validateLattice(staged.lattice), []);
+
+  const back = applyOperation(staged.lattice, { kind: 'unstage-molecule', molecule: null });
+  assert.ok(back.ok);
+  assert.equal(back.lattice.stage, null);
+  assert.deepEqual(findMolecule(back.lattice, 'm1'), before, 'the page was never changed');
+});
+
+test('a second card arriving on a single stage splits it', () => {
+  const one = applyOperation(fixture(), { kind: 'stage-molecule', molecule: 'm1' });
+  assert.ok(one.ok);
+  const two = applyOperation(one.lattice, { kind: 'stage-molecule', molecule: 'm2' });
+  assert.ok(two.ok);
+  assert.deepEqual(two.lattice.stage, { molecules: ['m1', 'm2'], mode: 'split' });
+
+  const pip = applyOperation(two.lattice, { kind: 'set-stage-mode', mode: 'pip' });
+  assert.ok(pip.ok);
+  assert.equal(pip.lattice.stage?.mode, 'pip');
+});
+
+test('taking the last card off the stage clears it, and removing a staged card does too', () => {
+  const two = applyOperations(fixture(), [
+    { kind: 'stage-molecule', molecule: 'm1' },
+    { kind: 'stage-molecule', molecule: 'm2' },
+  ]);
+  assert.ok(two.ok);
+  const one = applyOperation(two.lattice, { kind: 'unstage-molecule', molecule: 'm1' });
+  assert.ok(one.ok);
+  assert.deepEqual(one.lattice.stage, { molecules: ['m2'], mode: 'split' });
+  const none = applyOperation(one.lattice, { kind: 'unstage-molecule', molecule: 'm2' });
+  assert.ok(none.ok);
+  assert.equal(none.lattice.stage, null);
+
+  // The invariant that only `settle` can keep: a card that leaves the page leaves the stage.
+  const removed = applyOperation(two.lattice, { kind: 'remove-molecule', molecule: 'm1' });
+  assert.ok(removed.ok);
+  assert.deepEqual(removed.lattice.stage, { molecules: ['m2'], mode: 'split' });
+});
+
+test('the stage refuses what it cannot do', () => {
+  const start = fixture();
+  assert.match(
+    (applyOperation(start, { kind: 'stage-molecule', molecule: 'nope' }) as { reason: string }).reason,
+    /no card nope/,
+  );
+  assert.match(
+    (applyOperation(start, { kind: 'unstage-molecule', molecule: null }) as { reason: string }).reason,
+    /nothing is full screen/,
+  );
+  assert.match(
+    (applyOperation(start, { kind: 'set-stage-mode', mode: 'split' }) as { reason: string }).reason,
+    /nothing is full screen/,
+  );
+  const one = applyOperation(start, { kind: 'stage-molecule', molecule: 'm1' });
+  assert.ok(one.ok);
+  assert.match(
+    (applyOperation(one.lattice, { kind: 'stage-molecule', molecule: 'm1' }) as { reason: string }).reason,
+    /already full screen/,
+  );
+});
+
+test('a card can be raised above the stage, which is what keeps full screen from being exclusive', () => {
+  const raised = applyOperation(fixture(), { kind: 'raise-card', molecule: 'm3', above: true });
+  assert.ok(raised.ok);
+  const field = findCell(raised.lattice, 'right');
+  assert.ok(field && isField(field));
+  assert.equal(field.placements.find((p) => p.molecule.id === 'm3')?.above, true);
+  assert.deepEqual(validateLattice(raised.lattice), []);
+
+  // Raising is a free-page idea. In a tiled region the cards do not overlap, so there is no
+  // "above" to be in, and saying so is better than quietly doing nothing.
+  assert.match(
+    (applyOperation(fixture(), { kind: 'raise-card', molecule: 'm2', above: true }) as { reason: string }).reason,
+    /only a card on a free page/,
+  );
+});
+
+test('the stage lays its cards out', () => {
+  assert.deepEqual(stageRects(0, 'single'), []);
+  assert.deepEqual(stageRects(1, 'split'), [{ x: 0, y: 0, width: 1, height: 1 }], 'one card is one card');
+
+  const split = stageRects(2, 'split');
+  assert.deepEqual(split, [
+    { x: 0, y: 0, width: 0.5, height: 1 },
+    { x: 0.5, y: 0, width: 0.5, height: 1 },
+  ]);
+
+  const pip = stageRects(2, 'pip');
+  assert.deepEqual(pip[0], { x: 0, y: 0, width: 1, height: 1 }, 'the first one has the surface');
+  assert.ok(pip[1].width < 0.3 && pip[1].x + pip[1].width < 1, 'the rest are inset');
+});
+
+test('a stage naming a card that is not there is a reported problem, not a crash', () => {
+  const start = fixture();
+  const broken = { ...start, stage: { molecules: ['ghost', 'm1', 'm1'], mode: 'nope' } } as unknown as Lattice;
+  const problems = validateLattice(broken).map((p) => p.problem);
+  assert.ok(problems.some((p) => /no card ghost/.test(p)));
+  assert.ok(problems.some((p) => /m1 twice/.test(p)));
+  assert.ok(problems.some((p) => /unknown mode nope/.test(p)));
 });

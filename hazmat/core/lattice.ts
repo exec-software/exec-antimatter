@@ -81,6 +81,13 @@ export interface Placement {
   height: number;
   /** Stacking order within the field. Overlap is allowed; this decides what wins. */
   z: number;
+  /**
+   * Keep this card above anything on the stage.
+   *
+   * The Linux window manager's "always on top", and here for the same reason: full screen on this
+   * surface is not exclusive, so there has to be a way to say which things get to interrupt it.
+   */
+  above?: boolean;
 }
 
 /** Dashboard's lineage: put it where you want it, overlap allowed. */
@@ -110,19 +117,41 @@ export interface MountCell {
   molecule: Molecule | null;
 }
 
+export const STAGE_MODES = ['single', 'split', 'pip'] as const;
+
+/**
+ * How several full-screen things share the surface.
+ *
+ * `single` is one card and the whole surface. `split` gives each an equal column, which is the
+ * useful arrangement for two things being compared or watched together. `pip` gives the first the
+ * surface and insets the rest in a corner, which is the useful arrangement for one thing being
+ * done and another being kept an eye on.
+ */
+export type StageMode = (typeof STAGE_MODES)[number];
+
+export interface Stage {
+  /** The cards filling the surface, in order. The first is the principal one under `pip`. */
+  molecules: string[];
+  mode: StageMode;
+}
+
 export type Cell = SplitCell | FieldCell | TileCell | MountCell;
 export type CellKind = Cell['kind'];
 
 export interface Lattice {
   /**
-   * The card filling the surface, if one is.
+   * What is filling the surface, if anything is.
    *
-   * Full screen is a view of the page, not a change to it: the card keeps its place and its size,
-   * and leaving full screen puts it back without anything having to be remembered. That matters
-   * most for the case it exists to serve -- on Anomalous an application or a game opens as a card,
-   * and going full screen is how something built for a whole window gets one.
+   * Full screen is a view of the page, not a change to it: a staged card keeps its place and its
+   * size, and leaving the stage puts it back without anything having to be remembered. That
+   * matters most for the case it exists to serve -- on Anomalous an application or a game opens
+   * as a card, and going full screen is how something built for a whole window gets one.
+   *
+   * It holds a list rather than one id because more than one thing can be full screen at once,
+   * which is what `mode` is for, and because the stage is not exclusive: cards marked `above`
+   * draw over it, the way a window manager lets you raise something over a full-screen window.
    */
-  focused?: string | null;
+  stage?: Stage | null;
   version: typeof LATTICE_VERSION;
   id: string;
   name: string;
@@ -324,12 +353,23 @@ export function validateLattice(value: unknown): ValidationProblem[] {
     });
   };
 
-  const checkFocus = (): void => {
-    if (!lattice?.focused) return;
-    // Checked after the walk, so `seen` holds every id on the page.
-    if (!seen.has(lattice.focused)) {
-      problems.push({ path: 'focused', problem: `no card ${lattice.focused}` });
+  const checkStage = (): void => {
+    const stage = lattice?.stage;
+    if (!stage) return;
+    if (!Array.isArray(stage.molecules)) {
+      problems.push({ path: 'stage.molecules', problem: 'not a list' });
+      return;
     }
+    if (!STAGE_MODES.includes(stage.mode)) {
+      problems.push({ path: 'stage.mode', problem: `unknown mode ${String(stage.mode)}` });
+    }
+    const staged = new Set<string>();
+    stage.molecules.forEach((id, index) => {
+      // Checked after the walk, so `seen` holds every id on the page.
+      if (!seen.has(id)) problems.push({ path: `stage.molecules[${index}]`, problem: `no card ${id}` });
+      if (staged.has(id)) problems.push({ path: `stage.molecules[${index}]`, problem: `${id} twice` });
+      staged.add(id);
+    });
   };
 
   const checkCell = (cell: Cell, path: string): void => {
@@ -388,7 +428,7 @@ export function validateLattice(value: unknown): ValidationProblem[] {
   };
 
   checkCell(lattice.root as Cell, 'root');
-  checkFocus();
+  checkStage();
   return problems;
 }
 

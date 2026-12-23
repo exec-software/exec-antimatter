@@ -114,3 +114,54 @@ export const FullScreenIcon = () => (
     <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
   </Glyph>
 );
+
+/*
+ * Window controls.
+ *
+ * Only ever shown on a consumer desktop, and only when Antimatter is drawing its own frame: on
+ * Anomalous there is no window to minimise, because the surface is the window. They are drawn to
+ * the same rules as everything else here rather than borrowed from the host, because a card and
+ * the frame around it should not look like they came from different decades.
+ */
+export const MinimiseIcon = () => (
+  <Glyph label="Minimise"><path d="M3 8h10" /></Glyph>
+);
+
+export const MaximiseIcon = () => (
+  <Glyph label="Maximise"><rect x="3.5" y="3.5" width="9" height="9" /></Glyph>
+);
+
+export const RestoreIcon = () => (
+  <Glyph label="Restore">
+    <rect x="3.5" y="5.5" width="7" height="7" />
+    <path d="M5.5 3.5h7v7" />
+  </Glyph>
+);
+
+export const CloseIcon = () => (
+  <Glyph label="Close"><path d="M4 4l8 8M12 4l-8 8" /></Glyph>
+);
+
+/** Always on top: the pin a window manager gives you, and the one a card gives you over the stage. */
+export const AboveIcon = () => (
+  <Glyph label="Keep above">
+    <path d="M8 13V7" />
+    <path d="M4.5 7h7l-1.5-3.5h-4L4.5 7z" />
+  </Glyph>
+);
+
+/** Two full-screen things, side by side. */
+export const StageSplitIcon = () => (
+  <Glyph label="Full screen split">
+    <rect x="1.5" y="3.5" width="5.5" height="9" />
+    <rect x="9" y="3.5" width="5.5" height="9" />
+  </Glyph>
+);
+
+/** One full-screen thing with another kept in the corner. */
+export const StagePipIcon = () => (
+  <Glyph label="Picture in picture">
+    <rect x="1.5" y="3.5" width="13" height="9" />
+    <rect x="8.5" y="7.5" width="5" height="4" fill="currentColor" stroke="none" opacity="0.45" />
+  </Glyph>
+);
