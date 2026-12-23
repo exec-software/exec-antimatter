@@ -26,6 +26,14 @@ export interface ChatEntry {
   pinned?: boolean;
   /** How many turns are in it, for a list with room to say. */
   messages?: number;
+  /**
+   * What it is filed under, if the host files conversations.
+   *
+   * A name rather than an id, because a list is going to show it and nothing here manages
+   * folders -- grouping what exists is most of what a folder is worth, and the half that can be
+   * had without a second model of the host's filing.
+   */
+  group?: string;
 }
 
 /**
@@ -78,6 +86,20 @@ export interface ChatSurface {
   active: string;
   select(id: string): void;
   create(): void;
+  /**
+   * The rest of what a conversation list does.
+   *
+   * Optional, so a host that only lists conversations is still a host, and so an atom asks
+   * rather than assumes -- the controls it draws are the ones the host actually offers.
+   *
+   * `remove` is the host's own delete, confirmation and all: the surface asks for it and the
+   * host decides what that means. A surface that deleted a conversation itself would be a
+   * second answer to a question the application already answers, and the dangerous one to get
+   * wrong.
+   */
+  rename?(id: string, title: string): void;
+  remove?(id: string): void;
+  pin?(id: string, pinned: boolean): void;
   /** Whether a turn is streaming right now, for an atom that wants to say so. */
   streaming: boolean;
   /** The active conversation's title, for a card that wants to name itself. */

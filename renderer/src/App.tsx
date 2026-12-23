@@ -294,6 +294,11 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     [sidebarWorkspace.state.projects]
   );
   const promptStudioInbox = sidebarWorkspace.state.projects.some((project) => project.id === 'inbox') ? 'inbox' : UNGROUPED_PROJECT;
+  /** Project names by id, so a conversation list can say what a chat is filed under. */
+  const projectNames = useMemo(
+    () => new Map(sidebarWorkspace.state.projects.map((project) => [project.id, project.name])),
+    [sidebarWorkspace.state.projects],
+  );
   useEffect(() => {
     if (!sidebarWorkspace.ready) return;
     setActiveProjectId((current) => current === ALL_CHATS_PROJECT || current === UNGROUPED_PROJECT || sidebarWorkspace.state.projects.some((project) => project.id === current) ? current : UNGROUPED_PROJECT);
@@ -2399,6 +2404,62 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   };
 
   /*
+    What the application is showing over everything, whatever the interface.
+
+    First-run setup, a chat being recovered, "delete this conversation?", the overlay while a
+    source loads, the dimming while a new version restarts. None of these is a page and none of
+    them is chrome: they are the application asking a question or reporting a state, and the
+    answer has to be reachable in whichever shell is drawing.
+
+    They used to live in the legacy shell's tree alone, so under Lambda none of them rendered.
+    That is worse than missing: a confirmation nobody can see is a delete that silently never
+    happens, and first-run setup that cannot open is an install that cannot be finished.
+
+    Declared once here and rendered by both, for the same reason as the pages and the composer.
+  */
+  const hostOverlays = (
+    <>
+      {recovery && <RecoverChatDialog
+        sourceTitle={recovery.thread.title}
+        messages={recovery.thread.messages}
+        running={!!recovery.runId && runOf(turns, recovery.thread.id) === recovery.runId}
+        onCreate={createRecoveryChat}
+        onClose={() => setRecovery(null)}
+      />}
+      {pendingDelete && (
+        <ConfirmDialog
+          title="Delete this conversation?"
+          message={`"${pendingDelete.title}" and its ${pendingDelete.messages.length} ${
+            pendingDelete.messages.length === 1 ? 'message' : 'messages'
+          } will be gone. This cannot be undone.`}
+          confirmLabel="Delete"
+          tone="danger"
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setPendingDelete(null)}
+        />
+      )}
+      {!showSetup && page === 'chat' && sourceLoading && loadingSince !== null && (
+        <SourceLoadingOverlay
+          sourceName={resolvedProvider?.name ?? 'The selected source'}
+          modelId={selectedModel?.id ?? activeModelId ?? 'the model'}
+          detail={readiness.detail}
+          since={loadingSince}
+          onStop={activeThreadIsStreaming ? handleStopTurn : undefined}
+          onChooseModel={() => { setModelSelection(null); showModelLibrary(); }}
+        />
+      )}
+      {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); showModelLibrary(); }} onOpenRemoteSettings={() => { setShowSetup(false); openSettings({ section: 'devices' }); }} />}
+      {showHagWelcome && <HagWelcomeDialog controller={hagExperimental} onEnabled={refreshProviders} />}
+      {restartPreparing && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"
+          aria-label={`Preparing Antimatter ${restartPreparing.version} restart`}
+        />
+      )}
+    </>
+  );
+
+  /*
     What the host hands Lambda. Built here, beside the legacy render, so the two interfaces
     cannot drift: there is one composer and one transcript, and both shells show that one.
   */
@@ -2411,10 +2472,16 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       updatedAt: thread.pinnedAt ?? thread.createdAt,
       pinned: thread.pinnedAt !== undefined,
       messages: thread.messages.length,
+      group: projectNames.get(thread.projectId),
     })),
     active: activeThreadId,
     select: handleSelectThread,
     create: handleNewThread,
+    rename: handleRenameThread,
+    // The host's own delete, confirmation and all -- the dialog is in `hostOverlays`, so it
+    // appears in whichever shell is drawing.
+    remove: (id) => setPendingDelete(threads.find((thread) => thread.id === id) ?? null),
+    pin: handlePinThread,
     streaming: activeThreadIsStreaming,
     title: activeThread?.title || 'New conversation',
     pages: hostPages,
@@ -2435,6 +2502,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
           */}
           <div ref={appRootRef} className="relative h-screen w-screen overflow-hidden bg-surface text-ink">
             <LambdaShell />
+            {hostOverlays}
             <ToastHost />
           </div>
         </ChatSurfaceProvider>
@@ -2638,43 +2706,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
           />
         )}
 
-        {recovery && <RecoverChatDialog
-          sourceTitle={recovery.thread.title}
-          messages={recovery.thread.messages}
-          running={!!recovery.runId && runOf(turns, recovery.thread.id) === recovery.runId}
-          onCreate={createRecoveryChat}
-          onClose={() => setRecovery(null)}
-        />}
-        {pendingDelete && (
-          <ConfirmDialog
-            title="Delete this conversation?"
-            message={`"${pendingDelete.title}" and its ${pendingDelete.messages.length} ${
-              pendingDelete.messages.length === 1 ? 'message' : 'messages'
-            } will be gone. This cannot be undone.`}
-            confirmLabel="Delete"
-            tone="danger"
-            onConfirm={handleConfirmDelete}
-            onCancel={() => setPendingDelete(null)}
-          />
-        )}
-        {!showSetup && page === 'chat' && sourceLoading && loadingSince !== null && (
-          <SourceLoadingOverlay
-            sourceName={resolvedProvider?.name ?? 'The selected source'}
-            modelId={selectedModel?.id ?? activeModelId ?? 'the model'}
-            detail={readiness.detail}
-            since={loadingSince}
-            onStop={activeThreadIsStreaming ? handleStopTurn : undefined}
-            onChooseModel={() => { setModelSelection(null); showModelLibrary(); }}
-          />
-        )}
-        {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); showModelLibrary(); }} onOpenRemoteSettings={() => { setShowSetup(false); openSettings({ section: 'devices' }); }} />}
-        {showHagWelcome && <HagWelcomeDialog controller={hagExperimental} onEnabled={refreshProviders} />}
-        {restartPreparing && (
-          <div
-            className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"
-            aria-label={`Preparing Antimatter ${restartPreparing.version} restart`}
-          />
-        )}
+        {hostOverlays}
         {/*
           Last in the shell and position: fixed, so a notice is not clipped by whichever panel
           raised it. Renders nothing at all while the list is empty.

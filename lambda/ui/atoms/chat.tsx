@@ -19,7 +19,7 @@
  * component and something else cannot be hot replaced, and chat is the last thing on this
  * surface that should need a reload to restyle.
  */
-import { useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useChatSurface, type ChatEntry } from '../../../renderer/src/chatSurface';
 import { publish, useInput } from '../flow';
 
@@ -69,50 +69,178 @@ export function Composer() {
   return <div className="lam-hosted flex h-full min-h-0 flex-col justify-end overflow-hidden">{chat.composer}</div>;
 }
 
-function Entry({ entry, active, onSelect }: { entry: ChatEntry; active: boolean; onSelect(): void }) {
+/**
+ * One conversation, with what can be done to it.
+ *
+ * The controls appear on hover and only when the host offers them: a list that drew a delete
+ * button for a host with no delete would be a button that does nothing, which teaches a person
+ * that the list is broken rather than that this host is simple.
+ */
+function Entry({ entry, active, editing, onSelect, onEdit, onRename, onPin, onRemove }: {
+  entry: ChatEntry;
+  active: boolean;
+  editing: boolean;
+  onSelect(): void;
+  onEdit(editing: boolean): void;
+  onRename?(title: string): void;
+  onPin?(pinned: boolean): void;
+  onRemove?(): void;
+}) {
+  if (editing && onRename) {
+    return (
+      <input
+        autoFocus
+        defaultValue={entry.title}
+        className="block w-full bg-transparent px-2 py-1 text-[11px] outline-none lam-ink"
+        style={{ borderLeft: '1px solid rgb(var(--lam-accent))' }}
+        onBlur={(event) => { onRename(event.target.value); onEdit(false); }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') { onRename(event.currentTarget.value); onEdit(false); }
+          if (event.key === 'Escape') onEdit(false);
+        }}
+      />
+    );
+  }
+
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      className="block w-full truncate px-2 py-1 text-left text-[11px] hover:text-[rgb(var(--lam-accent))]"
+    <div
+      className="group/chat flex items-center"
       style={active
-        ? { color: 'rgb(var(--lam-accent))', borderLeft: '1px solid rgb(var(--lam-accent))' }
+        ? { borderLeft: '1px solid rgb(var(--lam-accent))' }
         : { borderLeft: '1px solid transparent' }}
-      aria-current={active ? 'true' : undefined}
     >
-      {entry.pinned && <span aria-hidden="true" className="mr-1 lam-dim">·</span>}
-      {entry.title}
-    </button>
+      <button
+        type="button"
+        onClick={onSelect}
+        onDoubleClick={() => { if (onRename) onEdit(true); }}
+        className="min-w-0 flex-1 truncate px-2 py-1 text-left text-[11px] hover:text-[rgb(var(--lam-accent))]"
+        style={active ? { color: 'rgb(var(--lam-accent))' } : undefined}
+        aria-current={active ? 'true' : undefined}
+        title={onRename ? 'Open it; double-click to rename' : 'Open it'}
+      >
+        {entry.pinned && <span aria-hidden="true" className="mr-1 lam-dim">·</span>}
+        {entry.title}
+      </button>
+      <span className="flex shrink-0 items-center gap-1 pr-1 opacity-0 transition-opacity group-hover/chat:opacity-100">
+        {onPin && (
+          <button
+            type="button"
+            className="text-[9px] uppercase lam-dim hover:text-[rgb(var(--lam-accent))]"
+            style={{ letterSpacing: '0.1em' }}
+            onClick={() => onPin(!entry.pinned)}
+            title={entry.pinned ? 'Unpin' : 'Pin'}
+          >
+            {entry.pinned ? 'unpin' : 'pin'}
+          </button>
+        )}
+        {onRemove && (
+          <button
+            type="button"
+            className="text-[9px] uppercase lam-dim hover:text-[rgb(var(--lam-accent))]"
+            style={{ letterSpacing: '0.1em' }}
+            onClick={onRemove}
+            title="Delete this conversation"
+          >
+            del
+          </button>
+        )}
+      </span>
+    </div>
   );
 }
 
 export function Conversations({ instance }: { instance: { id: string } }) {
   const chat = useChatSurface();
+  const [query, setQuery] = useState('');
+  const [editing, setEditing] = useState<string | null>(null);
   /* Which one is being shown, so anything else can follow along. */
   useEffect(() => {
     if (chat?.active) publish(instance.id, 'chosen', chat.active);
   }, [chat?.active, instance.id, chat]);
 
+  /*
+    Searching, pinning and filing, which the rail in the current interface has always had and
+    this list did not. A conversation list that can only be scrolled is fine with twenty
+    conversations and unusable with four hundred, and four hundred is what a real install has.
+
+    Pinned first, then by group, then as the host ordered them. The host's order is left alone
+    inside a group on purpose: it knows what "recent" means here and this does not.
+  */
+  const shown = useMemo(() => {
+    if (!chat) return [];
+    const wanted = query.trim().toLowerCase();
+    const matching = wanted
+      ? chat.conversations.filter((entry) => entry.title.toLowerCase().includes(wanted))
+      : chat.conversations;
+    const pinned = matching.filter((entry) => entry.pinned);
+    const rest = matching.filter((entry) => !entry.pinned);
+    const groups = new Map<string, ChatEntry[]>();
+    for (const entry of rest) {
+      const name = entry.group ?? '';
+      const found = groups.get(name);
+      if (found) found.push(entry);
+      else groups.set(name, [entry]);
+    }
+    return [
+      ...(pinned.length ? [{ name: 'Pinned', entries: pinned }] : []),
+      ...[...groups.entries()].map(([name, entries]) => ({ name, entries })),
+    ];
+  }, [chat, query]);
+
   if (!chat) return <Unhosted what="The conversation list" />;
+
+  const total = chat.conversations.length;
+  const found = shown.reduce((count, group) => count + group.entries.length, 0);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <button
         type="button"
         onClick={chat.create}
-        className="mb-1 shrink-0 px-2 py-1 text-left text-[10px] uppercase lam-dim hover:text-[rgb(var(--lam-accent))]"
+        className="shrink-0 px-2 py-1 text-left text-[10px] uppercase lam-dim hover:text-[rgb(var(--lam-accent))]"
         style={{ letterSpacing: '0.16em' }}
       >
         New conversation
       </button>
+      {/* The box earns its row once there is enough to look through. */}
+      {total > 8 && (
+        <input
+          value={query}
+          placeholder="search"
+          className="mx-2 mb-1 shrink-0 bg-transparent pb-0.5 text-[11px] outline-none lam-ink"
+          style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.35)' }}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => { if (event.key === 'Escape') setQuery(''); }}
+        />
+      )}
       <div className="min-h-0 flex-1 overflow-auto">
-        {chat.conversations.map((entry) => (
-          <Entry
-            key={entry.id}
-            entry={entry}
-            active={entry.id === chat.active}
-            onSelect={() => chat.select(entry.id)}
-          />
+        {found === 0 && (
+          <p className="px-2 py-1 text-[10px] lam-dim">Nothing matches &ldquo;{query}&rdquo;.</p>
+        )}
+        {shown.map((group) => (
+          <section key={group.name || 'ungrouped'}>
+            {group.name && (
+              <h3
+                className="px-2 pb-0.5 pt-2 text-[9px] uppercase lam-dim"
+                style={{ letterSpacing: '0.16em' }}
+              >
+                {group.name}
+              </h3>
+            )}
+            {group.entries.map((entry) => (
+              <Entry
+                key={entry.id}
+                entry={entry}
+                active={entry.id === chat.active}
+                editing={editing === entry.id}
+                onSelect={() => chat.select(entry.id)}
+                onEdit={(on) => setEditing(on ? entry.id : null)}
+                onRename={chat.rename && ((title) => { if (title.trim()) chat.rename!(entry.id, title.trim()); })}
+                onPin={chat.pin && ((pinned) => chat.pin!(entry.id, pinned))}
+                onRemove={chat.remove && (() => chat.remove!(entry.id))}
+              />
+            ))}
+          </section>
         ))}
       </div>
     </div>
