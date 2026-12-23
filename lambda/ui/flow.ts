@@ -53,6 +53,21 @@ export function useWires(bonds: readonly Bond[] | undefined): void {
   wires = bonds ?? [];
 }
 
+/**
+ * Something moved along a bond.
+ *
+ * Separate from the value listeners because this is for watching the system rather than taking
+ * part in it: the wiring layer shows a value travelling, the instruments could count throughput.
+ * A consumer gets a value; a watcher gets the fact that a value went somewhere.
+ */
+export type Movement = { bond: string; value: unknown; at: number };
+const watchers = new Set<(movement: Movement) => void>();
+
+export function watchFlow(watcher: (movement: Movement) => void): () => void {
+  watchers.add(watcher);
+  return () => { watchers.delete(watcher); };
+}
+
 /** An atom has something. Everything wired to this output hears it. */
 export function publish(atom: string, port: string, value: unknown): void {
   const from = key({ atom, port });
@@ -63,6 +78,10 @@ export function publish(atom: string, port: string, value: unknown): void {
     held.set(to, value);
     const heard = listeners.get(to);
     if (heard) for (const listener of heard) listener(value);
+    if (watchers.size) {
+      const movement: Movement = { bond: bond.id, value, at: Date.now() };
+      for (const watcher of watchers) watcher(movement);
+    }
   }
   // An output can also be watched directly, which is how the instruments show what is on a wire.
   const watching = listeners.get(from);

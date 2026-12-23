@@ -456,6 +456,8 @@ function Placed({ molecule, rect, z, cellId, siblings, above }: {
       ref={frame}
       // Settling is suppressed while the pointer owns the card: a drag that is interpolated is a
       // drag that lags, and that is the one place motion would be lying rather than explaining.
+      /* A card in a field floats over whatever is behind it, so it carries its own surface. */
+      data-floating="true"
       className={`lam-cell group absolute min-h-0 min-w-0 lam-arriving ${dragging ? '' : 'lam-settling'}`}
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,

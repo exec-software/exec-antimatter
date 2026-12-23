@@ -395,3 +395,52 @@
   to { opacity: 1; }
 }
 [data-lambda-motion='still'] .lam-layer-wiring::before { animation: none; }
+
+/*
+  A value going past.
+
+  Fades at both ends rather than appearing and vanishing: the eye follows a thing that arrives,
+  and a dot that simply blinks into existence halfway reads as a rendering glitch.
+*/
+.lam-pulse {
+  animation: lam-pulse-fade 0.55s ease both;
+}
+@keyframes lam-pulse-fade {
+  0% { opacity: 0; }
+  18% { opacity: 1; }
+  82% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.lam-pulse-said {
+  animation: lam-said 1.1s ease both;
+}
+@keyframes lam-said {
+  0% { opacity: 0; transform: translateY(3px); }
+  22% { opacity: 0.95; transform: translateY(0); }
+  70% { opacity: 0.95; }
+  100% { opacity: 0; }
+}
+
+[data-lambda-motion='still'] .lam-pulse,
+[data-lambda-motion='still'] .lam-pulse-said {
+  animation: none;
+  opacity: 0;
+}
+
+/*
+  A card that floats has to be legible against whatever is behind it.
+
+  Free-floating cards were fully transparent, which looks right over a wallpaper and is wrong
+  over anything else: dropped onto a field that overlays a transcript, a clock's text ghosted
+  straight through the conversation behind it and neither could be read. A card is a surface,
+  not a sheet of glass with words on it.
+
+  Translucent rather than opaque, because the background is part of the desktop's character and a
+  card that blacks it out turns the surface into a stack of panels. 0.86 is where text became
+  reliably readable over body copy in the worst case, which is the only test that matters here.
+*/
+.lam-cell[data-floating='true'] {
+  background: rgb(var(--lam-field) / 0.86);
+  backdrop-filter: blur(2px);
+}

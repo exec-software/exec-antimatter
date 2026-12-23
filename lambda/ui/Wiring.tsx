@@ -25,6 +25,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type Endpoint, type Port, compatible, wouldCycle } from '../core/wiring';
+import { watchFlow } from './flow';
 import type { Lattice } from '../core/lattice';
 import { atomSpec } from './registry';
 import { inspect } from '../core/control';
@@ -94,6 +95,14 @@ function studs(root: HTMLElement, lattice: Lattice): Stud[] {
   return found;
 }
 
+/** A value, short enough to read in passing. */
+function short(value: unknown): string {
+  const text = typeof value === 'string' ? value : (() => {
+    try { return JSON.stringify(value) ?? String(value); } catch { return String(value); }
+  })();
+  return text.length > 26 ? `${text.slice(0, 26)}…` : text;
+}
+
 /** A line from one point to another, bowed horizontally so crossings stay readable. */
 function curve(from: { x: number; y: number }, to: { x: number; y: number }): string {
   const reach = Math.max(28, Math.min(140, Math.abs(to.x - from.x) * 0.5));
@@ -106,6 +115,21 @@ export function Wiring({ lattice }: { lattice: Lattice }) {
   const [points, setPoints] = useState<Stud[]>([]);
   const [drag, setDrag] = useState<{ from: Stud; x: number; y: number } | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
+  /*
+    What has just moved, per bond.
+
+    The one thing that makes a node graph legible to somebody who has never seen one: you can
+    *watch* the value go. A static diagram asks you to believe that something is happening along
+    a line; a thing travelling along the line is the claim and the evidence at once, and nobody
+    has to be told how to read it.
+
+    Keyed by bond and bumped per arrival, so React restarts the animation rather than leaving it
+    half-played -- a pulse that does not retrigger reads as "it stopped working".
+  */
+  const [moved, setMoved] = useState<Record<string, { seq: number; value: unknown }>>({});
+  useEffect(() => watchFlow(({ bond, value }) => {
+    setMoved((current) => ({ ...current, [bond]: { seq: (current[bond]?.seq ?? 0) + 1, value } }));
+  }), []);
 
   /*
     Re-measured whenever the page could have moved: a card dragged, a split resized, the window
@@ -172,14 +196,43 @@ export function Wiring({ lattice }: { lattice: Lattice }) {
           const from = find(bond.from);
           const to = find(bond.to);
           if (!from || !to) return null;
+          const path = curve(from, to);
+          const pulse = moved[bond.id];
           return (
             <g key={bond.id} className="lam-bond" style={{ pointerEvents: 'stroke' }}>
               {/* A wide invisible stroke under the visible one: a 2px line is not a target. */}
-              <path d={curve(from, to)} fill="none" stroke="transparent" strokeWidth={14}
+              <path d={path} fill="none" stroke="transparent" strokeWidth={14}
                 onClick={() => dispatch({ kind: 'disconnect', bond: bond.id })} />
-              <path d={curve(from, to)} fill="none" strokeWidth={1.5}
+              <path d={path} fill="none" strokeWidth={1.5}
                 stroke="rgb(var(--lam-accent))" className="lam-bond-line" />
+              {pulse && (
+                /*
+                  Travelling along the wire itself, by `animateMotion`, so the dot follows the
+                  curve exactly rather than approximating it. Keyed on the arrival count, which
+                  is what restarts it.
+                */
+                <circle key={pulse.seq} r={3.5} fill="rgb(var(--lam-accent))" className="lam-pulse">
+                  <animateMotion dur="0.55s" fill="freeze" path={path} />
+                </circle>
+              )}
             </g>
+          );
+        })}
+        {bonds.map((bond) => {
+          const to = find(bond.to);
+          const pulse = moved[bond.id];
+          if (!to || !pulse) return null;
+          return (
+            /* What went past, for a moment. Seeing the value is most of understanding the wire. */
+            <text
+              key={`${bond.id}:${pulse.seq}`}
+              x={to.x + 10}
+              y={to.y - 7}
+              className="lam-pulse-said"
+              style={{ fill: 'rgb(var(--lam-accent))', fontSize: 9, fontFamily: 'ui-monospace, monospace' }}
+            >
+              {short(pulse.value)}
+            </text>
           );
         })}
         {drag && (
