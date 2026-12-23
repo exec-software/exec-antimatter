@@ -21,6 +21,7 @@ import {
   type Bond, type Endpoint, type Port,
   alreadyBonded, compatible, wouldCycle,
 } from './wiring';
+import type { Rule } from './fences';
 
 /** Where a molecule lands in a field, as fractions of the cell. */
 export interface Rect {
@@ -74,7 +75,18 @@ export type Operation =
    * surface looks the ports up in the registry and passes them in, and this stays pure.
    */
   | { kind: 'connect'; from: Endpoint; to: Endpoint; ports?: { from?: Port; to?: Port } }
-  | { kind: 'disconnect'; bond: string };
+  | { kind: 'disconnect'; bond: string }
+  | { kind: 'set-rule'; cell: string; rule: Rule | null }
+  | { kind: 'roll'; molecule: string; rolled: boolean }
+  /**
+   * Hide every loose card, or give them all back.
+   *
+   * The gesture a desktop needs and almost none have: somebody wants the surface itself, now,
+   * without losing the arrangement they spent time on. Toggling rather than two operations
+   * because the person is doing one thing -- and because an operation that could only hide would
+   * be a trap.
+   */
+  | { kind: 'clear-surface'; cleared: boolean };
 
 export type OperationKind = Operation['kind'];
 
@@ -182,7 +194,7 @@ function moleculeIds(lattice: Lattice): Set<string> {
 
 /** The ids a card brings with it, its own layout included. */
 function idsWithin(molecule: Molecule): string[] {
-  const ids = [molecule.id, ...molecule.atoms.map((atom) => atom.id)];
+  const ids = [molecule.id, ...(molecule.atoms ?? []).map((atom) => atom.id)];
   if (molecule.layout) {
     for (const cell of walkCells(molecule.layout)) {
       ids.push(cell.id);
@@ -193,6 +205,23 @@ function idsWithin(molecule: Molecule): string[] {
 }
 
 /** Rewrites a molecule in place, wherever it sits. */
+/**
+ * Change every placement on every field.
+ *
+ * For facts about how a card is *shown* rather than about what it holds -- rolled up, cleared
+ * away. Those live on the placement, so `mapMolecule` is the wrong tool and reaching for it
+ * would put a display fact inside the molecule, where it would then travel with the molecule
+ * into a tile that cannot honour it.
+ */
+function mapPlacements(root: Cell, change: (placement: Placement) => Placement): Cell {
+  let next = root;
+  for (const cell of walkCells(root)) {
+    if (!isField(cell)) continue;
+    next = replaceCell(next, cell.id, { ...cell, placements: cell.placements.map(change) });
+  }
+  return next;
+}
+
 function mapMolecule(root: Cell, moleculeId: string, change: (molecule: Molecule) => Molecule): Cell {
   let next = root;
   for (const cell of walkCells(root)) {
@@ -260,11 +289,22 @@ export function applyOperation(
       for (const id of idsWithin(operation.molecule)) {
         if (taken.has(id)) return refuse(`${id} is already on this lattice`);
       }
-      // A layout card carries a region instead of atoms, and is complete without them.
-      if (!operation.molecule.atoms.length && !operation.molecule.layout) {
+      /*
+        A layout card carries a region instead of atoms, and is complete without them.
+
+        `atoms ?? []` rather than `atoms`, because a caller that leaves the field out entirely is
+        describing exactly that card -- and the types say the array is required, so TypeScript
+        never warned anyone. It arrived as a crash inside the operation rather than as a
+        refusal, which is the worst of both: no card, and no reason given. Anything reaching
+        this from JSON -- an agent, a shipped arrangement, a saved document from an older
+        version -- would hit it.
+      */
+      const atoms = operation.molecule.atoms ?? [];
+      if (!atoms.length && !operation.molecule.layout) {
         return refuse('a molecule holds at least one atom, or a layout');
       }
-      const placed = intoCell(target, operation.molecule, operation.at, operation.index);
+      const molecule: Molecule = { ...operation.molecule, atoms };
+      const placed = intoCell(target, molecule, operation.at, operation.index);
       return typeof placed === 'string' ? refuse(placed) : settle(replaceCell(lattice.root, target.id, placed));
     }
 
@@ -515,6 +555,32 @@ export function applyOperation(
       return settle(mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
         ...molecule, atoms: molecule.atoms.filter((atom) => atom.id !== operation.atom),
       })));
+    }
+
+    case 'set-rule': {
+      const cell = findCell(lattice, operation.cell);
+      if (!cell) return refuse(`no cell ${operation.cell}`);
+      if (cell.kind !== 'tile') return refuse('only a region that arranges its own contents can take a rule');
+      const next: Cell = { ...cell, rule: operation.rule ?? undefined };
+      return settle(replaceCell(lattice.root, cell.id, next));
+    }
+
+    case 'roll': {
+      let found = false;
+      const root = mapPlacements(lattice.root, (placement) => {
+        if (placement.molecule.id !== operation.molecule) return placement;
+        found = true;
+        return { ...placement, rolled: operation.rolled };
+      });
+      // Only a card in a field can roll up: one in a tile or a mount has no title bar of its own
+      // to roll up into, and rolling it would leave a hole its neighbours would reflow around.
+      return found ? settle(root) : refuse(`${operation.molecule} is not a card on a field`);
+    }
+
+    case 'clear-surface': {
+      return settle(mapPlacements(lattice.root, (placement) => (
+        placement.cleared === operation.cleared ? placement : { ...placement, cleared: operation.cleared }
+      )));
     }
 
     case 'connect': {

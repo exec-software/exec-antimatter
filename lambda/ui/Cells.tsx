@@ -15,11 +15,12 @@ import {
 } from '../core/lattice';
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
-import { AboveIcon, CloseIcon, FullScreenIcon } from './icons';
+import { AboveIcon, RollIcon, CloseIcon, FullScreenIcon } from './icons';
 import { Framed } from './frame';
 import { atomGeneration, atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
 import { useSwapped } from './swapped';
 import { attentionFor, attentionRevision, isFlashing, subscribeAttention } from './attention';
+import { grouped } from '../core/fences';
 import { useLatticeStore } from './lattice-state';
 
 /** The atom id a Reactor drag carries. */
@@ -332,13 +333,15 @@ function AtomSlot({ instance, many, cramped, spec, dispatch }: {
 }
 
 /** A molecule in a field: positioned, draggable by its surface, resizable from the corner. */
-function Placed({ molecule, rect, z, cellId, siblings, above }: {
+function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
   molecule: Molecule;
   rect: { x: number; y: number; width: number; height: number };
   z: number;
   cellId: string;
   siblings: readonly { id: string; rect: { x: number; y: number; width: number; height: number } }[];
   above?: boolean;
+  /** Collapsed to its own title: kept, not lost, and one click from coming back. */
+  rolled?: boolean;
 }) {
   const { dispatch, dispatchAll } = useLatticeStore();
   const { setDock, setSnap, snapMode } = useSelection();
@@ -458,10 +461,16 @@ function Placed({ molecule, rect, z, cellId, siblings, above }: {
       // drag that lags, and that is the one place motion would be lying rather than explaining.
       /* A card in a field floats over whatever is behind it, so it carries its own surface. */
       data-floating="true"
-      className={`lam-cell group absolute min-h-0 min-w-0 lam-arriving ${dragging ? '' : 'lam-settling'}`}
+      className={`lam-cell group absolute min-h-0 min-w-0 lam-arriving ${dragging ? '' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
-        width: `${rect.width * 100}%`, height: `${rect.height * 100}%`, zIndex: z,
+        width: `${rect.width * 100}%`, zIndex: z,
+        /*
+          Rolled keeps its place and its width and gives up only its height, so unrolling puts it
+          back exactly where it was without anything having to be remembered -- the same trick
+          the stage uses. A card that moved when you rolled it would make rolling a decision.
+        */
+        height: rolled ? undefined : `${rect.height * 100}%`,
       }}
     >
       {/*
@@ -480,10 +489,21 @@ function Placed({ molecule, rect, z, cellId, siblings, above }: {
         </span>
         <button
           type="button"
+          title={rolled ? 'Unroll' : 'Roll up'}
+          aria-label={rolled ? 'Unroll' : 'Roll up'}
+          aria-pressed={!!rolled}
+          className="ml-auto hover:text-[rgb(var(--lam-accent))]"
+          style={{ color: rolled ? 'rgb(var(--lam-accent))' : undefined }}
+          onClick={() => dispatch({ kind: 'roll', molecule: molecule.id, rolled: !rolled })}
+        >
+          <RollIcon rolled={!!rolled} />
+        </button>
+        <button
+          type="button"
           title="Keep this card above anything full screen"
           aria-label="Keep above"
           aria-pressed={!!above}
-          className="ml-auto hover:text-[rgb(var(--lam-accent))]"
+          className="hover:text-[rgb(var(--lam-accent))]"
           style={{ color: above ? 'rgb(var(--lam-accent))' : undefined }}
           onClick={() => dispatch({ kind: 'raise-card', molecule: molecule.id, above: !above })}
         >
@@ -508,10 +528,21 @@ function Placed({ molecule, rect, z, cellId, siblings, above }: {
           <CloseIcon />
         </button>
       </div>
-      <Framed frame={molecule.layout ? 'none' : 'corners'}>
-        <MoleculeView molecule={molecule} />
-      </Framed>
+      {/*
+        A rolled card does not render its contents at all, rather than hiding them.
+
+        Hiding would keep the atom alive -- its timers running, its subscriptions live, a game
+        still drawing -- which is the opposite of what somebody rolling a card up is asking for.
+        What comes back when it unrolls is a fresh mount, which is the honest trade and the
+        reason roll-up is offered for cards rather than for anything mid-task.
+      */}
+      {!rolled && (
+        <Framed frame={molecule.layout ? 'none' : 'corners'}>
+          <MoleculeView molecule={molecule} />
+        </Framed>
+      )}
       <span
+        hidden={rolled}
         className="lam-chrome absolute bottom-0 right-0 h-3 w-3 cursor-se-resize"
         style={{ borderRight: '1px solid rgb(var(--lam-line))', borderBottom: '1px solid rgb(var(--lam-line))' }}
         onPointerDown={(event) => begin(event, 'resize')}
@@ -527,15 +558,24 @@ const ARRANGEMENT_CLASS: Record<Exclude<TileArrangement, 'hex'>, string> = {
 };
 
 function TileContents({ cell }: { cell: Extract<Cell, { kind: 'tile' }> }) {
+  /*
+    The order is derived here rather than stored, so a region with a rule is tidy after the next
+    thing lands in it without anybody acting. A tidy-up button would leave the arrangement only
+    as good as how recently it was pressed.
+  */
+  const order = grouped(cell.contents, cell.rule);
+  const contents = order.flatMap((group) => group.contents);
+  const headings = order.length > 1;
+
   if (cell.arrangement === 'hex') {
     // Reuses the plugin band's honeycomb, so the two surfaces tile identically rather than
     // approximately. A honeycomb only reads as one when every cell matches.
-    const rows = honeycombRows(cell.contents.length, 3);
+    const rows = honeycombRows(contents.length, 3);
     let taken = 0;
     return (
       <div className="flex h-full min-h-0 min-w-0 flex-col items-center overflow-auto py-1">
         {rows.map((count, row) => {
-          const slice = cell.contents.slice(taken, taken + count);
+          const slice = contents.slice(taken, taken + count);
           taken += count;
           return (
             <div key={row} className="flex justify-center" style={{ marginTop: row ? '-14px' : 0 }}>
@@ -556,12 +596,38 @@ function TileContents({ cell }: { cell: Extract<Cell, { kind: 'tile' }> }) {
   }
 
   const columns = cell.arrangement === 'grid'
-    ? { gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(Math.max(cell.contents.length, 1)))}, minmax(0, 1fr))` }
+    ? { gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(Math.max(contents.length, 1)))}, minmax(0, 1fr))` }
     : undefined;
+
+  /*
+    Headings are a reading aid, not structure, so they are rendered as rows in the same flow
+    rather than as nested regions. A fence inside a fence has its own frame, its own roll-up and
+    its own rule, and then somebody is maintaining a hierarchy they never asked for.
+  */
+  if (headings) {
+    /* `hex` returned above, so what is left is one of the three the class map covers. */
+    const flow = ARRANGEMENT_CLASS[cell.arrangement as Exclude<typeof cell.arrangement, 'hex'>];
+    return (
+      <div className="h-full min-h-0 min-w-0 overflow-auto">
+        {order.map((group) => (
+          <section key={group.heading}>
+            <h4 className="px-1.5 pb-0.5 pt-1.5 text-[9px] uppercase tracking-wider lam-dim">{group.heading}</h4>
+            <div className={flow} style={columns}>
+              {group.contents.map((molecule) => (
+                <div key={molecule.id} className="lam-cell group relative min-h-0 min-w-0 flex-1 overflow-hidden">
+                  <MoleculeView molecule={molecule} />
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div className={`h-full min-h-0 min-w-0 overflow-auto ${ARRANGEMENT_CLASS[cell.arrangement]}`} style={columns}>
-      {cell.contents.map((molecule) => (
+      {contents.map((molecule) => (
         <div key={molecule.id} className="lam-cell group relative min-h-0 min-w-0 flex-1 overflow-hidden">
           <MoleculeView molecule={molecule} />
         </div>
@@ -631,17 +697,20 @@ export function CellView({ cell }: { cell: Cell }) {
       {isField(cell) && (
         <div className="relative h-full w-full">
           {cell.placements.length === 0 && <Vacant hint="open field — drop an atom anywhere" />}
-          {cell.placements.filter((placement) => !staged.includes(placement.molecule.id)).map((placement) => (
-            <Placed
-              key={placement.molecule.id}
-              molecule={placement.molecule}
-              rect={{ x: placement.x, y: placement.y, width: placement.width, height: placement.height }}
-              z={placement.above ? 60 + placement.z : placement.z}
-              above={placement.above}
-              cellId={cell.id}
-              siblings={siblings}
-            />
-          ))}
+          {cell.placements
+            .filter((placement) => !staged.includes(placement.molecule.id) && !placement.cleared)
+            .map((placement) => (
+              <Placed
+                key={placement.molecule.id}
+                molecule={placement.molecule}
+                rect={{ x: placement.x, y: placement.y, width: placement.width, height: placement.height }}
+                z={placement.above ? 60 + placement.z : placement.z}
+                above={placement.above}
+                rolled={placement.rolled === true}
+                cellId={cell.id}
+                siblings={siblings}
+              />
+            ))}
           {snap && snap.cell === cell.id && <SnapPreview union={snap.union} />}
         </div>
       )}

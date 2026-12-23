@@ -444,3 +444,25 @@
   background: rgb(var(--lam-field) / 0.86);
   backdrop-filter: blur(2px);
 }
+
+/*
+  A rolled card.
+
+  Its chrome stops hiding, because the chrome is now the whole card -- a title bar that faded out
+  would leave a strip of nothing with no way back. The frame closes up to a single line so the
+  row reads as one object rather than as a card that failed to load.
+*/
+.lam-rolled > .lam-chrome {
+  /*
+    In flow rather than floating, so the chrome's own height becomes the card's. The card's
+    inline height is dropped when it rolls, and its only other child is absolutely positioned --
+    left alone it would collapse to nothing. Doing it this way means the bar stays the right
+    height if the text size ever changes, which a fixed pixel height would not.
+  */
+  position: relative;
+  opacity: 1;
+}
+.lam-rolled {
+  box-shadow: inset 0 0 0 1px rgb(var(--lam-line) / 0.4);
+  overflow: hidden;
+}

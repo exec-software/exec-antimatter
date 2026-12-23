@@ -174,3 +174,11 @@ export const InstrumentsIcon = () => (
     <path d="M2.5 11h2M11.5 11h2" strokeLinecap="round" />
   </svg>
 );
+
+/** Roll up, or unroll: a chevron that points the way the card is about to go. */
+export const RollIcon = ({ rolled }: { rolled: boolean }) => (
+  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.3"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={rolled ? 'M4.5 6.5 8 10l3.5-3.5' : 'M4.5 9.5 8 6l3.5 3.5'} />
+  </svg>
+);

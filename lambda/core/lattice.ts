@@ -11,6 +11,7 @@
  */
 
 import type { Bond } from './wiring';
+import type { Rule } from './fences';
 
 export const LATTICE_VERSION = 1 as const;
 
@@ -90,6 +91,26 @@ export interface Placement {
    * surface is not exclusive, so there has to be a way to say which things get to interrupt it.
    */
   above?: boolean;
+  /**
+   * Collapsed to its own title.
+   *
+   * A region you are not using now but have not finished with. The alternative people actually
+   * use is moving it off the bottom of the screen, which loses it -- and the thing they wanted
+   * was to stop looking at it, not to stop having it.
+   *
+   * On the placement rather than the molecule, because it is a fact about how this card is being
+   * shown on this surface and not about what it contains.
+   */
+  rolled?: boolean;
+  /**
+   * Hidden by the clear-the-surface gesture.
+   *
+   * Distinct from `rolled`, which somebody did to one card deliberately. This is done to
+   * everything at once and undone the same way, so it must not be confused with a per-card
+   * choice -- clearing and then restoring has to give back exactly the surface you had,
+   * including which cards were rolled up.
+   */
+  cleared?: boolean;
 }
 
 /** Dashboard's lineage: put it where you want it, overlap allowed. */
@@ -110,6 +131,14 @@ export interface TileCell {
   id: string;
   arrangement: TileArrangement;
   contents: Molecule[];
+  /**
+   * An order this region maintains, rather than one somebody established once.
+   *
+   * Absent means things sit where they were put, which is the default: a rule takes the ordering
+   * away from the person, and that is something to opt into for a region having decided this is
+   * one where you would rather not think about it. See `fences.ts`.
+   */
+  rule?: Rule;
 }
 
 /** One molecule filling the cell. The degenerate case, so a single pane needs no wrapper. */
@@ -446,4 +475,18 @@ export function validateLattice(value: unknown): ValidationProblem[] {
 /** An empty lattice: one mount holding nothing, which is a legal arrangement and a usable start. */
 export function emptyLattice(id: string, name: string, rootId = `${id}-root`): Lattice {
   return { version: LATTICE_VERSION, id, name, revision: 0, root: { kind: 'mount', id: rootId, molecule: null } };
+}
+
+/**
+ * Is anything hidden by the clear-the-surface gesture?
+ *
+ * Asked rather than remembered. A remembered flag and the page disagree the moment anything else
+ * places a card -- an agent, a shipped arrangement, a command -- and then the gesture that is
+ * supposed to give everything back hides the one new thing instead.
+ */
+export function anyCleared(lattice: Lattice): boolean {
+  for (const cell of walkCells(lattice.root)) {
+    if (cell.kind === 'field' && cell.placements.some((placement) => placement.cleared)) return true;
+  }
+  return false;
 }

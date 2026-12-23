@@ -152,6 +152,7 @@ lambda/core/      pure model: no React, no DOM. Antimatter Next reads this.
   attention.ts    notice levels, escalation, what is homeless
   wiring.ts       ports, bonds, compatibility, cycles
   journal.ts      the cross-domain record
+  fences.ts       a region that keeps its own order: sort, group, headings
   packages.ts     what is installed: kits, their pieces, their shipped arrangements
   presets.ts      shipped arrangements (antimatterLattice() is the parity one)
 lambda/ui/        React. Components-only modules are separate from registration modules,
@@ -214,13 +215,16 @@ bond -- a clock wired into a note, the note showing the time and keeping up; and
 which lists Antimatter as a package with its arrangements and its pieces, plus every atom no
 package has claimed yet.
 
-Open and wanted, roughly in the order discussed: transporting data across desktop instances, so
-one desktop can report on a flow running in another; a command palette as a pinnable, movable
-card; hotkeys for full screen, stage and palette, configurable in settings; the reaction dock
-sliding from any side and merging into the bar; fences, a region that arranges itself by a sort
-or group rule, with roll-up and a clear-the-surface gesture; an album-scroll hotkey through
-arrangements; theme and windowing-layer APIs so plugins can extend card look and feel; multiple
-docked full-screen applications, which the user named as an open problem rather than a task.
+Since then: transport between desktops (Send/Receive blocks), fences (a region with a rule it
+maintains, roll-up, and the clear-the-surface gesture), the theme specification, the development
+splash with its old-UI/new-UI switch, and `npm run develop`.
+
+Open and wanted, roughly in the order discussed: a command palette as a pinnable, movable card;
+hotkeys for full screen, stage and palette, configurable in settings; the reaction dock sliding
+from any side and merging into the bar; an album-scroll hotkey through arrangements with
+descriptions under each saved view; implementing the theme specification's density and frame
+tokens, which today exist only as a specification; multiple docked full-screen applications,
+which the user named as an open problem rather than a task.
 
 Known rough edges: the stud positions in a docked arrangement are tight even with the six-pixel
 stand-off, because two cards genuinely share a boundary; the Matrix atom runs a compiler and its

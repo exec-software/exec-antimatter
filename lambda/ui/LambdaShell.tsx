@@ -37,6 +37,8 @@ import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
 import { useWires } from './flow';
 import { Launcher } from './Launcher';
+import { SORTS, type Sort } from '../core/fences';
+import { anyCleared } from '../core/lattice';
 import { installShipped } from './installed';
 import { Wiring } from './Wiring';
 import { Notices } from './Notices';
@@ -200,6 +202,30 @@ function Strip({
             <option value="tile:grid">grid</option>
             <option value="tile:hex">honeycomb</option>
           </select>
+          {/*
+            Only for a region that arranges its own contents. A rule on a free field would be a
+            contradiction -- the whole of "free" is that things stay where you put them.
+          */}
+          {cell?.kind === 'tile' && (
+            <select
+              className="bg-transparent text-[11px] lam-dim outline-none"
+              title="An order this region keeps, rather than one you keep restoring"
+              value={cell.rule?.heading ? `${cell.rule.sort}:headed` : cell.rule?.sort ?? 'placed'}
+              onChange={(event) => {
+                const [sort, headed] = event.target.value.split(':');
+                dispatch({
+                  kind: 'set-rule',
+                  cell: cell.id,
+                  rule: sort === 'placed' ? null : { sort: sort as Sort, heading: headed === 'headed' },
+                });
+              }}
+            >
+              {SORTS.map((sort) => (
+                <option key={sort} value={sort}>{sort === 'placed' ? 'unsorted' : `by ${sort}`}</option>
+              ))}
+              <option value="kind:headed">by kind, headed</option>
+            </select>
+          )}
         </>
       )}
 
@@ -390,6 +416,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       case 'undo': undo(); break;
       case 'redo': redo(); break;
       case 'reactor': setReactor(true); break;
+      /* Toggled against what is actually on the surface, not against a remembered flag: a flag
+         and the page disagree the moment anything else places a card. */
+      case 'clear-surface': dispatch({ kind: 'clear-surface', cleared: !anyCleared(lattice) }); break;
       case 'views': showViews(true); break;
       case 'theme': onTheme(); break;
       case 'snap': onSnapMode(!snapMode); break;

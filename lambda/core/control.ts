@@ -67,6 +67,15 @@ export const CONSEQUENCE: Record<Operation['kind'], Consequence> = {
   connect: 'execute',
   /* Cutting a connection only ever stops something happening. */
   disconnect: 'arrangement',
+  /*
+    A rule, a roll-up and clearing the surface all only move things about -- which is what
+    `arrangement` means, and why an unattended agent may do them. Worth noticing that
+    `clear-surface` touches every card at once and is still only an arrangement: the test is what
+    a change can reach past the page, not how much of the page it touches.
+  */
+  'set-rule': 'arrangement',
+  roll: 'arrangement',
+  'clear-surface': 'arrangement',
 };
 
 /** What the surface looks like, as data rather than as pixels. */

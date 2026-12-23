@@ -32,7 +32,7 @@ const fresh = (prefix: string): string =>
 export interface CommandEffect {
   /** Changes to apply, in order. */
   operations?: Operation[];
-  /** Something only the shell can do: 'undo' | 'redo' | 'reactor' | 'legacy' | 'forget' | a preset id. */
+  /** Something only the shell can do: 'undo' | 'redo' | 'reactor' | 'clear-surface' | 'legacy' | 'forget' | a preset id. */
   shell?: string;
   /** A whole arrangement to adopt. */
   lattice?: Lattice;
@@ -171,6 +171,20 @@ export function commands(): Command[] {
       keywords: ['redo', 'forward'],
       available: ({ canRedo }) => canRedo,
       run: () => ({ shell: 'redo' }),
+    },
+    {
+      id: 'shell.clear-surface',
+      /*
+        The gesture a desktop needs and almost none have: somebody wants the surface itself, now,
+        without losing an arrangement they spent time on. One command that toggles, rather than
+        two -- the person is doing one thing, and a command that could only hide would be a trap.
+      */
+      title: 'Clear the surface',
+      description: 'Hide every loose card, keeping the arrangement. Run it again to bring them back.',
+      category: 'Lambda',
+      keywords: ['clear', 'hide', 'show', 'desktop', 'tidy', 'minimise', 'minimize', 'reveal'],
+      available: () => true,
+      run: () => ({ shell: 'clear-surface' }),
     },
     {
       id: 'shell.reactor',
