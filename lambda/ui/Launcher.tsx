@@ -20,7 +20,7 @@
  * decides whether it is the piece you want -- and a sentence does that where a picture cannot.
  */
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { type Block, type ShippedView, defaultView, search } from '../core/packages';
+import { type Block, type ShippedView, defaultView, search, packagesRevision, subscribePackages } from '../core/packages';
 import { useLatticeStore } from './lattice-state';
 import { catalogue, subscribeCatalogue } from './registry';
 import { searchAtoms } from '../core/atom';
@@ -91,7 +91,12 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
   const { dispatch, replace, lattice } = useLatticeStore();
   const [query, setQuery] = useState('');
   const [opened, setOpened] = useState<string | null>(null);
-  const found = useMemo(() => search(query), [query]);
+  /*
+    Recomputed when the catalogue changes, not only when the search box does. Without the
+    revision this memo ran once, before the shipped packages existed, and never again.
+  */
+  const packageRevision = useSyncExternalStore(subscribePackages, packagesRevision, packagesRevision);
+  const found = useMemo(() => search(query), [query, packageRevision]);
   const specs = useSyncExternalStore(subscribeCatalogue, catalogue, catalogue);
   /*
     Atoms no package claims.

@@ -68,8 +68,35 @@ export interface Package {
 
 const installed = new Map<string, Package>();
 
+let revision = 0;
+const listeners = new Set<() => void>();
+
 export function install(pack: Package): void {
   installed.set(pack.id, pack);
+  revision += 1;
+  for (const listener of listeners) listener();
+}
+
+/**
+ * The catalogue changes, and anything showing it has to be told.
+ *
+ * Found the hard way: the launcher computed its list once, on the render before the shipped
+ * packages were installed, and had no reason to compute it again -- its only dependency was the
+ * search box, which nobody had typed in. So the one screen whose whole job is listing what is
+ * installed listed nothing, and looked like a screen with nothing installed rather than a broken
+ * one. It showed packages when opened as a *card*, because a card mounts later, which is exactly
+ * the kind of difference that makes a bug like this survive being looked at.
+ *
+ * Installing is not a one-time event at startup. A package can arrive at any moment, which is
+ * the entire premise.
+ */
+export function packagesRevision(): number {
+  return revision;
+}
+
+export function subscribePackages(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
 }
 
 export const packages = (): readonly Package[] => [...installed.values()];

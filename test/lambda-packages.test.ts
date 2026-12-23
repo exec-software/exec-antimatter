@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { type Package, defaultView, search } from '../lambda/core/packages';
+import { type Package, defaultView, install, packagesRevision, search, subscribePackages } from '../lambda/core/packages';
 
 const kit = (over: Partial<Package> = {}): Package => ({
   id: 'kit', title: 'Flower kit', by: 'Someone', version: '1',
@@ -66,4 +66,32 @@ test('a package nothing matches is left out entirely', () => {
 
 test('searching is case-insensitive', () => {
   assert.equal(search('PETAL', [kit()])[0].blocks.length, 1);
+});
+
+test('installing tells anything that is showing the catalogue', () => {
+  /*
+    The bug this guards: the launcher computed its list once, on the render before the shipped
+    packages were installed, and had no reason to compute it again -- its only dependency was the
+    search box, which nobody had typed in. The one screen whose job is listing what is installed
+    listed nothing, and looked like a surface with nothing installed rather than a broken screen.
+
+    It worked when opened as a card, because a card mounts later. That is exactly the kind of
+    difference that lets a bug survive being looked at.
+  */
+  const seen: number[] = [];
+  const stop = subscribePackages(() => seen.push(packagesRevision()));
+  const before = packagesRevision();
+  install({
+    id: 'late', title: 'Late', by: 'Test', version: '1',
+    says: 'Arrived after everything else was already on screen.',
+    blocks: [], views: [],
+  });
+  assert.equal(seen.length, 1, 'one notice for one install');
+  assert.ok(packagesRevision() > before, 'and the revision moved');
+  stop();
+  install({
+    id: 'later', title: 'Later', by: 'Test', version: '1', says: 'After unsubscribing.',
+    blocks: [], views: [],
+  });
+  assert.equal(seen.length, 1, 'and stops when told to');
 });
