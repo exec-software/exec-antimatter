@@ -52,15 +52,50 @@ function publish(): void {
   for (const listener of listeners) listener();
 }
 
+/**
+ * What this id was bound to before the current binding.
+ *
+ * Kept so a swap can be undone. Reporting a failure is not enough on its own: when the code is
+ * written as you watch, the useful answer to "that version is broken" is to put the working one
+ * back, and asking whoever just broke it to reconstruct what they replaced is not a recovery
+ * plan. One step deep on purpose -- a full history of every binding is a memory leak wearing the
+ * word "undo", and the version worth returning to is almost always the one before this.
+ */
+const previous = new Map<string, Entry>();
+
 export function registerAtom(spec: AtomSpec, render: AtomRenderer): AtomSpec {
   // Last registration wins rather than throwing: a module reloaded during development must not
   // leave the surface in a state where the only fix is a restart. On Anomalous this is not a
   // development convenience at all -- it is how an agent replaces a running interface.
-  const previous = entries.get(spec.id);
-  entries.set(spec.id, { spec, render, generation: (previous?.generation ?? 0) + 1 });
+  const standing = entries.get(spec.id);
+  if (standing) previous.set(spec.id, standing);
+  entries.set(spec.id, { spec, render, generation: (standing?.generation ?? 0) + 1 });
   publish();
   return spec;
 }
+
+/**
+ * Put back the implementation that was running before the last swap.
+ *
+ * The generation still goes up rather than down. It is a count of bindings, not a version
+ * number, and it is what tells the error boundary that the code behind a card is no longer the
+ * code that threw -- so a reverted atom gets its fresh attempt exactly like a new one.
+ */
+export function revertAtom(id: string): { ok: true; generation: number } | { ok: false; because: string } {
+  const standing = entries.get(id);
+  const restore = previous.get(id);
+  if (!restore) {
+    return { ok: false, because: `${id} has only ever been bound once; there is nothing to go back to.` };
+  }
+  entries.set(id, { ...restore, generation: (standing?.generation ?? 0) + 1 });
+  // The one it replaced becomes the thing to return to, so revert can be undone by reverting.
+  if (standing) previous.set(id, standing);
+  publish();
+  return { ok: true, generation: entries.get(id)!.generation };
+}
+
+/** True when this id has an earlier binding to go back to. */
+export const canRevertAtom = (id: string): boolean => previous.has(id);
 
 /**
  * A number that changes whenever anything in the registry does.

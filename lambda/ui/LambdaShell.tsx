@@ -7,7 +7,7 @@
  * Two full shells must never be alive at once — both would subscribe to the same stores and both
  * would think they owned the window.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { storedUnderEitherName } from './renamed';
 // Importing the plugin barrel is what puts the builtin plugins in the registry; the legacy shell
 // does the same. Without it Lambda adopts an empty list and the Reactor holds only native atoms.
@@ -28,6 +28,9 @@ import {
 import { Reactor } from './Reactor';
 import { Background } from './Background';
 import { Settings } from './Settings';
+import { createHarness, installHarness } from './harness';
+import { watchRuntimeFailures, watchTransport } from './reloads';
+import { reportReloadsToImpulse } from './impulse-reload';
 import { storeMotion, storedMotion, type MotionMode } from './motion';
 import { Stage } from './Stage';
 import { WindowKeys, dragRegion, noDragRegion, useWindowFrame } from './WindowFrame';
@@ -221,8 +224,54 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   snapMode: boolean; onSnapMode(next: boolean): void;
 }) {
   const [settings, setSettings] = useState(false);
+
+  /*
+    One inlay at a time.
+    Settings and Arrangements both lay themselves into the desktop at the same depth, so two open
+    at once read as one page ghosting through another -- which is not a stacking bug to be fixed
+    with a z-index, it is two things claiming the same surface. The desktop shows one set of its
+    own controls at a time.
+  */
+  const showSettings = (open: boolean) => { setSettings(open); if (open) setViews(false); };
+  const showViews = (open: boolean) => { setViews(open); if (open) setSettings(false); };
   const store = useLatticeStore();
   const { lattice, dispatch, undo, redo, canUndo, canRedo, replace } = store;
+
+  /*
+    The surface, reachable by something that is not a pointer.
+    Installed for the whole life of the shell, and removed with it, so an agent never holds a
+    handle onto a store that nothing renders any more. Every call through it goes to the same
+    dispatch the pointer uses, and is answered by the same policy -- see `harness.ts` for why
+    permission belongs here rather than in the model being asked to behave.
+  */
+  const harness = useMemo(
+    () => createHarness(() => latestLattice.current, dispatch),
+    [dispatch],
+  );
+  const latestLattice = useRef(lattice);
+  latestLattice.current = lattice;
+  useEffect(() => installHarness(harness), [harness]);
+
+  /*
+    Watch what happens to the code, and tell the application when it goes wrong.
+
+    Three listeners, because the three failures are reported by three different parties: the
+    transport knows what would not build, the window knows what threw after it loaded, and
+    neither knows that anybody should care. The impulse loop is the one thing here that runs
+    when nobody is asking it anything, so it is what responds when the person has stepped away
+    and no agent is connected -- see `impulse-reload.ts`.
+  */
+  useEffect(() => {
+    watchTransport(import.meta.hot);
+    const stopWatching = watchRuntimeFailures();
+    const stopReporting = reportReloadsToImpulse(
+      window.electronAPI?.impulse?.publish
+        ? (input) => window.electronAPI.impulse.publish(input)
+        : undefined,
+    );
+    return () => { stopWatching(); stopReporting(); };
+  }, []);
+
   const [selected, setSelected] = useState<string | null>(null);
   const [reactor, setReactor] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -275,7 +324,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       case 'undo': undo(); break;
       case 'redo': redo(); break;
       case 'reactor': setReactor(true); break;
-      case 'views': setViews(true); break;
+      case 'views': showViews(true); break;
       case 'theme': onTheme(); break;
       case 'snap': onSnapMode(!snapMode); break;
       case 'forget': forgetStoredLattice(); window.location.reload(); break;
@@ -310,8 +359,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       <Strip
         onReactor={() => setReactor((open) => !open)}
         onPalette={() => setPalette(true)}
-        onViews={() => setViews(true)}
-        onSettings={() => setSettings((open) => !open)}
+        onViews={() => showViews(true)}
+        onSettings={() => showSettings(!settings)}
         settingsOpen={settings}
         selected={selected}
         snapMode={snapMode}
@@ -328,7 +377,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         <Stage />
         <Settings
           open={settings}
-          onClose={() => setSettings(false)}
+          onClose={() => showSettings(false)}
           theme={theme}
           onTheme={onTheme}
           motion={motion}
@@ -338,7 +387,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onLegacy={() => { void returnToLegacy(); }}
         />
         <Reactor open={reactor} onClose={() => setReactor(false)} target={selected} onPlace={place} />
-        <Views open={views} onClose={() => setViews(false)} />
+        <Views open={views} onClose={() => showViews(false)} />
         {idle && (
           <Screensaver>
             <CellView cell={lattice.root} />

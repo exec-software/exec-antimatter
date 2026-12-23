@@ -1617,6 +1617,7 @@ declare global {
       cluster: import('../../../src/api/cluster').ClusterAPI;
       nativeProject: import('../../../src/api/nativeProject').NativeProjectAPI;
       doom: import('../../../src/api/doom').DoomAPI;
+      matrix: import('../../../src/api/matrix').MatrixAPI;
       pensieveLibrary: import('../../../src/api/pensieveLibrary').PensieveLibraryAPI;
       desktop: import('../../../src/api/desktopPreferences').DesktopPreferencesAPI;
       chatNotes: import('../../../src/api/chatNotes').ChatNotesAPI;

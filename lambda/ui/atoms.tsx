@@ -12,6 +12,7 @@
  */
 import { DoomCard } from './atoms/doom';
 import { Composer, Conversations, Transcript } from './atoms/chat';
+import { MatrixCard } from './atoms/matrix';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
 import { acceptAtomSwap } from './hot';
@@ -139,6 +140,25 @@ export function registerDoomAtom(): void {
     supersedes: ['doom'],
     size: { width: 0.42, height: 0.42, minPixels: { width: 320, height: 260 } },
   }, () => <DoomCard />);
+
+  registerAtom({
+    id: 'lambda.matrix',
+    title: 'Matrix',
+    description: 'A Matrix program, compiled and run while the surface is up.',
+    keywords: ['matrix', 'nil', 'ny', 'code', 'program', 'run', 'compile', 'language'],
+    category: 'Work',
+    origin: 'native',
+    accepts: {
+      source: {
+        type: 'string',
+        description: 'The program. Left alone it starts from a small example.',
+        default: '',
+      },
+    },
+    size: { width: 0.34, height: 0.46, minPixels: { width: 260, height: 220 } },
+    // More than one is the normal case here: a program and the one you are comparing it against.
+    repeatable: true,
+  }, ({ instance, props }) => <MatrixCard instance={instance} props={props} />);
 }
 
 acceptAtomSwap(import.meta.hot, (module) => {

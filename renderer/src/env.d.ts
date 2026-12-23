@@ -22,6 +22,8 @@ interface ImportMeta {
     accept(callback: (module: unknown) => void): void;
     accept(): void;
     dispose(callback: () => void): void;
+    /** Transport events -- vite:error above all, which is what the person sees as an overlay. */
+    on(event: string, callback: (payload: unknown) => void): void;
     data: Record<string, unknown>;
   };
 }

@@ -7,6 +7,7 @@ import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayRea
 import { DesktopPreferencesStore, registerDesktopPreferencesIpc } from './desktopPreferences';
 import { DoomSaveStore, registerDoomIpc } from './doom';
 import { BackgroundStore, registerLambdaBackgroundIpc } from './lambdaBackground';
+import { matrixToolchain, runMatrix } from './matrix';
 import { BACKGROUND_SCHEME } from '../api/lambdaBackground';
 import { FeatureStore } from './features/store';
 import { FeatureService } from './features/service';
@@ -6308,6 +6309,18 @@ registerDoomIpc({ ipcMain, authorize: requireTrustedMain, dialog, getWindow: () 
 const backgroundStore = new BackgroundStore(join(app.getPath('userData'), 'lambda-background'));
 registerLambdaBackgroundIpc({ ipcMain, authorize: requireTrustedMain, dialog,
   getWindow: () => mainWindow, store: backgroundStore });
+/*
+  Matrix, compiled and run on request. The capability this hands the renderer is real -- it
+  spawns a compiler and then whatever that compiler produced -- and it has no permission chain
+  in front of it yet. That gap is named rather than hidden: `lambda/sdk/permission.ts` describes
+  the five links this will have to pass through on Anomalous, and the bounds here (a temporary
+  directory per run, a timeout, capped output) are a stopgap, not a sandbox.
+*/
+ipcMain.handle('matrix:toolchain', (event) => { requireTrustedMain(event); return matrixToolchain(); });
+ipcMain.handle('matrix:run', (event, source: unknown) => {
+  requireTrustedMain(event);
+  return runMatrix(typeof source === 'string' ? source : '');
+});
 ipcMain.handle('features:get', (event) => { requireTrustedMain(event); return features.get(); });
 const handleConnection = (channel: string, callback: (...args: any[]) => unknown) => ipcMain.handle(`connections:${channel}`, (event, ...args) => {
   requireTrustedMain(event); assertNotCommittingAutomaticRestart(); return callback(...args);

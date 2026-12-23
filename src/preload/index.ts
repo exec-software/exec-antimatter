@@ -105,6 +105,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       restart: () => ipcRenderer.invoke(NATIVE_PROJECT_IPC.restart),
     },
   } satisfies import('../api/nativeProject').NativeProjectAPI,
+  matrix: {
+    toolchain: () => ipcRenderer.invoke('matrix:toolchain'),
+    run: (source) => ipcRenderer.invoke('matrix:run', source),
+  } satisfies import('../api/matrix').MatrixAPI,
   lambdaBackground: {
     get: () => ipcRenderer.invoke('lambda-background:get'),
     set: (choice) => ipcRenderer.invoke('lambda-background:set', choice),

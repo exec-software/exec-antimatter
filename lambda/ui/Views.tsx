@@ -98,8 +98,14 @@ export function Views({ open, onClose }: { open: boolean; onClose(): void }) {
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex flex-col"
-      style={{ background: 'rgb(var(--lam-field))' }}
+      /*
+        Inlaid in the desktop, not laid over the window. `fixed inset-0` covered the top bar and
+        then drew its own header row against it, so the two collided -- and the bar is the one
+        part of the surface that is always meant to be available (LAM-0005). Settings learned
+        this first; this is the same lesson, applied where it was missed.
+      */
+      className="absolute inset-0 z-[80] flex flex-col overflow-auto"
+      style={{ background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }}
       onMouseDown={onClose}
     >
       <div className="flex items-center gap-3 px-4 py-3" onMouseDown={(event) => event.stopPropagation()}>
