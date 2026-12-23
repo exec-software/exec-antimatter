@@ -112,6 +112,22 @@ were deliberately not carried across, and one that nothing installed here exerci
 | Tool windows | Dock, stripe, floating layer | Replaced, not missing: every panel is an atom and goes where you drop it. |
 | Window chrome | The legacy title bar | Replaced by Lambda's bar. |
 
+## Where it ships
+
+Lambda is the default interface in **Antimatter Next**, and stays opt-in in Antimatter. The
+mechanism is one line in `renderer/src/main.tsx`: `chosenShell()` reads the stored flag and
+treats unset as legacy, and the edition that treats unset as Lambda is the whole of the
+difference. The edition does not exist yet, so the flag ships off.
+
+The splash is part of the product rather than scaffolding around it. It is the only screen that
+does not depend on either interface working, which is what makes reverting possible when the
+new one cannot show its own settings; and it is what the first second and a half of a launch
+looks like either way. In development it asks and remembers the answer. Everywhere else it is
+the same screen without the question.
+
+**The default is whatever was chosen there.** An edition decides what happens the first time,
+before anyone has chosen; after that the choice is the answer, and nothing overrides it.
+
 ## The documents themselves
 
 The rest of this folder is the design language, and it is written to be read in order by somebody

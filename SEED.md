@@ -257,14 +257,26 @@ view. Still open: the reaction dock sliding from any side and merging into the b
 specification's density and frame tokens, which exist only as a specification; and multiple
 docked full-screen applications, which the user named as an open problem rather than a task.
 
-**What the migration still needs, as distinct from parity.** Lambda ships switched off
-(`DEFAULT_LAMBDA = { enabled: false }`); making it the default is a one-line change plus the
-decision to make it. The host→surface contract in `renderer/src/chatSurface.tsx` has no tests at
-all, which is the place drift between the two shells would appear first and silently. `App.tsx`
-is 2908 lines of which only about 140 are either shell -- the rest is shared -- so retiring the
-legacy branch is cheap, but nothing has been retired yet and both are maintained. The Lambda
-suite is 181 tests across 14 files, none of which touch the atoms or the adoption modules
-(`host-pages.tsx`, `plugin-packages.ts`, `plugin-commands.ts`).
+**Where this ships: Antimatter Next.** Lambda becomes the default interface in Antimatter
+Next, and stays opt-in in Antimatter. Mechanically that is one line -- `chosenShell()` in
+`renderer/src/main.tsx` treats an unset flag as legacy, and Next treats it as Lambda -- but the
+edition does not exist yet, so the line has nowhere to be gated and the flag still ships off.
+
+The splash stays. It began as development scaffolding and earned its place: it is the one
+screen that does not depend on either interface working, which is what makes reverting possible
+when the new one is too broken to show its own settings. In development it asks and remembers;
+elsewhere it is the same screen without the question, which is also the honest answer to a
+launch that takes a second and a half. **The default is whatever was chosen there.** Nothing
+overrides a remembered choice -- not a build, not an edition -- because a choice that does not
+stick is worse than no choice.
+
+**What the migration still needs, as distinct from parity.** `App.tsx` is 2908 lines of which
+only about 140 are either shell -- the rest is shared -- so retiring the legacy branch is cheap,
+but nothing has been retired yet and both are maintained. Until one is retired, the seam has
+tests (`test/lambda-contract.test.ts`) that read both shells' source and fail when a field is
+declared and never filled, when the host hands over something the surface cannot see, or when a
+piece of the conversation is rendered in one shell and not the other -- the three ways the two
+drifted before, each of which failed nothing at the time.
 
 Known rough edges: the stud positions in a docked arrangement are tight even with the six-pixel
 stand-off, because two cards genuinely share a boundary; the Matrix atom runs a compiler and its
