@@ -18,47 +18,30 @@ export interface PresetSpec {
 }
 
 /**
- * The default: a page.
+ * The default: a page, with the time in the middle of it.
  *
- * One field, cards placed on it. This is the OneNote reading of the brief and it is the default
- * deliberately: the page is the surface, and a card exists where something was put, not because a
- * window was opened. Splitting is still here, but it is what happens when you dock a card against
- * an edge -- a second way to use the page, not the way the page starts.
- *
- * The brief asks for a chat composer, the conversation and the chat list. Those atoms are not
- * written yet, because the conversation is held by the legacy shell's own state, so the seats are
- * marked pending and say so. A default made of pretend chat would look finished and teach the
- * wrong thing about how far Hazmat has got.
+ * On Anomalous this is the desktop, so it starts the way a desktop starts -- quiet, with the one
+ * reading you always want, and room. No labelled seats marking where things will go one day: an
+ * empty page that says it is empty is worse than an empty page, and the Reactor is how you fill
+ * it. What goes here is whatever you put here.
  */
 export function defaultLattice(): Lattice {
-  const seat = (id: string, of: string, x: number, y: number, width: number, height: number, z: number) => ({
-    molecule: {
-      id: `p-${id}`,
-      title: of,
-      atoms: [{ id: `p-${id}-a`, atom: 'hazmat.pending', props: { of } }],
-    },
-    x, y, width, height, z,
-  });
-
   return {
     version: LATTICE_VERSION,
     id: 'hazmat.page',
-    name: 'Page',
+    name: 'Desktop',
     revision: 0,
     root: {
       kind: 'field',
       id: 'page',
       placements: [
-        seat('chats', 'The chat list', 0.02, 0.04, 0.2, 0.9, 1),
-        seat('conversation', 'The conversation', 0.24, 0.04, 0.5, 0.62, 2),
-        seat('composer', 'The composer', 0.24, 0.7, 0.5, 0.24, 3),
         {
           molecule: {
-            id: 'p-lattice',
-            title: 'This arrangement',
-            atoms: [{ id: 'p-lattice-a', atom: 'hazmat.lattice', props: {} }],
+            id: 'p-clock',
+            title: 'Clock',
+            atoms: [{ id: 'p-clock-a', atom: 'hazmat.clock', props: {} }],
           },
-          x: 0.76, y: 0.04, width: 0.22, height: 0.4, z: 4,
+          x: 0.35, y: 0.4, width: 0.3, height: 0.16, z: 1,
         },
       ],
     },
@@ -123,8 +106,8 @@ export function honeycombLattice(): Lattice {
 export const PRESETS: PresetSpec[] = [
   {
     id: 'hazmat.page',
-    name: 'Page',
-    description: 'One page. Cards where you put them. The default.',
+    name: 'Desktop',
+    description: 'A quiet page with the time in the middle. The default.',
     build: defaultLattice,
   },
   {

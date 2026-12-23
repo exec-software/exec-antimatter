@@ -11,6 +11,10 @@ import { commands } from '../hazmat/core/commands';
 import { rank } from '../hazmat/core/search';
 import { PRESETS } from '../hazmat/core/presets';
 import { previewRect, splitFor, zoneFor } from '../hazmat/core/docking';
+import {
+  activeView, addView, libraryOf, readLibrary, recordActive, removeView, searchViews,
+} from '../hazmat/core/library';
+import { defaultLattice } from '../hazmat/core/presets';
 
 const molecule = (id: string, atom = 'vitals.gauge'): Molecule => ({
   id, atoms: [{ id: `${id}-a`, atom, props: {} }],
@@ -438,4 +442,54 @@ test('full screen is a view of the page, and never outlives the card', () => {
     'otherwise the surface is filled with nothing and there is no way back');
 
   assert.equal(applyOperation(start, { kind: 'focus-molecule', molecule: 'nope' }).ok, false);
+});
+
+// --- the shelf of saved arrangements ---------------------------------------
+
+test('a library always has something open, and every edit lands in it', () => {
+  const library = libraryOf(fixture(), 'First');
+  assert.equal(library.views.length, 1);
+  assert.equal(activeView(library)?.name, 'First');
+
+  const edited = applyOperation(fixture(), { kind: 'rename', name: 'Changed' });
+  assert.ok(edited.ok);
+  const recorded = recordActive(library, edited.lattice);
+  assert.equal(activeView(recorded)?.lattice.name, 'Changed');
+  assert.equal(recorded.views.length, 1, 'recording an edit does not add an arrangement');
+});
+
+test('an active id naming nothing adopts the lattice rather than discarding the edit', () => {
+  const library = { ...libraryOf(fixture()), activeId: 'gone' };
+  const rescued = recordActive(library, fixture());
+  assert.equal(rescued.views.length, 2);
+  assert.ok(activeView(rescued), 'and something is open again');
+});
+
+test('the last arrangement cannot be removed, because the page cannot show nothing', () => {
+  const one = libraryOf(fixture());
+  assert.equal(removeView(one, one.views[0].id).views.length, 1);
+
+  const two = addView(one, 'Second', fixture());
+  const left = removeView(two, two.activeId);
+  assert.equal(left.views.length, 1);
+  assert.ok(activeView(left), 'removing what was open opens what is left');
+});
+
+test('arrangements are ranked by name, and the shelf stays findable', () => {
+  let library = libraryOf(fixture(), 'Writing');
+  library = addView(library, 'Debugging', fixture());
+  library = addView(library, 'Debug notes', fixture());
+  assert.deepEqual(searchViews(library, 'debug').map((view) => view.name), ['Debug notes', 'Debugging']);
+  assert.equal(searchViews(library, '').length, 3);
+});
+
+test('the single arrangement stored before the shelf existed is kept, not discarded', () => {
+  const before = JSON.stringify(fixture());
+  const library = readLibrary(before, defaultLattice);
+  assert.equal(library.views.length, 1);
+  assert.equal(activeView(library)?.lattice.id, 'lat', 'the old page is what is open');
+
+  // And anything unreadable falls back rather than throwing.
+  assert.equal(readLibrary('{{{', defaultLattice).views.length, 1);
+  assert.equal(readLibrary(null, defaultLattice).views.length, 1);
 });

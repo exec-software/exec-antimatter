@@ -181,6 +181,15 @@ export function commands(): Command[] {
       run: () => ({ shell: 'reactor' }),
     },
     {
+      id: 'shell.views',
+      title: 'Show every arrangement',
+      description: 'The overview of what you have saved, to open, rename or search.',
+      category: 'Arrangements',
+      keywords: ['views', 'arrangements', 'overview', 'saved', 'dashboards', 'activities', 'switch'],
+      available: () => true,
+      run: () => ({ shell: 'views' }),
+    },
+    {
       id: 'shell.theme',
       title: 'Switch between light and dark',
       description: 'Hazmat is a theme as much as a layout.',

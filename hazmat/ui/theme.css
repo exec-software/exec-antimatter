@@ -89,3 +89,9 @@
 
 .haz-divider { background: rgb(var(--haz-line) / 0.25); }
 .haz-divider:hover { background: rgb(var(--haz-accent) / 0.6); }
+
+/* The one thing that moves on an idle screen: a slow orbit, per HAZ-0002's ring motif. */
+@keyframes haz-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

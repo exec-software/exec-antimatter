@@ -196,3 +196,50 @@ a boundary flickers between two answers and the preview strobes; hand tremor bec
 reason: a zone already chosen is harder to leave than it was to enter, so there is a dead band
 where nothing changes. The other half is showing the result before the drop, so that letting go is
 never a guess.
+
+## The root page is the only page
+
+Said plainly, because everything else follows from it and it is the thing easiest to drift away
+from: there is one page. Not a default page with others behind it, and not a page per task. One.
+That is why the core looks and behaves like OneNote, and it is the reason the other references in
+these documents are contributions rather than competitors -- each lends a part of the vision and
+none of them gets to bring its own navigation model along.
+
+The test for anything proposed here is whether it adds a second surface. If it does, it is wrong,
+however convenient. What look like exceptions are not:
+
+**Arrangements** (`hazmat/core/library.ts`) are saved states of the one page, not other pages. The
+overview borrows the gesture Linux desktops already have, because you recognise an arrangement by
+its shape long before you remember its name, so each one is drawn rather than listed -- a
+schematic, which is both far cheaper than a dozen live miniatures and better at the job. Opening
+one loads it into the root page. Nothing is ever beside anything else.
+
+**Full screen** is a view of the page. The card keeps its place.
+
+**The idle view** draws over the page without touching it.
+
+## Idle: the page as an always-on display
+
+On Anomalous the page is the desktop, so in Antimatter -- where it is a window -- the same thing
+becomes a screensaver. The reference is Android's AOD, and what that does is worth copying
+exactly:
+
+- Almost nothing is lit. The page stays, at a few percent, so your own arrangement is
+  recognisable without being readable.
+- The time is the content, not an overlay on content. Beneath it, whose surface this is: the
+  desktop user on Anomalous, a placeholder in Antimatter, which has no notion of a person at all.
+- It drifts. A desktop left on overnight burns the same pixels for eight hours otherwise, and the
+  few pixels an always-on display lights are the worst case for that. The identity ring turns
+  slowly for the same reason, and because one moving thing is the difference between a display
+  that is idle and one that looks broken.
+
+It draws over the page and never changes it, so coming back needs nothing restored.
+
+## A note on the build
+
+Hazmat lives outside `renderer/src`, which is the only place Tailwind was told to look. Until that
+was fixed, every class Tailwind has to generate -- every arbitrary value, `text-[18vh]`,
+`w-[280px]`, `z-[90]` -- was silently absent from the stylesheet, and the ones that worked did so
+only because the same string happened to appear in the other interface. The markup looks correct
+while this is happening, which is what makes it worth writing down: anything added outside
+`renderer/src` and `hazmat/` needs the same entry in `tailwind.config.js`.

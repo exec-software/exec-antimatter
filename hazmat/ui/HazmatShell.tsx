@@ -22,6 +22,8 @@ import { CellView, MoleculeView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
 import { LatticeProvider, forgetStoredLattice, useLatticeStore } from './lattice-state';
 import { Reactor } from './Reactor';
+import { Screensaver, idleSeconds, useIdle } from './Screensaver';
+import { Views } from './Views';
 import { registerNativeAtoms } from './atoms';
 import { adoptPluginToolWindows } from './registry';
 import './theme.css';
@@ -48,8 +50,8 @@ async function returnToLegacy(): Promise<void> {
   window.location.reload();
 }
 
-function Strip({ onReactor, onPalette, selected }: {
-  onReactor(): void; onPalette(): void; selected: string | null;
+function Strip({ onReactor, onPalette, onViews, selected }: {
+  onReactor(): void; onPalette(): void; onViews(): void; selected: string | null;
 }) {
   const { lattice, dispatch, undo, redo, canUndo, canRedo, replace, refusal, clearRefusal } = useLatticeStore();
   const [menu, setMenu] = useState(false);
@@ -110,6 +112,12 @@ function Strip({ onReactor, onPalette, selected }: {
 
       <button
         type="button" className="ml-auto haz-dim hover:text-[rgb(var(--haz-accent))]"
+        onClick={onViews} title="ctrl-shift-K"
+      >
+        arrangements
+      </button>
+      <button
+        type="button" className="haz-dim hover:text-[rgb(var(--haz-accent))]"
         onClick={onPalette} title="ctrl-K"
       >
         commands
@@ -174,6 +182,11 @@ function Surface({ onTheme }: { onTheme(): void }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [reactor, setReactor] = useState(false);
   const [palette, setPalette] = useState(false);
+  // Read once: changing how long the window waits should not depend on a live settings channel
+  // that does not exist yet, and a reload is already how Hazmat picks up its other choices.
+  const [views, setViews] = useState(false);
+  const [idleAfter] = useState(idleSeconds);
+  const idle = useIdle(idleAfter);
 
   const place = useCallback((atom: string) => {
     if (!selected) return;
@@ -218,6 +231,7 @@ function Surface({ onTheme }: { onTheme(): void }) {
       case 'undo': undo(); break;
       case 'redo': redo(); break;
       case 'reactor': setReactor(true); break;
+      case 'views': setViews(true); break;
       case 'theme': onTheme(); break;
       case 'forget': forgetStoredLattice(); window.location.reload(); break;
       case 'legacy': void returnToLegacy(); break;
@@ -233,6 +247,11 @@ function Surface({ onTheme }: { onTheme(): void }) {
       }
       // Escape is what everyone already presses to leave something that filled the screen.
       if (event.key === 'Escape') dispatch({ kind: 'focus-molecule', molecule: null });
+      // The overview, in the place the desktops put it: one chord away, over everything.
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setViews((shown) => !shown);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -246,6 +265,7 @@ function Surface({ onTheme }: { onTheme(): void }) {
       <Strip
         onReactor={() => setReactor((open) => !open)}
         onPalette={() => setPalette(true)}
+        onViews={() => setViews(true)}
         selected={selected}
       />
       <main className="relative min-h-0 flex-1">
@@ -265,6 +285,12 @@ function Surface({ onTheme }: { onTheme(): void }) {
           )
           : <CellView cell={lattice.root} />}
         <Reactor open={reactor} onClose={() => setReactor(false)} target={selected} onPlace={place} />
+        <Views open={views} onClose={() => setViews(false)} />
+        {idle && (
+          <Screensaver>
+            {focused ? <MoleculeView molecule={focused.molecule} /> : <CellView cell={lattice.root} />}
+          </Screensaver>
+        )}
         <Palette
           open={palette}
           onClose={() => setPalette(false)}

@@ -9,6 +9,7 @@
 import { useEffect, useState } from 'react';
 import { allAtoms, walkCells } from '../core/lattice';
 import { useLatticeStore } from './lattice-state';
+import { DEFAULT_IDENTITY, Identity } from './Identity';
 import { registerAtom } from './registry';
 
 /**
@@ -128,6 +129,22 @@ export function registerNativeAtoms(): void {
     size: { width: 0.22, height: 0.18 },
     repeatable: true,
   }, ({ instance, props }) => <Note instance={instance} props={props} />);
+
+  registerAtom({
+    id: 'hazmat.identity',
+    title: 'Who this is',
+    description: 'The person this surface belongs to.',
+    keywords: ['user', 'profile', 'avatar', 'identity', 'account', 'who'],
+    category: 'Hazmat',
+    origin: 'native',
+    accepts: { name: { type: 'string', description: 'The name to show', default: DEFAULT_IDENTITY } },
+    size: { width: 0.12, height: 0.14, minPixels: { width: 90, height: 90 } },
+    repeatable: false,
+  }, ({ props }) => (
+    <div className="flex h-full items-center justify-center">
+      <Identity name={typeof props.name === 'string' && props.name ? props.name : DEFAULT_IDENTITY} />
+    </div>
+  ));
 
   registerAtom({
     id: 'hazmat.clock',
