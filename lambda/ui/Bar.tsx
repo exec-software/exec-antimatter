@@ -1,0 +1,269 @@
+/**
+ * The bar.
+ *
+ * Components only -- see LAM-0006.
+ *
+ * ## One bar, two homes
+ *
+ * This is chrome across the top of the surface, and it is also an atom you can place on the
+ * desktop like any other card. The same component either way: the same undo button, the same
+ * layer selector, the same way into Settings.
+ *
+ * That is LAM-0003 held to. A bar rebuilt for its second home is two bars, and two bars drift --
+ * one of them grows a control the other lacks, and the person who learned the first one is the
+ * one who pays. So the component takes the one thing that genuinely differs between the homes,
+ * which is whether it is chrome, and reads everything else from the shell.
+ *
+ * ## What `chrome` changes
+ *
+ * Only what the home requires: an edge against the surface below it, the window drag region, and
+ * the window buttons. A bar on the desktop is inside a card that already has a frame and a
+ * handle of its own, and a second set would be furniture about furniture. The window buttons
+ * stay with the chrome because they close the *window*, not the card -- a close button sitting
+ * on a card you could drag anywhere is a trap.
+ */
+import { useSyncExternalStore, type ReactNode } from 'react';
+import { findCell, isSplit, isTile, type TileArrangement } from '../core/lattice';
+import { SORTS, type Sort } from '../core/fences';
+import { LAYERS, LAYER_SAYS, LAYER_TITLE } from './layers';
+import { useLatticeStore } from './lattice-state';
+import { shellControls, shellRevision, subscribeShell } from './shell';
+import { WindowKeys, dragRegion, noDragRegion, useWindowFrame } from './WindowFrame';
+import {
+  ArrangementsIcon, CloseRegionIcon, CommandsIcon, InstrumentsIcon, ReactorIcon, RedoIcon,
+  SettingsIcon, SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
+} from './icons';
+
+/** One control in the bar. Square, quiet, and lit only when it is doing something. */
+function Key({ onClick, title, active, disabled, children }: {
+  onClick(): void; title: string; active?: boolean; disabled?: boolean; children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex h-6 w-6 items-center justify-center disabled:opacity-25"
+      style={{
+        color: active ? 'rgb(var(--lam-accent))' : 'rgb(var(--lam-ink-dim))',
+        background: active ? 'rgb(var(--lam-accent) / 0.1)' : 'transparent',
+        ...noDragRegion,
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
+const Rule = () => (
+  <span className="mx-1 h-4 w-px shrink-0" style={{ background: 'rgb(var(--lam-line) / 0.3)' }} />
+);
+
+/**
+ * The window's own buttons, when no chrome bar is carrying them.
+ *
+ * Window controls belong to the window, not to any card. Putting them on a bar card would make
+ * the card that closes the application something you could drag anywhere, roll up, or delete --
+ * and deleting it would leave no way to close the window at all.
+ *
+ * So when the chrome steps aside they come back on their own, pinned to the corner. This was not
+ * the plan; it was found by placing a bar card and discovering the window could no longer be
+ * closed. The surface lets you move anything, which means it has to make the few things that
+ * cannot move obvious rather than losing them.
+ */
+export function WindowCorner() {
+  const frame = useWindowFrame();
+  if (!frame.custom || !frame.state) return null;
+  return (
+    <div
+      className="absolute right-0 top-0 z-[60] flex items-center gap-0.5 px-1 py-0.5"
+      style={{ ...noDragRegion, background: 'rgb(var(--lam-field) / 0.7)' }}
+    >
+      <WindowKeys state={frame.state} action={(name) => void frame.action(name)} Key={Key} />
+    </div>
+  );
+}
+
+export function Bar({ chrome = false }: { chrome?: boolean }) {
+  const frame = useWindowFrame();
+  const { lattice, dispatch, undo, redo, canUndo, canRedo, refusal, clearRefusal } = useLatticeStore();
+  useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
+  const shell = shellControls();
+  /*
+    A bar drawn with no shell behind it says so rather than drawing dead buttons. It happens for
+    one frame at startup, and it would happen for good if somebody rendered this atom outside the
+    surface -- in which case a row of controls that quietly do nothing is the worst answer.
+  */
+  if (!shell) {
+    return <div className="px-2 py-1 text-[10px] lam-dim">The bar needs a surface to act on.</div>;
+  }
+  const {
+    openPalette: onPalette, openViews: onViews, openLauncher: onReactor, openSettings: onSettings,
+    settingsOpen, selected, snapMode, setSnapMode: onSnapMode, layer, setLayer: onLayer,
+    developer, instrumentsOpen, toggleInstruments: onInstruments,
+  } = shell;
+
+  const cell = selected ? findCell(lattice, selected) : null;
+
+  return (
+    <header
+      className="relative z-40 flex shrink-0 items-center gap-0.5 overflow-x-auto px-2 py-1 text-[11px]"
+      style={{
+        ...(chrome ? { borderBottom: '1px solid rgb(var(--lam-line) / 0.2)', ...dragRegion } : {}),
+      }}
+      onDoubleClick={(event) => {
+        if (chrome && frame.custom && !(event.target as HTMLElement).closest('button,select')) {
+          void frame.action('toggle-maximize');
+        }
+      }}
+    >
+      <span className="lam-dim mr-2 max-w-[14ch] truncate" style={{ letterSpacing: '0.16em' }}>
+        {lattice.name.toUpperCase()}
+      </span>
+
+      <Key onClick={undo} title="Undo" disabled={!canUndo}><UndoIcon /></Key>
+      <Key onClick={redo} title="Redo" disabled={!canRedo}><RedoIcon /></Key>
+
+      <Rule />
+
+      <Key
+        onClick={() => onSnapMode(!snapMode)}
+        title={snapMode ? 'Snap: cards join when dragged together' : 'Snap: off, cards stay where you drop them'}
+        active={snapMode}
+      >
+        <SnapIcon />
+      </Key>
+
+      {cell && !isSplit(cell) && (
+        <>
+          <Rule />
+          <Key
+            onClick={() => dispatch({ kind: 'split-cell', cell: cell.id, direction: 'row' })}
+            title="Split this region across"
+          >
+            <SplitAcrossIcon />
+          </Key>
+          <Key
+            onClick={() => dispatch({ kind: 'split-cell', cell: cell.id, direction: 'column' })}
+            title="Split this region down"
+          >
+            <SplitDownIcon />
+          </Key>
+          <Key
+            onClick={() => dispatch({ kind: 'collapse-cell', cell: cell.id })}
+            title="Close this region"
+          >
+            <CloseRegionIcon />
+          </Key>
+          <select
+            value={cell.kind === 'tile' ? `tile:${cell.arrangement}` : cell.kind}
+            title="How this region holds what is in it"
+            style={noDragRegion}
+            className="ml-1 bg-transparent text-[10px] lam-dim outline-none"
+            onChange={(event) => {
+              const [kind, arrangement] = event.target.value.split(':');
+              if (kind === 'tile' && isTile(cell)) {
+                dispatch({ kind: 'set-arrangement', cell: cell.id, arrangement: arrangement as TileArrangement });
+              } else {
+                dispatch({
+                  kind: 'convert-cell', cell: cell.id, to: kind as 'field' | 'tile' | 'mount',
+                  arrangement: arrangement as TileArrangement | undefined,
+                });
+              }
+            }}
+          >
+            <option value="field">free</option>
+            <option value="mount">single</option>
+            <option value="tile:stack">stack</option>
+            <option value="tile:columns">columns</option>
+            <option value="tile:grid">grid</option>
+            <option value="tile:hex">honeycomb</option>
+          </select>
+          {/*
+            Only for a region that arranges its own contents. A rule on a free field would be a
+            contradiction -- the whole of "free" is that things stay where you put them.
+          */}
+          {cell?.kind === 'tile' && (
+            <select
+              className="bg-transparent text-[11px] lam-dim outline-none"
+              title="An order this region keeps, rather than one you keep restoring"
+              value={cell.rule?.heading ? `${cell.rule.sort}:headed` : cell.rule?.sort ?? 'placed'}
+              onChange={(event) => {
+                const [sort, headed] = event.target.value.split(':');
+                dispatch({
+                  kind: 'set-rule',
+                  cell: cell.id,
+                  rule: sort === 'placed' ? null : { sort: sort as Sort, heading: headed === 'headed' },
+                });
+              }}
+            >
+              {SORTS.map((sort) => (
+                <option key={sort} value={sort}>{sort === 'placed' ? 'unsorted' : `by ${sort}`}</option>
+              ))}
+              <option value="kind:headed">by kind, headed</option>
+            </select>
+          )}
+        </>
+      )}
+
+      <span className="ml-auto" />
+      {/*
+        The layer selector. Named rather than iconic, because switching into wiring is the one
+        control here that changes what the surface *is for*, and an unlabelled glyph would make
+        that a thing you discover by accident.
+      */}
+      <div className="mr-1 flex items-center gap-px" role="group" aria-label="Layer">
+        {LAYERS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            title={LAYER_SAYS[option]}
+            aria-pressed={layer === option}
+            onClick={() => onLayer(option)}
+            className="px-1.5 py-0.5 text-[10px] uppercase tracking-wider transition-colors"
+            style={layer === option
+              ? { color: 'rgb(var(--lam-accent))', boxShadow: 'inset 0 0 0 1px rgb(var(--lam-accent) / 0.5)' }
+              : { color: 'rgb(var(--lam-ink) / 0.45)' }}
+          >
+            {LAYER_TITLE[option]}
+          </button>
+        ))}
+      </div>
+      {developer && (
+        <Key onClick={onInstruments} title="Instruments (ctrl-shift-I)" active={instrumentsOpen}>
+          <InstrumentsIcon />
+        </Key>
+      )}
+      <Key onClick={onViews} title="Arrangements (ctrl-shift-K)"><ArrangementsIcon /></Key>
+      <Key onClick={onPalette} title="Commands (ctrl-K)"><CommandsIcon /></Key>
+      <Key onClick={onReactor} title="Installed: packages, their arrangements, and their pieces">
+        <ReactorIcon />
+      </Key>
+      <Key onClick={onSettings} title="Settings" active={settingsOpen}><SettingsIcon /></Key>
+      {chrome && frame.custom && frame.state && (
+        <>
+          <Rule />
+          <WindowKeys state={frame.state} action={(name) => void frame.action(name)} Key={Key} />
+        </>
+      )}
+
+      {/*
+        A refusal, said where the action was taken. Every operation here either succeeds or
+        explains itself, and the explaining has to land somewhere a person is already looking.
+      */}
+      {refusal && (
+        <div
+          role="alert"
+          className="absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 px-2 py-1 text-[10px] lam-accent"
+          style={{ background: 'rgb(var(--lam-field))', border: '1px solid rgb(var(--lam-accent) / 0.5)' }}
+          onClick={clearRefusal}
+        >
+          {refusal}
+        </div>
+      )}
+    </header>
+  );
+}

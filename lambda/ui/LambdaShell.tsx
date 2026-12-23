@@ -7,7 +7,7 @@
  * Two full shells must never be alive at once — both would subscribe to the same stores and both
  * would think they owned the window.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { storedUnderEitherName } from './renamed';
 // Importing the plugin barrel is what puts the builtin plugins in the registry; the legacy shell
 // does the same. Without it Lambda adopts an empty list and the Reactor holds only native atoms.
@@ -15,31 +15,26 @@ import '../../renderer/src/plugins';
 import { PluginHostProvider, usePluginRegistry } from '../../renderer/src/plugins/host';
 import type { AppPage } from '../../renderer/src/types';
 import type { PluginActionContext } from '../../renderer/src/plugins/types';
-import { type TileArrangement, isSplit, isTile } from '../core/lattice';
-import { findCell } from '../core/lattice';
 import { type CommandContext, commands } from '../core/commands';
 import { CellView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
 import { LatticeProvider, forgetStoredLattice, useLatticeStore } from './lattice-state';
-import {
-  ArrangementsIcon, CloseRegionIcon, CommandsIcon, InstrumentsIcon, ReactorIcon, RedoIcon, SettingsIcon,
-  SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
-} from './icons';
 import { Background } from './Background';
 import { Settings } from './Settings';
 import { createHarness, installHarness } from './harness';
 import { inspect } from '../core/control';
 import { watchRuntimeFailures, watchTransport } from './reloads';
 import { useSurfaceSwapped } from './swapped';
-import { LAYERS, LAYER_SAYS, LAYER_TITLE, type Layer, layerThisSession, rememberLayer } from './layers';
+import { type Layer, layerThisSession, rememberLayer } from './layers';
 import { storedDeveloper, storeDeveloper } from './developer';
 import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
 import { useWires } from './flow';
 import { Launcher } from './Launcher';
-import { SORTS, type Sort } from '../core/fences';
-import { anyCleared } from '../core/lattice';
+import { anyCleared, findCell } from '../core/lattice';
 import { actionFor } from '../core/keys';
+import { Bar, WindowCorner } from './Bar';
+import { publishShell } from './shell';
 import { shouldHandle, storedKeymap, storeKeymap } from './keymap';
 import { installShipped } from './installed';
 import { Wiring } from './Wiring';
@@ -47,7 +42,6 @@ import { Notices } from './Notices';
 import { reportReloadsToImpulse } from './impulse-reload';
 import { storeMotion, storedMotion, type MotionMode } from './motion';
 import { Stage } from './Stage';
-import { WindowKeys, dragRegion, noDragRegion, useWindowFrame } from './WindowFrame';
 import { Screensaver, idleSeconds, useIdle } from './Screensaver';
 import { Views } from './Views';
 import { registerNativeAtoms } from './atoms';
@@ -89,206 +83,6 @@ async function returnToLegacy(): Promise<void> {
   window.location.reload();
 }
 
-/** One control in the bar. Square, quiet, and lit only when it is doing something. */
-function Key({ onClick, title, active, disabled, children }: {
-  onClick(): void; title: string; active?: boolean; disabled?: boolean; children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      title={title}
-      aria-label={title}
-      aria-pressed={active}
-      disabled={disabled}
-      onClick={onClick}
-      className="flex h-6 w-6 items-center justify-center disabled:opacity-25"
-      style={{
-        color: active ? 'rgb(var(--lam-accent))' : 'rgb(var(--lam-ink-dim))',
-        background: active ? 'rgb(var(--lam-accent) / 0.1)' : 'transparent',
-        ...noDragRegion,
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
-const Rule = () => (
-  <span className="mx-1 h-4 w-px shrink-0" style={{ background: 'rgb(var(--lam-line) / 0.3)' }} />
-);
-
-function Strip({
-  onReactor, onPalette, onViews, onSettings, settingsOpen, selected, snapMode, onSnapMode,
-  layer, onLayer, developer, instrumentsOpen, onInstruments,
-}: {
-  onReactor(): void; onPalette(): void; onViews(): void; onSettings(): void;
-  settingsOpen: boolean; selected: string | null;
-  snapMode: boolean; onSnapMode(next: boolean): void;
-  layer: Layer; onLayer(next: Layer): void;
-  developer: boolean; instrumentsOpen: boolean; onInstruments(): void;
-}) {
-  const frame = useWindowFrame();
-  const { lattice, dispatch, undo, redo, canUndo, canRedo, refusal, clearRefusal } = useLatticeStore();
-
-  const cell = selected ? findCell(lattice, selected) : null;
-
-  return (
-    <header
-      className="relative z-40 flex shrink-0 items-center gap-0.5 px-2 py-1 text-[11px]"
-      style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.2)', ...dragRegion }}
-      onDoubleClick={(event) => {
-        if (frame.custom && !(event.target as HTMLElement).closest('button,select')) {
-          void frame.action('toggle-maximize');
-        }
-      }}
-    >
-      <span className="lam-dim mr-2 max-w-[14ch] truncate" style={{ letterSpacing: '0.16em' }}>
-        {lattice.name.toUpperCase()}
-      </span>
-
-      <Key onClick={undo} title="Undo" disabled={!canUndo}><UndoIcon /></Key>
-      <Key onClick={redo} title="Redo" disabled={!canRedo}><RedoIcon /></Key>
-
-      <Rule />
-
-      <Key
-        onClick={() => onSnapMode(!snapMode)}
-        title={snapMode ? 'Snap: cards join when dragged together' : 'Snap: off, cards stay where you drop them'}
-        active={snapMode}
-      >
-        <SnapIcon />
-      </Key>
-
-      {cell && !isSplit(cell) && (
-        <>
-          <Rule />
-          <Key
-            onClick={() => dispatch({ kind: 'split-cell', cell: cell.id, direction: 'row' })}
-            title="Split this region across"
-          >
-            <SplitAcrossIcon />
-          </Key>
-          <Key
-            onClick={() => dispatch({ kind: 'split-cell', cell: cell.id, direction: 'column' })}
-            title="Split this region down"
-          >
-            <SplitDownIcon />
-          </Key>
-          <Key
-            onClick={() => dispatch({ kind: 'collapse-cell', cell: cell.id })}
-            title="Close this region"
-          >
-            <CloseRegionIcon />
-          </Key>
-          <select
-            value={cell.kind === 'tile' ? `tile:${cell.arrangement}` : cell.kind}
-            title="How this region holds what is in it"
-            style={noDragRegion}
-            className="ml-1 bg-transparent text-[10px] lam-dim outline-none"
-            onChange={(event) => {
-              const [kind, arrangement] = event.target.value.split(':');
-              if (kind === 'tile' && isTile(cell)) {
-                dispatch({ kind: 'set-arrangement', cell: cell.id, arrangement: arrangement as TileArrangement });
-              } else {
-                dispatch({
-                  kind: 'convert-cell', cell: cell.id, to: kind as 'field' | 'tile' | 'mount',
-                  arrangement: arrangement as TileArrangement | undefined,
-                });
-              }
-            }}
-          >
-            <option value="field">free</option>
-            <option value="mount">single</option>
-            <option value="tile:stack">stack</option>
-            <option value="tile:columns">columns</option>
-            <option value="tile:grid">grid</option>
-            <option value="tile:hex">honeycomb</option>
-          </select>
-          {/*
-            Only for a region that arranges its own contents. A rule on a free field would be a
-            contradiction -- the whole of "free" is that things stay where you put them.
-          */}
-          {cell?.kind === 'tile' && (
-            <select
-              className="bg-transparent text-[11px] lam-dim outline-none"
-              title="An order this region keeps, rather than one you keep restoring"
-              value={cell.rule?.heading ? `${cell.rule.sort}:headed` : cell.rule?.sort ?? 'placed'}
-              onChange={(event) => {
-                const [sort, headed] = event.target.value.split(':');
-                dispatch({
-                  kind: 'set-rule',
-                  cell: cell.id,
-                  rule: sort === 'placed' ? null : { sort: sort as Sort, heading: headed === 'headed' },
-                });
-              }}
-            >
-              {SORTS.map((sort) => (
-                <option key={sort} value={sort}>{sort === 'placed' ? 'unsorted' : `by ${sort}`}</option>
-              ))}
-              <option value="kind:headed">by kind, headed</option>
-            </select>
-          )}
-        </>
-      )}
-
-      <span className="ml-auto" />
-      {/*
-        The layer selector. Named rather than iconic, because switching into wiring is the one
-        control here that changes what the surface *is for*, and an unlabelled glyph would make
-        that a thing you discover by accident.
-      */}
-      <div className="mr-1 flex items-center gap-px" role="group" aria-label="Layer">
-        {LAYERS.map((option) => (
-          <button
-            key={option}
-            type="button"
-            title={LAYER_SAYS[option]}
-            aria-pressed={layer === option}
-            onClick={() => onLayer(option)}
-            className="px-1.5 py-0.5 text-[10px] uppercase tracking-wider transition-colors"
-            style={layer === option
-              ? { color: 'rgb(var(--lam-accent))', boxShadow: 'inset 0 0 0 1px rgb(var(--lam-accent) / 0.5)' }
-              : { color: 'rgb(var(--lam-ink) / 0.45)' }}
-          >
-            {LAYER_TITLE[option]}
-          </button>
-        ))}
-      </div>
-      {developer && (
-        <Key onClick={onInstruments} title="Instruments (ctrl-shift-I)" active={instrumentsOpen}>
-          <InstrumentsIcon />
-        </Key>
-      )}
-      <Key onClick={onViews} title="Arrangements (ctrl-shift-K)"><ArrangementsIcon /></Key>
-      <Key onClick={onPalette} title="Commands (ctrl-K)"><CommandsIcon /></Key>
-      <Key onClick={onReactor} title="Installed: packages, their arrangements, and their pieces">
-        <ReactorIcon />
-      </Key>
-      <Key onClick={onSettings} title="Settings" active={settingsOpen}><SettingsIcon /></Key>
-      {frame.custom && frame.state && (
-        <>
-          <Rule />
-          <WindowKeys state={frame.state} action={(name) => void frame.action(name)} Key={Key} />
-        </>
-      )}
-
-      {/*
-        A refusal, said where the action was taken. Every operation here either succeeds or
-        explains itself, and the explaining has to land somewhere a person is already looking.
-      */}
-      {refusal && (
-        <div
-          role="alert"
-          className="absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 px-2 py-1 text-[10px] lam-accent"
-          style={{ background: 'rgb(var(--lam-field))', border: '1px solid rgb(var(--lam-accent) / 0.5)' }}
-          onClick={clearRefusal}
-        >
-          {refusal}
-        </div>
-      )}
-    </header>
-  );
-}
 
 function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   theme: string; onTheme(): void;
@@ -470,24 +264,48 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
 
   const selection = useMemo(() => ({ selected, onSelect: setSelected, snapMode }), [selected, snapMode]);
 
+  /*
+    What the bar can do, published for whichever bar is drawing -- the chrome one, or a card on
+    the desktop. During render rather than in an effect: a bar card mounting in the same commit
+    would otherwise draw one frame with no controls behind it.
+  */
+  publishShell({
+    openPalette: () => setPalette(true),
+    openViews: () => showViews(true),
+    openLauncher: () => setReactor((open) => !open),
+    openSettings: () => showSettings(!settings),
+    settingsOpen: settings,
+    toggleInstruments: () => setInstruments((open) => !open),
+    instrumentsOpen: instruments,
+    developer,
+    layer,
+    setLayer: (next) => { setLayer(next); rememberLayer(next); },
+    snapMode,
+    setSnapMode: onSnapMode,
+    selected,
+  });
+
+  // Is there a bar on the surface already? If so the chrome one stands down.
+  const barOnSurface = useMemo(
+    () => inspect(lattice).atoms.some((one) => one.atom === 'lambda.bar'),
+    [lattice],
+  );
+
 
   return (
     <SelectionProvider value={selection}>
-      <Strip
-        onReactor={() => setReactor((open) => !open)}
-        onPalette={() => setPalette(true)}
-        onViews={() => showViews(true)}
-        onSettings={() => showSettings(!settings)}
-        settingsOpen={settings}
-        selected={selected}
-        snapMode={snapMode}
-        onSnapMode={onSnapMode}
-        layer={layer}
-        onLayer={(next) => { setLayer(next); rememberLayer(next); }}
-        developer={developer}
-        instrumentsOpen={instruments}
-        onInstruments={() => setInstruments((open) => !open)}
-      />
+      {/*
+        The bar as chrome, unless you have put one on the desktop yourself.
+
+        Toggled against what is on the surface rather than a setting, for the same reason the
+        clear gesture is: a setting and the page disagree the moment anything else places a card,
+        and then you have two bars or none. This way the chrome steps aside when a bar card
+        exists and comes straight back if you remove it -- so there is no arrangement that leaves
+        you with no way to reach Settings.
+      */}
+      {!barOnSurface && <Bar chrome />}
+      {/* The window's buttons do not belong to a card, so they come back on their own. */}
+      {barOnSurface && <WindowCorner />}
       {/*
         `isolation` makes the frame a stacking context of its own, which is what lets the
         background sit at a negative depth -- behind the page's static contents as well as its

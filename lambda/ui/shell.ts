@@ -1,0 +1,85 @@
+/**
+ * A live handle on the shell's own controls.
+ *
+ * Scope: universal. Not a context, deliberately.
+ *
+ * ## Why this exists
+ *
+ * The bar is chrome and it is also a card. The same bar: the same undo button, the same layer
+ * selector, the same way into Settings. That is LAM-0003 -- a control built for one home and
+ * then rebuilt for another is two controls that drift, and the drift always lands on the person
+ * who learned the first one.
+ *
+ * A card is rendered by the atom registry, which knows nothing about the shell and should not:
+ * an atom is a thing that draws, and the moment atoms can reach into shell internals the
+ * registry stops being a boundary. So the shell publishes the handful of things the bar needs to
+ * do, and anything that can draw a bar reads them from here.
+ *
+ * A context would not do, because the registry renders atoms through a path the shell's provider
+ * tree does not necessarily own, and a card that silently loses its controls when moved is worse
+ * than one that never had them.
+ *
+ * ## What belongs here
+ *
+ * Only what the shell alone can do: open a thing that covers the surface, change the layer, turn
+ * on instruments. Not the lattice, not dispatch, not undo -- those already have a store, and
+ * duplicating them here would make two answers to one question.
+ */
+import type { Layer } from './layers';
+
+export interface ShellControls {
+  openPalette(): void;
+  openViews(): void;
+  openLauncher(): void;
+  openSettings(): void;
+  settingsOpen: boolean;
+  toggleInstruments(): void;
+  instrumentsOpen: boolean;
+  developer: boolean;
+  layer: Layer;
+  setLayer(next: Layer): void;
+  snapMode: boolean;
+  setSnapMode(next: boolean): void;
+  /** What the person has selected, which decides whether the region controls appear. */
+  selected: string | null;
+}
+
+let controls: ShellControls | null = null;
+let revision = 0;
+const listeners = new Set<() => void>();
+
+/**
+ * The shell says what it can currently do.
+ *
+ * Called on every render of the shell, so the handle never goes stale -- but it bumps the
+ * revision only when something actually differs, or every shell render would wake every bar.
+ */
+export function publishShell(next: ShellControls): void {
+  if (controls && same(controls, next)) { controls = next; return; }
+  controls = next;
+  revision += 1;
+  for (const listener of listeners) listener();
+}
+
+function same(a: ShellControls, b: ShellControls): boolean {
+  return a.settingsOpen === b.settingsOpen
+    && a.instrumentsOpen === b.instrumentsOpen
+    && a.developer === b.developer
+    && a.layer === b.layer
+    && a.snapMode === b.snapMode
+    && a.selected === b.selected;
+}
+
+export function shellRevision(): number {
+  return revision;
+}
+
+export function subscribeShell(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** What the shell can do, or nothing if a bar is drawn somewhere without one. */
+export function shellControls(): ShellControls | null {
+  return controls;
+}

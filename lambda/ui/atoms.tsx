@@ -14,6 +14,7 @@ import { DoomCard } from './atoms/doom';
 import { Composer, Conversations, Transcript } from './atoms/chat';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
+import { Bar } from './Bar';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
 import { acceptAtomSwap } from './hot';
@@ -77,6 +78,28 @@ export function registerNativeAtoms(): void {
       <Identity name={typeof props.name === 'string' && props.name ? props.name : DEFAULT_IDENTITY} />
     </div>
   ));
+
+  registerAtom({
+    /*
+      The bar, as a card.
+
+      The point of the whole design, made concrete: the menu bar is not chrome that happens to
+      exist, it is a piece, and a piece can be placed. Put one on the desktop and the chrome bar
+      stands down, so there is one bar and you chose where it is.
+
+      Not repeatable. Two bars would both work -- they read the same shell -- and a person with
+      two would have no way to tell which one they were looking at, nor any reason to want it.
+    */
+    id: 'lambda.bar',
+    title: 'Bar',
+    description: 'Undo, regions, layers, and the way into everything else.',
+    keywords: ['bar', 'menu', 'toolbar', 'chrome', 'strip', 'controls'],
+    category: 'Lambda',
+    origin: 'native',
+    accepts: {},
+    size: { width: 0.5, height: 0.05, minPixels: { width: 320, height: 28 } },
+    repeatable: false,
+  }, () => <Bar />);
 
   registerAtom({
     id: 'lambda.clock',
