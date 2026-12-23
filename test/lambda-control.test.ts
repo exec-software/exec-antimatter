@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createPolicy } from '../lambda/core/policy';
 import { control, inspect } from '../lambda/core/control';
 import { antimatterLattice, defaultLattice } from '../lambda/core/presets';
+import { applyOperation } from '../lambda/core/operations';
 import type { Lattice } from '../lambda/core/lattice';
 
 const PERSON = { kind: 'person' } as const;
@@ -111,7 +112,36 @@ test('inspection reports what is on the surface, including where each atom sits'
   assert.ok(transcript);
   assert.equal(transcript?.molecule, 'm-transcript');
   assert.ok(found.cells.some((cell) => cell.kind === 'split'));
-  assert.equal(found.stage, null);
+});
+
+test('the shipped view is a desktop with one card on it, full screen', () => {
+  /*
+    The shape of the whole thing, asserted rather than assumed. The surface is a desktop; the
+    application is a card; the familiar view is that card staged. If this ever reads as a split
+    at the root again, the desktop has stopped being the substrate and become one of the modes.
+  */
+  const lattice = antimatterLattice();
+  assert.equal(lattice.root.kind, 'field', 'the desktop is the root');
+  assert.deepEqual(lattice.stage, { molecules: ['m-antimatter'], mode: 'single' });
+
+  const found = inspect(lattice);
+  // All three pieces are inside the one card, which is why full screen carries them along.
+  for (const atom of found.atoms) assert.ok(['m-conversations', 'm-transcript', 'm-composer'].includes(atom.molecule));
+});
+
+test('leaving full screen leaves a card on the desktop, atoms and all', () => {
+  const lattice = antimatterLattice();
+  const left = applyOperation(lattice, { kind: 'unstage-molecule', molecule: null });
+  assert.ok(left.ok);
+  if (!left.ok) return;
+  assert.equal(left.lattice.stage ?? null, null);
+  // Nothing was taken apart: the same three atoms are still on the surface, in the same card.
+  assert.equal(inspect(left.lattice).atoms.length, 3);
+  const root = left.lattice.root;
+  assert.equal(root.kind, 'field');
+  if (root.kind !== 'field') return;
+  assert.equal(root.placements.length, 1, 'one card, not three loose ones');
+  assert.ok(root.placements[0].molecule.layout, 'and it is still the card that holds the region');
 });
 
 test('inspection of a blank page reports nothing rather than failing', () => {

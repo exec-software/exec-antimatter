@@ -17,7 +17,7 @@ import {
   recordActive, removeView as removeIn, renameView as renameIn, searchViews,
 } from '../core/library';
 import { type Operation, applyOperation, applyOperations } from '../core/operations';
-import { defaultLattice } from '../core/presets';
+import { shippedLattice } from '../core/presets';
 
 const renameSavedOrNull = (raw: string | null) => (raw === null ? null : renameSaved(raw));
 
@@ -73,7 +73,7 @@ function load(): Library {
     const stored = storedUnderEitherName(STORAGE_KEY);
     const library = readLibrary(
       renameSavedOrNull(stored ?? storedUnderEitherName(LEGACY_KEY)),
-      defaultLattice,
+      shippedLattice,
     );
     const open = activeView(library);
     const problems = open ? validateLattice(open.lattice) : [{ path: '', problem: 'missing' }];
@@ -82,12 +82,12 @@ function load(): Library {
       // and start from the default rather than showing a broken surface: the alternative is an
       // interface that cannot be used to fix itself.
       console.warn('[lambda] stored arrangement rejected, starting from the default', problems);
-      return libraryOf(defaultLattice());
+      return libraryOf(shippedLattice());
     }
     return library;
   } catch (error) {
     console.warn('[lambda] could not read the saved arrangements', error);
-    return libraryOf(defaultLattice());
+    return libraryOf(shippedLattice());
   }
 }
 
@@ -98,7 +98,7 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
   const future = useRef<Lattice[]>([]);
   const [depths, setDepths] = useState({ past: 0, future: 0 });
 
-  const lattice = activeView(library)?.lattice ?? defaultLattice();
+  const lattice = activeView(library)?.lattice ?? shippedLattice();
 
   const noteDepths = useCallback(() => {
     setDepths({ past: past.current.length, future: future.current.length });

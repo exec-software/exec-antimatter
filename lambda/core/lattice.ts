@@ -36,11 +36,33 @@ export interface AtomInstance {
   props: Record<string, unknown>;
 }
 
+/**
+ * The atoms on a card, for either kind of card.
+ *
+ * One reader for a field that is genuinely absent on a layout card, so no caller has to remember
+ * which kind it is holding.
+ */
+export function atomsOf(molecule: Molecule): readonly AtomInstance[] {
+  return molecule.atoms ?? [];
+}
+
 /** Atoms bound into one thing that moves, resizes and is saved together. */
 export interface Molecule {
   id: string;
   title?: string;
-  atoms: AtomInstance[];
+  /**
+   * The atoms, if this card holds atoms.
+   *
+   * Optional, because a layout card holds a region instead and genuinely has none. It was
+   * required, and every layout card had to carry an empty array to say so -- a shape that is
+   * true of nothing, written down to satisfy a type.
+   *
+   * That was not free. `place-molecule` crashed rather than refused when the field was left out,
+   * and nothing warned anyone, because the type promised an array that the data did not always
+   * have. Anything arriving as JSON -- an agent, a shipped arrangement, a saved document -- hit
+   * it. Read this through `atomsOf`, which answers for both kinds of card.
+   */
+  atoms?: AtomInstance[];
   /** How a multi-atom molecule lays its own atoms out. Single-atom molecules ignore it. */
   arrangement?: TileArrangement;
   /**
@@ -279,7 +301,7 @@ export function findMolecule(lattice: Lattice, id: string): { molecule: Molecule
 export function findAtom(lattice: Lattice, id: string): { atom: AtomInstance; molecule: Molecule; cell: Cell } | null {
   for (const cell of walkCells(lattice.root)) {
     for (const molecule of moleculesOf(cell)) {
-      for (const atom of molecule.atoms) if (atom.id === id) return { atom, molecule, cell };
+      for (const atom of atomsOf(molecule)) if (atom.id === id) return { atom, molecule, cell };
     }
   }
   return null;
@@ -289,7 +311,7 @@ export function findAtom(lattice: Lattice, id: string): { atom: AtomInstance; mo
 export function allAtoms(lattice: Lattice): AtomInstance[] {
   const found: AtomInstance[] = [];
   for (const cell of walkCells(lattice.root)) {
-    for (const molecule of moleculesOf(cell)) found.push(...molecule.atoms);
+    for (const molecule of moleculesOf(cell)) found.push(...atomsOf(molecule));
   }
   return found;
 }
@@ -382,7 +404,7 @@ export function validateLattice(value: unknown): ValidationProblem[] {
       }
       return;
     }
-    molecule.atoms.forEach((atom, index) => {
+    atoms.forEach((atom, index) => {
       claim(atom?.id, `${path}.atoms[${index}].id`);
       if (typeof atom?.atom !== 'string' || !atom.atom) {
         problems.push({ path: `${path}.atoms[${index}].atom`, problem: 'missing registry id' });

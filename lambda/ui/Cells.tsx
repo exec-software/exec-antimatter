@@ -12,6 +12,7 @@ import { createContext, useCallback, useContext, useLayoutEffect, useRef, useSta
 import { honeycombRows } from '../../renderer/src/plugins/WidgetBand';
 import {
   type AtomInstance, type Cell, type Molecule, type TileArrangement, isField, isMount, isSplit, isTile,
+  atomsOf,
 } from '../core/lattice';
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
@@ -263,10 +264,10 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
     );
   }
 
-  const many = molecule.atoms.length > 1;
+  const many = atomsOf(molecule).length > 1;
   return (
     <div ref={frame} className={`flex h-full min-h-0 w-full min-w-0 flex-col ${attention}`}>
-      {molecule.atoms.map((instance) => {
+      {atomsOf(molecule).map((instance) => {
         const spec = atomSpec(instance.atom);
         const minimum = spec?.size.minPixels;
         // Zero means unmeasured — the first paint — and must not read as cramped, or every atom

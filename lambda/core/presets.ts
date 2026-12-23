@@ -27,6 +27,10 @@ export interface PresetSpec {
  *
  * On Anomalous this is the desktop. A desktop that arrives already arranged by its author is the
  * thing this whole design is a reaction against.
+ *
+ * Distinct from `shippedLattice`, and the distinction is the point: this is what the *surface*
+ * defaults to, with nothing installed. What you actually see on opening Antimatter is what
+ * Antimatter ships, which is a different question with a different answer.
  */
 export function defaultLattice(): Lattice {
   return {
@@ -36,6 +40,22 @@ export function defaultLattice(): Lattice {
     revision: 0,
     root: { kind: 'field', id: 'page', placements: [] },
   };
+}
+
+/**
+ * What this installation ships with: the kit, assembled.
+ *
+ * A package ships pieces and prewired arrangements -- the bricks and the instructions on the box.
+ * This is Antimatter's instructions: build the flower. Somebody who installed a chat application
+ * opens it and finds a chat application, which is the only decent thing to do.
+ *
+ * It is not the surface's default, which is blank. It is this package's answer to "what should be
+ * on screen when I open you", and another package installed on the same desktop would answer
+ * differently. Keeping those two questions apart is what makes the desktop a substrate rather
+ * than Antimatter's window.
+ */
+export function shippedLattice(): Lattice {
+  return antimatterLattice();
 }
 
 /**
@@ -59,52 +79,103 @@ export function antimatterLattice(): Lattice {
     id: 'lambda.antimatter',
     name: 'Antimatter',
     revision: 0,
+    /*
+      The free desktop is the root. Everything else is on it.
+
+      This is the whole shape of the thing, and it used to be upside down: the application was
+      the page and the desktop was one of four things the page could be. Now the surface is a
+      desktop, Antimatter is a card on it, and the application you see on opening is that card
+      full screen.
+
+      Which means the familiar view is not a special case in the code. It is `stage`, pointing at
+      one card -- the same mechanism that makes any card full screen. Leaving full screen does not
+      take the application apart, because it was never assembled: the rail, the transcript and the
+      composer are inside that one card either way, and the card simply stops filling the surface.
+
+      That is what makes the rest possible. A card can be dragged out, wired to something, put
+      beside a clock. None of it is a mode. See LAM-0009.
+    */
     root: {
-      kind: 'split', id: 'a-root', direction: 'row',
-      children: [
+      kind: 'field',
+      id: 'a-desktop',
+      placements: [
         {
-          fraction: 0.2,
-          cell: {
-            kind: 'mount', id: 'a-rail',
-            molecule: {
-              id: 'm-conversations',
-              title: 'Conversations',
-              atoms: [{ id: 'a-conversations', atom: 'lambda.chat.conversations', props: {} }],
+          z: 1,
+          /*
+            Where it sits when it is not full screen.
+
+            Inset rather than filling the desktop, so leaving full screen reads as "this is a
+            card" and not as a window that failed to close -- but not so inset that the card
+            stops working. The first try gave the conversations rail 149 pixels against a
+            declared minimum of 150, and it correctly drew its own name instead of a list.
+            Technically right, useless in practice: a card you dragged out of full screen should
+            be a thing you can use, not a thing you must immediately resize.
+          */
+          x: 0.05, y: 0.07, width: 0.76, height: 0.82,
+          molecule: {
+            id: 'm-antimatter',
+            title: 'Antimatter',
+            /*
+              A layout card: it holds a region instead of atoms. The atoms are inside the region,
+              which is exactly why they go with it -- full screen, dragged across the desktop, or
+              rolled up to its title, the three pieces travel together because they are one card.
+            */
+            layout: {
+              kind: 'split', id: 'a-root', direction: 'row',
+              children: [
+                {
+                  fraction: 0.2,
+                  cell: {
+                    kind: 'mount', id: 'a-rail',
+                    molecule: {
+                      id: 'm-conversations',
+                      title: 'Conversations',
+                      atoms: [{ id: 'a-conversations', atom: 'lambda.chat.conversations', props: {} }],
+                    },
+                  },
+                },
+                {
+                  fraction: 0.8,
+                  cell: {
+                    kind: 'split', id: 'a-centre', direction: 'column',
+                    children: [
+                      {
+                        fraction: 0.76,
+                        cell: {
+                          kind: 'mount', id: 'a-transcript',
+                          molecule: {
+                            id: 'm-transcript',
+                            title: 'Transcript',
+                            atoms: [{ id: 'a-transcript-atom', atom: 'lambda.chat.transcript', props: {} }],
+                          },
+                        },
+                      },
+                      {
+                        fraction: 0.24,
+                        cell: {
+                          kind: 'mount', id: 'a-composer',
+                          molecule: {
+                            id: 'm-composer',
+                            title: 'Composer',
+                            atoms: [{ id: 'a-composer-atom', atom: 'lambda.chat.composer', props: {} }],
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
             },
-          },
-        },
-        {
-          fraction: 0.8,
-          cell: {
-            kind: 'split', id: 'a-centre', direction: 'column',
-            children: [
-              {
-                fraction: 0.76,
-                cell: {
-                  kind: 'mount', id: 'a-transcript',
-                  molecule: {
-                    id: 'm-transcript',
-                    title: 'Transcript',
-                    atoms: [{ id: 'a-transcript-atom', atom: 'lambda.chat.transcript', props: {} }],
-                  },
-                },
-              },
-              {
-                fraction: 0.24,
-                cell: {
-                  kind: 'mount', id: 'a-composer',
-                  molecule: {
-                    id: 'm-composer',
-                    title: 'Composer',
-                    atoms: [{ id: 'a-composer-atom', atom: 'lambda.chat.composer', props: {} }],
-                  },
-                },
-              },
-            ],
           },
         },
       ],
     },
+    /*
+      Full screen on opening, so somebody who installed a chat application gets a chat
+      application. The desktop is underneath the whole time, one Escape away -- discovered rather
+      than configured, which is the only way a default can be both honest and quiet.
+    */
+    stage: { molecules: ['m-antimatter'], mode: 'single' },
   };
 }
 

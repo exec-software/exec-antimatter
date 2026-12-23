@@ -27,7 +27,7 @@
  * own frame, its own roll-up, its own rule, and now the person is maintaining a hierarchy they
  * never asked for. Grouping is a way of reading one region, not a way of making more of them.
  */
-import type { Molecule } from './lattice';
+import { atomsOf, type Molecule } from './lattice';
 
 export const SORTS = ['placed', 'name', 'kind', 'newest'] as const;
 export type Sort = (typeof SORTS)[number];
@@ -48,7 +48,7 @@ export interface Rule {
 /** What a molecule is called, for sorting. Its own title, or the atom it holds. */
 export function nameOf(molecule: Molecule): string {
   if (molecule.title) return molecule.title;
-  const first = molecule.atoms[0];
+  const first = atomsOf(molecule)[0];
   return first ? first.atom : molecule.id;
 }
 
@@ -69,7 +69,7 @@ export function nameOf(molecule: Molecule): string {
  * available statement of what belongs with what, and it costs nothing to read.
  */
 export function kindOf(molecule: Molecule): string {
-  const first = molecule.atoms[0];
+  const first = atomsOf(molecule)[0];
   if (!first) return 'region';
   const parts = first.atom.split('.');
   return parts.length >= 3 ? parts.slice(0, -1).join('.') : first.atom;

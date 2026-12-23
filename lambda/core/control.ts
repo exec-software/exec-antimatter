@@ -22,7 +22,7 @@
  * actor is a person -- so the ledger is a complete account of what happened to this surface,
  * rather than an account of what the agents did while the person's changes went unrecorded.
  */
-import { type Lattice, moleculesOf, walkCells } from './lattice';
+import { atomsOf, type Lattice, moleculesOf, walkCells } from './lattice';
 import { type Operation, applyOperation } from './operations';
 import type { Actor, Consequence, Entry, Policy, Verdict } from './policy';
 
@@ -111,8 +111,8 @@ export function inspect(lattice: Lattice): Inspection {
   // Walked rather than taken from `allAtoms`, because an atom on its own does not say which
   // molecule holds it, and "where is this" is the first thing anybody debugging wants.
   for (const molecule of everyMolecule(lattice)) {
-    molecules.push({ id: molecule.id, title: molecule.title, atoms: molecule.atoms.length });
-    for (const instance of molecule.atoms) {
+    molecules.push({ id: molecule.id, title: molecule.title, atoms: atomsOf(molecule).length });
+    for (const instance of atomsOf(molecule)) {
       atoms.push({
         instance: instance.id,
         atom: instance.atom,

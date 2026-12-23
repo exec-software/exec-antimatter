@@ -440,6 +440,19 @@
   card that blacks it out turns the surface into a stack of panels. 0.86 is where text became
   reliably readable over body copy in the worst case, which is the only test that matters here.
 */
+/*
+  A card on the desktop needs an edge.
+
+  It had a background and nothing else, which works while the desktop is plain and fails the
+  moment anything is behind it: the contents read as loose text lying on the surface rather than
+  as one thing you can pick up. The edge is what says "this is a card", and on a free desktop
+  that is the whole claim.
+*/
+.lam-cell[data-floating='true'] {
+  box-shadow: 0 0 0 1px rgb(var(--lam-line) / 0.55), 0 8px 24px rgb(0 0 0 / 0.28);
+  border-radius: 2px;
+}
+
 .lam-cell[data-floating='true'] {
   background: rgb(var(--lam-field) / 0.86);
   backdrop-filter: blur(2px);

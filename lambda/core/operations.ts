@@ -16,6 +16,7 @@ import {
   STAGE_MODES, TILE_ARRANGEMENTS,
   findAtom, findCell, findMolecule, isField, isMount, isSplit, isTile, moleculesOf,
   normalizeFractions, parentOf, replaceCell, walkCells,
+  atomsOf,
 } from './lattice';
 import {
   type Bond, type Endpoint, type Port,
@@ -186,7 +187,7 @@ function moleculeIds(lattice: Lattice): Set<string> {
     ids.add(cell.id);
     for (const molecule of moleculesOf(cell)) {
       ids.add(molecule.id);
-      for (const atom of molecule.atoms) ids.add(atom.id);
+      for (const atom of atomsOf(molecule)) ids.add(atom.id);
     }
   }
   return ids;
@@ -194,7 +195,7 @@ function moleculeIds(lattice: Lattice): Set<string> {
 
 /** The ids a card brings with it, its own layout included. */
 function idsWithin(molecule: Molecule): string[] {
-  const ids = [molecule.id, ...(molecule.atoms ?? []).map((atom) => atom.id)];
+  const ids = [molecule.id, ...atomsOf(molecule).map((atom) => atom.id)];
   if (molecule.layout) {
     for (const cell of walkCells(molecule.layout)) {
       ids.push(cell.id);
@@ -299,7 +300,7 @@ export function applyOperation(
         this from JSON -- an agent, a shipped arrangement, a saved document from an older
         version -- would hit it.
       */
-      const atoms = operation.molecule.atoms ?? [];
+      const atoms = [...atomsOf(operation.molecule)];
       if (!atoms.length && !operation.molecule.layout) {
         return refuse('a molecule holds at least one atom, or a layout');
       }
@@ -428,11 +429,11 @@ export function applyOperation(
       if (source.molecule.layout || target.molecule.layout) {
         return refuse('a layout card holds a region, so it does not snap together with a card');
       }
-      const arriving = source.molecule.atoms;
+      const arriving = atomsOf(source.molecule);
       const lifted = withoutMolecule(lattice.root, operation.source);
       return settle(mapMolecule(lifted, operation.target, (molecule) => ({
         ...molecule,
-        atoms: operation.before ? [...arriving, ...molecule.atoms] : [...molecule.atoms, ...arriving],
+        atoms: operation.before ? [...arriving, ...atomsOf(molecule)] : [...atomsOf(molecule), ...arriving],
         arrangement: operation.arrangement ?? molecule.arrangement ?? 'stack',
       })));
     }
@@ -440,10 +441,10 @@ export function applyOperation(
     case 'detach-atom': {
       const found = findAtom(lattice, operation.atom);
       if (!found) return refuse(`no atom ${operation.atom}`);
-      if (found.molecule.atoms.length < 2) return refuse('that card is already on its own');
-      const atom = found.molecule.atoms.find((entry) => entry.id === operation.atom)!;
+      if (atomsOf(found.molecule).length < 2) return refuse('that card is already on its own');
+      const atom = atomsOf(found.molecule).find((entry) => entry.id === operation.atom)!;
       const thinned = mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
-        ...molecule, atoms: molecule.atoms.filter((entry) => entry.id !== operation.atom),
+        ...molecule, atoms: atomsOf(molecule).filter((entry) => entry.id !== operation.atom),
       }));
       // findCell takes a lattice; here the tree has already been changed, so walk that.
       const cell = [...walkCells(thinned)].find((entry) => entry.id === found.cell.id);
@@ -537,7 +538,7 @@ export function applyOperation(
         return refuse(`${operation.atom.id} is already on this lattice`);
       }
       return settle(mapMolecule(lattice.root, operation.molecule, (molecule) => {
-        const atoms = [...molecule.atoms];
+        const atoms = [...atomsOf(molecule)];
         atoms.splice(operation.index ?? atoms.length, 0, operation.atom);
         return { ...molecule, atoms };
       }));
@@ -549,11 +550,11 @@ export function applyOperation(
       // Removing the last atom removes the molecule: an empty molecule is not a legal lattice,
       // and leaving a titled husk behind would be a thing on screen with nothing in it. A layout
       // card is the exception -- its region is its content, so it survives losing every atom.
-      if (found.molecule.atoms.length === 1 && !found.molecule.layout) {
+      if (atomsOf(found.molecule).length === 1 && !found.molecule.layout) {
         return settle(withoutMolecule(lattice.root, found.molecule.id));
       }
       return settle(mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
-        ...molecule, atoms: molecule.atoms.filter((atom) => atom.id !== operation.atom),
+        ...molecule, atoms: atomsOf(molecule).filter((atom) => atom.id !== operation.atom),
       })));
     }
 
@@ -615,7 +616,7 @@ export function applyOperation(
       if (!found) return refuse(`no atom ${operation.atom}`);
       return settle(mapMolecule(lattice.root, found.molecule.id, (molecule) => ({
         ...molecule,
-        atoms: molecule.atoms.map((atom) =>
+        atoms: atomsOf(molecule).map((atom) =>
           (atom.id === operation.atom ? { ...atom, props: { ...operation.props } } : atom)),
       })));
     }
