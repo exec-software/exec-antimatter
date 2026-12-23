@@ -277,3 +277,57 @@
 @media (prefers-reduced-motion: reduce) {
   .lam-swapped, .lam-swapped::after { animation: none; }
 }
+
+/*
+ * A card that has something to say.
+ *
+ * The card itself changes, rather than a message appearing somewhere else about it. On a surface
+ * where the system knows things the person does not -- a scan found something, a job failed, a
+ * process is behaving oddly -- the card is already the thing they associate with that work, so it
+ * is the honest place to put the news. A corner toast makes them work out which card it meant.
+ *
+ * Colour is carried on the frame rather than the content. What is inside a card may be a game, a
+ * video, a foreign application that has never heard of this theme and cannot be tinted; the frame
+ * is the one part the surface always owns.
+ */
+.lam-notice { --lam-attention: 196 142 36; }
+.lam-alert  { --lam-attention: 198 54 44; }
+
+.lam-notice,
+.lam-alert {
+  box-shadow: inset 0 0 0 1px rgb(var(--lam-attention) / 0.75);
+}
+
+.lam-notice .lam-corners span,
+.lam-alert .lam-corners span {
+  border-color: rgb(var(--lam-attention)) !important;
+}
+
+/* The corners stay up while something is wrong: a boundary that faded would take the news with it. */
+.lam-notice .lam-corners,
+.lam-alert .lam-corners {
+  opacity: 1;
+  animation: none;
+}
+
+/*
+ * Pulsing is asked for separately from how bad it is.
+ *
+ * Tying the two together is how everything important ends up stealing attention, and then how
+ * people learn to ignore the important things. Slow on purpose -- this has to be survivable for
+ * as long as the condition lasts, which may be hours.
+ */
+@keyframes lam-attention-pulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px rgb(var(--lam-attention) / 0.75); }
+  50%      { box-shadow: inset 0 0 0 2px rgb(var(--lam-attention) / 1); }
+}
+
+.lam-flashing {
+  animation: lam-attention-pulse 1.8s ease-in-out infinite;
+}
+
+.lambda[data-lambda-motion='still'] .lam-flashing { animation: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lam-flashing { animation: none; }
+}

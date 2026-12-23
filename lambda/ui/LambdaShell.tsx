@@ -29,8 +29,10 @@ import { Reactor } from './Reactor';
 import { Background } from './Background';
 import { Settings } from './Settings';
 import { createHarness, installHarness } from './harness';
+import { inspect } from '../core/control';
 import { watchRuntimeFailures, watchTransport } from './reloads';
 import { useSurfaceSwapped } from './swapped';
+import { Notices } from './Notices';
 import { reportReloadsToImpulse } from './impulse-reload';
 import { storeMotion, storedMotion, type MotionMode } from './motion';
 import { Stage } from './Stage';
@@ -247,6 +249,12 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     dispatch the pointer uses, and is answered by the same policy -- see `harness.ts` for why
     permission belongs here rather than in the model being asked to behave.
   */
+  /* What is on the page right now, so a notice can tell whether it has a card to live on. */
+  const present = useMemo(
+    () => new Set(inspect(lattice).molecules.map((molecule) => molecule.id)),
+    [lattice],
+  );
+
   const harness = useMemo(
     () => createHarness(() => latestLattice.current, dispatch),
     [dispatch],
@@ -381,6 +389,11 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         <Background />
         <CellView cell={lattice.root} />
         <Stage />
+        {/*
+          Only what has nowhere better to go. Everything about a card on the page is shown on
+          that card instead -- see `attention.ts`.
+        */}
+        <Notices present={present} />
         <Settings
           open={settings}
           onClose={() => showSettings(false)}

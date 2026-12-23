@@ -40,6 +40,8 @@ import type { Lattice } from '../core/lattice';
 import type { Operation } from '../core/operations';
 import { atomGeneration, canRevertAtom, catalogue, revertAtom } from './registry';
 import { reloadHealth, reloads } from './reloads';
+import { clearNotice, currentNotices, raiseNotice } from './attention';
+import type { Notice } from '../core/attention';
 
 /**
  * Who is driving, when the caller does not say.
@@ -79,6 +81,16 @@ export interface Harness extends Control {
   /** Put an atom back to the implementation that was running before the last swap. */
   revert(atom: string): ReturnType<typeof revertAtom>;
   canRevert(atom: string): boolean;
+  /**
+   * Say that something needs looking at.
+   *
+   * The system knows things the person does not -- a scan found something, a job failed, a
+   * process is behaving oddly -- and this is how it says so as part of the interface rather than
+   * beside it. Given a `subject` the card itself changes; without one it goes to the corner.
+   */
+  notice(notice: Omit<Notice, 'at'> & { at?: number }): void;
+  clearNotice(key: string): void;
+  notices(): readonly Notice[];
 }
 
 export interface BoundHarness {
@@ -145,6 +157,9 @@ export function createHarness(
     reloads,
     revert: revertAtom,
     canRevert: canRevertAtom,
+    notice: raiseNotice,
+    clearNotice,
+    notices: currentNotices,
     atoms: () => catalogue().map((spec) => ({
       id: spec.id,
       title: spec.title,

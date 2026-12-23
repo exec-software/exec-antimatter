@@ -19,6 +19,7 @@ import { AboveIcon, CloseIcon, FullScreenIcon } from './icons';
 import { Framed } from './frame';
 import { atomGeneration, atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
 import { useSwapped } from './swapped';
+import { attentionFor, attentionRevision, isFlashing, subscribeAttention } from './attention';
 import { useLatticeStore } from './lattice-state';
 
 /** The atom id a Reactor drag carries. */
@@ -209,7 +210,26 @@ function DockPreview({ zone }: { zone: DockZone }) {
  * cramped cell shows the name instead, because a gauge at 40 pixels is noise wearing a gauge's
  * clothes.
  */
+/**
+ * What is being said about this card right now, as a class.
+ *
+ * Subscribed rather than read once: a notice arrives while the card is already on screen, which
+ * is the entire point of it -- something the system learned after the page was drawn.
+ */
+export function useAttentionClass(molecule: string): string {
+  useSyncExternalStore(subscribeAttention, attentionRevision, () => 0);
+  const level = attentionFor(molecule);
+  const flashing = isFlashing(molecule);
+  return `${level === 'alert' ? 'lam-alert' : level === 'notice' ? 'lam-notice' : ''} ${flashing ? 'lam-flashing' : ''}`.trim();
+}
+
 export function MoleculeView({ molecule }: { molecule: Molecule }) {
+  const attention = useAttentionClass(molecule.id);
+  /*
+    Here rather than only on a free-floating card. A molecule in a mount is just as capable of
+    having something wrong with it, and the first wiring put this on `Placed` alone -- so the
+    shipped Antimatter arrangement, which is mounts all the way down, could not go amber at all.
+  */
   /*
     Repaint when the registry changes, so code swapped underneath a card reaches the card.
     `renderAtom` reads the registry at call time and always has, but nothing was asking it to
@@ -236,7 +256,7 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
   // inside a dashboard behave exactly like one at the top level, splitting and all.
   if (molecule.layout) {
     return (
-      <div ref={frame} className="h-full min-h-0 w-full min-w-0">
+      <div ref={frame} className={`h-full min-h-0 w-full min-w-0 ${attention}`}>
         <CellView cell={molecule.layout} />
       </div>
     );
@@ -244,7 +264,7 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
 
   const many = molecule.atoms.length > 1;
   return (
-    <div ref={frame} className="flex h-full min-h-0 w-full min-w-0 flex-col">
+    <div ref={frame} className={`flex h-full min-h-0 w-full min-w-0 flex-col ${attention}`}>
       {molecule.atoms.map((instance) => {
         const spec = atomSpec(instance.atom);
         const minimum = spec?.size.minPixels;
