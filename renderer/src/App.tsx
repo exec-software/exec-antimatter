@@ -408,7 +408,17 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const openPreview = previewSelection?.threadId === activeThreadId ? previewSelection.preview : null;
   const [conversationWidth, setConversationWidth] = useState(0);
   const [restartPreparing, setRestartPreparing] = useState<{ requestId: string; version: string } | null>(null);
-  const conversationAreaRef = useRef<HTMLDivElement>(null);
+  /*
+    The conversation area, as an element rather than a ref.
+
+    A ref plus an effect only attaches the observer if the element happens to be mounted the one
+    time the effect runs. The area now lives inside whatever the shell renders -- a card under
+    Lambda, which mounts after the shell -- so the ref was null when the effect looked, the
+    width stayed zero, and the panel of runs "did not fit" beside a conversation nine hundred
+    pixels wide. A callback ref re-runs the effect whenever the element itself changes, which is
+    the question actually being asked.
+  */
+  const [conversationArea, setConversationArea] = useState<HTMLDivElement | null>(null);
   const appRootRef = useRef<HTMLDivElement>(null);
 
   const toolWindows = useToolWindowLayout();
@@ -1785,12 +1795,12 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
 
   // How much room the conversation has decides whether the panel fits beside it.
   useEffect(() => {
-    const area = conversationAreaRef.current;
-    if (!area || typeof ResizeObserver === 'undefined') return;
+    if (!conversationArea || typeof ResizeObserver === 'undefined') return;
+    setConversationWidth(conversationArea.getBoundingClientRect().width);
     const observer = new ResizeObserver(([entry]) => setConversationWidth(entry.contentRect.width));
-    observer.observe(area);
+    observer.observe(conversationArea);
     return () => observer.disconnect();
-  }, [page]);
+  }, [conversationArea]);
 
   const handleSelectProject = (projectId: string) => {
     setActiveProjectId(projectId);
@@ -2590,25 +2600,81 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     /*
       The conversation area, not only the messages.
 
-      An empty conversation is a state the application has something to say about -- what this
-      install can do, whether a model is configured, where the workspace is -- and handing over
-      only `renderConversation` meant Lambda showed a blank card to exactly the person who needs
-      that most: somebody opening Antimatter for the first time.
+      Everything that happens *over* a conversation is in here: the empty state, the panel of
+      runs beside the transcript, the sheet for one subagent, the connected-chats panel, and the
+      record of failures this conversation has collected. Each of those was written as a sibling
+      of the transcript in the legacy chat area, which is a layout fact, not a meaning -- so
+      handing over the messages alone left four things that exist, are reachable by keyboard or
+      by a button elsewhere, and had nowhere at all to appear.
+
+      An empty conversation belongs here for the same reason: it is a state the application has
+      something to say about, and a surface handed only the messages would show a blank card to
+      exactly the person who needs that most.
+
+      The wrapper is measured and positioned. Measured, because how much room the conversation
+      has is what decides whether the runs panel fits beside it -- under Lambda that is the
+      card's width, and the observer was on a div the legacy shell alone rendered, so the width
+      was zero and the panel never fitted. Positioned, because the overlay places itself against
+      its nearest positioned ancestor, which should be this area and not whatever the shell
+      happens to have.
     */
-    transcript: emptyState
-      ? (
-        <EmptyState
-          seed={activeThread?.createdAt ?? 0}
-          hasSources={providers.length > 0}
-          workspace={access.directory}
-          name={person?.name || null}
-        />
-      )
-      : renderConversation(activeThread!),
+    transcript: (
+      <>
+        <div
+          ref={setConversationArea}
+          /*
+            Room to scroll clear of a prompt that floats over the conversation. That is a legacy
+            arrangement: under Lambda the composer is a card of its own and overlaps nothing, so
+            the padding would be a gap with nothing in it.
+          */
+          className={`relative min-h-0 flex-1 overflow-hidden ${lambdaSurface || promptDock ? '' : 'pb-28'}`}
+          style={!lambdaSurface && !promptDock && resolvedProvider?.id === HAG_SOURCE_ID
+            ? { paddingBottom: hagComposerHeight + 16 }
+            : undefined}
+        >
+          {emptyState ? (
+            <EmptyState
+              seed={activeThread?.createdAt ?? 0}
+              hasSources={providers.length > 0}
+              workspace={access.directory}
+              name={person?.name || null}
+            />
+          ) : renderConversation(activeThread!)}
+
+          {activeThread && !coordinationOpen && !emptyState && (
+            <ConversationOverlay panelShown={panelShown} panelWidth={panelWidth} sheetWidth={sheetWidth}
+              messages={activeThread.messages} isActive={activeThreadIsStreaming}
+              taskId={openSubagentId} subagent={openSubagent} onOpenSubagent={showSubagent}
+              onCloseSubagent={() => setOpenSubagentId(null)} onAttach={() => composerRef.current?.openFiles()} />
+          )}
+          {activeThread && <ChatCoordinationPanel
+            api={window.electronAPI.chatCoordination}
+            threadId={activeThread.id} threadTitle={activeThread.title} workspaceKey={activeThread.directory ?? ''}
+            open={coordinationOpen} running={activeThreadIsStreaming}
+            canContinue={hydrated && !!resolvedProvider && !!selectedModel && !sourceLoading && !sourceUnreachable && !restartPreparing}
+            beforeLoad={checkpointForCoordination} onPendingChange={updateCoordinationPending}
+            onOpenThread={(id) => { if (threads.some((thread) => thread.id === id)) handleSelectThread(id); }}
+            onContinue={() => handleSubmit('Continue with the notes from connected chats.', [])}
+            onClose={() => setCoordinationOpen(false)}
+          />}
+        </div>
+        <ChatDiagnostics messages={activeThread?.messages ?? []} />
+      </>
+    ),
     /* What the application is saying about this turn: speed, context, and anything that failed. */
     status: (
       <ChatHeader
         assistantName={assistant.name}
+        /*
+          The toggle for connected chats, which is only honest now that the panel it opens
+          renders in both shells. A button that opens nothing is worse than an absent one, so
+          while the panel was legacy-only this was deliberately left off.
+        */
+        coordination={activeThread && window.electronAPI.chatCoordination ? {
+          open: coordinationOpen,
+          pending: coordinationPending.threadId === activeThread.id ? coordinationPending.count : 0,
+          onToggle: () => setCoordinationOpen((current) => !current),
+        } : undefined}
         stats={activeTurn.stats}
         inference={activeInferenceEvents[activeInferenceEvents.length - 1]?.metrics}
         sessionStartedAt={sessionStartedAt}
@@ -2776,33 +2842,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
                   <div className="shrink-0 border-b border-line bg-surface-2 px-3 py-0.5 empty:hidden">
                     <PluginToolbar location="chat" />
                   </div>
-                  <div ref={conversationAreaRef}
-                    // A floating prompt sits over this, so the transcript needs room to scroll
-                    // clear of it; in the band it has its own row and needs none.
-                    className={`relative flex-1 overflow-hidden ${promptDock ? '' : 'pb-28'}`}
-                    style={!promptDock && resolvedProvider?.id === HAG_SOURCE_ID ? { paddingBottom: hagComposerHeight + 16 } : undefined}>
-                      {/* The same node Lambda is handed: one conversation area, two shells. */}
-                      {chatSurface.transcript}
-
-                      {activeThread && !coordinationOpen && !emptyState && (
-                        <ConversationOverlay panelShown={panelShown} panelWidth={panelWidth} sheetWidth={sheetWidth}
-                          messages={activeThread.messages} isActive={activeThreadIsStreaming}
-                          taskId={openSubagentId} subagent={openSubagent} onOpenSubagent={showSubagent}
-                          onCloseSubagent={() => setOpenSubagentId(null)} onAttach={() => composerRef.current?.openFiles()} />
-                      )}
-                      {activeThread && <ChatCoordinationPanel
-                        api={window.electronAPI.chatCoordination}
-                        threadId={activeThread.id} threadTitle={activeThread.title} workspaceKey={activeThread.directory ?? ''}
-                        open={coordinationOpen} running={activeThreadIsStreaming}
-                        canContinue={hydrated && !!resolvedProvider && !!selectedModel && !sourceLoading && !sourceUnreachable && !restartPreparing}
-                        beforeLoad={checkpointForCoordination} onPendingChange={updateCoordinationPending}
-                        onOpenThread={(id) => { if (threads.some((thread) => thread.id === id)) handleSelectThread(id); }}
-                        onContinue={() => handleSubmit('Continue with the notes from connected chats.', [])}
-                        onClose={() => setCoordinationOpen(false)}
-                      />}
-                  </div>
-
-                  <ChatDiagnostics messages={activeThread?.messages ?? []} />
+                  {/* The same node Lambda is handed: one conversation area, two shells. */}
+                  {chatSurface.transcript}
 
                   {steerElement}
                   {voiceElement}

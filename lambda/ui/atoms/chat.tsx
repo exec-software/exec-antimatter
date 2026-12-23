@@ -120,7 +120,7 @@ export function Transcript({ instance }: { instance: { id: string } }) {
         container is the whole chat area -- and without this the transcript drew over the strip
         above it, which looked like the strip was missing rather than covered.
       */}
-      <div className="lam-hosted relative min-h-0 flex-1 overflow-auto">{chat.transcript}</div>
+      <div className="lam-hosted relative flex min-h-0 flex-1 flex-col overflow-hidden">{chat.transcript}</div>
     </div>
   );
 }

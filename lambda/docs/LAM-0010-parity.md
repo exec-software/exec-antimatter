@@ -77,7 +77,11 @@ Checked in a running install unless marked.
 - **The conversation itself.** Transcript, tool calls, streaming, and all five readings:
   Transcript, Atlas, Research, Code, Flow.
 - **An empty conversation**, with what the application has to say about it.
-- **A failed turn**, as a notice on the transcript's own card.
+- **A failed turn**, as a notice on the transcript's own card -- and every earlier failure this
+  conversation collected, under Diagnostics at the foot of it.
+- **What happened beside the conversation**: the panel of outputs, sources and running
+  subagents, the sheet for one subagent, and the connected-chats panel with its toggle on the
+  readout.
 - **Writing and sending**, with attachments, the model picker, access, folders; steering a
   running turn; the voice panel.
 - **The sixteen screens**, each as a card, each still able to leave and to open another.
@@ -94,18 +98,17 @@ Checked in a running install unless marked.
 - **Arrangements**: saved, named, described, searched, switched by chord with a switcher that
   says where you landed.
 
-## Not reached
+## Not ported, and why
 
-Named, with what it would take, so nobody has to rediscover them.
+Nothing in the list above is missing by accident. What is left is a short list of things that
+were deliberately not carried across, and one that nothing installed here exercises yet.
 
-| Missing | What it is | Why it is survivable, and what it needs |
+| Not ported | What it is | Why |
 | --- | --- | --- |
-| Subagent inspector | The overlay in the legacy chat area for following an agent's work | The Agents panel is adopted and shows the same runs. Needs the overlay to stop measuring the legacy layout before it can be a card. |
-| Connected chats | The coordination panel, for a chat that is talking to another | Not reachable under Lambda at all: the panel is drawn by the legacy chat area, and the readout is handed over without its toggle rather than with a button that opens nothing. The honest fix is the panel as an atom. |
-| Chat diagnostics | A developer overlay on the transcript | Developer-only; the instruments panel covers most of it. |
 | Docked prompt | The composer docking to an edge of the window | Lambda's answer is that you put the card where you want it, which is the same freedom by another route. Deliberately not ported. |
 | Tool windows | Dock, stripe, floating layer | Replaced, not missing: every panel is an atom and goes where you drop it. |
 | Window chrome | The legacy title bar | Replaced by Lambda's bar. |
+| A plugin's custom toolbar | A plugin may contribute a React component to a toolbar, not only actions | Its *actions* are commands; a component has no command to be. Nothing installed uses one, so this is a gap on paper -- but the first plugin that does will be invisible, and the fix is a toolbar's component as an atom. |
 
 ## The documents themselves
 
