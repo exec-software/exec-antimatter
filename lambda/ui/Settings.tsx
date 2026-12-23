@@ -15,6 +15,8 @@ import { useEffect, type ReactNode } from 'react';
 import { PRESETS } from '../core/presets';
 import { BackgroundSettings } from './BackgroundSettings';
 import { forgetStoredLattice, useLatticeStore } from './lattice-state';
+import { Keys } from './Keys';
+import { DEFAULT_KEYS, type Keymap } from '../core/keys';
 import { CloseIcon } from './icons';
 import { MOTION_MODES, type MotionMode } from './motion';
 
@@ -47,7 +49,7 @@ function Choice({ title, hint, onClick }: { title: string; hint?: string; onClic
 
 export function Settings({
   open, onClose, theme, onTheme, motion, onMotion, snapMode, onSnapMode, onLegacy,
-  developer, onDeveloper,
+  developer, onDeveloper, keymap, onKeymap,
 }: {
   open: boolean;
   onClose(): void;
@@ -60,6 +62,8 @@ export function Settings({
   onLegacy(): void;
   developer: boolean;
   onDeveloper(next: boolean): void;
+  keymap: Keymap;
+  onKeymap(next: Keymap): void;
 }) {
   const { lattice, replace } = useLatticeStore();
 
@@ -139,6 +143,14 @@ export function Settings({
             title="Forget this arrangement"
             hint="Starts again from a blank page. The others you saved are kept."
             onClick={() => { forgetStoredLattice(); window.location.reload(); }}
+          />
+        </Section>
+
+        <Section title="Keys">
+          <Keys
+            keymap={keymap}
+            onChange={onKeymap}
+            onReset={() => onKeymap(DEFAULT_KEYS)}
           />
         </Section>
 

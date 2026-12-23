@@ -39,6 +39,8 @@ import { useWires } from './flow';
 import { Launcher } from './Launcher';
 import { SORTS, type Sort } from '../core/fences';
 import { anyCleared } from '../core/lattice';
+import { actionFor } from '../core/keys';
+import { shouldHandle, storedKeymap, storeKeymap } from './keymap';
 import { installShipped } from './installed';
 import { Wiring } from './Wiring';
 import { Notices } from './Notices';
@@ -301,6 +303,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     exist. Everything the instruments show is recorded all the time -- see `developer.ts`.
   */
   const [developer, setDeveloper] = useState(storedDeveloper);
+  const [keymap, setKeymap] = useState(storedKeymap);
   useEffect(mirrorConsole, []);
   /* What ships with the surface. Declared the same way a third-party package would be. */
   useEffect(installShipped, []);
@@ -430,21 +433,40 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setPalette((open) => !open);
-      }
-      // Escape is what everyone already presses to leave something that filled the screen.
-      if (event.key === 'Escape') dispatch({ kind: 'unstage-molecule', molecule: null });
-      // The overview, in the place the desktops put it: one chord away, over everything.
-      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
-        event.preventDefault();
-        setViews((shown) => !shown);
+      if (!shouldHandle(event)) return;
+      const action = actionFor(event, keymap);
+      if (!action) return;
+      /*
+        One press, one action, decided by a map rather than by a run of `if`s.
+
+        What this replaces had a bug the old shape almost guaranteed: the palette's branch
+        checked ctrl and the key without excluding shift, so ctrl-shift-K opened the palette and
+        the overview at once. Nobody wrote that -- it fell out of matching loosely.
+      */
+      event.preventDefault();
+      switch (action) {
+        case 'palette': setPalette((open) => !open); break;
+        case 'arrangements': showViews(!views); break;
+        case 'launcher': setReactor((open) => !open); break;
+        case 'settings': showSettings(!settings); break;
+        case 'instruments': if (developer) setInstruments((open) => !open); break;
+        case 'wiring': {
+          const next = layer === 'wiring' ? 'desktop' : 'wiring';
+          setLayer(next);
+          rememberLayer(next);
+          break;
+        }
+        // Escape is what everyone already presses to leave something that filled the screen.
+        case 'leave': dispatch({ kind: 'unstage-molecule', molecule: null }); break;
+        case 'stage': if (selected) dispatch({ kind: 'stage-molecule', molecule: selected }); break;
+        case 'clear': dispatch({ kind: 'clear-surface', cleared: !anyCleared(lattice) }); break;
+        case 'undo': undo(); break;
+        case 'redo': redo(); break;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch]);
+  }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo]);
 
   const selection = useMemo(() => ({ selected, onSelect: setSelected, snapMode }), [selected, snapMode]);
 
@@ -499,6 +521,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onSnapMode={onSnapMode}
           developer={developer}
           onDeveloper={(next) => { setDeveloper(next); storeDeveloper(next); if (!next) setInstruments(false); }}
+          keymap={keymap}
+          onKeymap={(next) => { setKeymap(next); storeKeymap(next); }}
           onLegacy={() => { void returnToLegacy(); }}
         />
         <Views open={views} onClose={() => showViews(false)} />
