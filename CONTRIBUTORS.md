@@ -1,14 +1,33 @@
+<!-- Copyright (C) 2008 - 2026 Execute Software.  All rights reserved.
+SPDX-License-Identifier: MIT -->
+
 # Contributors
 
-Antimatter is developed by Execute Software and its contributors.
+Antimatter is made by **Execute Software**, a family-owned and operated
+company, with its supporting team and the community.
 
-## Execute Software core contributors
+Roles below are credited the way they are credited on the work itself. A person
+appears under every role they held, and a project credits only the roles that
+project actually used.
 
-- Nathan Young
+## Core team
+
+- **Programming** — Eli Young, Nathan Young
+- **Art** — Evie Young
+- **Human Resources & Operations** — Elizabeth Young
+
+## Supporting team
+
+Recognised for sustained contribution and support to Execute Software work
+without being on the core team.
+
 - George Gilbert
 - Ryan Nierman
-- Elizabeth Young
-- Eli Young
+
+## Special thanks
+
+- Jennifer Young
+- Lance Young
 
 ## Community contributors
 
