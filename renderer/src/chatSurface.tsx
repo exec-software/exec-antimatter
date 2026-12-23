@@ -28,6 +28,38 @@ export interface ChatEntry {
   messages?: number;
 }
 
+/**
+ * How a surface shows one of the host's pages.
+ *
+ * Both halves are the surface's business, not the page's. A page that knew it was closing by
+ * going back to the chat would be a page that cannot be a card, and a page that opened another
+ * page by setting a route would be a page that only works in a shell with routes.
+ */
+export interface PageControls {
+  /** This surface is finished with the page: go back, or close the card it is in. */
+  leave(): void;
+  /** Open another of the host's pages, however this surface shows pages. */
+  open(id: string): void;
+}
+
+/**
+ * One of the application's own screens.
+ *
+ * The same argument as the transcript and the composer, applied to the rest of the application:
+ * the host renders it, the surface places it. Settings, the model library, the whiteboard and
+ * the rest are the host's pages in both interfaces -- declared once, here, so that the legacy
+ * shell's route and a Lambda card are two ways of showing one thing rather than two copies of
+ * it drifting apart.
+ */
+export interface HostPage {
+  id: string;
+  /** What it is called, wherever it is listed. */
+  title: string;
+  /** One sentence, for a catalogue that has to say what a thing is for. */
+  says: string;
+  render(controls: PageControls): ReactNode;
+}
+
 export interface ChatSurface {
   /** The transcript for the active conversation, in whichever view mode is selected. */
   transcript: ReactNode;
@@ -50,6 +82,14 @@ export interface ChatSurface {
   streaming: boolean;
   /** The active conversation's title, for a card that wants to name itself. */
   title: string;
+  /**
+   * The application's own pages, for a surface that can place them.
+   *
+   * Optional, so that a host which has none -- or a fixture -- is still a host. A surface reads
+   * this and offers what it finds; it does not carry a list of the pages it expects, because a
+   * list like that is wrong the first time the application grows a screen.
+   */
+  pages?: readonly HostPage[];
 }
 
 const ChatSurfaceContext = createContext<ChatSurface | null>(null);

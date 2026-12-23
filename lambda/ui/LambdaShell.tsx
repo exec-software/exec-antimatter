@@ -48,6 +48,8 @@ import { Screensaver, idleSeconds, useIdle } from './Screensaver';
 import { Views } from './Views';
 import { registerNativeAtoms } from './atoms';
 import { adoptPluginToolWindows } from './registry';
+import { adoptHostPages } from './host-pages';
+import { useChatSurface } from '../../renderer/src/chatSurface';
 import { installPluginPackages } from './plugin-packages';
 import './theme.css';
 
@@ -483,6 +485,22 @@ export function LambdaShell() {
     adoptPluginToolWindows();
     installPluginPackages();
   }, [plugins]);
+
+  /*
+    The application's own screens, adopted the same way its panels are.
+
+    Keyed on what the list says rather than on the list itself: the host rebuilds it every render
+    -- it holds rendered content, so it must -- and re-registering every atom on every keystroke
+    in the composer would churn the catalogue for nothing. The signature changes when a screen is
+    added, renamed or described differently, which is exactly when the atoms should change.
+  */
+  const hostPages = useChatSurface()?.pages;
+  const pageSignature = (hostPages ?? []).map((page) => `${page.id}:${page.title}:${page.says}`).join('|');
+  useEffect(() => {
+    adoptHostPages(hostPages ?? []);
+    // `hostPages` is deliberately absent: the signature is what decides, see above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageSignature]);
 
   /**
    * A partial shell context, honestly partial.

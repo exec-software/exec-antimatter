@@ -1,6 +1,6 @@
 import { mergeTypedGuidance, settleRestoredTypedGuidance } from '../../src/api/typedGuidance';
 import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
-import { ChatSurfaceProvider, type ChatSurface } from './chatSurface';
+import { ChatSurfaceProvider, type ChatSurface, type HostPage, type PageControls } from './chatSurface';
 import { LambdaShell } from '../../lambda/ui/LambdaShell';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
@@ -2140,6 +2140,265 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   );
 
   /*
+    The application's own pages, declared once.
+
+    They used to be a chain of ternaries inside the legacy shell's `<main>`, which made them
+    things that only a shell with a route could show. Lambda has no routes -- it has a desktop
+    and cards -- so in the new interface every one of these screens was simply unreachable:
+    Settings, the model library, the whiteboard, the security review, all of it.
+
+    Declaring them here is the same move the transcript and the composer already made. The host
+    renders the page, the surface decides what showing it means, and neither has to know the
+    other's job. The legacy shell reads this list and puts the page in its main area; Lambda
+    reads it and puts the page in a card. One definition, so there is nothing to drift.
+
+    `leave` and `open` come from whichever surface is asking: going back to the chat and closing
+    a card are the same intention expressed in two interfaces.
+  */
+  const hostPages: HostPage[] = [
+    {
+      id: 'settings',
+      title: 'Settings',
+      says: 'Models, memory, tools, plugins and everything else the application keeps.',
+      render: ({ leave, open }) => (
+        <SettingsPage
+          sources={providers}
+          target={settingsTarget}
+          onNavigate={(target) => { setModelSelection(null); modelSettingsReturn.current = null; setSettingsTarget(target); }}
+          onSourcesChanged={refreshProviders}
+          onClose={() => {
+            setModelSelection(null);
+            if (modelSettingsReturn.current) { setSettingsTarget(modelSettingsReturn.current); modelSettingsReturn.current = null; }
+            else leave();
+          }}
+          onOpenMemory={() => openSettings({ section: 'memory' })}
+          onOpenModels={() => showModelLibrary()}
+          workspacePath={workspace}
+          botChatEnabled={!!publicBotChat?.enabled}
+          onUseSkill={(name) => composeNewDraft(`$${name} `)}
+          content={{
+            memory: <div className="space-y-6"><PensieveLibraryPanel workspace={workspace} /><MemoryPage embedded onClose={leave} /></div>,
+            models: <HubPage embedded providers={providers}
+              providerId={modelSelection ? modelSelection.providerId ?? '' : resolvedProvider?.id ?? ''}
+              modelId={modelSelection ? modelSelection.modelId ?? '' : selectedModel?.id ?? ''}
+              selection={modelSelection ?? undefined} onClose={leave}
+              onOpenSettings={(target) => openSettings(target ?? { section: 'models', detail: 'sources' })}
+              onOpenSetup={() => setShowSetup(true)}
+              onUseModel={(providerId, modelId, workloadId) => {
+                if (modelSelection) modelSelection.onSelect(providerId, modelId);
+                else handleSelectModel(providerId, modelId, workloadId);
+                setModelSelection(null);
+                if (modelSettingsReturn.current) setSettingsTarget(modelSettingsReturn.current);
+                else leave();
+                modelSettingsReturn.current = null;
+              }} />,
+          }}
+          onOpenSetup={() => setShowSetup(true)}
+          onOpenBotChat={() => open('bot-chat')}
+          onVoiceConfigurationChanged={setVoiceConfiguration}
+        />
+      ),
+    },
+    {
+      id: 'bot-chat',
+      title: 'Bot chat',
+      says: 'Public channels across projects on this computer.',
+      render: ({ leave, open }) => (
+        <BotChatPage draftState={publicBotChatDrafts} onClose={leave} onOpenSettings={() => open('settings')}
+          onOpenThread={(id) => { if (!threads.some((thread) => thread.id === id)) return false; handleSelectThread(id); return true; }} />
+      ),
+    },
+    {
+      id: 'comms',
+      title: 'Comms',
+      says: 'Messages from the services this conversation is connected to.',
+      render: ({ leave }) => (
+        <ConnectionsPage key="comms" api={window.electronAPI.connections} plugin="comms" threadId={activeThreadId} workspace={workspace} onClose={leave} />
+      ),
+    },
+    {
+      id: 'email',
+      title: 'Email',
+      says: 'Mail from the accounts this conversation is connected to.',
+      render: ({ leave }) => (
+        <ConnectionsPage key="email" api={window.electronAPI.connections} plugin="email" threadId={activeThreadId} workspace={workspace} onClose={leave} />
+      ),
+    },
+    {
+      id: 'security',
+      title: 'Security',
+      says: 'What the workspace scan found, and where it found it.',
+      render: ({ leave, open }) => (
+        <SecurityPage api={window.electronAPI.security} threadId={activeThreadId} workspace={workspace}
+          onClose={leave} onOpenFile={(path, line) => {
+            void environmentActions.open(workspace, activeThreadId, activeThread?.title).then((opened) => {
+              if (opened) { open('environment'); void environmentActions.reveal(path, line); }
+            });
+          }} />
+      ),
+    },
+    {
+      id: 'features',
+      title: 'Features',
+      says: 'What is switched on in this install, and what it costs.',
+      render: ({ leave }) => <FeaturesPage api={window.electronAPI.features} onClose={leave} />,
+    },
+    {
+      id: 'cluster',
+      title: 'Cluster',
+      says: 'The machines this install can reach, and what they are running.',
+      render: ({ leave }) => (
+        <ClusterPage api={window.electronAPI.cluster} onClose={leave} onOpenPairing={() => openSettings({ section: 'models', detail: 'nodes' })} />
+      ),
+    },
+    {
+      id: 'developer',
+      title: 'Developer',
+      says: "Antimatter's own diagnostics, logs and switches.",
+      render: ({ leave }) => <DeveloperPage onClose={leave} />,
+    },
+    {
+      id: 'imports',
+      title: 'Import chats',
+      says: 'Bring conversations in from another tool.',
+      render: ({ leave }) => (
+        <ImportChatsPage key={importSource} source={importSource} projects={importProjects} projectId={newChatProjectId}
+          threadCount={threads.length} onClose={leave} onOpenThread={handleSelectThread} />
+      ),
+    },
+    {
+      id: 'scheduled',
+      title: 'Scheduled',
+      says: 'Turns set to run on their own, and what they did.',
+      render: ({ leave }) => (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <header className="flex items-center justify-between border-b border-line bg-surface-2 px-4 py-3">
+            <h1 className="text-sm font-semibold">Scheduled</h1>
+            <button type="button" onClick={leave} className="text-xs text-ink-2 hover:text-ink">Done</button>
+          </header>
+          <TasksPanel scheduledOnly />
+        </div>
+      ),
+    },
+    {
+      id: 'pull-requests',
+      title: 'Pull requests',
+      says: 'Open pull requests for this workspace, and a review to start from.',
+      render: ({ leave }) => (
+        <PullRequestsPage workspace={workspace}
+          onOpenTerminal={() => {
+            revealTerminal();
+            void startTerminal(workspace).catch((error) => console.error('Could not open terminal:', error));
+          }}
+          onClose={leave} onReview={(prompt) => composeNewDraft(prompt, true)} />
+      ),
+    },
+    {
+      id: 'prompt-studio',
+      title: 'Prompt studio',
+      says: 'Draft, check and run a prompt for this conversation.',
+      render: ({ leave }) => (
+        <PromptStudioPage
+          threadId={activeThreadId}
+          threadTitle={activeThread?.title || 'New chat'}
+          draft={drafts[activeThreadId ?? '']}
+          onDraftChange={handleDraftChange}
+          onRun={(text, attachments) => handleSubmit(text, attachments)}
+          onNewChat={(text, attachments, options) => composeNewDraft(text, false, attachments, options)}
+          onOpenChat={leave}
+          providerId={resolvedProvider?.id}
+          modelId={selectedModel?.id}
+          projects={promptStudioProjects}
+          defaultProjectId={promptStudioInbox}
+          runBlockedReason={
+            activeThreadIsStreaming ? `${assistant.name} is still answering in this chat.`
+              : restartPreparing ? 'Antimatter is restarting.'
+                : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
+          }
+          tokenBudget={selectedModel?.contextWindow}
+          modelName={selectedModel?.name || selectedModel?.id}
+        />
+      ),
+    },
+    {
+      id: 'universe',
+      title: 'Universe',
+      says: 'The workbench this install is wearing, with Atoma alongside it.',
+      /*
+       * Atoma is passed as a callback rather than mounted inside the page: the conversation is
+       * application state and where the panel sits is part of a universe's layout, so each side
+       * owns the half it actually knows about. The thread, the model and the submit path are the
+       * same ones the chat uses — there is no second conversation and no second turn loop.
+       */
+      render: ({ leave, open }) => (
+        <UniversePage
+          onLeave={leave}
+          // Code is a universe served by a page it already had. The switcher goes there rather
+          // than assembling a worse copy of the Code tab out of generic panels.
+          onOpenPage={(target) => open(target)}
+          onManageConnections={() => openSettings({ section: 'models', detail: 'sources' })}
+          atoma={(control) => (
+            <AtomaDock
+              messages={activeThread?.messages ?? []}
+              threadTitle={activeThread?.title || 'New chat'}
+              assistantName={assistant.name}
+              streaming={activeThreadIsStreaming}
+              blockedReason={
+                restartPreparing
+                  ? 'Antimatter is restarting.'
+                  : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
+              }
+              onSubmit={(text) => void handleSubmit(text, [])}
+              placement={control.placement}
+              onPlacement={control.onPlacement}
+              onClose={control.onClose}
+              context={control.context}
+            />
+          )}
+        />
+      ),
+    },
+    {
+      id: 'whiteboard',
+      title: 'Whiteboard',
+      says: 'The scene for this conversation, drawn with the model.',
+      render: ({ leave }) => (
+        <WhiteboardPage
+          threadId={activeThreadId}
+          threadTitle={activeThread?.title || 'New chat'}
+          onLeave={leave}
+        />
+      ),
+    },
+    {
+      id: 'achievements',
+      title: 'Achievements',
+      says: 'What this install has been used for, kept as a record.',
+      render: ({ leave }) => <AchievementsPage onLeave={leave} />,
+    },
+    {
+      id: 'environment',
+      title: 'Environment',
+      says: 'The workspace: projects, code, language tools and debugging.',
+      render: ({ leave }) => (
+        <EnvironmentPage onLeave={leave}
+          workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
+            path: currentWorkspaceState?.path || workspace, available: currentWorkspaceState?.available !== false,
+            reason: currentWorkspaceState?.reason, ready: hydrated && !!currentWorkspaceState &&
+              (currentWorkspaceState.available === false || currentWorkspaceState.path === workspace) }}
+          onChooseWorkspace={chooseChatWorkspace} onBindWorkspace={bindChatWorkspace} />
+      ),
+    },
+  ];
+
+  /** Showing one of them the way the legacy shell does: in the main area, with a route. */
+  const openPage = hostPages.find((entry) => entry.id === page);
+  const pageControls: PageControls = {
+    leave: () => setPage(page === 'settings' ? settingsReturnPage : 'chat'),
+    open: (id) => navigatePage(id as AppPage),
+  };
+
+  /*
     What the host hands Lambda. Built here, beside the legacy render, so the two interfaces
     cannot drift: there is one composer and one transcript, and both shells show that one.
   */
@@ -2158,6 +2417,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     create: handleNewThread,
     streaming: activeThreadIsStreaming,
     title: activeThread?.title || 'New conversation',
+    pages: hostPages,
   };
 
   if (surface === 'lambda') {
@@ -2246,149 +2506,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
               <DropConsole layout={toolWindows} />
 
               <PageErrorBoundary onLeave={() => setPage('chat')}>
-              {page === 'settings' ? (
-                <SettingsPage
-                  sources={providers}
-                  target={settingsTarget}
-                  onNavigate={(target) => { setModelSelection(null); modelSettingsReturn.current = null; setSettingsTarget(target); }}
-                  onSourcesChanged={refreshProviders}
-                  onClose={() => {
-                    setModelSelection(null);
-                    if (modelSettingsReturn.current) { setSettingsTarget(modelSettingsReturn.current); modelSettingsReturn.current = null; }
-                    else setPage(settingsReturnPage);
-                  }}
-                  onOpenMemory={() => openSettings({ section: 'memory' })}
-                  onOpenModels={() => showModelLibrary()}
-                  workspacePath={workspace}
-                  botChatEnabled={!!publicBotChat?.enabled}
-                  onUseSkill={(name) => composeNewDraft(`$${name} `)}
-                  content={{
-                    memory: <div className="space-y-6"><PensieveLibraryPanel workspace={workspace} /><MemoryPage embedded onClose={() => setPage('chat')} /></div>,
-                    models: <HubPage embedded providers={providers}
-                      providerId={modelSelection ? modelSelection.providerId ?? '' : resolvedProvider?.id ?? ''}
-                      modelId={modelSelection ? modelSelection.modelId ?? '' : selectedModel?.id ?? ''}
-                      selection={modelSelection ?? undefined} onClose={() => setPage('chat')}
-                      onOpenSettings={(target) => openSettings(target ?? { section: 'models', detail: 'sources' })}
-                      onOpenSetup={() => setShowSetup(true)}
-                      onUseModel={(providerId, modelId, workloadId) => {
-                        if (modelSelection) modelSelection.onSelect(providerId, modelId);
-                        else handleSelectModel(providerId, modelId, workloadId);
-                        setModelSelection(null);
-                        if (modelSettingsReturn.current) setSettingsTarget(modelSettingsReturn.current);
-                        else setPage('chat');
-                        modelSettingsReturn.current = null;
-                      }} />,
-                  }}
-                  onOpenSetup={() => setShowSetup(true)}
-                  onOpenBotChat={() => setPage('bot-chat')}
-                  onVoiceConfigurationChanged={setVoiceConfiguration}
-                />
-              ) : page === 'bot-chat' ? (
-                <BotChatPage draftState={publicBotChatDrafts} onClose={() => setPage('chat')} onOpenSettings={() => openSettings({ section: 'experimental' })}
-                  onOpenThread={(id) => { if (!threads.some((thread) => thread.id === id)) return false; handleSelectThread(id); return true; }} />
-              ) : page === 'comms' || page === 'email' ? (
-                <ConnectionsPage key={page} api={window.electronAPI.connections} plugin={page} threadId={activeThreadId} workspace={workspace} onClose={() => setPage('chat')} />
-              ) : page === 'security' ? (
-                <SecurityPage api={window.electronAPI.security} threadId={activeThreadId} workspace={workspace}
-                  onClose={() => setPage('chat')} onOpenFile={(path, line) => {
-                    void environmentActions.open(workspace, activeThreadId, activeThread?.title).then((opened) => {
-                      if (opened) { setPage('environment'); void environmentActions.reveal(path, line); }
-                    });
-                  }} />
-              ) : page === 'features' ? (
-                <FeaturesPage api={window.electronAPI.features} onClose={() => setPage('chat')} />
-              ) : page === 'cluster' ? (
-                <ClusterPage api={window.electronAPI.cluster} onClose={() => setPage('chat')} onOpenPairing={() => openSettings({ section: 'models', detail: 'nodes' })} />
-              ) : page === 'developer' ? (
-                <DeveloperPage onClose={() => setPage('chat')} />
-              ) : page === 'imports' ? (
-                <ImportChatsPage key={importSource} source={importSource} projects={importProjects} projectId={newChatProjectId}
-                  threadCount={threads.length} onClose={() => setPage('chat')} onOpenThread={handleSelectThread} />
-              ) : page === 'scheduled' ? (
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <header className="flex items-center justify-between border-b border-line bg-surface-2 px-4 py-3">
-                    <h1 className="text-sm font-semibold">Scheduled</h1>
-                    <button type="button" onClick={() => setPage('chat')} className="text-xs text-ink-2 hover:text-ink">Done</button>
-                  </header>
-                  <TasksPanel scheduledOnly />
-                </div>
-              ) : page === 'pull-requests' ? (
-                <PullRequestsPage workspace={workspace}
-                  onOpenTerminal={() => {
-                    revealTerminal();
-                    void startTerminal(workspace).catch((error) => console.error('Could not open terminal:', error));
-                  }}
-                  onClose={() => setPage('chat')} onReview={(prompt) => composeNewDraft(prompt, true)} />
-              ) : page === 'prompt-studio' ? (
-                <PromptStudioPage
-                  threadId={activeThreadId}
-                  threadTitle={activeThread?.title || 'New chat'}
-                  draft={drafts[activeThreadId ?? '']}
-                  onDraftChange={handleDraftChange}
-                  onRun={(text, attachments) => handleSubmit(text, attachments)}
-                  onNewChat={(text, attachments, options) => composeNewDraft(text, false, attachments, options)}
-                  onOpenChat={() => setPage('chat')}
-                  providerId={resolvedProvider?.id}
-                  modelId={selectedModel?.id}
-                  projects={promptStudioProjects}
-                  defaultProjectId={promptStudioInbox}
-                  runBlockedReason={
-                    activeThreadIsStreaming ? `${assistant.name} is still answering in this chat.`
-                      : restartPreparing ? 'Antimatter is restarting.'
-                        : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
-                  }
-                  tokenBudget={selectedModel?.contextWindow}
-                  modelName={selectedModel?.name || selectedModel?.id}
-                />
-              ) : page === 'universe' ? (
-                /*
-                 * The workbench. Atoma is passed as a callback rather than mounted inside the
-                 * page: the conversation is application state and where the panel sits is part
-                 * of a universe's layout, so each side owns the half it actually knows about.
-                 * The thread, the model and the submit path are the same ones the chat uses —
-                 * there is no second conversation and no second turn loop.
-                 */
-                <UniversePage
-                  onLeave={() => setPage('chat')}
-                  // Code is a universe served by a page it already had. The switcher goes there
-                  // rather than assembling a worse copy of the Code tab out of generic panels.
-                  onOpenPage={(target) => navigatePage(target as AppPage)}
-                  onManageConnections={() => openSettings({ section: 'models', detail: 'sources' })}
-                  atoma={(control) => (
-                    <AtomaDock
-                      messages={activeThread?.messages ?? []}
-                      threadTitle={activeThread?.title || 'New chat'}
-                      assistantName={assistant.name}
-                      streaming={activeThreadIsStreaming}
-                      blockedReason={
-                        restartPreparing
-                          ? 'Antimatter is restarting.'
-                          : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
-                      }
-                      onSubmit={(text) => void handleSubmit(text, [])}
-                      placement={control.placement}
-                      onPlacement={control.onPlacement}
-                      onClose={control.onClose}
-                      context={control.context}
-                    />
-                  )}
-                />
-              ) : page === 'whiteboard' ? (
-                <WhiteboardPage
-                  threadId={activeThreadId}
-                  threadTitle={activeThread?.title || 'New chat'}
-                  onLeave={() => setPage('chat')}
-                />
-              ) : page === 'achievements' ? (
-                <AchievementsPage onLeave={() => setPage('chat')} />
-              ) : page === 'environment' ? (
-                <EnvironmentPage onLeave={() => setPage('chat')}
-                  workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
-                    path: currentWorkspaceState?.path || workspace, available: currentWorkspaceState?.available !== false,
-                    reason: currentWorkspaceState?.reason, ready: hydrated && !!currentWorkspaceState &&
-                      (currentWorkspaceState.available === false || currentWorkspaceState.path === workspace) }}
-                  onChooseWorkspace={chooseChatWorkspace} onBindWorkspace={bindChatWorkspace} />
-              ) : (
+              {openPage ? openPage.render(pageControls) : (
                 <>
                   <ChatHeader
                     assistantName={assistant.name}
