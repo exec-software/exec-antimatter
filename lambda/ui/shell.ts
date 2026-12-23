@@ -69,6 +69,17 @@ export interface ShellControls {
   keymap: Keymap;
   setKeymap(next: Keymap): void;
   toLegacy(): void;
+  /**
+   * Put a summoned screen on the desktop and stop summoning it.
+   *
+   * The connective tissue the second homes were missing. A card can be reached through the
+   * launcher by somebody who already knows it exists, which is no way to find out that it does.
+   * Pinning is where you would look: you have the thing open, you want to keep it, so you say so
+   * where it is.
+   */
+  pin(atom: string): void;
+  /** Is one of these already on the surface? A pin is a one-way door, so it should say so. */
+  pinned(atom: string): boolean;
 }
 
 let controls: ShellControls | null = null;

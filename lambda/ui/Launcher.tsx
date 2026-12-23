@@ -25,6 +25,7 @@ import { useLatticeStore } from './lattice-state';
 import { catalogue, subscribeCatalogue } from './registry';
 import { searchAtoms } from '../core/atom';
 import { CloseIcon } from './icons';
+import { Pin } from './Pin';
 
 function Types({ label, types }: { label: string; types?: readonly string[] }) {
   if (!types?.length) return null;
@@ -154,6 +155,7 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
           className="ml-2 min-w-0 flex-1 bg-transparent px-2 py-1 text-[11px] outline-none"
           style={{ boxShadow: 'inset 0 0 0 1px rgb(var(--lam-line) / 0.25)' }}
         />
+        {overlay && <Pin atom="lambda.launcher" what="the launcher" />}
         {/* A card has a close button of its own, on its frame. Two would be furniture about furniture. */}
         {overlay && (
           <button type="button" onClick={onClose} aria-label="Close launcher"

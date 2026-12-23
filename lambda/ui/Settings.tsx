@@ -16,6 +16,7 @@ import { PRESETS } from '../core/presets';
 import { BackgroundSettings } from './BackgroundSettings';
 import { forgetStoredLattice, useLatticeStore } from './lattice-state';
 import { Keys } from './Keys';
+import { Pin } from './Pin';
 import { DEFAULT_KEYS, type Keymap } from '../core/keys';
 import { CloseIcon } from './icons';
 import { MOTION_MODES, type MotionMode } from './motion';
@@ -100,6 +101,8 @@ export function Settings({
         <header className={overlay ? 'mb-10 flex items-baseline gap-3' : 'mb-5 flex items-baseline gap-2'}>
           <h1 className="lam-display" style={{ letterSpacing: '0.12em', fontSize: overlay ? 26 : 15 }}>SETTINGS</h1>
           <span className="lam-dim text-[11px]">{lattice.name}</span>
+          <span className="ml-auto" />
+          {overlay && <Pin atom="lambda.settings" what="Settings" />}
           {/* A card closes by its own frame; a second close that did nothing would be worse than none. */}
           {overlay && (
             <button
@@ -107,7 +110,7 @@ export function Settings({
               onClick={onClose}
               aria-label="Close settings"
               title="Close settings (esc)"
-              className="ml-auto lam-dim hover:text-[rgb(var(--lam-accent))]"
+              className="lam-dim hover:text-[rgb(var(--lam-accent))]"
             >
               <CloseIcon />
             </button>

@@ -12,6 +12,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { searchAtoms } from '../core/atom';
 import { type CommandContext, commands } from '../core/commands';
+import { Pin } from './Pin';
 import { rank } from '../core/search';
 import { catalogue, subscribeCatalogue } from './registry';
 
@@ -178,6 +179,16 @@ export function Palette({ open, onClose, context, onCommand, onPlaceAtom }: Prop
           onPlaceAtom={onPlaceAtom}
           onDone={onClose}
         />
+        {/*
+          A footer, because the palette has no header to put this in -- and it should not grow
+          one. The search box being the first thing is most of why the palette feels fast.
+        */}
+        <div
+          className="flex shrink-0 items-center px-4 py-1.5"
+          style={{ borderTop: '1px solid rgb(var(--lam-line) / 0.2)' }}
+        >
+          <Pin atom="lambda.palette" what="Commands" />
+        </div>
       </div>
     </div>
   );

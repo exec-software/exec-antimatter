@@ -550,3 +550,9 @@ function within(cell: Cell, atom: string): boolean {
   }
   return false;
 }
+
+/** The first free region in an arrangement, which is where a tool lands when nothing was chosen. */
+export function firstFieldOf(lattice: Lattice): string | null {
+  for (const cell of walkCells(lattice.root)) if (cell.kind === 'field') return cell.id;
+  return null;
+}

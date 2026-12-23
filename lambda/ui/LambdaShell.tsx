@@ -31,7 +31,8 @@ import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
 import { useWires } from './flow';
 import { Launcher } from './Launcher';
-import { anyCleared, findCell, visibleAtom } from '../core/lattice';
+import { anyCleared, findCell, firstFieldOf, visibleAtom } from '../core/lattice';
+import { atomSpec } from './registry';
 import { actionFor } from '../core/keys';
 import { Bar, WindowCorner } from './Bar';
 import { publishShell } from './shell';
@@ -98,6 +99,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   */
   const [developer, setDeveloper] = useState(storedDeveloper);
   const [keymap, setKeymap] = useState(storedKeymap);
+  /** Only to stagger pinned cards, so three pins give three cards rather than a stack of one. */
+  const pinsPlaced = useRef(0);
   useEffect(mirrorConsole, []);
   /* What ships with the surface. Declared the same way a third-party package would be. */
   useEffect(installShipped, []);
@@ -178,6 +181,43 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       molecule: { id: `m-${stamp}`, atoms: [{ id: `a-${stamp}`, atom, props: {} }] },
     });
   }, [selected, dispatch]);
+
+  /*
+    Pinning: the summoned screen becomes a card, and stops being summoned.
+
+    It lands on the desktop rather than in the selected region, because what somebody is pinning
+    is a tool they want beside their work -- putting it inside the region they were looking at
+    would displace the work itself. Size comes from the atom's own declaration, so a pinned
+    palette opens at a sensible shape rather than whatever the last card happened to be.
+
+    Each one is nudged down and left of the last, the way a window manager offsets a new window:
+    pinning three in a row should give three cards, not one card with two underneath it.
+  */
+  const pinToDesktop = useCallback((atom: string) => {
+    const field = firstFieldOf(lattice);
+    if (!field) return;
+    const spec = atomSpec(atom);
+    const width = spec?.size.width ?? 0.28;
+    const height = spec?.size.height ?? 0.5;
+    const taken = pinsPlaced.current;
+    pinsPlaced.current += 1;
+    const stamp = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+    dispatch({
+      kind: 'place-molecule',
+      cell: field,
+      molecule: { id: `m-${stamp}`, title: spec?.title, atoms: [{ id: `a-${stamp}`, atom, props: {} }] },
+      at: {
+        x: Math.min(0.97 - width, 0.06 + (taken % 4) * 0.04),
+        y: Math.min(0.95 - height, 0.07 + (taken % 4) * 0.04),
+        width,
+        height,
+      },
+    });
+    setPalette(false);
+    showViews(false);
+    showSettings(false);
+    setReactor(false);
+  }, [lattice, dispatch]);
 
   /**
    * A selection cannot outlive its cell.
@@ -293,6 +333,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     keymap,
     setKeymap: (next) => { setKeymap(next); storeKeymap(next); },
     toLegacy: () => { void returnToLegacy(); },
+    pin: pinToDesktop,
+    pinned: (atom) => visibleAtom(lattice, atom),
   });
 
   /*

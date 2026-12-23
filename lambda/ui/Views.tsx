@@ -12,6 +12,7 @@
 import { useMemo, useState } from 'react';
 import { type Cell, isField, isMount, isSplit, isTile } from '../core/lattice';
 import { useLatticeStore } from './lattice-state';
+import { Pin } from './Pin';
 
 /** One leaf: a card, as a thin rectangle. */
 function Leaf({ style }: { style?: React.CSSProperties }) {
@@ -140,6 +141,7 @@ export function Views({ open, onClose, home = 'overlay' }: {
         >
           save this one
         </button>
+        {overlay && <Pin atom="lambda.views" what="Arrangements" />}
         {/* A card closes by its own frame. A second close that did nothing would be worse than none. */}
         {overlay && (
           <button type="button" className="text-[11px] lam-dim hover:text-[rgb(var(--lam-accent))]" onClick={onClose}>
