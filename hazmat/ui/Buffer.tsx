@@ -11,13 +11,25 @@
  * it, and a way to be told it has been resized. What it must not need is any cooperation with the
  * theme, because it cannot cooperate -- an iframe with an opaque origin is not going to read a CSS
  * variable, and neither is a GPU.
- *
- * So: the card keeps its border and its chrome, the buffer gets an inset rectangle inside that
- * border, and the two never touch. The inset is the whole design. It is what makes a hosted thing
- * read as hosted rather than as a card that has gone wrong, and it is what gives the card
- * somewhere to put a title and controls without drawing over somebody else's pixels.
  */
 import type { CSSProperties, ReactNode } from 'react';
+
+/**
+ * How the card marks its edge.
+ *
+ * `corners` is the house frame and the default: four marks, nothing joining them. A closed
+ * rectangle around a hosted thing reads as a window, which is the one thing this interface is an
+ * argument against -- the eye finds a title bar that is not there and waits for controls that do
+ * not exist. Four corners do the whole job a border does, which is to say where the card ends,
+ * and do not make a promise about what is inside.
+ *
+ * `none` is for a buffer that is its own edge. `full` exists because somebody will want it.
+ *
+ * Scope: desktop, eventually. The module API will let a package pick its frame and ship its own,
+ * so an application can look like itself inside a card without drawing a window. This enum is
+ * where that choice will land.
+ */
+export type BufferFrame = 'corners' | 'none' | 'full';
 
 export interface BufferProps {
   /** What is in here. Drawn by the card, in the card's type, because the buffer cannot. */
@@ -27,6 +39,7 @@ export interface BufferProps {
    * than stretched: a render buffer that is stretched is a render buffer that is wrong.
    */
   aspect?: number;
+  frame?: BufferFrame;
   /** Card controls, in the card's language. Hidden until the pointer is over the card. */
   controls?: ReactNode;
   /** A line under the buffer. Errors, saves, whatever the thing inside cannot say for itself. */
@@ -37,13 +50,35 @@ export interface BufferProps {
 /**
  * The inset.
  *
- * Roughly a couple of centimetres when the card has the whole surface, and proportionally less on
- * a small one, which is the behaviour you want from a margin: generous where there is room,
- * never so large on a small card that the buffer disappears into its own frame.
+ * Small on purpose. An earlier draft gave the buffer a couple of centimetres of air and it was
+ * abrasive -- the frame became the subject and the thing being hosted looked quarantined. What is
+ * actually needed is enough margin that the buffer is not touching the corner marks, which for a
+ * 640x480 frame is ten or fifteen pixels, and proportional between those on cards either side of
+ * that size.
  */
-export const BUFFER_INSET = 'clamp(10px, 3.2%, 46px)';
+export const BUFFER_INSET = 'clamp(8px, 1.6%, 16px)';
 
-export function Buffer({ label, aspect, controls, status, children }: BufferProps) {
+/**
+ * One corner. Two edges of a rectangle that is not there.
+ *
+ * Drawn exactly as the card's own resize corner is drawn -- same weight, same colour, same
+ * twelve pixels -- because that mark is already the card language here, and a hosted buffer
+ * should wear the card's clothes rather than arrive in its own.
+ */
+function Corner({ at }: { at: 'tl' | 'tr' | 'bl' | 'br' }) {
+  const line = '1px solid rgb(var(--haz-line))';
+  const vertical = at[0] === 't' ? { top: 0, borderTop: line } : { bottom: 0, borderBottom: line };
+  const horizontal = at[1] === 'l' ? { left: 0, borderLeft: line } : { right: 0, borderRight: line };
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute h-3 w-3"
+      style={{ ...vertical, ...horizontal }}
+    />
+  );
+}
+
+export function Buffer({ label, aspect, frame = 'corners', controls, status, children }: BufferProps) {
   const inner: CSSProperties = aspect
     ? { aspectRatio: String(aspect), maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto' }
     : { width: '100%', height: '100%' };
@@ -51,19 +86,26 @@ export function Buffer({ label, aspect, controls, status, children }: BufferProp
   return (
     <section
       className="group/buffer relative flex h-full min-h-0 w-full flex-col"
-      style={{ border: '1px solid rgb(var(--haz-line) / 0.5)', background: 'rgb(var(--haz-field))' }}
+      style={frame === 'full' ? { border: '1px solid rgb(var(--haz-line))' } : undefined}
     >
+      {frame === 'corners' && (
+        <>
+          <Corner at="tl" /><Corner at="tr" /><Corner at="bl" /><Corner at="br" />
+        </>
+      )}
+
       {(label || controls) && (
         <header
-          className="flex shrink-0 items-center gap-2 px-3 pt-2 text-[10px] uppercase haz-dim"
+          className="relative z-10 flex shrink-0 items-center gap-2 px-3 pt-1.5 text-[10px] uppercase haz-dim"
           style={{ letterSpacing: '0.16em' }}
         >
           <span className="truncate">{label}</span>
-          <span className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover/buffer:opacity-100">
+          <span className="ml-auto flex items-center gap-2 opacity-0 transition-opacity group-hover/buffer:opacity-100">
             {controls}
           </span>
         </header>
       )}
+
       {/*
         The rectangle. Nothing of the card's is drawn inside it -- no overlay, no gradient, no
         hover state -- because the thing in it has no way to accommodate any of that.
@@ -76,8 +118,11 @@ export function Buffer({ label, aspect, controls, status, children }: BufferProp
           {children}
         </div>
       </div>
+
       {status && (
-        <footer className="shrink-0 px-3 pb-2 text-[10px] leading-relaxed haz-dim">{status}</footer>
+        <footer className="relative z-10 shrink-0 px-3 pb-1.5 text-[10px] leading-relaxed haz-dim">
+          {status}
+        </footer>
       )}
     </section>
   );
