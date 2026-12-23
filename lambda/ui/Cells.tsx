@@ -11,13 +11,14 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { honeycombRows } from '../../renderer/src/plugins/WidgetBand';
 import {
-  type Cell, type Molecule, type TileArrangement, isField, isMount, isSplit, isTile,
+  type AtomInstance, type Cell, type Molecule, type TileArrangement, isField, isMount, isSplit, isTile,
 } from '../core/lattice';
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
 import { AboveIcon, CloseIcon, FullScreenIcon } from './icons';
 import { Framed } from './frame';
-import { atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
+import { atomGeneration, atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
+import { useSwapped } from './swapped';
 import { useLatticeStore } from './lattice-state';
 
 /** The atom id a Reactor drag carries. */
@@ -252,9 +253,31 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
         const cramped = !!minimum && box.width > 0
           && (box.width < minimum.width || box.height < minimum.height);
         return (
+          <AtomSlot key={instance.id} instance={instance} many={many} cramped={cramped} spec={spec} dispatch={dispatch} />
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * One atom inside a molecule.
+ *
+ * Its own component so that `useSwapped` has somewhere to live -- a hook cannot be called inside
+ * a map -- and so each atom reports its own replacement rather than the whole molecule flashing
+ * because one of its parts changed.
+ */
+function AtomSlot({ instance, many, cramped, spec, dispatch }: {
+  instance: AtomInstance;
+  many: boolean;
+  cramped: boolean;
+  spec: ReturnType<typeof atomSpec>;
+  dispatch: ReturnType<typeof useLatticeStore>['dispatch'];
+}) {
+  const swapped = useSwapped(atomGeneration(instance.atom));
+  return (
           <div
-            key={instance.id}
-            className={`group/atom relative min-h-0 min-w-0 ${many ? 'flex-1' : 'h-full'} overflow-hidden`}
+            className={`group/atom relative min-h-0 min-w-0 ${many ? 'flex-1' : 'h-full'} overflow-hidden ${swapped ? 'lam-swapped' : ''}`}
           >
             {/*
               A cluster you cannot take apart is a trap, so every atom in one can leave. Only
@@ -278,9 +301,6 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
               )
               : renderAtom(instance, false)}
           </div>
-        );
-      })}
-    </div>
   );
 }
 

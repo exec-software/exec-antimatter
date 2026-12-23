@@ -30,6 +30,7 @@ import { Background } from './Background';
 import { Settings } from './Settings';
 import { createHarness, installHarness } from './harness';
 import { watchRuntimeFailures, watchTransport } from './reloads';
+import { useSurfaceSwapped } from './swapped';
 import { reportReloadsToImpulse } from './impulse-reload';
 import { storeMotion, storedMotion, type MotionMode } from './motion';
 import { Stage } from './Stage';
@@ -223,6 +224,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   motion: MotionMode; onMotion(next: MotionMode): void;
   snapMode: boolean; onSnapMode(next: boolean): void;
 }) {
+  const surfaceSwapped = useSurfaceSwapped();
+
   const [settings, setSettings] = useState(false);
 
   /*
@@ -371,7 +374,10 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         background sit at a negative depth -- behind the page's static contents as well as its
         cards -- without slipping behind the window and disappearing.
       */}
-      <main className="relative min-h-0 flex-1" style={{ isolation: 'isolate' }}>
+      <main
+        className={`relative min-h-0 flex-1 ${surfaceSwapped ? 'lam-swapped' : ''}`}
+        style={{ isolation: 'isolate' }}
+      >
         <Background />
         <CellView cell={lattice.root} />
         <Stage />
