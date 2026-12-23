@@ -1,0 +1,240 @@
+/**
+ * The launcher.
+ *
+ * Components only -- see LAM-0006.
+ *
+ * Not an application menu. An application menu answers "what can I launch", and every answer is
+ * a thing that takes over a screen. This answers two questions at once, because they are the two
+ * people actually have: *what can I run*, and *what can I use*.
+ *
+ * Drag the package on and you get the arrangement its authors shipped, working, in one gesture.
+ * Open a package and you get its pieces, each of which can be placed on its own and wired to
+ * anything else installed. Somebody who wants the whole of Antimatter drags Antimatter;
+ * somebody who wants only its replies going to a log takes that one block. Neither is the
+ * degenerate case of the other.
+ *
+ * ## Why it looks like a catalogue and not a grid of icons
+ *
+ * An icon grid can only express "here are the things", which is the one fact nobody needs. What
+ * is worth showing is what each piece *does* and what it can be joined to, because that is what
+ * decides whether it is the piece you want -- and a sentence does that where a picture cannot.
+ */
+import { useMemo, useState, useSyncExternalStore } from 'react';
+import { type Block, type ShippedView, defaultView, search } from '../core/packages';
+import { useLatticeStore } from './lattice-state';
+import { catalogue, subscribeCatalogue } from './registry';
+import { searchAtoms } from '../core/atom';
+import { CloseIcon } from './icons';
+
+function Types({ label, types }: { label: string; types?: readonly string[] }) {
+  if (!types?.length) return null;
+  return (
+    <span className="shrink-0 text-[10px] lam-dim">
+      {label} {types.join(', ')}
+    </span>
+  );
+}
+
+function BlockRow({ block, onPlace }: { block: Block; onPlace(block: Block): void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onPlace(block)}
+        disabled={!block.atom}
+        title={block.atom ? 'Put this on the desktop' : 'This piece has no view: it is wired, not placed.'}
+        className="flex w-full items-baseline gap-2 px-2 py-1 text-left transition-colors hover:bg-[rgb(var(--lam-ink)/0.05)] disabled:opacity-45"
+      >
+        <span className="w-[120px] shrink-0 truncate text-[11px]">{block.title}</span>
+        <span className="min-w-0 flex-1 truncate text-[11px] lam-dim">{block.does}</span>
+        <Types label="takes" types={block.takes} />
+        <Types label="gives" types={block.gives} />
+      </button>
+    </li>
+  );
+}
+
+function ViewRow({ view, onOpen }: { view: ShippedView; onOpen(view: ShippedView): void }) {
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onOpen(view)}
+        className="flex w-full items-baseline gap-2 px-2 py-1 text-left transition-colors hover:bg-[rgb(var(--lam-ink)/0.05)]"
+      >
+        <span className="w-[120px] shrink-0 truncate text-[11px]">
+          {view.title}
+          {view.default && <span className="ml-1 text-[9px] uppercase tracking-wider lam-dim">default</span>}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[11px] lam-dim">{view.says}</span>
+      </button>
+    </li>
+  );
+}
+
+export function Launcher({ open, onClose, target }: {
+  open: boolean;
+  onClose(): void;
+  /** The selected cell, if there is one: a piece should land where you were looking. */
+  target: string | null;
+}) {
+  const { dispatch, replace, lattice } = useLatticeStore();
+  const [query, setQuery] = useState('');
+  const [opened, setOpened] = useState<string | null>(null);
+  const found = useMemo(() => search(query), [query]);
+  const specs = useSyncExternalStore(subscribeCatalogue, catalogue, catalogue);
+  /*
+    Atoms no package claims.
+
+    Without this the launcher would quietly hide anything registered by a plugin that has not yet
+    been described as a package -- which, during the only period when any of this is being
+    written, is most of them. A front door that strands things is worse than two doors.
+  */
+  const unclaimed = useMemo(() => {
+    const claimed = new Set(search('').flatMap(({ pack }) => pack.blocks.map((block) => block.atom)));
+    return searchAtoms(specs, query).filter((spec) => !claimed.has(spec.id));
+  }, [specs, query]);
+
+  if (!open) return null;
+
+  const openView = (view: ShippedView) => {
+    /*
+      Replacing the whole arrangement, which is what "run this" means here and is why it goes
+      through `replace` rather than a pile of operations: the undo stack keeps the page you were
+      on, so trying somebody's shipped view costs one keystroke to regret.
+    */
+    replace(view.build());
+    onClose();
+  };
+
+  const place = (block: Block) => {
+    if (!block.atom) return;
+    const field = target ?? firstField(lattice);
+    if (!field) return;
+    const stamp = Math.random().toString(36).slice(2, 7);
+    dispatch({
+      kind: 'place-molecule',
+      cell: field,
+      molecule: { id: `m-${block.id}-${stamp}`, atoms: [{ id: `a-${block.id}-${stamp}`, atom: block.atom, props: {} }] },
+      at: { x: 0.2, y: 0.2, width: 0.3, height: 0.26 },
+    });
+    onClose();
+  };
+
+  return (
+    <section
+      aria-label="Launcher"
+      className="absolute inset-0 z-[80] flex flex-col overflow-auto"
+      style={{ background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }}
+    >
+      <header className="flex shrink-0 items-center gap-2 px-3 py-2"
+        style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.2)' }}>
+        <h2 className="text-[11px] uppercase tracking-wider lam-dim">Installed</h2>
+        <input
+          autoFocus
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="search everything installed — a package, a piece, or what it carries"
+          className="ml-2 min-w-0 flex-1 bg-transparent px-2 py-1 text-[11px] outline-none"
+          style={{ boxShadow: 'inset 0 0 0 1px rgb(var(--lam-line) / 0.25)' }}
+        />
+        <button type="button" onClick={onClose} aria-label="Close launcher"
+          className="lam-dim hover:text-[rgb(var(--lam-accent))]"><CloseIcon /></button>
+      </header>
+
+      <div className="min-h-0 flex-1 p-3">
+        {found.length === 0 && unclaimed.length === 0 && (
+          <p className="text-[11px] lam-dim">Nothing installed matches that.</p>
+        )}
+        {found.map(({ pack, blocks, views }) => {
+          const isOpen = opened === pack.id || query.trim().length > 0;
+          const main = defaultView(pack);
+          return (
+            <article key={pack.id} className="mb-3" style={{ boxShadow: 'inset 0 0 0 1px rgb(var(--lam-line) / 0.2)' }}>
+              <header className="flex items-baseline gap-2 px-2 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOpened(isOpen && !query ? null : pack.id)}
+                  className="text-[12px] hover:text-[rgb(var(--lam-accent))]"
+                >
+                  {pack.title}
+                </button>
+                <span className="text-[10px] lam-dim">{pack.by} · v{pack.version}</span>
+                <span className="min-w-0 flex-1 truncate text-[11px] lam-dim">{pack.says}</span>
+                {main && (
+                  <button
+                    type="button"
+                    onClick={() => openView(main)}
+                    title={`Open ${pack.title} as its authors arranged it`}
+                    className="shrink-0 px-2 py-0.5 text-[10px] uppercase tracking-wider"
+                    style={{ color: 'rgb(var(--lam-accent))', boxShadow: 'inset 0 0 0 1px rgb(var(--lam-accent) / 0.45)' }}
+                  >
+                    open
+                  </button>
+                )}
+              </header>
+
+              {isOpen && (
+                <div style={{ borderTop: '1px solid rgb(var(--lam-line) / 0.15)' }}>
+                  {views.length > 0 && (
+                    <>
+                      <h3 className="px-2 pt-1.5 text-[9px] uppercase tracking-wider lam-dim">Arrangements it ships</h3>
+                      <ul className="pb-1">{views.map((view) => <ViewRow key={view.id} view={view} onOpen={openView} />)}</ul>
+                    </>
+                  )}
+                  {blocks.length > 0 && (
+                    <>
+                      <h3 className="px-2 pt-1.5 text-[9px] uppercase tracking-wider lam-dim">
+                        Pieces — place one on its own, and wire it to anything
+                      </h3>
+                      <ul className="pb-1.5">{blocks.map((block) => <BlockRow key={block.id} block={block} onPlace={place} />)}</ul>
+                    </>
+                  )}
+                </div>
+              )}
+            </article>
+          );
+        })}
+        {unclaimed.length > 0 && (
+          <article className="mb-3" style={{ boxShadow: 'inset 0 0 0 1px rgb(var(--lam-line) / 0.2)' }}>
+            <header className="flex items-baseline gap-2 px-2 py-1.5">
+              <span className="text-[12px]">Loose pieces</span>
+              <span className="min-w-0 flex-1 truncate text-[11px] lam-dim">
+                Registered by something that has not described itself as a package yet.
+              </span>
+            </header>
+            <ul className="pb-1.5" style={{ borderTop: '1px solid rgb(var(--lam-line) / 0.15)' }}>
+              {unclaimed.map((spec) => (
+                <BlockRow
+                  key={spec.id}
+                  block={{
+                    id: spec.id.replace(/\./g, '-'),
+                    atom: spec.id,
+                    title: spec.title,
+                    does: spec.description ?? spec.category,
+                    gives: spec.ports?.filter((p) => p.direction === 'out').flatMap((p) => p.carries),
+                    takes: spec.ports?.filter((p) => p.direction === 'in').flatMap((p) => p.carries),
+                  }}
+                  onPlace={place}
+                />
+              ))}
+            </ul>
+          </article>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Where a loose card can go. */
+function firstField(lattice: { root: unknown }): string | null {
+  let found: string | null = null;
+  const walk = (cell: unknown): void => {
+    const node = cell as Record<string, unknown>;
+    if (found) return;
+    if (node.kind === 'field' && typeof node.id === 'string') { found = node.id; return; }
+    if (Array.isArray(node.children)) for (const child of node.children) walk((child as { cell: unknown }).cell);
+  };
+  walk(lattice.root);
+  return found;
+}

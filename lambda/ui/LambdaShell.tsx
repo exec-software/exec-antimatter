@@ -25,7 +25,6 @@ import {
   ArrangementsIcon, CloseRegionIcon, CommandsIcon, InstrumentsIcon, ReactorIcon, RedoIcon, SettingsIcon,
   SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
 } from './icons';
-import { Reactor } from './Reactor';
 import { Background } from './Background';
 import { Settings } from './Settings';
 import { createHarness, installHarness } from './harness';
@@ -37,6 +36,8 @@ import { storedDeveloper, storeDeveloper } from './developer';
 import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
 import { useWires } from './flow';
+import { Launcher } from './Launcher';
+import { installShipped } from './installed';
 import { Wiring } from './Wiring';
 import { Notices } from './Notices';
 import { reportReloadsToImpulse } from './impulse-reload';
@@ -232,7 +233,9 @@ function Strip({
       )}
       <Key onClick={onViews} title="Arrangements (ctrl-shift-K)"><ArrangementsIcon /></Key>
       <Key onClick={onPalette} title="Commands (ctrl-K)"><CommandsIcon /></Key>
-      <Key onClick={onReactor} title="Reactor: every atom you can place"><ReactorIcon /></Key>
+      <Key onClick={onReactor} title="Installed: packages, their arrangements, and their pieces">
+        <ReactorIcon />
+      </Key>
       <Key onClick={onSettings} title="Settings" active={settingsOpen}><SettingsIcon /></Key>
       {frame.custom && frame.state && (
         <>
@@ -273,6 +276,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   */
   const [developer, setDeveloper] = useState(storedDeveloper);
   useEffect(mirrorConsole, []);
+  /* What ships with the surface. Declared the same way a third-party package would be. */
+  useEffect(installShipped, []);
   const [instruments, setInstruments] = useState(false);
 
   const [settings, setSettings] = useState(false);
@@ -444,6 +449,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         <Background />
         <CellView cell={lattice.root} />
         {layer === 'wiring' && <Wiring lattice={lattice} />}
+        <Launcher open={reactor} onClose={() => setReactor(false)} target={selected} />
         {developer && instruments && harness && (
           <Instruments harness={harness} onClose={() => setInstruments(false)} />
         )}
@@ -466,7 +472,6 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onDeveloper={(next) => { setDeveloper(next); storeDeveloper(next); if (!next) setInstruments(false); }}
           onLegacy={() => { void returnToLegacy(); }}
         />
-        <Reactor open={reactor} onClose={() => setReactor(false)} target={selected} onPlace={place} />
         <Views open={views} onClose={() => showViews(false)} />
         {idle && (
           <Screensaver>
