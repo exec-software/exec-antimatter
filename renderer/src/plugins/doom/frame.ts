@@ -14,6 +14,45 @@ function gameFrameRuntime() {
     if (!runtime) return [];
     return runtime.FS.readdir('/savegames').filter((name: string) => /^doomsav[0-7]\.dsg$/.test(name)).map((name: string) => ({ name, bytes: new Uint8Array(runtime.FS.readFile(`/savegames/${name}`)) }));
   };
+  /**
+   * Load the engine's ES module from a blob URL.
+   *
+   * Written as a *string* that is turned into a module script, rather than as a dynamic
+   * `import()`. The reason is specific: this whole function is stringified into the frame's HTML,
+   * and a bundler that sees a real `import()` expression here rewrites it in the module source
+   * before the stringifying happens -- so the frame ends up asking for a bundler helper that does
+   * not exist inside an opaque-origin iframe, and the engine never boots. It is a development-only
+   * failure that looks exactly like a broken game.
+   *
+   * A string cannot be rewritten, because it is not code until it reaches the iframe. And a blob
+   * module script is allowed by this frame's content security policy, which permits `blob:` and
+   * no `eval` at all -- so every shorter workaround is out.
+   */
+  const loadEngineModule = (url: string): Promise<any> => {
+    const handle = `__doomEngine${Date.now().toString(36)}`;
+    const source = `import engine from ${JSON.stringify(url)};\nwindow[${JSON.stringify(handle)}](engine);`;
+    const loaderUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    const script = document.createElement('script');
+    script.type = 'module';
+    script.src = loaderUrl;
+    return new Promise((resolve, reject) => {
+      const settle = (finish: () => void) => {
+        delete (window as any)[handle];
+        window.removeEventListener('error', onError);
+        script.remove();
+        URL.revokeObjectURL(loaderUrl);
+        finish();
+      };
+      // A module that throws while evaluating reports to the window, not to the script element,
+      // so both are watched. Without this the panel sits on "Starting..." for ever.
+      const onError = (event: ErrorEvent) =>
+        settle(() => reject(new Error(String(event.message || 'The engine failed to load.'))));
+      (window as any)[handle] = (engine: any) => settle(() => resolve(engine));
+      script.onerror = () => settle(() => reject(new Error('The engine could not be loaded.')));
+      window.addEventListener('error', onError);
+      document.head.appendChild(script);
+    });
+  };
   window.addEventListener('message', async (event) => {
     if (event.source !== parent || !event.data || typeof event.data !== 'object') return;
     const { kind, detail } = event.data;
@@ -21,7 +60,7 @@ function gameFrameRuntime() {
       started = true; channel = event.data.channel;
       try {
         const engineUrl = URL.createObjectURL(new Blob([detail.engine.javascript], { type: 'text/javascript' }));
-        const { default: createModule } = await import(/* @vite-ignore */ engineUrl);
+        const createModule = await loadEngineModule(engineUrl);
         const config = 'fullscreen 0\nwindow_width 640\nwindow_height 400\ngrabmouse 0\nuse_mouse 1\n';
         runtime = await createModule({ canvas, keyboardListeningElement: canvas, noInitialRun: true,
           wasmBinary: detail.engine.wasm, locateFile: (name: string) => name,
