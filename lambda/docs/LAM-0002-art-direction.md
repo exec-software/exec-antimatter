@@ -199,6 +199,42 @@ and an image cannot read a CSS variable, so each theme carries its own eight; wr
 a surface ends up with five of eight. Not done: the diagonal resizes other than south-east, and
 anything that means *wait* -- Lambda has nothing that blocks long enough to need one.
 
+## Motion that lies
+
+Two rules, both learned by breaking them.
+
+**A card under the pointer tracks the pointer exactly.** Interpolating a drag is the one place
+where motion is a lie: you are holding the thing, and the surface showing it slightly elsewhere
+is the surface disagreeing with your hand. So `.lam-settling` -- the transition that makes a card
+move smoothly when something *else* moves it -- is taken off for the duration of a drag, and
+nothing animates a card while it is held.
+
+Which turns out to have a sharp edge. The arrival animation ends on `transform: none`, and with
+`animation-fill-mode: both` it goes on applying that for as long as the class is there. An
+animated property beats an inline style, so a card dragged by setting its own transform does not
+move at all -- the pointer goes, the card stays. `backwards` is the correct fill: hold the
+*start* state before the animation runs, and let the end state be the natural one, which it
+already was.
+
+**A drag costs the document one operation.** It used to dispatch one per pointer move: the whole
+pipeline, a hundred and twenty times a second, for a gesture whose only outcome is one rectangle.
+That is what made dragging feel like dragging something heavy, and it put a few hundred steps
+into undo, so undoing one drag meant holding the key down. The card is moved on the element,
+coalesced to animation frames, and the lattice hears about it when you let go.
+
+The pair generalise: **show the truth at pointer rate, tell the document once.**
+
+Two smaller ones follow from the same thought. A drop preview fades in over ninety milliseconds
+rather than appearing whole in a single frame -- that is the one moment in a drag when the
+surface is answering a question, and a hard cut reads as a glitch rather than as an answer. And
+a drag carries a small plate with the name on it, in the surface's own colours, instead of the
+browser's default, which is a translucent photograph of whatever element the drag began on: a
+smear for a 24-pixel key, a wide strip of list for a row in the launcher. Deliberately not a
+preview of the card, because a preview would promise a size the drop does not always honour.
+
+All of it answers to the motion setting and to the system's `prefers-reduced-motion`. Motion here
+is expressive, and expressive motion is the kind a person is entitled to decline.
+
 ## What this cannot reach, here
 
 **Scope: application.** Lambda styles what it draws. Antimatter's existing panels were written for

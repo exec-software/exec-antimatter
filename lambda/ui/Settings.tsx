@@ -11,10 +11,11 @@
  * rest of the surface must give up, and it has a show-and-hide state, which is the whole of a
  * window except for being draggable. The desktop is the home. It shows you its own controls.
  */
-import { useEffect, type ReactNode } from 'react';
+import { useSyncExternalStore, useEffect, type ReactNode } from 'react';
 import { PRESETS } from '../core/presets';
 import { BackgroundSettings } from './BackgroundSettings';
 import { forgetStoredLattice, useLatticeStore } from './lattice-state';
+import { shellControls, shellRevision, subscribeShell } from './shell';
 import { Keys } from './Keys';
 import { Pin } from './Pin';
 import { DEFAULT_KEYS, type Keymap } from '../core/keys';
@@ -73,6 +74,14 @@ export function Settings({
   home?: 'overlay' | 'card';
 }) {
   const { lattice, replace } = useLatticeStore();
+  /*
+    Read from the shell rather than passed in, because Settings is also a card and a card is not
+    handed props. Same reason the rest of these came through the shell handle.
+  */
+  useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
+  const shell = shellControls();
+  const panes = shell?.panes ?? false;
+  const setPanes = (next: boolean) => shell?.setPanes(next);
 
   const overlay = home === 'overlay';
 
@@ -133,6 +142,21 @@ export function Settings({
               ? 'Cards settle into place rather than jumping, so a change you did not make is still a change you can see.'
               : 'Nothing moves except where it has to. The system setting for reduced motion is honoured either way.'}
             onClick={() => onMotion(MOTION_MODES[(MOTION_MODES.indexOf(motion) + 1) % MOTION_MODES.length])}
+          />
+        </Section>
+
+        {/*
+          The exception to how the bar's keys arrive. See `apps.ts`: clicking one normally
+          brings it onto the page -- over a full-screen application, or emplaced into the page
+          in free mode -- and this is for somebody who thinks of these as a drawer.
+        */}
+        <Section title="The bar's keys">
+          <Choice
+            title={panes ? 'They open in a pane' : 'They come onto the page'}
+            hint={panes
+              ? 'A drawer down the right, which takes its space from the edge and leaves when you are done.'
+              : 'Over a full-screen application, or emplaced into the page when there is not one. Dragging one always makes a floating card.'}
+            onClick={() => setPanes(!panes)}
           />
         </Section>
 

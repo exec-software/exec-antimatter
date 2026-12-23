@@ -8,6 +8,7 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { searchAtoms, type AtomSpec } from '../core/atom';
 import { ATOM_MIME } from './Cells';
+import { carry } from './ghost';
 import { catalogue, subscribeCatalogue } from './registry';
 import { useLatticeStore } from './lattice-state';
 import { StagePipIcon, StageSplitIcon } from './icons';
@@ -110,6 +111,7 @@ export function Reactor({ open, onClose, target, onPlace }: Props) {
                 draggable
                 onDragStart={(event) => {
                   event.dataTransfer.setData(ATOM_MIME, spec.id);
+                  carry(event, spec.title);
                   event.dataTransfer.effectAllowed = 'copy';
                 }}
                 role="button"

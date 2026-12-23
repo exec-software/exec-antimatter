@@ -342,16 +342,55 @@
   to { opacity: 1; transform: none; }
 }
 
-.lam-arriving { animation: lam-arrive 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+/*
+ * A card emplaced from the bar, which is a bigger event than a card appearing.
+ *
+ * Clicking a key in free mode puts the thing into the page you are working on, so it should
+ * read as landing rather than fading up: it comes in slightly large and settles, which is the
+ * difference between "this is here now" and "this was always here and you missed it".
+ */
+@keyframes lam-emplace {
+  from { opacity: 0; transform: scale(1.06); }
+  60% { opacity: 1; }
+  to { opacity: 1; transform: none; }
+}
+
+/*
+ * `backwards`, not `both`, and this matters more than it looks.
+ *
+ * With `both` the animation goes on applying its final `transform: none` for as long as the
+ * class is there -- and an animated property beats an inline style, so a card that is dragged
+ * by setting its own transform does not move at all. The end state here is the natural one
+ * anyway, so holding it was never doing anything except that.
+ */
+.lam-arriving { animation: lam-arrive 220ms cubic-bezier(0.22, 0.61, 0.36, 1) backwards; }
+.lam-emplacing { animation: lam-emplace 260ms cubic-bezier(0.22, 1.2, 0.36, 1) backwards; }
+/* And belt as well as braces: nothing animates a card while the pointer is holding it. */
+.lam-dragging { animation: none !important; }
+
+/*
+ * A drop preview, arriving. It used to appear fully formed in one frame, which is the one
+ * moment in a drag when the surface is trying to tell you something and a hard cut reads as a
+ * glitch rather than an answer.
+ */
+@keyframes lam-preview-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.lam-preview { animation: lam-preview-in 90ms ease-out backwards; }
 
 /* Set by the theme when motion is turned down; the media query covers the system preference. */
 .lambda[data-lambda-motion='still'] .lam-settling { transition: none; }
 .lambda[data-lambda-motion='still'] .lam-arriving { animation: none; }
+.lambda[data-lambda-motion='still'] .lam-emplacing { animation: none; }
+.lambda[data-lambda-motion='still'] .lam-preview { animation: none; }
 .lambda[data-lambda-motion='still'] .lam-corners { animation: none; transition: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .lam-settling { transition: none; }
   .lam-arriving { animation: none; }
+  .lam-emplacing { animation: none; }
+  .lam-preview { animation: none; }
 }
 
 /*

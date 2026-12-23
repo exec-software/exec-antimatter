@@ -17,6 +17,8 @@ import {
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
 import { AboveIcon, BreakApartIcon, RollIcon, CloseIcon, FullScreenIcon } from './icons';
+import { flushSync } from 'react-dom';
+import { wasEmplaced } from './arrivals';
 import { CARD_CHROME, Framed } from './frame';
 import { atomGeneration, atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
 import { useSwapped } from './swapped';
@@ -203,7 +205,7 @@ function DockPreview({ zone }: { zone: DockZone }) {
   const rect = previewRect(zone);
   return (
     <div
-      className="pointer-events-none absolute z-30 transition-all duration-100 ease-out"
+      className="lam-preview pointer-events-none absolute z-30 transition-all duration-100 ease-out"
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
         width: `${rect.width * 100}%`, height: `${rect.height * 100}%`,
@@ -400,6 +402,11 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
   };
   const joining = useRef<SnapState | null>(null);
   const [dragging, setDragging] = useState(false);
+  /*
+    Read once, on the first draw. A card emplaced from the bar lands rather than fades up, and
+    asking again on later renders would replay the landing every time anything else changed.
+  */
+  const [emplaced] = useState(() => wasEmplaced(molecule.id));
 
   const begin = (event: React.PointerEvent, mode: 'move' | 'resize') => {
     // Only a plain primary drag on the frame itself, so a control inside the atom still works.
@@ -416,15 +423,39 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
     try { (event.target as HTMLElement).setPointerCapture?.(event.pointerId); } catch { /* fine */ }
 
     setDragging(true);
+    /*
+      The card is moved on the element and committed once, on release.
+
+      It used to dispatch an operation per pointer move: the whole pipeline -- permission,
+      a rebuilt tree, a new revision, every card re-rendered and the arrangement written to
+      storage -- a hundred and twenty times a second, for a gesture whose only outcome is one
+      rectangle. That is what made dragging feel like dragging something heavy. It also put a
+      few hundred steps into undo for one drag, so undoing a move meant holding the key down.
+
+      Applied to the frame's style directly, and coalesced to animation frames, so the card
+      tracks the pointer exactly. The lattice hears about it when you let go.
+    */
+    let pending: number | null = null;
+    let latest = { ...rect };
+    const paint = () => {
+      pending = null;
+      const element = frame.current;
+      if (!element) return;
+      if (mode === 'move') {
+        element.style.transform =
+          `translate(${(latest.x - origin.x) * box.width}px, ${(latest.y - origin.y) * box.height}px)`;
+      } else {
+        element.style.width = `${latest.width * 100}%`;
+        element.style.height = `${latest.height * 100}%`;
+      }
+    };
     const move = (motion: PointerEvent) => {
       const dx = (motion.clientX - startX) / Math.max(box.width, 1);
       const dy = (motion.clientY - startY) / Math.max(box.height, 1);
-      dispatch(mode === 'move'
-        ? { kind: 'move-placement', molecule: molecule.id, at: { x: origin.x + dx, y: origin.y + dy } }
-        : {
-            kind: 'move-placement', molecule: molecule.id,
-            at: { width: origin.width + dx, height: origin.height + dy },
-          });
+      latest = mode === 'move'
+        ? { ...origin, x: origin.x + dx, y: origin.y + dy }
+        : { ...origin, width: Math.max(origin.width + dx, 0.05), height: Math.max(origin.height + dy, 0.05) };
+      if (pending === null) pending = window.requestAnimationFrame(paint);
 
       if (mode !== 'move') return;
 
@@ -434,7 +465,7 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
        * ranges barely overlap, because a neighbour close enough to snap to is rarely sitting in
        * the outer band of its own region.
        */
-      const here = { x: origin.x + dx, y: origin.y + dy, width: origin.width, height: origin.height };
+      const here = { x: latest.x, y: latest.y, width: origin.width, height: origin.height };
       const near = snapMode
         ? snapFor(here, siblings.filter((other) => other.id !== molecule.id), box)
         : null;
@@ -478,9 +509,46 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       setDock(next);
     };
     const done = () => {
-      setDragging(false);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', done);
+      if (pending !== null) window.cancelAnimationFrame(pending);
+
+      /*
+        Letting go, without the flinch.
+        
+        The card is sitting where the pointer left it because of a transform; the document still
+        has it where the drag started. Getting from one to the other is the fiddly part, and
+        doing it in the obvious order is what made the end of every drag snap:
+        
+        - Clear the transform first and the card jumps back to its old position for a frame,
+          then slides to the new one. Visibly wrong, twice.
+        - Dispatch first and clear after, without forcing the render, and React has not written
+          the new position yet when the transform goes -- same jump, harder to see.
+        - Let `lam-settling` come back in the same frame and the 180ms glide for a card somebody
+          *else* moved gets applied to the card you are putting down yourself.
+        
+        So: commit synchronously, so the element already carries its final position; clear the
+        transform against that, which is now a no-op in appearance; and only on the next frame
+        let the transition return. Three steps, one of which is a `flushSync`, and between them
+        the card never occupies a position that is not the one under the pointer.
+      */
+      const element = frame.current;
+      const moved = latest.x !== origin.x || latest.y !== origin.y
+        || latest.width !== origin.width || latest.height !== origin.height;
+      if (moved) {
+        flushSync(() => {
+          dispatch(mode === 'move'
+            ? { kind: 'move-placement', molecule: molecule.id, at: { x: latest.x, y: latest.y } }
+            : { kind: 'move-placement', molecule: molecule.id,
+                at: { width: latest.width, height: latest.height } });
+        });
+      }
+      if (element) {
+        element.style.transform = '';
+        element.style.width = '';
+        element.style.height = '';
+      }
+      window.requestAnimationFrame(() => setDragging(false));
       const target = landing.current;
       const join = joining.current;
       landing.current = null;
@@ -516,7 +584,7 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       /* A column, so the strip the card keeps for itself takes its space out of the content's
          rather than sitting on top of it. See CARD_CHROME. */
       /* `lam-dragging` so the whole card wears the held cursor, not only the strip you grabbed. */
-      className={`lam-cell group absolute flex min-h-0 min-w-0 flex-col lam-arriving ${dragging ? 'lam-dragging' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
+      className={`lam-cell group absolute flex min-h-0 min-w-0 flex-col ${emplaced ? 'lam-emplacing' : 'lam-arriving'} ${dragging ? 'lam-dragging' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
         width: `${rect.width * 100}%`, zIndex: z,
@@ -745,7 +813,7 @@ function Vacant({ hint }: { hint: string }) {
 function SnapPreview({ union }: { union: { x: number; y: number; width: number; height: number } }) {
   return (
     <div
-      className="pointer-events-none absolute z-40 transition-all duration-75 ease-out"
+      className="lam-preview pointer-events-none absolute z-40 transition-all duration-75 ease-out"
       style={{
         left: `${union.x * 100}%`, top: `${union.y * 100}%`,
         width: `${union.width * 100}%`, height: `${union.height * 100}%`,

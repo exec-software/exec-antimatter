@@ -43,11 +43,23 @@ export function defaultLattice(): Lattice {
 }
 
 /**
- * What this installation ships with: the kit, assembled.
+ * What this installation ships with: the pieces, loose.
  *
  * A package ships pieces and prewired arrangements -- the bricks and the instructions on the box.
- * This is Antimatter's instructions: build the flower. Somebody who installed a chat application
- * opens it and finds a chat application, which is the only decent thing to do.
+ * This used to be Antimatter's instructions: build the flower, and here is the flower built. It
+ * is now the bricks, laid out.
+ *
+ * The reasoning before was that somebody who installed a chat application opens it and finds a
+ * chat application, which sounded like the only decent thing to do. It was wrong, and wrong in a
+ * way that was invisible from inside: everyone who opened this got one molecule, full screen,
+ * and every other control in the system was operating on a page they could not see past. Wiring
+ * drew its bonds underneath it. Splitting divided a region underneath it. None of it had broken;
+ * all of it was behind the flower.
+ *
+ * So the pieces arrive as pieces -- separate cards, the way an image editor opens as a canvas, a
+ * toolbox and a layers palette rather than as one window. The assembled application is still
+ * shipped, and it is what "Antimatter" means when you choose it by name in the Reactor, tagged
+ * as what it is: the developers' arrangement, one of several.
  *
  * It is not the surface's default, which is blank. It is this package's answer to "what should be
  * on screen when I open you", and another package installed on the same desktop would answer
@@ -55,7 +67,7 @@ export function defaultLattice(): Lattice {
  * than Antimatter's window.
  */
 export function shippedLattice(): Lattice {
-  return antimatterLattice();
+  return deskLattice();
 }
 
 /**
@@ -224,6 +236,26 @@ export function deskLattice(): Lattice {
         card('d-commands', 'Commands', 'lambda.palette', 0.71, 0.22, 0.27, 0.5, 6),
       ],
     },
+    /*
+      Shipped wired, which is the point of shipping it at all.
+      
+      Loose cards with no bonds would not be a chat application, it would be three cards that
+      happen to be near each other -- and somebody switching to the wiring layer to find out how
+      this works would find an empty page and conclude the layer was broken. What holds the
+      pieces together is visible, and it is the first thing a person sees when they ask.
+      
+      These are the two connections that make a conversation: what you picked goes to the
+      transcript, and what the transcript answers goes to the composer. They are exactly the
+      relationships the assembled card expresses by nesting, said out loud instead.
+      
+      Endpoints name atom *instances*, not atom types. Two clocks on a page are two sources.
+    */
+    bonds: [
+      { id: 'd-b1', from: { atom: 'd-conversations-a', port: 'chosen' },
+        to: { atom: 'd-transcript-a', port: 'conversation' } },
+      { id: 'd-b2', from: { atom: 'd-transcript-a', port: 'reply' },
+        to: { atom: 'd-composer-a', port: 'prefill' } },
+    ],
   };
 }
 

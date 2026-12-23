@@ -17,6 +17,10 @@ import type { AppPage } from '../../renderer/src/types';
 import type { PluginActionContext } from '../../renderer/src/plugins/types';
 import { Album } from './Album';
 import { ContextMenu, type ContextTarget } from './Context';
+import { APP_MIME, type BarApp, appFor } from './apps';
+import { markEmplaced } from './arrivals';
+import { storePanes, storedPanes } from './panes';
+import { SidePane } from './SidePane';
 import { type CommandContext, commands } from '../core/commands';
 import { CellView, SelectionProvider } from './Cells';
 import { Palette } from './Palette';
@@ -205,6 +209,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   const [palette, setPalette] = useState(false);
   /** Where a right-click landed, and on what. Null when no menu is open. */
   const [menu, setMenu] = useState<ContextTarget | null>(null);
+  /** The entry showing in the side pane, when that is how this person wants them. */
+  const [pane, setPane] = useState<BarApp | null>(null);
   // Read once: changing how long the window waits should not depend on a live settings channel
   // that does not exist yet, and a reload is already how Lambda picks up its other choices.
   const [views, setViews] = useState(false);
@@ -231,6 +237,55 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     Each one is nudged down and left of the last, the way a window manager offsets a new window:
     pinning three in a row should give three cards, not one card with two underneath it.
   */
+  /**
+   * An entry from the bar, arriving.
+   *
+   * Three outcomes, and which one you get is a fact about where your work is rather than a
+   * setting you have to know about:
+   *
+   * - A pane, if this person asked for panes. The exception, and the only answer that does not
+   *   disturb the page at all.
+   * - Over the top, when an application has the surface. `above` is what keeps it there: a card
+   *   placed on the page while something is full screen is behind it, which would mean clicking
+   *   for a terminal and appearing to get nothing.
+   * - Emplaced in the page, otherwise. In free mode the page *is* the work, so a tool belongs
+   *   on it rather than over it.
+   *
+   * Several atoms become one molecule. An entry is one thing with parts, and handing somebody
+   * three loose cards would be the kit argument misapplied.
+   */
+  const summon = useCallback((app: BarApp, at?: { x: number; y: number }) => {
+    if (storedPanes() && !at) { setPane(app); return; }
+    const field = firstFieldOf(lattice);
+    if (!field) return;
+    const first = atomSpec(app.atoms[0]);
+    const width = first?.size.width ?? 0.28;
+    const height = first?.size.height ?? 0.5;
+    const taken = pinsPlaced.current;
+    pinsPlaced.current += 1;
+    const stamp = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const id = `m-${stamp}`;
+    const staged = (lattice.stage?.molecules ?? []).length > 0;
+    dispatch({
+      kind: 'place-molecule',
+      cell: field,
+      molecule: {
+        id,
+        title: app.title,
+        atoms: app.atoms.map((atom, index) => ({ id: `a-${stamp}-${index}`, atom, props: {} })),
+      },
+      at: at
+        ? { x: Math.min(Math.max(at.x - width / 2, 0.01), 0.99 - width),
+            y: Math.min(Math.max(at.y - 0.02, 0.01), 0.99 - height), width, height }
+        : { x: Math.min(0.97 - width, 0.06 + (taken % 4) * 0.04),
+            y: Math.min(0.95 - height, 0.07 + (taken % 4) * 0.04), width, height },
+    });
+    if (staged) dispatch({ kind: 'raise-card', molecule: id, above: true });
+    // In free mode the page is the work, so the card lands into it rather than fading up.
+    if (!staged && !at) markEmplaced(id);
+    setPane(null);
+  }, [lattice, dispatch]);
+
   const pinToDesktop = useCallback((atom: string) => {
     const field = firstFieldOf(lattice);
     if (!field) return;
@@ -447,6 +502,12 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     toLegacy: () => { void returnToLegacy(); },
     pin: pinToDesktop,
     pinned: (atom) => visibleAtom(lattice, atom),
+    summon: (id, at) => { const app = appFor(id); if (app) summon(app, at); },
+    panes: storedPanes(),
+    /* Stored rather than held in state: it is a habit, not part of any arrangement. The
+       re-render that makes the toggle show its new value comes from the pane closing or from
+       the next shell render, which is every render. */
+    setPanes: (next) => { storePanes(next); if (!next) setPane(null); setPane((open) => open); },
   });
 
   /*
@@ -483,6 +544,29 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         className={`relative min-h-0 flex-1 ${surfaceSwapped ? 'lam-swapped' : ''} ${layer === 'wiring' ? 'lam-layer-wiring' : ''}`}
         style={{ isolation: 'isolate' }}
         onContextMenu={openMenu}
+        /*
+          A drag from the bar, landing. The cells ignore it -- it is not an atom drag -- so it
+          arrives here, which is also the only place that knows the surface's own box and can
+          turn where you let go into a fraction of it.
+        */
+        onDragOver={(event) => {
+          if (!event.dataTransfer.types.includes(APP_MIME)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+        }}
+        onDrop={(event) => {
+          const id = event.dataTransfer.getData(APP_MIME);
+          if (!id) return;
+          event.preventDefault();
+          const box = event.currentTarget.getBoundingClientRect();
+          const app = appFor(id);
+          if (app) {
+            summon(app, {
+              x: (event.clientX - box.left) / Math.max(box.width, 1),
+              y: (event.clientY - box.top) / Math.max(box.height, 1),
+            });
+          }
+        }}
       >
         <Background />
         <CellView cell={lattice.root} />
@@ -528,6 +612,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onCommand={runCommand}
           onPlaceAtom={place}
         />
+        {pane && <SidePane app={pane} onClose={() => setPane(null)} />}
         {menu && (
           <ContextMenu
             at={menu}

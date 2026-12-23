@@ -133,6 +133,47 @@ Together they are one gesture with two directions: break, move nothing, gather, 
 the card you started with -- the same region tree, the same fractions, the same rect. That is a
 test, and it is also the only reason to read the layout off the geometry instead of asking.
 
+## What opening Antimatter gives you
+
+The pieces, loose on the page: the rail, the transcript and the composer, each its own card,
+with the bar and a clock. Like an image editor that opens as a canvas, a toolbox and a layers
+palette rather than as one window.
+
+It used to be the assembled application, full screen, and that turned out to break far more than
+the first impression. **Every other control in the system operates on the page underneath a
+full-screen card.** Switch to the wiring layer and the bonds are drawn under it. Split a region
+and the region divides under it. Nothing had failed; all of it was behind the flower -- and from
+the seat of somebody using it, "a lot of the bar stopped working" is exactly the right
+description of what that looks like.
+
+So nothing is staged on open. The assembled application is still shipped and is still one
+gesture away: Reactor → Antimatter → **Antimatter**, tagged *as an application*. It is one of
+the developers' arrangements, offered rather than imposed, which is the whole argument of
+LAM-0004 and LAM-0011.
+
+The desk ships **wired**. Switch to the wiring layer on a fresh page and the two bonds that make
+a conversation are already drawn: what you picked goes to the transcript, and what the
+transcript answers goes to the composer. These are exactly the relationships the assembled card
+expresses by nesting, said out loud instead -- and it means somebody who opens the wiring layer
+to find out how this works finds the answer rather than an empty page.
+
+If your saved arrangement predates this, you still have what you had. **Reactor → Antimatter →
+Desk** gives you the pieces.
+
+## Bringing a tool in without losing the page
+
+The bar's keys are entries now, not buttons, and the rule is in LAM-0003. The part that matters
+for parity: with the application full screen, clicking Settings or Commands no longer replaces
+what you were looking at. It arrives as a card over the top, kept above the staged application,
+and you move it where you like. In free mode it is emplaced into the page.
+
+Dragging a key is always a floating card, wherever you drop it.
+
+If you would rather these were a drawer, Settings → **The bar's keys** switches them to a pane
+down the right. It is off by default: it is a container, which this design otherwise does not
+have, and the case for one is narrow -- it takes its space from the edge, pushes nothing, and
+leaves when you are done.
+
 ## Where it ships
 
 Lambda is the default interface in **Antimatter Next**, and stays opt-in in Antimatter. The

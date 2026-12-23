@@ -88,6 +88,18 @@ export interface ShellControls {
   pin(atom: string): void;
   /** Is one of these already on the surface? A pin is a one-way door, so it should say so. */
   pinned(atom: string): boolean;
+  /**
+   * Bring an entry from the bar onto the surface. See `apps.ts`.
+   *
+   * `at` is given by a drag -- fractions of the surface, where you let go -- and withheld by a
+   * click. That difference is the whole of what makes the two gestures mean different things:
+   * a drag says where, so it is obeyed and the card floats there; a click says only *bring it*,
+   * so the surface decides, and what it decides from is whether something has the screen.
+   */
+  summon(app: string, at?: { x: number; y: number }): void;
+  /** Whether this person has asked for these as a pane down the side rather than as cards. */
+  panes: boolean;
+  setPanes(next: boolean): void;
 }
 
 let controls: ShellControls | null = null;
@@ -116,6 +128,7 @@ function same(a: ShellControls, b: ShellControls): boolean {
     && a.selected === b.selected
     && a.theme === b.theme
     && a.motion === b.motion
+    && a.panes === b.panes
     // By identity: the keymap is replaced wholesale when it changes, never mutated.
     && a.keymap === b.keymap;
 }
