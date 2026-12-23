@@ -14,6 +14,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 
 const root = process.cwd();
@@ -184,4 +185,28 @@ test('the strip reserves its space rather than covering what the card holds', ()
     'an overlaid strip is a drag handle sitting on top of whatever the card is showing');
   assert.match(cells, /style=\{\{ height: CARD_CHROME \}\}/, 'and the same height on every card');
   assert.match(read('lambda/ui/frame.tsx'), /export const CARD_CHROME = \d+;/);
+});
+
+/**
+ * Nothing in the theme points at a class that is not there.
+ *
+ * A CSS rule that matches nothing fails silently and for ever: the page looks exactly as it did
+ * before the rule was written, which is also exactly how it looks if the rule is working and the
+ * state never happens. Three of these were written and one of them was dead on arrival.
+ */
+test('every lam- class the stylesheet styles is a class something renders', () => {
+  const css = read('lambda/ui/theme.css');
+  /* The whole tree, not a list: the first version of this test used a list and the list was
+     the thing that was wrong, which is the same mistake the test is about. */
+  const sources = execFileSync(
+    'grep',
+    ['-rho', '--include=*.tsx', '--include=*.ts', 'lam-[a-z-]*', 'lambda'],
+    { encoding: 'utf8' },
+  );
+  const rendered = new Set(sources.split('\n'));
+
+  const styled = new Set((css.match(/\.lam-[a-z-]+/g) ?? []).map((found) => found.slice(1)));
+  const missing = [...styled].filter((name) => !rendered.has(name));
+  assert.deepEqual(missing.sort(), [],
+    'a rule for a class nobody renders is a rule that will never run and never complain');
 });

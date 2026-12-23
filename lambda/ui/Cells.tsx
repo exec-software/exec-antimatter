@@ -513,7 +513,8 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       onPointerDownCapture={front}
       /* A column, so the strip the card keeps for itself takes its space out of the content's
          rather than sitting on top of it. See CARD_CHROME. */
-      className={`lam-cell group absolute flex min-h-0 min-w-0 flex-col lam-arriving ${dragging ? '' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
+      /* `lam-dragging` so the whole card wears the held cursor, not only the strip you grabbed. */
+      className={`lam-cell group absolute flex min-h-0 min-w-0 flex-col lam-arriving ${dragging ? 'lam-dragging' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
         width: `${rect.width * 100}%`, zIndex: z,

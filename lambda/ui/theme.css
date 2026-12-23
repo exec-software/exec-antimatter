@@ -27,11 +27,87 @@
   --lam-vignette: 0.3;
 }
 
+
+/*
+ * The pointer.
+ *
+ * Scope: desktop, taken early. On a desktop the cursor belongs to the system, and an interface
+ * that themes everything it draws and then borrows the host's arrow has a seam running through
+ * the one thing that is on screen the whole time. Doing it here means the drawing exists and is
+ * right before there is a system to hand it to -- and on Linux today it costs nothing to have.
+ *
+ * Drawn to the same rules as the icons: one weight of line, no fill where a line will do,
+ * nothing said twice. Each is a dark halo under a light line, which is what lets one drawing
+ * land on a dark field, on a white code block and on a photograph without a second version.
+ * Only the live pointer is the accent, because it is the only one making a claim -- that what
+ * is under it does something.
+ *
+ * Generated rather than hand-written: the shapes and the two palettes are one small script, so
+ * a theme cannot end up with five of eight. Every value falls back to the keyword it replaces,
+ * so a build that cannot read an SVG cursor is the host's cursor and not no cursor.
+ */
+.lambda {
+  --lam-cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 20 26'><path d='M2 2 L2 19.2 L6.4 15 L9.6 21.6 L12.5 20.2 L9.5 13.7 L16 13.7 Z' fill='rgb(42,40,38)' stroke='rgb(232,229,224)' stroke-width='1.3' stroke-linejoin='round' opacity='0.96'/></svg>") 2 2, default;
+  --lam-cursor-live: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 20 26'><path d='M2 2 L2 19.2 L6.4 15 L9.6 21.6 L12.5 20.2 L9.5 13.7 L16 13.7 Z' fill='rgb(196,78,58)' stroke='rgb(255,250,248)' stroke-width='1.3' stroke-linejoin='round'/></svg>") 2 2, pointer;
+  --lam-cursor-text: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='24' viewBox='0 0 12 24'><path d='M3.5 3 h5 M6 3 v18 M3.5 21 h5' fill='none' stroke='rgb(42,40,38)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M3.5 3 h5 M6 3 v18 M3.5 21 h5' fill='none' stroke='rgb(232,229,224)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 6 12, text;
+  --lam-cursor-move: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(42,40,38)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(232,229,224)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 12 12, move;
+  --lam-cursor-held: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(42,40,38)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(232,229,224)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/><circle cx='12' cy='12' r='2.2' fill='rgb(196,78,58)'/></svg>") 12 12, grabbing;
+  --lam-cursor-col: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='16' viewBox='0 0 24 16'><path d='M12 3 v10 M8.5 5 L6 8 L8.5 11 M15.5 5 L18 8 L15.5 11' fill='none' stroke='rgb(42,40,38)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M12 3 v10 M8.5 5 L6 8 L8.5 11 M15.5 5 L18 8 L15.5 11' fill='none' stroke='rgb(232,229,224)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 12 8, col-resize;
+  --lam-cursor-row: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='24' viewBox='0 0 16 24'><path d='M3 12 h10 M5 8.5 L8 6 L11 8.5 M5 15.5 L8 18 L11 15.5' fill='none' stroke='rgb(42,40,38)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M3 12 h10 M5 8.5 L8 6 L11 8.5 M5 15.5 L8 18 L11 15.5' fill='none' stroke='rgb(232,229,224)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 8 12, row-resize;
+  --lam-cursor-se: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'><path d='M5.5 5.5 L14.5 14.5 M5.5 10.5 v-5 h5 M14.5 9.5 v5 h-5' fill='none' stroke='rgb(42,40,38)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M5.5 5.5 L14.5 14.5 M5.5 10.5 v-5 h5 M14.5 9.5 v5 h-5' fill='none' stroke='rgb(232,229,224)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 10 10, se-resize;
+}
+
+.lambda[data-lambda-theme='light'] {
+  --lam-cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 20 26'><path d='M2 2 L2 19.2 L6.4 15 L9.6 21.6 L12.5 20.2 L9.5 13.7 L16 13.7 Z' fill='rgb(238,235,229)' stroke='rgb(72,68,64)' stroke-width='1.3' stroke-linejoin='round' opacity='0.96'/></svg>") 2 2, default;
+  --lam-cursor-live: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='26' viewBox='0 0 20 26'><path d='M2 2 L2 19.2 L6.4 15 L9.6 21.6 L12.5 20.2 L9.5 13.7 L16 13.7 Z' fill='rgb(158,58,48)' stroke='rgb(250,246,243)' stroke-width='1.3' stroke-linejoin='round'/></svg>") 2 2, pointer;
+  --lam-cursor-text: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='24' viewBox='0 0 12 24'><path d='M3.5 3 h5 M6 3 v18 M3.5 21 h5' fill='none' stroke='rgb(238,235,229)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M3.5 3 h5 M6 3 v18 M3.5 21 h5' fill='none' stroke='rgb(72,68,64)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 6 12, text;
+  --lam-cursor-move: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(238,235,229)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(72,68,64)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 12 12, move;
+  --lam-cursor-held: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(238,235,229)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17.5 M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5' fill='none' stroke='rgb(72,68,64)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/><circle cx='12' cy='12' r='2.2' fill='rgb(158,58,48)'/></svg>") 12 12, grabbing;
+  --lam-cursor-col: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='16' viewBox='0 0 24 16'><path d='M12 3 v10 M8.5 5 L6 8 L8.5 11 M15.5 5 L18 8 L15.5 11' fill='none' stroke='rgb(238,235,229)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M12 3 v10 M8.5 5 L6 8 L8.5 11 M15.5 5 L18 8 L15.5 11' fill='none' stroke='rgb(72,68,64)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 12 8, col-resize;
+  --lam-cursor-row: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='24' viewBox='0 0 16 24'><path d='M3 12 h10 M5 8.5 L8 6 L11 8.5 M5 15.5 L8 18 L11 15.5' fill='none' stroke='rgb(238,235,229)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M3 12 h10 M5 8.5 L8 6 L11 8.5 M5 15.5 L8 18 L11 15.5' fill='none' stroke='rgb(72,68,64)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 8 12, row-resize;
+  --lam-cursor-se: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'><path d='M5.5 5.5 L14.5 14.5 M5.5 10.5 v-5 h5 M14.5 9.5 v5 h-5' fill='none' stroke='rgb(238,235,229)' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' opacity='0.85'/><path d='M5.5 5.5 L14.5 14.5 M5.5 10.5 v-5 h5 M14.5 9.5 v5 h-5' fill='none' stroke='rgb(72,68,64)' stroke-width='1.2' stroke-linecap='round' stroke-linejoin='round'/></svg>") 10 10, se-resize;
+}
+
 .lambda {
   position: relative;
   background: rgb(var(--lam-field));
   color: rgb(var(--lam-ink));
+  cursor: var(--lam-cursor);
 }
+
+/*
+ * What takes the live pointer.
+ *
+ * A button in a browser has the plain arrow unless somebody says otherwise, and nobody had.
+ * So this is a theme and a repair at once: the things that do something now say so under the
+ * pointer, which is the oldest affordance there is and was simply missing.
+ */
+.lambda button,
+.lambda a[href],
+.lambda select,
+.lambda summary,
+.lambda [role='button'],
+.lambda [role='option'],
+.lambda [role='tab'],
+.lambda .cursor-pointer {
+  cursor: var(--lam-cursor-live);
+}
+
+.lambda input:not([type='button']):not([type='checkbox']):not([type='radio']):not([type='range']),
+.lambda textarea,
+.lambda [contenteditable='true'] {
+  cursor: var(--lam-cursor-text);
+}
+
+.lambda .cursor-move { cursor: var(--lam-cursor-move); }
+.lambda .cursor-grab { cursor: var(--lam-cursor-move); }
+/* While a card is actually moving, the whole card -- not only the strip you took hold of. */
+.lambda .cursor-grabbing,
+.lambda .lam-cell.lam-dragging,
+.lambda .lam-cell.lam-dragging * { cursor: var(--lam-cursor-held); }
+.lambda .cursor-col-resize { cursor: var(--lam-cursor-col); }
+.lambda .cursor-row-resize { cursor: var(--lam-cursor-row); }
+.lambda .cursor-se-resize { cursor: var(--lam-cursor-se); }
 
 /*
  * Native controls.
@@ -139,17 +215,6 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.12em;
   font-weight: 300;
-}
-
-/* A bar: two rectangles, no border, no radius, no gradient. */
-.lam-bar {
-  height: 3px;
-  background: rgb(var(--lam-line) / 0.3);
-}
-.lam-bar > span {
-  display: block;
-  height: 100%;
-  background: rgb(var(--lam-accent));
 }
 
 /*
