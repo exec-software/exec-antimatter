@@ -10,6 +10,8 @@
  * something would make every saved instruction stale.
  */
 
+import type { Bond } from './wiring';
+
 export const LATTICE_VERSION = 1 as const;
 
 export type SplitDirection = 'row' | 'column';
@@ -152,6 +154,15 @@ export interface Lattice {
    * draw over it, the way a window manager lets you raise something over a full-screen window.
    */
   stage?: Stage | null;
+  /**
+   * What is wired to what.
+   *
+   * In the document rather than beside it, because a connection is part of the arrangement in
+   * exactly the way a card's position is: somebody made it, it is saved with the view, it is
+   * undone with the undo stack, and reopening the view brings it back. The wiring layer is a
+   * lens onto this, not a separate document -- see LAM-0008.
+   */
+  bonds?: Bond[];
   version: typeof LATTICE_VERSION;
   id: string;
   name: string;

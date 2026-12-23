@@ -161,6 +161,62 @@ So Lambda is one surface. The lattice is one document; cells divide it but do no
 Field cells, not splits, are the heart of this — a split is the familiar way in, and the thing it
 is a way in to is a page you can put anything on.
 
+## Free is the substrate, not one option among several
+
+**Scope: universal.** The default is the free desktop: a surface where things go where you put
+them and stay there. Everything else -- snapping, docking, tiles, splits, fences, the stage -- is
+an **extension inside free mode**, not an alternative to it.
+
+This is a correction worth recording, because the code can be read the other way. The cell kinds
+look like peers: a field, a split, a tile, a mount, four options of equal standing. They are not.
+The field is what the surface *is*, and the others are arrangements somebody opted into, running
+on top of it.
+
+The difference is not academic. If the modes are peers, then "free" is a mode you can be stuck
+outside of, every feature has to be designed four times, and the question "what happens if I just
+drag this somewhere" has four answers. If free is the substrate, there is one answer -- the card
+goes there -- and the rest are conveniences layered over it, each of which can be absent without
+leaving a hole.
+
+It is also why snapping is a mode that is **off** by default. Snapping is the first of these
+extensions, and a surface that snaps before being asked has quietly made the organised case the
+real one and the free case a failure to tidy up.
+
+## One pool, tagged
+
+> **Scope: desktop.** Not built here. Recorded because it is the same argument as the lattice,
+> arriving at the storage layer, and the surface has to be designed as though it were already
+> true. See [LAM-0000](LAM-0000-scope.md).
+
+Anomalous has no protected directories, because it has no meaningful directories at all.
+Everything is a base file at the root of the drive. An intelligent manager tags them, and
+**browsing is searching the pool by tag**. Applications group their files by tagging them.
+
+Hidden files and system files still exist -- they are tags that get acted on, rather than places
+with different rules.
+
+This is the lattice's argument applied to storage, and it is worth saying why they are the same
+argument rather than two tidinesses that happen to rhyme. A directory is a claim that a thing is
+*in* one place, which forces a single answer to a question that usually has several: is this
+screenshot mine, or the project's, or last Tuesday's, or the one I sent to somebody? Filing makes
+you choose, and the choice is wrong for every use except the one you had in mind while making it.
+A tag is a property of the thing, so it survives being copied, moved, converted and passed on --
+which is also, not incidentally, why permission is tagged rather than filed
+([`lambda/sdk/permission.ts`](../sdk/permission.ts)): the failure mode of directory-based
+permission is that a copy launders it.
+
+And the consequence for this interface, which is the reason it belongs in this document:
+
+**The root page is the only location.** Not the main one, not the default one -- the only one.
+All context comes from it. There is nowhere else to be, in the same way there is no other
+directory to be in, so the surface never has to answer "where am I" and never has to offer a way
+back.
+
+Everything is always the same thing: a pool of items with properties, and a lens that decides
+what you are looking at. The desktop is a lens over the lattice; the file browser is a lens over
+the pool; the wiring layer is a lens over the same cards. Different lenses, one pool, no
+elsewhere.
+
 ## The command palette
 
 Pre-AI, a palette was a confession that the menus had lost: a search box over commands nobody

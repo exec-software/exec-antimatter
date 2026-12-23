@@ -18,10 +18,14 @@
 export type ModuleId = string;
 
 /**
- * What kind of thing this module is, which decides where the surface may put it.
+ * How a block appears, **if it appears at all**.
  *
- * Most modules are cards. The others exist because the surface has places a card cannot reach,
- * and each is deliberately narrow -- this list should grow slowly and under protest.
+ * Optional, and that is the important part. A functionality block -- *export model with texture*
+ * -- is useful with no interface whatsoever, because the thing most likely to call it is not a
+ * person (LAM-0004). A kit of blocks with no views is a perfectly good package.
+ *
+ * The list is deliberately narrow and should grow slowly and under protest: each entry is a
+ * place the surface has that a card cannot reach.
  */
 export type ModuleKind =
   /** A card on the page. The default and the overwhelming majority. */
@@ -113,9 +117,59 @@ export interface Requirements {
   requiresPort?: boolean;
 }
 
+/**
+ * What a block can do, named as verbs.
+ *
+ * The half of a module that has nothing to do with how it looks, and on Anomalous the half that
+ * matters most: most interaction is through the agent, so the thing being read is this. A verb
+ * is a thing the block can be asked to do -- `export-model-with-texture`, `scan`, `render` --
+ * and it is callable whether or not the block has a view, by a person through a card, by another
+ * block through a port, or by a model that read the description.
+ *
+ * One declaration, every caller. The alternative is a block with a user interface, a scripting
+ * API and an agent tool surface, all describing the same capability in three vocabularies that
+ * drift apart -- which is the normal state of software today and the thing this is built against.
+ */
+export interface Verb {
+  id: string;
+  /** One sentence. Read by a person choosing it and by a model deciding whether this is the thing. */
+  description: string;
+  /** What it needs, in the same shape a properties pane renders. */
+  takes?: Readonly<Record<string, PropertySpec>>;
+  /** What comes back, as a port type. Absent means it is done for its effect rather than its answer. */
+  gives?: PortType;
+  /** What the host must have granted for this to run at all. */
+  requires?: readonly string[];
+}
+
+/**
+ * What a package teaches the system about itself.
+ *
+ * Nobody expects a model to have trained on this package -- it did not exist at the cutoff, which
+ * is the ordinary case rather than an edge case, since the point of installing something is that
+ * it is new. So the package carries its own definitions: what its shapes are, what its verbs
+ * mean, what its ports carry, what its words mean in its own domain.
+ *
+ * Installing a package **expands** the agent that will be driving it, post-cutoff, with nobody
+ * retraining anything. See LAM-0004: a program is a shape expansion, and this is the part of it
+ * that reaches the thing doing the work.
+ */
+export interface Knowledge {
+  /** A Pensieve bundle, in whatever form that project settles on. */
+  pensieve?: string;
+  /** Plain definitions, for a package too small to need a database. */
+  defines?: readonly { term: string; means: string }[];
+}
+
 export interface ModuleManifest {
   id: ModuleId;
-  kind: ModuleKind;
+  /**
+   * How it appears. Absent means it does not: a headless block, callable and wirable, with no
+   * card and no place on the page.
+   */
+  kind?: ModuleKind;
+  /** What it can do. A block with no verbs and no ports does nothing and should not exist. */
+  verbs?: readonly Verb[];
   discovery: Discovery;
   size?: SizeHint;
   properties?: Readonly<Record<string, PropertySpec>>;
@@ -147,6 +201,16 @@ export interface PackageManifest {
   id: string;
   title: string;
   version: string;
+  /** The pieces. */
   modules: readonly ModuleManifest[];
+  /**
+   * The instructions: prewired arrangements that work on arrival.
+   *
+   * Following them gives the desktop the authors intended, which is what most people want most
+   * of the time and is nothing to apologise for. Taking a section out and wiring it into another
+   * kit is the expected advanced path rather than a hack -- see the Lego kit in LAM-0004.
+   */
   views?: readonly ShippedView[];
+  /** What this package teaches the agent that will be driving it. */
+  knowledge?: Knowledge;
 }

@@ -38,6 +38,92 @@ versions, ships and reconciles it has to think in those units too. A VCS that on
 whole repositories is the same mistake as an operating system that only understands whole
 applications.
 
+## The kit, and the pieces
+
+The clearest way in is a Lego kit.
+
+You buy a kit that builds a flower. It arrives as a box of pieces and a set of instructions.
+Follow the instructions and you get the flower -- which is what most people want, most of the
+time, and there is nothing second-rate about wanting it. But **the pieces are the actual
+product.** Nobody thinks the flower is what they bought. The pieces come apart, and a section of
+the flower can be wired into a different kit entirely.
+
+That is the model, exactly:
+
+- A package ships **pieces** -- units of functionality -- and **instructions**, which here are
+  prewired arrangements.
+- Follow the instructions and you get the desktop the authors intended, working, on the first
+  run.
+- Take a section out and wire it into another kit and that is **the expected advanced path**, not
+  a hack somebody got away with.
+
+Two other analogies say the same thing from different directions, and each contributes something
+the Lego one does not:
+
+- **A DAW and its plugins.** Applications are the plugins; the operating system is the host. No
+  VST ships its own window manager, decides what else you may run beside it, or owns the
+  transport. It exposes what it does and the host decides how that appears and what it is wired
+  to. Nobody finds this strange in audio, and nobody would accept the alternative there.
+- **SnapLogic.** A library is not a bag of code you link against, it is a library of
+  *functionality that can be connected*, where the units are the interesting part and the wiring
+  is the work. ([snaplogic.com/products](https://www.snaplogic.com/products))
+- **Unreal's Blueprint**, for what shipping instructions looks like when it is done well: a graph
+  somebody else prewired, which works on arrival and can be opened and changed.
+
+### So "application" stops being a useful word
+
+On Anomalous there is no such thing as an application, and this is not a renaming. A piece is
+a **functionality block** -- something like *export model with texture* -- which is a verb and a
+shape, not a window with a name on it.
+
+The consequence worth stating plainly: **a block need not have a view at all.** *Export model
+with texture* is useful with no interface whatsoever, because the thing most likely to call it is
+not a person. Most interaction on Anomalous is through the agent; the terminal and the views are
+there for when somebody wants their hands on it directly, which is a real requirement and not the
+common case.
+
+This is why the manifest separates **what a block can do** from **how it appears**, and why the
+second half is optional. A kit of blocks with no views is a perfectly good package, and a kit
+whose views are all shipped arrangements over somebody else's blocks is one too.
+
+## Programs are shape expansions
+
+The deepest version of the argument, and the one that makes "application" look like a historical
+accident rather than a category.
+
+Data for a model is not individual values, it is groupings -- shapes. Code that operates on
+shapes composes the way functions over types compose, which is why the Haskell comparison keeps
+being the useful one. Against that, a *program* -- a fixed executable with an entry point, its own
+window, and a boundary nobody may cross -- is a strange object. It is a shape somebody sealed.
+
+So: **a program is a shape expansion.** It extends what the system can express, and the right
+question to ask of one is not "what does it do when you run it" but "what can be said once it is
+installed that could not be said before".
+
+### Which means a package should ship knowledge, not only code
+
+Nobody expects a model to have trained on everything. It will not know this package, because the
+package did not exist at the cutoff -- and that is the ordinary case, not an edge case, since the
+whole point of installing something is that it is new.
+
+So a package ships a **Pensieve database of definitions** alongside its blocks: what its shapes
+are, what its verbs mean, what its ports carry, what the words it uses mean in its own domain.
+Installing a package *expands* the agent that will be driving it, post-cutoff, without anybody
+retraining anything.
+
+This is the piece that makes the rest work. An agent asked to wire *export model with texture*
+into an engine's import has to know what a texture is in that package's terms, which of its
+outputs is the one meant, and what it will refuse. That knowledge belongs to the package, travels
+with it, and is versioned with it -- it cannot live in the model, because the model shipped first.
+
+It is also the honest account of what documentation is for in a system where the main reader is
+a program: not prose to be found and read by a person who already suspects the answer, but
+definitions loaded when the thing they define arrives.
+
+> **Scope: desktop. Not built.** Pensieve is a separate project and the shape of the bundle it
+> would ship is not settled. Noted here as the hook, because the manifest has to leave room for
+> it rather than have it bolted on later.
+
 ## An application is a package of modules
 
 The model is the one phones already use, and the one desktops never adopted. An application is not
@@ -62,6 +148,17 @@ The second is the point. The first is the courtesy.
 Install Unreal and Photoshop and you do not get two programs to launch. You get an Unreal entry
 and a Photoshop entry, and underneath each, the functionality that package provides: drag out
 Unreal's scene graph, Photoshop's layers, whichever pieces the work in front of you needs.
+
+### Views rotate around the main one
+
+**Scope: desktop. Partly built.** A card is not a fixed size in a fixed place. It expands into a
+view, and views rotate around whichever one is currently the main one -- which is what the stage
+and its split and picture-in-picture modes are the beginning of ([LAM-0005](LAM-0005-the-dock.md)).
+
+The default is always the **free desktop**, and it is the substrate rather than one option among
+several: docking, tiling, splits and fences are extensions that run inside free mode, not
+alternatives to it ([LAM-0001](LAM-0001-the-lattice.md)). Every arrangement is something you
+opted into, including the ones that shipped in the box.
 
 ### Not every module is a card
 
