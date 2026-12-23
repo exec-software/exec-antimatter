@@ -16,6 +16,7 @@ import {
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
 import { AboveIcon, CloseIcon, FullScreenIcon } from './icons';
+import { Framed } from './frame';
 import { atomSpec, renderAtom } from './registry';
 import { useLatticeStore } from './lattice-state';
 
@@ -401,7 +402,14 @@ function Placed({ molecule, rect, z, cellId, siblings, above }: {
         width: `${rect.width * 100}%`, height: `${rect.height * 100}%`, zIndex: z,
       }}
     >
-      <div className="haz-chrome absolute -top-5 left-0 right-0 flex items-center gap-2 text-[10px] haz-dim">
+      {/*
+        Inside the card, not floating above it. A strip of controls hovering outside a rectangle
+        is a title bar, whatever it is called, and a title bar is the last piece of the window
+        that was still here. The atom's own controls sit on the left of this row and the card's
+        on the right, so there is one row of controls rather than the application's and the
+        system's competing for the same edge.
+      */}
+      <div className="haz-chrome absolute left-0 right-0 top-0 z-20 flex items-center gap-2 px-1.5 py-1 text-[10px] haz-dim">
         <span
           className="cursor-move truncate"
           onPointerDown={(event) => begin(event, 'move')}
@@ -438,7 +446,9 @@ function Placed({ molecule, rect, z, cellId, siblings, above }: {
           <CloseIcon />
         </button>
       </div>
-      <MoleculeView molecule={molecule} />
+      <Framed frame={molecule.layout ? 'none' : 'corners'}>
+        <MoleculeView molecule={molecule} />
+      </Framed>
       <span
         className="haz-chrome absolute bottom-0 right-0 h-3 w-3 cursor-se-resize"
         style={{ borderRight: '1px solid rgb(var(--haz-line))', borderBottom: '1px solid rgb(var(--haz-line))' }}

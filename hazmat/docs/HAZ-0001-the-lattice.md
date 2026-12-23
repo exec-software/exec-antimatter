@@ -27,6 +27,40 @@ by a person dragging with a mouse and by a model asked to "show me the three GPU
 beside the chat" — which means the arrangement cannot live in component state. It has to be a
 document.
 
+## The vocabulary is the model
+
+Before the list: **the chemistry is not a naming scheme.** It is the design philosophy, and every
+word in it is a structural claim that can be checked against the code. If a name is being used
+decoratively, either the name is wrong or the thing is.
+
+Matter gets its variety from a small number of element types combining under a few rules. Not
+from thousands of special cases -- from composition. That is the whole argument of this interface
+restated in a form people already understand, and it is why the vocabulary keeps turning out to
+have the answer already:
+
+- An **atom** is *indivisible*. That is the test, not a flourish: if it can be split into two
+  pieces that are each useful on their own, it is not an atom and it should be two. It is also
+  why an atom declares what it is and what it accepts rather than how it is drawn -- an element is
+  defined by its properties, not by its picture.
+- A **molecule** is atoms **bonded**. They move, save and go full screen as one because they are
+  one thing. Which is why snapping needed no new concept: two cards snapped together are bonded,
+  and a cluster *is* a molecule. The bond is the real idea, and composition is what bonds do.
+- A **lattice** is the regular structure the whole thing sits in: positions, repetition, order. A
+  page is not a canvas with things scattered on it. It has structure, and the structure is what
+  can be saved, searched and reasoned about.
+- The **Reactor** is where atoms come from, and reactions are how new things are made from old
+  ones.
+- **Valence** is the part that is not built yet and is already implied. What an atom can bond to,
+  and what it cannot, is exactly the question snaplogic asks
+  ([HAZ-0004](HAZ-0004-packages.md)): an export node is a bond site, a connection is a bond, and
+  what may bond with what is a permission question before it is a visual one.
+
+The discipline this imposes is useful in both directions. It gives a test for a proposal -- if
+something cannot be said in these terms, that is a signal the model is wrong rather than an
+invitation to invent a word. And it forbids stretching: no ions, no isotopes, no electron shells
+because they sound good. A term earns its place by being *true* of the thing, and when the
+metaphor runs out, the honest move is to stop rather than to keep going on vibes.
+
 ## The vocabulary
 
 The metaphor is Antimatter's own, and it is load-bearing rather than decorative: it gives each

@@ -11,35 +11,23 @@
  * it, and a way to be told it has been resized. What it must not need is any cooperation with the
  * theme, because it cannot cooperate -- an iframe with an opaque origin is not going to read a CSS
  * variable, and neither is a GPU.
+ *
+ * The frame is not drawn here. The card draws it (`hazmat/ui/frame.tsx`), for every card, so that
+ * a hosted thing and a clock cannot disagree about what a card looks like. What is left here is
+ * the part that is specific to hosting: a label and controls the buffer cannot draw for itself, a
+ * rectangle nothing else writes into, and a line underneath for what it cannot say.
  */
-import type { CSSProperties, ReactNode } from 'react';
-
-/**
- * How the card marks its edge.
- *
- * `corners` is the house frame and the default: four marks, nothing joining them. A closed
- * rectangle around a hosted thing reads as a window, which is the one thing this interface is an
- * argument against -- the eye finds a title bar that is not there and waits for controls that do
- * not exist. Four corners do the whole job a border does, which is to say where the card ends,
- * and do not make a promise about what is inside.
- *
- * `none` is for a buffer that is its own edge. `full` exists because somebody will want it.
- *
- * Scope: desktop, eventually. The module API will let a package pick its frame and ship its own,
- * so an application can look like itself inside a card without drawing a window. This enum is
- * where that choice will land.
- */
-export type BufferFrame = 'corners' | 'none' | 'full';
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 
 export interface BufferProps {
   /** What is in here. Drawn by the card, in the card's type, because the buffer cannot. */
   label?: string;
   /**
-   * Width over height, if the buffer has one it insists on. Letterboxed inside the inset rather
+   * Width over height, if the buffer has one it insists on. Letterboxed inside the card rather
    * than stretched: a render buffer that is stretched is a render buffer that is wrong.
    */
   aspect?: number;
-  frame?: BufferFrame;
   /** Card controls, in the card's language. Hidden until the pointer is over the card. */
   controls?: ReactNode;
   /** A line under the buffer. Errors, saves, whatever the thing inside cannot say for itself. */
@@ -48,55 +36,56 @@ export interface BufferProps {
 }
 
 /**
- * The inset.
+ * Fit a box of a fixed ratio inside the space there is, in pixels, measured.
  *
- * Small on purpose. An earlier draft gave the buffer a couple of centimetres of air and it was
- * abrasive -- the frame became the subject and the thing being hosted looked quarantined. What is
- * actually needed is enough margin that the buffer is not touching the corner marks, which for a
- * 640x480 frame is ten or fifteen pixels, and proportional between those on cards either side of
- * that size.
+ * Done with a ResizeObserver rather than `aspect-ratio` and a pair of `max-` rules. CSS will do
+ * this right up until the moment the element has no definite size to resolve against, and then it
+ * falls back to the content's intrinsic size -- which for an iframe is 300 by 150, a number from
+ * 1996 that has nothing to do with anything. That was the bug: the game sat at 300 pixels wide
+ * however large its card got, because the card's size never reached it.
+ *
+ * Measuring also provides the thing a buffer actually needs, which CSS cannot give it: a moment
+ * at which it has been resized. Right now the frame's own styles follow the element, but anything
+ * holding a real render target -- a GPU surface, a video decoder -- has to be *told*, and this is
+ * where that message will go.
  */
-export const BUFFER_INSET = 'clamp(8px, 1.6%, 16px)';
+function useFitted(aspect: number | undefined) {
+  const box = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
 
-/**
- * One corner. Two edges of a rectangle that is not there.
- *
- * Drawn exactly as the card's own resize corner is drawn -- same weight, same colour, same
- * twelve pixels -- because that mark is already the card language here, and a hosted buffer
- * should wear the card's clothes rather than arrive in its own.
- */
-function Corner({ at }: { at: 'tl' | 'tr' | 'bl' | 'br' }) {
-  const line = '1px solid rgb(var(--haz-line))';
-  const vertical = at[0] === 't' ? { top: 0, borderTop: line } : { bottom: 0, borderBottom: line };
-  const horizontal = at[1] === 'l' ? { left: 0, borderLeft: line } : { right: 0, borderRight: line };
-  return (
-    <span
-      aria-hidden="true"
-      className="pointer-events-none absolute h-3 w-3"
-      style={{ ...vertical, ...horizontal }}
-    />
-  );
+  useEffect(() => {
+    const element = box.current;
+    if (!element || !aspect) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width <= 0 || height <= 0) return;
+      // Whichever axis runs out first decides, so the ratio is never broken to fill the space.
+      const fitted = width / height > aspect
+        ? { width: Math.floor(height * aspect), height: Math.floor(height) }
+        : { width: Math.floor(width), height: Math.floor(width / aspect) };
+      setSize((previous) => (previous
+        && previous.width === fitted.width && previous.height === fitted.height
+        ? previous
+        : fitted));
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [aspect]);
+
+  return { box, size };
 }
 
-export function Buffer({ label, aspect, frame = 'corners', controls, status, children }: BufferProps) {
-  const inner: CSSProperties = aspect
-    ? { aspectRatio: String(aspect), maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto' }
+export function Buffer({ label, aspect, controls, status, children }: BufferProps) {
+  const { box, size } = useFitted(aspect);
+  const inner = aspect
+    ? { width: size ? `${size.width}px` : '100%', height: size ? `${size.height}px` : '100%' }
     : { width: '100%', height: '100%' };
 
   return (
-    <section
-      className="group/buffer relative flex h-full min-h-0 w-full flex-col"
-      style={frame === 'full' ? { border: '1px solid rgb(var(--haz-line))' } : undefined}
-    >
-      {frame === 'corners' && (
-        <>
-          <Corner at="tl" /><Corner at="tr" /><Corner at="bl" /><Corner at="br" />
-        </>
-      )}
-
+    <section className="group/buffer relative flex h-full min-h-0 w-full flex-col">
       {(label || controls) && (
         <header
-          className="relative z-10 flex shrink-0 items-center gap-2 px-3 pt-1.5 text-[10px] uppercase haz-dim"
+          className="flex shrink-0 items-center gap-2 px-1 pb-1 text-[10px] uppercase haz-dim"
           style={{ letterSpacing: '0.16em' }}
         >
           <span className="truncate">{label}</span>
@@ -110,19 +99,14 @@ export function Buffer({ label, aspect, frame = 'corners', controls, status, chi
         The rectangle. Nothing of the card's is drawn inside it -- no overlay, no gradient, no
         hover state -- because the thing in it has no way to accommodate any of that.
       */}
-      <div
-        className="flex min-h-0 flex-1 items-center justify-center"
-        style={{ padding: BUFFER_INSET }}
-      >
-        <div className="relative min-h-0 overflow-hidden" style={inner}>
+      <div ref={box} className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+        <div className="relative shrink-0 overflow-hidden" style={inner}>
           {children}
         </div>
       </div>
 
       {status && (
-        <footer className="relative z-10 shrink-0 px-3 pb-1.5 text-[10px] leading-relaxed haz-dim">
-          {status}
-        </footer>
+        <footer className="shrink-0 px-1 pt-1 text-[10px] leading-relaxed haz-dim">{status}</footer>
       )}
     </section>
   );

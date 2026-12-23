@@ -133,3 +133,39 @@
 @media (prefers-reduced-motion: reduce) {
   .haz-crt-lines { animation: none; }
 }
+
+/*
+ * The frame, which is a response to attention rather than a constant.
+ *
+ * At rest a card is its content. The corner marks settle away a moment after the card arrives --
+ * long enough to have been seen, so the boundary is learned rather than announced -- and come
+ * back the instant the pointer does. Slow out, quick in: a frame that vanished reluctantly reads
+ * as the card relaxing, and one that returns reluctantly reads as lag.
+ *
+ * This is the end of the road that starts with "not a window": not a borderless window, not a
+ * window with its chrome hidden. No window.
+ */
+.haz-corners {
+  opacity: 0;
+  transition: opacity 700ms ease-out;
+  animation: haz-corner-settle 2.6s ease-out 1 both;
+}
+
+.haz-cell:hover > * > .haz-corners,
+.haz-cell:focus-within > * > .haz-corners,
+.haz-cell:hover .haz-corners,
+.haz-cell:focus-within .haz-corners {
+  opacity: 1;
+  transition-duration: 110ms;
+  animation: none;
+}
+
+/* Seen, then gone. A card that never showed its edge would be a card nobody found. */
+@keyframes haz-corner-settle {
+  0%, 55% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .haz-corners { animation: none; transition: none; }
+}
