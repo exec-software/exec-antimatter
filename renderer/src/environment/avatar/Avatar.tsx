@@ -104,12 +104,31 @@ export function Avatar({ source }: Props) {
   const transcript = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
 
+  /*
+    Kept on screen.
+
+    The position is remembered, and a window that is smaller than the one it was remembered in
+    leaves the core outside it: mounted, running, listening, and invisible, with no way to drag
+    it back because there is nothing to take hold of. Found with the core at x=1650 in a window
+    1200 wide. The remembered value is not corrected -- make the window big again and the core
+    is where it was left.
+  */
+  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  useEffect(() => {
+    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
   // Default corner, resolved once the window size is known.
   const position =
     state.position.x < 0
       ? // Clear of the tool stripe on the right edge, and of the console at the bottom.
-        { x: window.innerWidth - ORB - MARGIN * 4, y: window.innerHeight - ORB - MARGIN * 6 }
-      : state.position;
+        { x: viewport.width - ORB - MARGIN * 4, y: viewport.height - ORB - MARGIN * 6 }
+      : {
+        x: Math.min(Math.max(state.position.x, MARGIN), Math.max(viewport.width - ORB - MARGIN, MARGIN)),
+        y: Math.min(Math.max(state.position.y, MARGIN), Math.max(viewport.height - ORB - MARGIN, MARGIN)),
+      };
 
   useEffect(() => {
     transcript.current?.scrollTo({ top: transcript.current.scrollHeight });
@@ -144,8 +163,8 @@ export function Avatar({ source }: Props) {
   };
 
   // The panel opens toward whichever side has room, so it is never half off screen.
-  const openLeft = position.x + ORB / 2 > window.innerWidth / 2;
-  const openUp = position.y + ORB / 2 > window.innerHeight / 2;
+  const openLeft = position.x + ORB / 2 > viewport.width / 2;
+  const openUp = position.y + ORB / 2 > viewport.height / 2;
 
   return (
     <div

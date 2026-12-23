@@ -2519,12 +2519,28 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       title: 'Environment',
       says: 'The workspace: projects, code, language tools and debugging.',
       render: ({ leave }) => (
-        <EnvironmentPage onLeave={leave}
-          workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
-            path: currentWorkspaceState?.path || workspace, available: currentWorkspaceState?.available !== false,
-            reason: currentWorkspaceState?.reason, ready: hydrated && !!currentWorkspaceState &&
-              (currentWorkspaceState.available === false || currentWorkspaceState.path === workspace) }}
-          onChooseWorkspace={chooseChatWorkspace} onBindWorkspace={bindChatWorkspace} />
+        <>
+          <EnvironmentPage onLeave={leave}
+            workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
+              path: currentWorkspaceState?.path || workspace, available: currentWorkspaceState?.available !== false,
+              reason: currentWorkspaceState?.reason, ready: hydrated && !!currentWorkspaceState &&
+                (currentWorkspaceState.available === false || currentWorkspaceState.path === workspace) }}
+            onChooseWorkspace={chooseChatWorkspace} onBindWorkspace={bindChatWorkspace} />
+          {/*
+            The core floats over the editor, and only there -- it is a coding companion, not a
+            mascot. It used to be mounted beside the shell and gated on the page being the
+            editor, which under Lambda is never true: the editor is a card and the page is still
+            the chat. Mounted with the page instead, it travels with it, into a card or out of
+            one, and the gate is the page's own presence rather than a route.
+          */}
+          <Avatar
+            source={{
+              providerId: resolvedProvider?.id ?? '',
+              model: selectedModel?.id ?? '',
+              accessMode: access.mode,
+            }}
+          />
+        </>
       ),
     },
   ];
@@ -2657,6 +2673,17 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
             onContinue={() => handleSubmit('Continue with the notes from connected chats.', [])}
             onClose={() => setCoordinationOpen(false)}
           />}
+          {/*
+            In the conversation area rather than beside the shell, where it was gated on the
+            route being the chat. Under Lambda the route is always the chat and the conversation
+            may not be on screen at all, so the honest gate is this area's own presence.
+          */}
+          {debugOverlay && <InferenceDebugOverlay
+            events={activeInferenceEvents}
+            active={activeThreadIsStreaming}
+            sourceName={activeTurn.source?.name}
+            onClose={toggleDebugOverlay}
+          />}
         </div>
         <ChatDiagnostics messages={activeThread?.messages ?? []} />
       </>
@@ -2675,6 +2702,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
           pending: coordinationPending.threadId === activeThread.id ? coordinationPending.count : 0,
           onToggle: () => setCoordinationOpen((current) => !current),
         } : undefined}
+        debug={{ open: debugOverlay, onToggle: toggleDebugOverlay }}
         stats={activeTurn.stats}
         inference={activeInferenceEvents[activeInferenceEvents.length - 1]?.metrics}
         sessionStartedAt={sessionStartedAt}
@@ -2853,12 +2881,6 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
                 </>
               )}
               </PageErrorBoundary>
-              {page === 'chat' && debugOverlay && <InferenceDebugOverlay
-                events={activeInferenceEvents}
-                active={activeThreadIsStreaming}
-                sourceName={activeTurn.source?.name}
-                onClose={toggleDebugOverlay}
-              />}
             </main>
 
             <Dock anchor="right" layout={toolWindows} />
@@ -2869,17 +2891,6 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
 
         <ToolStripe layout={toolWindows} />
         <FloatingLayer layout={toolWindows} />
-
-        {/* The core floats over the editor, and only there — it is a coding companion, not a mascot. */}
-        {page === 'environment' && (
-          <Avatar
-            source={{
-              providerId: resolvedProvider?.id ?? '',
-              model: selectedModel?.id ?? '',
-              accessMode: access.mode,
-            }}
-          />
-        )}
 
         {hostOverlays}
         {/*

@@ -84,7 +84,8 @@ Checked in a running install unless marked.
   readout.
 - **Writing and sending**, with attachments, the model picker, access, folders; steering a
   running turn; the voice panel.
-- **The sixteen screens**, each as a card, each still able to leave and to open another.
+- **The sixteen screens**, each as a card, each still able to leave and to open another --
+  the editor with the core floating over it, as it always has.
 - **Projects**: created, renamed, filed into by dragging, with the imported-chat sections --
   the application's own tree, handed over whole as a card beside the light list.
 - **Plugin panels** -- thirteen of them -- as atoms, each plugin a package with a default
@@ -92,6 +93,7 @@ Checked in a running install unless marked.
 - **Plugin actions**, as commands in the palette, filed under the menu they came from.
 - **Overlays**: first-run setup, delete confirmation, chat recovery, source loading, the restart
   dim, toasts.
+- **The inference debug overlay**, on the conversation it is about.
 - **Settings**, both kinds: the application's sixteenth screen, and Lambda's own.
 - **The keyboard**: the palette, the Reactor, arrangements and the ring, full screen, wiring,
   undo and redo, and Escape closing what is on top.
