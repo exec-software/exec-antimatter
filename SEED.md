@@ -239,12 +239,32 @@ Since then: transport between desktops (Send/Receive blocks), fences (a region w
 maintains, roll-up, and the clear-the-surface gesture), the theme specification, the development
 splash with its old-UI/new-UI switch, and `npm run develop`.
 
-Open and wanted, roughly in the order discussed: a command palette as a pinnable, movable card;
-hotkeys for full screen, stage and palette, configurable in settings; the reaction dock sliding
-from any side and merging into the bar; an album-scroll hotkey through arrangements with
-descriptions under each saved view; implementing the theme specification's density and frame
-tokens, which today exist only as a specification; multiple docked full-screen applications,
-which the user named as an open problem rather than a task.
+Since then, the parity pass, which is written up properly in
+[LAM-0010](lambda/docs/LAM-0010-parity.md): everything the application can do is now reachable
+from Lambda. The conversation list searches, pins, groups and files; the application's own
+project tree is a card beside it; the transcript offers all five readings; the conversation area
+carries the runs panel, the subagent sheet, connected chats, diagnostics and the debug overlay;
+the sixteen screens are cards, with the core floating over the editor; plugin actions are
+commands and whatever a plugin draws itself is a card; and the host's own dialogs -- first-run
+setup, delete confirmation, recovery -- render under both shells.
+
+Three things were left out on purpose and are listed as such: the docked prompt, the tool-window
+dock, and the legacy window chrome, each replaced rather than missing.
+
+Of the earlier open list: the palette is a pinnable card, the hotkeys exist and are configurable
+in settings, and arrangements have the album-scroll chord with a description under each saved
+view. Still open: the reaction dock sliding from any side and merging into the bar; the theme
+specification's density and frame tokens, which exist only as a specification; and multiple
+docked full-screen applications, which the user named as an open problem rather than a task.
+
+**What the migration still needs, as distinct from parity.** Lambda ships switched off
+(`DEFAULT_LAMBDA = { enabled: false }`); making it the default is a one-line change plus the
+decision to make it. The host→surface contract in `renderer/src/chatSurface.tsx` has no tests at
+all, which is the place drift between the two shells would appear first and silently. `App.tsx`
+is 2908 lines of which only about 140 are either shell -- the rest is shared -- so retiring the
+legacy branch is cheap, but nothing has been retired yet and both are maintained. The Lambda
+suite is 181 tests across 14 files, none of which touch the atoms or the adoption modules
+(`host-pages.tsx`, `plugin-packages.ts`, `plugin-commands.ts`).
 
 Known rough edges: the stud positions in a docked arrangement are tight even with the six-pixel
 stand-off, because two cards genuinely share a boundary; the Matrix atom runs a compiler and its
