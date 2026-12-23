@@ -1,5 +1,7 @@
 import { mergeTypedGuidance, settleRestoredTypedGuidance } from '../../src/api/typedGuidance';
 import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
+import { ChatSurfaceProvider, type ChatSurface } from './chatSurface';
+import { LambdaShell } from '../../lambda/ui/LambdaShell';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
 import { PanelLeftOpen } from 'lucide-react';
@@ -245,7 +247,7 @@ const createNewThread = (projectId: string, providerId?: string, modelId?: strin
 // the one nobody can otherwise see.
 installRendererErrorReporting();
 
-export default function App() {
+export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lambda' } = {}) {
   const [assistant, setAssistant] = useState<AssistantSettings>({ name: 'Antimatter', personality: '' });
   const [showSetup, setShowSetup] = useState(false);
   const [setupResolved, setSetupResolved] = useState(!window.electronAPI.setup);
@@ -2058,6 +2060,131 @@ export default function App() {
     }
   };
 
+  /*
+    The composer, built once and placed by whichever interface is running. Hoisting it rather
+    than duplicating its props is the whole point of the bridge: there is one way to send a
+    message, and a change to it cannot land in one shell and miss the other.
+  */
+  const composerElement = (
+  <ChatComposer
+    variant={promptDock ? 'band' : 'float'}
+    onVoice={openVoice}
+    voiceActive={voice.state.active}
+    suggestion={followUpSuggestion(activeThread?.messages ?? [], activeThreadIsStreaming)}
+    // Keyed by conversation: a switch remounts it, so the draft it restores and
+    // the draft it reports can never belong to two different threads at once.
+    key={activeThreadId}
+    ref={composerRef}
+    threadId={activeThreadId}
+    draft={drafts[activeThreadId]}
+    onDraftChange={handleDraftChange}
+    onLateAttachments={handleLateAttachments}
+    onSubmit={handleSubmit}
+    // Loading blocks new requests while Stop and model selection stay available.
+    disabled={
+      !!restartPreparing ||
+      activeThreadIsStreaming ||
+      !!modelUnavailableReason ||
+      !!hagHistoryBlockedReason ||
+      sourceLoading ||
+      sourceUnreachable
+    }
+    disabledReason={
+      !restartPreparing && !activeThreadIsStreaming
+        ? (modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason)
+        : undefined
+    }
+    sourceHint={!activeThreadIsStreaming && !modelUnavailableReason && readiness.state === 'startable' ? readiness.detail : undefined}
+    sourceNotice={<HagPreviewNotice sourceId={resolvedProvider?.id} onManage={() => openSettings({ section: 'experimental' })} />}
+    textOnly={resolvedProvider?.id === HAG_SOURCE_ID}
+    onHeightChange={resolvedProvider?.id === HAG_SOURCE_ID ? setHagComposerHeight : undefined}
+    streaming={activeThreadIsStreaming}
+    onStop={handleStopTurn}
+    placeholder={resolvedProvider?.id === HAG_SOURCE_ID ? 'Ask Qwen3-0.6B a short question' : `Write a message for ${assistant.name}`}
+    providers={providers}
+    providerId={resolvedProvider?.id ?? ''}
+    modelId={selectedModel?.id ?? ''}
+    onOpenModels={() => {
+      setModelSelection(null);
+      showModelLibrary();
+    }}
+    access={access}
+    onChangeAccess={updateAccess}
+    accessError={currentWorkspaceState?.available === false ? currentWorkspaceState.reason :
+      activeThreadIsStreaming ? accessErrors[activeThreadId ?? ''] : undefined}
+    workspace={workspace}
+    workspaceConfirmed={workspaceConfirmed}
+    onChooseWorkspace={async () => {
+      try { return await chooseChatWorkspace(); }
+      catch (error) {
+        showToast({ tone: 'danger', title: 'Could not change chat folder',
+          body: error instanceof Error ? error.message : String(error), key: 'chat-folder' });
+        return null;
+      }
+    }}
+    onConfirmWorkspace={() => {
+      if (!workspace) return;
+      const threadId = activeThreadId;
+      const expectedPath = workspace;
+      void checkpointForCoordination(threadId)
+        .then(() => window.electronAPI.mcp.confirmWorkspace(threadId, expectedPath))
+        .then(refreshWorkspace)
+        .catch((error) => {
+          console.error('Could not confirm conversation workspace:', error);
+          changeTurns((current) => noteError(current, threadId, error instanceof Error ? error.message : String(error)));
+        });
+    }}
+    onSteer={handleSteer}
+    pendingSteer={!!activeTurn.steer && !activeTurn.steer.delivered}
+  />
+  );
+
+  /*
+    What the host hands Lambda. Built here, beside the legacy render, so the two interfaces
+    cannot drift: there is one composer and one transcript, and both shells show that one.
+  */
+  const chatSurface: ChatSurface = {
+    transcript: activeThread ? renderConversation(activeThread) : null,
+    composer: composerElement,
+    conversations: threads.map((thread) => ({
+      id: thread.id,
+      title: thread.title || 'New conversation',
+      updatedAt: thread.pinnedAt ?? thread.createdAt,
+      pinned: thread.pinnedAt !== undefined,
+      messages: thread.messages.length,
+    })),
+    active: activeThreadId,
+    select: handleSelectThread,
+    create: handleNewThread,
+    streaming: activeThreadIsStreaming,
+    title: activeThread?.title || 'New conversation',
+  };
+
+  if (surface === 'lambda') {
+    return (
+      <ShellProvider value={shell}>
+        <PluginHostProvider context={pluginContext}>
+        <DetachedShellBridge />
+        <ConversationUiProvider value={conversationUi}>
+        <PreviewPanelProvider value={previewPanel}>
+        <ChatSurfaceProvider value={chatSurface}>
+          {/*
+            The host's own chrome is gone -- no window frame, no rails, no panels. Lambda draws
+            the surface and everything on it. What stays is every provider, because the state
+            behind them is the application and the interface was only ever a view of it.
+          */}
+          <div ref={appRootRef} className="relative h-screen w-screen overflow-hidden bg-surface text-ink">
+            <LambdaShell />
+            <ToastHost />
+          </div>
+        </ChatSurfaceProvider>
+        </PreviewPanelProvider>
+        </ConversationUiProvider>
+        </PluginHostProvider>
+      </ShellProvider>
+    );
+  }
+
   return (
     <ShellProvider value={shell}>
       <PluginHostProvider context={pluginContext}>
@@ -2360,77 +2487,7 @@ export default function App() {
                     </>}
                   </div>}
                   <PromptSurface docked={promptDock} layout={toolWindows}>
-                  <ChatComposer
-                    variant={promptDock ? 'band' : 'float'}
-                    onVoice={openVoice}
-                    voiceActive={voice.state.active}
-                    suggestion={followUpSuggestion(activeThread?.messages ?? [], activeThreadIsStreaming)}
-                    // Keyed by conversation: a switch remounts it, so the draft it restores and
-                    // the draft it reports can never belong to two different threads at once.
-                    key={activeThreadId}
-                    ref={composerRef}
-                    threadId={activeThreadId}
-                    draft={drafts[activeThreadId]}
-                    onDraftChange={handleDraftChange}
-                    onLateAttachments={handleLateAttachments}
-                    onSubmit={handleSubmit}
-                    // Loading blocks new requests while Stop and model selection stay available.
-                    disabled={
-                      !!restartPreparing ||
-                      activeThreadIsStreaming ||
-                      !!modelUnavailableReason ||
-                      !!hagHistoryBlockedReason ||
-                      sourceLoading ||
-                      sourceUnreachable
-                    }
-                    disabledReason={
-                      !restartPreparing && !activeThreadIsStreaming
-                        ? (modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason)
-                        : undefined
-                    }
-                    sourceHint={!activeThreadIsStreaming && !modelUnavailableReason && readiness.state === 'startable' ? readiness.detail : undefined}
-                    sourceNotice={<HagPreviewNotice sourceId={resolvedProvider?.id} onManage={() => openSettings({ section: 'experimental' })} />}
-                    textOnly={resolvedProvider?.id === HAG_SOURCE_ID}
-                    onHeightChange={resolvedProvider?.id === HAG_SOURCE_ID ? setHagComposerHeight : undefined}
-                    streaming={activeThreadIsStreaming}
-                    onStop={handleStopTurn}
-                    placeholder={resolvedProvider?.id === HAG_SOURCE_ID ? 'Ask Qwen3-0.6B a short question' : `Write a message for ${assistant.name}`}
-                    providers={providers}
-                    providerId={resolvedProvider?.id ?? ''}
-                    modelId={selectedModel?.id ?? ''}
-                    onOpenModels={() => {
-                      setModelSelection(null);
-                      showModelLibrary();
-                    }}
-                    access={access}
-                    onChangeAccess={updateAccess}
-                    accessError={currentWorkspaceState?.available === false ? currentWorkspaceState.reason :
-                      activeThreadIsStreaming ? accessErrors[activeThreadId ?? ''] : undefined}
-                    workspace={workspace}
-                    workspaceConfirmed={workspaceConfirmed}
-                    onChooseWorkspace={async () => {
-                      try { return await chooseChatWorkspace(); }
-                      catch (error) {
-                        showToast({ tone: 'danger', title: 'Could not change chat folder',
-                          body: error instanceof Error ? error.message : String(error), key: 'chat-folder' });
-                        return null;
-                      }
-                    }}
-                    onConfirmWorkspace={() => {
-                      if (!workspace) return;
-                      const threadId = activeThreadId;
-                      const expectedPath = workspace;
-                      void checkpointForCoordination(threadId)
-                        .then(() => window.electronAPI.mcp.confirmWorkspace(threadId, expectedPath))
-                        .then(refreshWorkspace)
-                        .catch((error) => {
-                          console.error('Could not confirm conversation workspace:', error);
-                          changeTurns((current) => noteError(current, threadId, error instanceof Error ? error.message : String(error)));
-                        });
-                    }}
-                    onSteer={handleSteer}
-                    pendingSteer={!!activeTurn.steer && !activeTurn.steer.delivered}
-                  />
+                  {composerElement}
                   </PromptSurface>
                 </>
               )}

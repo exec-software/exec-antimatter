@@ -24,10 +24,10 @@
     "allowSyntheticDefaultImports": true,
     "forceConsistentCasingInFileNames": true
   },
-  // hazmat/ is the next interface, developed beside the current one. Its core is plain data with
+  // lambda/ is the next interface, developed beside the current one. Its core is plain data with
   // no React so Antimatter Next can read the same format from Matrix, but the renderer is its only
   // consumer today, so it is checked as part of this project rather than given one of its own.
-  "include": ["renderer/src", "hazmat"],
+  "include": ["renderer/src", "lambda"],
   // dist and dist-electron hold emitted .d.ts files. Without excluding them a
   // stale build output shadows the source it came from, and the checker
   // reports a phantom error on correct code -- or, worse, misses a real one.

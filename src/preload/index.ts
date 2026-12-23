@@ -105,12 +105,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       restart: () => ipcRenderer.invoke(NATIVE_PROJECT_IPC.restart),
     },
   } satisfies import('../api/nativeProject').NativeProjectAPI,
-  hazmatBackground: {
-    get: () => ipcRenderer.invoke('hazmat-background:get'),
-    set: (choice) => ipcRenderer.invoke('hazmat-background:set', choice),
-    choose: (kind) => ipcRenderer.invoke('hazmat-background:choose', kind),
-    clear: () => ipcRenderer.invoke('hazmat-background:clear'),
-  } satisfies import('../api/hazmatBackground').HazmatBackgroundAPI,
+  lambdaBackground: {
+    get: () => ipcRenderer.invoke('lambda-background:get'),
+    set: (choice) => ipcRenderer.invoke('lambda-background:set', choice),
+    choose: (kind) => ipcRenderer.invoke('lambda-background:choose', kind),
+    clear: () => ipcRenderer.invoke('lambda-background:clear'),
+  } satisfies import('../api/lambdaBackground').LambdaBackgroundAPI,
   doom: {
     runtime: () => ipcRenderer.invoke('doom:runtime'),
     chooseWad: () => ipcRenderer.invoke('doom:choose-wad'),

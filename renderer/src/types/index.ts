@@ -244,7 +244,7 @@ export interface CodeGraphSettings {
   enabled: boolean;
 }
 
-export interface HazmatSettings {
+export interface LambdaSettings {
   enabled: boolean;
 }
 
@@ -356,7 +356,7 @@ export interface DeveloperSettings {
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
   codeGraph: CodeGraphSettings;
-  hazmat: HazmatSettings;
+  lambda: LambdaSettings;
   impulse: ImpulseSettings;
 }
 

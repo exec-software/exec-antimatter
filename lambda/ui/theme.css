@@ -1,0 +1,215 @@
+/*
+ * Lambda's roles, per LAM-0002. Values live here; nothing else in lambda/ names a colour.
+ *
+ * Scoped to the Lambda root rather than :root, so switching shells cannot leave the legacy
+ * interface wearing half of this.
+ */
+.lambda {
+  --lam-field: 42 40 38;
+  --lam-field-edge: 28 26 24;
+  --lam-line: 120 116 110;
+  --lam-ink: 232 229 224;
+  --lam-ink-dim: 150 146 140;
+  --lam-accent: 196 78 58;
+  --lam-accent-ink: 255 250 248;
+  --lam-vignette: 0.42;
+}
+
+.lambda[data-lambda-theme='light'] {
+  /* The variant that was designed first: warm bone, corners falling away. */
+  --lam-field: 238 235 229;
+  --lam-field-edge: 206 201 192;
+  --lam-line: 150 145 138;
+  --lam-ink: 72 68 64;
+  --lam-ink-dim: 150 145 138;
+  --lam-accent: 158 58 48;
+  --lam-accent-ink: 250 246 243;
+  --lam-vignette: 0.3;
+}
+
+.lambda {
+  position: relative;
+  background: rgb(var(--lam-field));
+  color: rgb(var(--lam-ink));
+}
+
+/*
+ * The vignette. A radial wash rather than a border, so the surface reads as a field that falls
+ * away at the edges instead of as a box with something drawn in it.
+ */
+.lambda::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    transparent 45%,
+    rgb(var(--lam-field-edge) / var(--lam-vignette)) 100%
+  );
+}
+
+.lam-ink { color: rgb(var(--lam-ink)); }
+.lam-dim { color: rgb(var(--lam-ink-dim)); }
+.lam-accent { color: rgb(var(--lam-accent)); }
+.lam-line { border-color: rgb(var(--lam-line) / 0.45); }
+
+/* Tabular figures, tightened. The stand-in for a condensed display face. */
+.lam-figures {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.lam-display {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.12em;
+  font-weight: 300;
+}
+
+/* A bar: two rectangles, no border, no radius, no gradient. */
+.lam-bar {
+  height: 3px;
+  background: rgb(var(--lam-line) / 0.3);
+}
+.lam-bar > span {
+  display: block;
+  height: 100%;
+  background: rgb(var(--lam-accent));
+}
+
+/*
+ * Cell chrome appears on hover or keyboard focus and is invisible otherwise. Twenty atoms cannot
+ * afford twenty title bars.
+ */
+.lam-cell > .lam-chrome { opacity: 0; transition: opacity 120ms ease-out; }
+.lam-cell:hover > .lam-chrome,
+.lam-cell:focus-within > .lam-chrome { opacity: 1; }
+
+.lam-selected { outline: 1px solid rgb(var(--lam-accent) / 0.8); outline-offset: -1px; }
+
+.lam-divider { background: rgb(var(--lam-line) / 0.25); }
+.lam-divider:hover { background: rgb(var(--lam-accent) / 0.6); }
+
+/* The one thing that moves on an idle screen: a slow orbit, per LAM-0002's ring motif. */
+@keyframes lam-orbit {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/*
+ * The CRT treatment.
+ *
+ * Scan lines are drawn in device pixels rather than CSS pixels, because a scan line that lands on
+ * a half pixel moirés as the window resizes -- which looks like a bug and reads as one. The
+ * flicker is slow and shallow on purpose: a 60Hz strobe is historically accurate and gives people
+ * headaches.
+ */
+.lam-crt-lines {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    rgb(0 0 0 / 0.22) 0px,
+    rgb(0 0 0 / 0.22) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: multiply;
+  animation: lam-crt-flicker 5.5s ease-in-out infinite;
+}
+
+/* Phosphor bloom in the middle, the fall-off of a curved tube at the edges. */
+.lam-crt-glow {
+  background:
+    radial-gradient(ellipse at 50% 50%, rgb(var(--lam-accent) / 0.05), transparent 55%),
+    radial-gradient(ellipse at 50% 50%, transparent 55%, rgb(0 0 0 / 0.38) 100%);
+}
+
+@keyframes lam-crt-flicker {
+  0%, 100% { opacity: 0.85; }
+  47% { opacity: 0.92; }
+  50% { opacity: 0.78; }
+  53% { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lam-crt-lines { animation: none; }
+}
+
+/*
+ * The frame, which is a response to attention rather than a constant.
+ *
+ * At rest a card is its content. The corner marks settle away a moment after the card arrives --
+ * long enough to have been seen, so the boundary is learned rather than announced -- and come
+ * back the instant the pointer does. Slow out, quick in: a frame that vanished reluctantly reads
+ * as the card relaxing, and one that returns reluctantly reads as lag.
+ *
+ * This is the end of the road that starts with "not a window": not a borderless window, not a
+ * window with its chrome hidden. No window.
+ */
+.lam-corners {
+  opacity: 0;
+  transition: opacity 700ms ease-out;
+  animation: lam-corner-settle 2.6s ease-out 1 both;
+}
+
+.lam-cell:hover > * > .lam-corners,
+.lam-cell:focus-within > * > .lam-corners,
+.lam-cell:hover .lam-corners,
+.lam-cell:focus-within .lam-corners {
+  opacity: 1;
+  transition-duration: 110ms;
+  animation: none;
+}
+
+/* Seen, then gone. A card that never showed its edge would be a card nobody found. */
+@keyframes lam-corner-settle {
+  0%, 55% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lam-corners { animation: none; transition: none; }
+}
+
+/*
+ * Motion.
+ *
+ * A surface where an agent is rearranging things has to show its working. A card that teleports
+ * from one place to another has not told you it moved -- you are left to diff two screens in your
+ * head, and when you did not initiate the change you may not even know there was one. Motion is
+ * how a surface says "this thing is the same thing, and it is now there", which on a harness is
+ * supervision rather than polish.
+ *
+ * It is also, straightforwardly, the difference between an interface that feels alive and one
+ * that feels like a form. Both reasons are good; only the first is load-bearing.
+ *
+ * The rule that keeps it honest, as with transparency: motion carries information. A card settles
+ * when it lands because it landed. Nothing here moves to be charming.
+ *
+ * `.lam-settling` is applied to a card that is NOT being dragged. A card under the pointer must
+ * track the pointer exactly -- interpolating a drag is the one place where motion lies.
+ */
+.lam-settling {
+  transition:
+    left 180ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    top 180ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    width 180ms cubic-bezier(0.22, 0.61, 0.36, 1),
+    height 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* A card that has just arrived on the page: it comes from somewhere rather than blinking in. */
+@keyframes lam-arrive {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+.lam-arriving { animation: lam-arrive 220ms cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+
+/* Set by the theme when motion is turned down; the media query covers the system preference. */
+.lambda[data-lambda-motion='still'] .lam-settling { transition: none; }
+.lambda[data-lambda-motion='still'] .lam-arriving { animation: none; }
+.lambda[data-lambda-motion='still'] .lam-corners { animation: none; transition: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lam-settling { transition: none; }
+  .lam-arriving { animation: none; }
+}

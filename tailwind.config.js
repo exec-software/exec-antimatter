@@ -9,11 +9,11 @@ export default {
   content: [
     join(configDir, 'renderer/src/index.html'),
     join(configDir, 'renderer/src/**/*.{js,ts,jsx,tsx}'),
-    // Hazmat is a second interface outside renderer/src. Without it here, Tailwind never sees
+    // Lambda is a second interface outside renderer/src. Without it here, Tailwind never sees
     // those files, so any class it has to generate -- every arbitrary value like `text-[18vh]` --
     // is simply absent, and the ones that work do so only because the same string happens to
     // appear in the other interface. That failure is invisible: the markup looks right.
-    join(configDir, 'hazmat/**/*.{js,ts,jsx,tsx}'),
+    join(configDir, 'lambda/**/*.{js,ts,jsx,tsx}'),
   ],
   theme: {
     extend: {

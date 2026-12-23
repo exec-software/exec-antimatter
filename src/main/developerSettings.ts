@@ -152,22 +152,22 @@ export function normalizeCodeGraph(value: unknown): CodeGraphSettings {
 }
 
 /**
- * Hazmat, the next interface.
+ * Lambda, the next interface.
  *
  * Off, and not on its way to being on by default: this is the switch that lets it be developed in
- * the real application rather than in a sandbox. Hazmat replaces the whole shell, so the choice is
+ * the real application rather than in a sandbox. Lambda replaces the whole shell, so the choice is
  * read once at mount and changing it reloads the window -- two shells alive at once would both
- * believe they owned it. The way back is in Hazmat's own settings, which is the same switch read
+ * believe they owned it. The way back is in Lambda's own settings, which is the same switch read
  * from the other side.
  */
-export interface HazmatSettings {
+export interface LambdaSettings {
   enabled: boolean;
 }
 
-export const DEFAULT_HAZMAT: HazmatSettings = { enabled: false };
+export const DEFAULT_LAMBDA: LambdaSettings = { enabled: false };
 
-export function normalizeHazmat(value: unknown): HazmatSettings {
-  const source = (value && typeof value === 'object' ? value : {}) as Partial<HazmatSettings>;
+export function normalizeLambda(value: unknown): LambdaSettings {
+  const source = (value && typeof value === 'object' ? value : {}) as Partial<LambdaSettings>;
   return { enabled: source.enabled === true };
 }
 
@@ -188,7 +188,7 @@ export interface DeveloperSettings {
   fileHistory: FileHistorySettings;
   whiteboard: WhiteboardSettings;
   codeGraph: CodeGraphSettings;
-  hazmat: HazmatSettings;
+  lambda: LambdaSettings;
   /**
    * Experimental: a heartbeat that lets a model begin a turn itself.
    *
@@ -242,7 +242,7 @@ export const DEFAULT_DEVELOPER_SETTINGS: DeveloperSettings = {
   fileHistory: DEFAULT_FILE_HISTORY,
   whiteboard: DEFAULT_WHITEBOARD,
   codeGraph: DEFAULT_CODE_GRAPH,
-  hazmat: DEFAULT_HAZMAT,
+  lambda: DEFAULT_LAMBDA,
   impulse: DEFAULT_IMPULSE,
 };
 
@@ -266,7 +266,14 @@ export function normalize(value: unknown): DeveloperSettings {
     fileHistory: normalizeFileHistory(source.fileHistory),
     whiteboard: normalizeWhiteboard(source.whiteboard),
     codeGraph: normalizeCodeGraph(source.codeGraph),
-    hazmat: normalizeHazmat(source.hazmat),
+    /*
+      The interface was called Hazmat until it was named Lambda, and somebody who turned it on
+      under the old name has `hazmat` in their settings file. Reading that as a fallback is the
+      whole migration: a rename must never be the reason an interface somebody chose goes away,
+      and the alternative -- they open the app and their interface is simply gone, with no error
+      and nothing to search for -- is the worst kind of regression to diagnose.
+    */
+    lambda: normalizeLambda(source.lambda ?? (source as { hazmat?: unknown }).hazmat),
     impulse: normalizeImpulse(source.impulse),
   };
 }

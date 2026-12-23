@@ -1,0 +1,150 @@
+/**
+ * Settings, inlaid in the desktop.
+ *
+ * Scope: universal. Not a dialog, not a pane, not somewhere you navigate to. It occupies the page
+ * area flush with the surface, with no border and no shadow, and the desktop stays visible
+ * through and around it -- because the settings are about *that*, and a thing you are changing
+ * should be visible while you change it.
+ *
+ * An earlier draft put this in a pane docked to an edge (LAM-0005, kept there as a withdrawn
+ * idea). A side pane is a window that has agreed to stay still: it has an edge, it takes room the
+ * rest of the surface must give up, and it has a show-and-hide state, which is the whole of a
+ * window except for being draggable. The desktop is the home. It shows you its own controls.
+ */
+import { useEffect, type ReactNode } from 'react';
+import { PRESETS } from '../core/presets';
+import { BackgroundSettings } from './BackgroundSettings';
+import { forgetStoredLattice, useLatticeStore } from './lattice-state';
+import { CloseIcon } from './icons';
+import { MOTION_MODES, type MotionMode } from './motion';
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="mb-9">
+      <h2
+        className="mb-2 text-[10px] uppercase lam-dim"
+        style={{ letterSpacing: '0.2em' }}
+      >
+        {title}
+      </h2>
+      <div className="text-[12px]">{children}</div>
+    </section>
+  );
+}
+
+function Choice({ title, hint, onClick }: { title: string; hint?: string; onClick(): void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="block w-full border-0 py-1.5 text-left hover:text-[rgb(var(--lam-accent))]"
+    >
+      <span className="lam-ink">{title}</span>
+      {hint && <span className="block text-[11px] leading-snug lam-dim">{hint}</span>}
+    </button>
+  );
+}
+
+export function Settings({ open, onClose, theme, onTheme, motion, onMotion, snapMode, onSnapMode, onLegacy }: {
+  open: boolean;
+  onClose(): void;
+  theme: string;
+  onTheme(): void;
+  motion: MotionMode;
+  onMotion(next: MotionMode): void;
+  snapMode: boolean;
+  onSnapMode(next: boolean): void;
+  onLegacy(): void;
+}) {
+  const { lattice, replace } = useLatticeStore();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="absolute inset-0 z-[80] overflow-auto"
+      // Laid into the surface: the desktop's own colour, let through enough to still be read.
+      // Per LAM-0002 the opacity means something -- it is how far back the page has gone, not a
+      // texture. Supervision, not decoration.
+      style={{ background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }}
+      role="region"
+      aria-label="Settings"
+    >
+      <div className="mx-auto w-full max-w-[640px] px-8 py-10">
+        <header className="mb-10 flex items-baseline gap-3">
+          <h1 className="lam-display text-[26px]" style={{ letterSpacing: '0.12em' }}>SETTINGS</h1>
+          <span className="lam-dim text-[11px]">{lattice.name}</span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            title="Close settings (esc)"
+            className="ml-auto lam-dim hover:text-[rgb(var(--lam-accent))]"
+          >
+            <CloseIcon />
+          </button>
+        </header>
+
+        <Section title="Background">
+          <BackgroundSettings />
+        </Section>
+
+        <Section title="Theme">
+          <Choice
+            title={theme === 'dark' ? 'Dark' : 'Light'}
+            hint="The whole surface, and everything on it."
+            onClick={onTheme}
+          />
+          <Choice
+            title={motion === 'alive' ? 'Motion' : 'Motion held still'}
+            hint={motion === 'alive'
+              ? 'Cards settle into place rather than jumping, so a change you did not make is still a change you can see.'
+              : 'Nothing moves except where it has to. The system setting for reduced motion is honoured either way.'}
+            onClick={() => onMotion(MOTION_MODES[(MOTION_MODES.indexOf(motion) + 1) % MOTION_MODES.length])}
+          />
+        </Section>
+
+        <Section title="Dragging">
+          <Choice
+            title={snapMode ? 'Snap is on' : 'Snap is off'}
+            hint={snapMode
+              ? 'Cards join when dragged together, and regions divide at an edge.'
+              : 'Cards stay exactly where you drop them.'}
+            onClick={() => onSnapMode(!snapMode)}
+          />
+        </Section>
+
+        <Section title="Start from">
+          {PRESETS.map((preset) => (
+            <Choice
+              key={preset.id}
+              title={preset.name}
+              hint={preset.description}
+              onClick={() => { replace(preset.build()); onClose(); }}
+            />
+          ))}
+          <Choice
+            title="Forget this arrangement"
+            hint="Starts again from a blank page. The others you saved are kept."
+            onClick={() => { forgetStoredLattice(); window.location.reload(); }}
+          />
+        </Section>
+
+        <Section title="Interface">
+          <Choice
+            title="Return to the current interface"
+            hint="Reloads. Lambda stays available in Settings."
+            onClick={onLegacy}
+          />
+        </Section>
+      </div>
+    </div>
+  );
+}

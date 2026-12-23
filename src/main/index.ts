@@ -6,8 +6,8 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nati
 import { AppearanceSettingsStore, appearanceBackground, isAppearancePage, mayReadAppearance, mayUpdateAppearance } from './appearance';
 import { DesktopPreferencesStore, registerDesktopPreferencesIpc } from './desktopPreferences';
 import { DoomSaveStore, registerDoomIpc } from './doom';
-import { BackgroundStore, registerHazmatBackgroundIpc } from './hazmatBackground';
-import { BACKGROUND_SCHEME } from '../api/hazmatBackground';
+import { BackgroundStore, registerLambdaBackgroundIpc } from './lambdaBackground';
+import { BACKGROUND_SCHEME } from '../api/lambdaBackground';
 import { FeatureStore } from './features/store';
 import { FeatureService } from './features/service';
 import { SecurityService } from './security/service';
@@ -6305,8 +6305,8 @@ registerDoomIpc({ ipcMain, authorize: requireTrustedMain, dialog, getWindow: () 
   runtimeDirectory: app.isPackaged ? join(process.resourcesPath, 'doom')
     : process.env.ANTIMATTER_DOOM_RUNTIME || join(app.getAppPath(), 'resources', 'doom'),
   saves: new DoomSaveStore(join(app.getPath('userData'), 'doom-saves')) });
-const backgroundStore = new BackgroundStore(join(app.getPath('userData'), 'hazmat-background'));
-registerHazmatBackgroundIpc({ ipcMain, authorize: requireTrustedMain, dialog,
+const backgroundStore = new BackgroundStore(join(app.getPath('userData'), 'lambda-background'));
+registerLambdaBackgroundIpc({ ipcMain, authorize: requireTrustedMain, dialog,
   getWindow: () => mainWindow, store: backgroundStore });
 ipcMain.handle('features:get', (event) => { requireTrustedMain(event); return features.get(); });
 const handleConnection = (channel: string, callback: (...args: any[]) => unknown) => ipcMain.handle(`connections:${channel}`, (event, ...args) => {
@@ -6811,7 +6811,7 @@ if (primaryInstance) {
     } catch (error) {
       console.error('[universes] media scheme handler was not installed:', error);
     }
-    // The Hazmat background. Same shape, same uniform 404: this scheme must not become a way to
+    // The Lambda background. Same shape, same uniform 404: this scheme must not become a way to
     // find out what exists outside the one directory it serves.
     try {
       protocol.handle(BACKGROUND_SCHEME, async (request) => {
@@ -6822,7 +6822,7 @@ if (primaryInstance) {
         }
       });
     } catch (error) {
-      console.error('[hazmat] background scheme handler was not installed:', error);
+      console.error('[lambda] background scheme handler was not installed:', error);
     }
     // A suspended machine wakes with a timer that may be hours stale, and the clock can be
     // changed by hand or by NTP. Re-resolving is idempotent, so just redo it on every such event.

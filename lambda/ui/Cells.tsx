@@ -1,0 +1,647 @@
+/**
+ * Drawing a lattice.
+ *
+ * Every gesture here ends in a `dispatch`, never in local state that the document does not know
+ * about. A divider drag is a `resize-split`; moving a molecule in a field is a `move-placement`;
+ * a drop from the Reactor is a `place-molecule`. That is what keeps an agent's view of the
+ * surface and the surface itself the same thing — LAM-0001.
+ *
+ * Chrome is per LAM-0002: nothing at rest, controls on hover or focus, no cards.
+ */
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { honeycombRows } from '../../renderer/src/plugins/WidgetBand';
+import {
+  type Cell, type Molecule, type TileArrangement, isField, isMount, isSplit, isTile,
+} from '../core/lattice';
+import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
+import { type Snap, snapFor } from '../core/snapping';
+import { AboveIcon, CloseIcon, FullScreenIcon } from './icons';
+import { Framed } from './frame';
+import { atomSpec, renderAtom } from './registry';
+import { useLatticeStore } from './lattice-state';
+
+/** The atom id a Reactor drag carries. */
+export const ATOM_MIME = 'application/x-lambda-atom';
+
+/**
+ * Which region is selected, by context rather than by props.
+ *
+ * A layout card holds a region, so cells nest inside cards which nest inside cells. Threading the
+ * selection down that alternation by hand would mean every card renderer had to carry state it has
+ * no interest in, and would have to be re-threaded each time a new kind of container appeared.
+ */
+interface SelectionValue {
+  selected: string | null;
+  onSelect(id: string): void;
+  /**
+   * Whether dragging a card next to another joins them.
+   *
+   * Off by default, and a mode rather than a constant, because the two gestures want opposite
+   * things: placing a card freely means putting it exactly where you let go, and snapping means
+   * the surface overriding that. A DAW makes the same choice for the same reason, and puts the
+   * switch where you can see its state without hunting.
+   */
+  snapMode: boolean;
+}
+
+/** Where a drag would land: one region, one zone, for the whole surface. */
+export interface DockState {
+  cell: string;
+  zone: DockZone;
+}
+
+/** Where a card would join another. Set while dragging, drawn where it would land. */
+export interface SnapState extends Snap {
+  cell: string;
+}
+
+interface ShellValue extends SelectionValue {
+  dock: DockState | null;
+  setDock(next: DockState | null): void;
+  snap: SnapState | null;
+  setSnap(next: SnapState | null): void;
+}
+
+const SelectionContext = createContext<ShellValue>({
+  selected: null, onSelect: () => {}, snapMode: false,
+  dock: null, setDock: () => {}, snap: null, setSnap: () => {},
+});
+
+export function SelectionProvider({ value, children }: { value: SelectionValue; children: ReactNode }) {
+  const [dock, setDock] = useState<DockState | null>(null);
+  const [snap, setSnap] = useState<SnapState | null>(null);
+  const shell = { ...value, dock, setDock, snap, setSnap };
+  return <SelectionContext.Provider value={shell}>{children}</SelectionContext.Provider>;
+}
+
+export const useSelection = (): ShellValue => useContext(SelectionContext);
+
+/**
+ * The region under a point, ignoring anything being dragged.
+ *
+ * `elementsFromPoint` rather than `elementFromPoint`, because the card under the pointer is the
+ * one being dragged and would otherwise shadow every region beneath it.
+ */
+export function cellAt(x: number, y: number, ignore?: Element | null): { id: string; box: DOMRect } | null {
+  for (const element of document.elementsFromPoint(x, y)) {
+    if (ignore && ignore.contains(element)) continue;
+    const region = (element as HTMLElement).closest?.('[data-lam-cell]');
+    if (region && !(ignore && ignore.contains(region))) {
+      return { id: region.getAttribute('data-lam-cell')!, box: region.getBoundingClientRect() };
+    }
+  }
+  return null;
+}
+
+/** Docking a card: divide the region, then move the card into the half it was dropped on. */
+export function dockOperations(cell: string, zone: Exclude<DockZone, 'center'>, molecule: string) {
+  const landing = `cell-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  const { direction, insert } = splitFor(zone);
+  return [
+    { kind: 'split-cell' as const, cell, direction, insert, id: landing, as: 'mount' as const },
+    { kind: 'move-molecule' as const, molecule, cell: landing },
+  ];
+}
+
+/** Molecules carry their own drags; a cell only hears about drops it can accept. */
+function useDropTarget(cellId: string, accepts: boolean) {
+  const { dispatch, dispatchAll } = useLatticeStore();
+  const { dock, setDock, snapMode } = useSelection();
+  const zone = dock && dock.cell === cellId ? dock.zone : null;
+
+  const onDragOver = useCallback((event: React.DragEvent) => {
+    if (!accepts || !event.dataTransfer.types.includes(ATOM_MIME)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    // With snap off an atom lands where it is dropped, and no edge lights up on the way there.
+    if (!snapMode) {
+      if (dock) setDock(null);
+      return;
+    }
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    // The previous answer for this same region is what makes the next one stable.
+    const next = zoneFor(box, event.clientX, event.clientY, zone);
+    if (!dock || dock.cell !== cellId || dock.zone !== next) setDock({ cell: cellId, zone: next });
+  }, [accepts, cellId, dock, zone, setDock, snapMode]);
+
+  const onDrop = useCallback((event: React.DragEvent) => {
+    if (!accepts) return;
+    const atom = event.dataTransfer.getData(ATOM_MIME);
+    if (!atom) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const landing = snapMode ? (zone ?? 'center') : 'center';
+    setDock(null);
+
+    const spec = atomSpec(atom);
+    const stamp = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+    const molecule: Molecule = {
+      id: `m-${stamp}`,
+      title: spec?.title,
+      atoms: [{ id: `a-${stamp}`, atom, props: {} }],
+    };
+
+    if (landing !== 'center') {
+      // Dropped against an edge: divide the region and put the card in the new half. One step,
+      // so a refusal cannot leave a region split for a card that never arrived.
+      const cellIdFor = `cell-${stamp}`;
+      const { direction, insert } = splitFor(landing);
+      dispatchAll([
+        { kind: 'split-cell', cell: cellId, direction, insert, id: cellIdFor, as: 'mount' },
+        { kind: 'place-molecule', cell: cellIdFor, molecule },
+      ]);
+      return;
+    }
+
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const width = spec?.size.width ?? 0.3;
+    const height = spec?.size.height ?? 0.3;
+    dispatch({
+      kind: 'place-molecule',
+      cell: cellId,
+      molecule,
+      at: {
+        x: (event.clientX - box.left) / Math.max(box.width, 1) - width / 2,
+        y: (event.clientY - box.top) / Math.max(box.height, 1) - height / 2,
+        width,
+        height,
+      },
+    });
+  }, [accepts, cellId, dispatch, dispatchAll, zone, setDock, snapMode]);
+
+  return {
+    zone,
+    handlers: {
+      onDragOver,
+      onDrop,
+      onDragLeave: () => { if (dock?.cell === cellId) setDock(null); },
+    },
+  };
+}
+
+/**
+ * What a drop would do, drawn before it happens.
+ *
+ * Seeing the result is the other half of making docking feel right: with a preview nobody has to
+ * drop and undo to find out what a gesture meant.
+ */
+function DockPreview({ zone }: { zone: DockZone }) {
+  const rect = previewRect(zone);
+  return (
+    <div
+      className="pointer-events-none absolute z-30 transition-all duration-100 ease-out"
+      style={{
+        left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
+        width: `${rect.width * 100}%`, height: `${rect.height * 100}%`,
+        background: 'rgb(var(--lam-accent) / 0.12)',
+        outline: '1px solid rgb(var(--lam-accent) / 0.8)',
+        outlineOffset: '-1px',
+      }}
+    />
+  );
+}
+
+/**
+ * One molecule, drawn.
+ *
+ * Measures itself so an atom below its declared minimum is not drawn shrunk: LAM-0002 says a
+ * cramped cell shows the name instead, because a gauge at 40 pixels is noise wearing a gauge's
+ * clothes.
+ */
+export function MoleculeView({ molecule }: { molecule: Molecule }) {
+  const { dispatch } = useLatticeStore();
+  const frame = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ width: 0, height: 0 });
+
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element) return;
+    const observer = new ResizeObserver(([entry]) => {
+      setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // A layout card is its region. Rendering it through the same CellView is what makes a dashboard
+  // inside a dashboard behave exactly like one at the top level, splitting and all.
+  if (molecule.layout) {
+    return (
+      <div ref={frame} className="h-full min-h-0 w-full min-w-0">
+        <CellView cell={molecule.layout} />
+      </div>
+    );
+  }
+
+  const many = molecule.atoms.length > 1;
+  return (
+    <div ref={frame} className="flex h-full min-h-0 w-full min-w-0 flex-col">
+      {molecule.atoms.map((instance) => {
+        const spec = atomSpec(instance.atom);
+        const minimum = spec?.size.minPixels;
+        // Zero means unmeasured — the first paint — and must not read as cramped, or every atom
+        // would flash its name before appearing.
+        const cramped = !!minimum && box.width > 0
+          && (box.width < minimum.width || box.height < minimum.height);
+        return (
+          <div
+            key={instance.id}
+            className={`group/atom relative min-h-0 min-w-0 ${many ? 'flex-1' : 'h-full'} overflow-hidden`}
+          >
+            {/*
+              A cluster you cannot take apart is a trap, so every atom in one can leave. Only
+              shown when there is more than one: a card on its own has nothing to detach from.
+            */}
+            {many && (
+              <button
+                type="button"
+                className="absolute right-1 top-1 z-20 text-[9px] opacity-0 transition-opacity group-hover/atom:opacity-100 lam-dim hover:text-[rgb(var(--lam-accent))]"
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={() => dispatch({ kind: 'detach-atom', atom: instance.id })}
+              >
+                detach
+              </button>
+            )}
+            {cramped
+              ? (
+                <div className="flex h-full flex-col justify-center px-2">
+                  <span className="truncate text-[11px] lam-dim">{spec?.title ?? instance.atom}</span>
+                </div>
+              )
+              : renderAtom(instance, false)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A molecule in a field: positioned, draggable by its surface, resizable from the corner. */
+function Placed({ molecule, rect, z, cellId, siblings, above }: {
+  molecule: Molecule;
+  rect: { x: number; y: number; width: number; height: number };
+  z: number;
+  cellId: string;
+  siblings: readonly { id: string; rect: { x: number; y: number; width: number; height: number } }[];
+  above?: boolean;
+}) {
+  const { dispatch, dispatchAll } = useLatticeStore();
+  const { setDock, setSnap, snapMode } = useSelection();
+  const frame = useRef<HTMLDivElement>(null);
+  const landing = useRef<DockState | null>(null);
+  const joining = useRef<SnapState | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  const begin = (event: React.PointerEvent, mode: 'move' | 'resize') => {
+    // Only a plain primary drag on the frame itself, so a control inside the atom still works.
+    if (event.button !== 0) return;
+    const parent = frame.current?.parentElement;
+    if (!parent) return;
+    const box = parent.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const origin = { ...rect };
+    event.stopPropagation();
+    // Capture is an optimisation, not a requirement: the drag is tracked on window either way,
+    // and a pointer id the element never saw makes this throw.
+    try { (event.target as HTMLElement).setPointerCapture?.(event.pointerId); } catch { /* fine */ }
+
+    setDragging(true);
+    const move = (motion: PointerEvent) => {
+      const dx = (motion.clientX - startX) / Math.max(box.width, 1);
+      const dy = (motion.clientY - startY) / Math.max(box.height, 1);
+      dispatch(mode === 'move'
+        ? { kind: 'move-placement', molecule: molecule.id, at: { x: origin.x + dx, y: origin.y + dy } }
+        : {
+            kind: 'move-placement', molecule: molecule.id,
+            at: { width: origin.width + dx, height: origin.height + dy },
+          });
+
+      if (mode !== 'move') return;
+
+      /*
+       * Snapping first. It is the more local and more deliberate of the two gestures -- you are
+       * aiming at a particular card, not at the side of the window -- and in practice the two
+       * ranges barely overlap, because a neighbour close enough to snap to is rarely sitting in
+       * the outer band of its own region.
+       */
+      const here = { x: origin.x + dx, y: origin.y + dy, width: origin.width, height: origin.height };
+      const near = snapMode
+        ? snapFor(here, siblings.filter((other) => other.id !== molecule.id), box)
+        : null;
+      if (near) {
+        const state = { ...near, cell: cellId };
+        joining.current = state;
+        setSnap(state);
+        landing.current = null;
+        setDock(null);
+        return;
+      }
+      joining.current = null;
+      setSnap(null);
+
+      /*
+       * Dragging a card against the edge of any region offers to dock it there, which is how a
+       * page becomes a grid. Free placement in the middle of a field is untouched, and the
+       * preview is what keeps the two from being confused: an edge drop is never a surprise,
+       * because the shape it would make is already on screen before the button comes up.
+       *
+       * This is behind the same switch as snapping. Docking is a magnetism too -- the surface
+       * deciding where a card goes instead of you -- so with snap off the page is exactly what it
+       * says it is: cards, dragged, left where they were dropped, and nothing lighting up on the
+       * way. Regions can still be split from the bar, which is the deliberate way to ask.
+       */
+      if (!snapMode) {
+        landing.current = null;
+        setDock(null);
+        return;
+      }
+      const under = cellAt(motion.clientX, motion.clientY, frame.current);
+      if (!under) {
+        landing.current = null;
+        setDock(null);
+        return;
+      }
+      const previous = landing.current?.cell === under.id ? landing.current.zone : null;
+      const zone = zoneFor(under.box, motion.clientX, motion.clientY, previous);
+      const next = { cell: under.id, zone };
+      landing.current = next;
+      setDock(next);
+    };
+    const done = () => {
+      setDragging(false);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', done);
+      const target = landing.current;
+      const join = joining.current;
+      landing.current = null;
+      joining.current = null;
+      setDock(null);
+      setSnap(null);
+      if (mode === 'move' && join) {
+        dispatch({
+          kind: 'merge-molecules',
+          source: molecule.id,
+          target: join.target,
+          arrangement: join.arrangement,
+          before: join.side === 'left' || join.side === 'above',
+        });
+        return;
+      }
+      if (mode === 'move' && target && target.zone !== 'center') {
+        dispatchAll(dockOperations(target.cell, target.zone, molecule.id));
+      }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', done);
+  };
+
+  return (
+    <div
+      ref={frame}
+      // Settling is suppressed while the pointer owns the card: a drag that is interpolated is a
+      // drag that lags, and that is the one place motion would be lying rather than explaining.
+      className={`lam-cell group absolute min-h-0 min-w-0 lam-arriving ${dragging ? '' : 'lam-settling'}`}
+      style={{
+        left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
+        width: `${rect.width * 100}%`, height: `${rect.height * 100}%`, zIndex: z,
+      }}
+    >
+      {/*
+        Inside the card, not floating above it. A strip of controls hovering outside a rectangle
+        is a title bar, whatever it is called, and a title bar is the last piece of the window
+        that was still here. The atom's own controls sit on the left of this row and the card's
+        on the right, so there is one row of controls rather than the application's and the
+        system's competing for the same edge.
+      */}
+      <div className="lam-chrome absolute left-0 right-0 top-0 z-20 flex items-center gap-2 px-1.5 py-1 text-[10px] lam-dim">
+        <span
+          className="cursor-move truncate"
+          onPointerDown={(event) => begin(event, 'move')}
+        >
+          {molecule.title ?? molecule.id}
+        </span>
+        <button
+          type="button"
+          title="Keep this card above anything full screen"
+          aria-label="Keep above"
+          aria-pressed={!!above}
+          className="ml-auto hover:text-[rgb(var(--lam-accent))]"
+          style={{ color: above ? 'rgb(var(--lam-accent))' : undefined }}
+          onClick={() => dispatch({ kind: 'raise-card', molecule: molecule.id, above: !above })}
+        >
+          <AboveIcon />
+        </button>
+        <button
+          type="button"
+          title="Full screen"
+          aria-label="Full screen"
+          className="hover:text-[rgb(var(--lam-accent))]"
+          onClick={() => dispatch({ kind: 'stage-molecule', molecule: molecule.id })}
+        >
+          <FullScreenIcon />
+        </button>
+        <button
+          type="button"
+          title="Remove this card"
+          aria-label="Remove"
+          className="hover:text-[rgb(var(--lam-accent))]"
+          onClick={() => dispatch({ kind: 'remove-molecule', molecule: molecule.id })}
+        >
+          <CloseIcon />
+        </button>
+      </div>
+      <Framed frame={molecule.layout ? 'none' : 'corners'}>
+        <MoleculeView molecule={molecule} />
+      </Framed>
+      <span
+        className="lam-chrome absolute bottom-0 right-0 h-3 w-3 cursor-se-resize"
+        style={{ borderRight: '1px solid rgb(var(--lam-line))', borderBottom: '1px solid rgb(var(--lam-line))' }}
+        onPointerDown={(event) => begin(event, 'resize')}
+      />
+    </div>
+  );
+}
+
+const ARRANGEMENT_CLASS: Record<Exclude<TileArrangement, 'hex'>, string> = {
+  stack: 'flex flex-col gap-px',
+  columns: 'flex flex-row gap-px',
+  grid: 'grid gap-px',
+};
+
+function TileContents({ cell }: { cell: Extract<Cell, { kind: 'tile' }> }) {
+  if (cell.arrangement === 'hex') {
+    // Reuses the plugin band's honeycomb, so the two surfaces tile identically rather than
+    // approximately. A honeycomb only reads as one when every cell matches.
+    const rows = honeycombRows(cell.contents.length, 3);
+    let taken = 0;
+    return (
+      <div className="flex h-full min-h-0 min-w-0 flex-col items-center overflow-auto py-1">
+        {rows.map((count, row) => {
+          const slice = cell.contents.slice(taken, taken + count);
+          taken += count;
+          return (
+            <div key={row} className="flex justify-center" style={{ marginTop: row ? '-14px' : 0 }}>
+              {slice.map((molecule) => (
+                <div
+                  key={molecule.id}
+                  className="lam-cell group relative mx-[1px] h-[108px] w-[124px] shrink-0 overflow-hidden"
+                  style={{ clipPath: 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)' }}
+                >
+                  <MoleculeView molecule={molecule} />
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const columns = cell.arrangement === 'grid'
+    ? { gridTemplateColumns: `repeat(${Math.ceil(Math.sqrt(Math.max(cell.contents.length, 1)))}, minmax(0, 1fr))` }
+    : undefined;
+
+  return (
+    <div className={`h-full min-h-0 min-w-0 overflow-auto ${ARRANGEMENT_CLASS[cell.arrangement]}`} style={columns}>
+      {cell.contents.map((molecule) => (
+        <div key={molecule.id} className="lam-cell group relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          <MoleculeView molecule={molecule} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Quiet field with its affordance at the centre. Not a dashed box labelled "empty". */
+function Vacant({ hint }: { hint: string }) {
+  return (
+    <div className="flex h-full w-full select-none items-center justify-center">
+      <span className="text-[11px] lam-dim">{hint}</span>
+    </div>
+  );
+}
+
+/** The shape two cards will make once they are one. Drawn before the drop, like the dock preview. */
+function SnapPreview({ union }: { union: { x: number; y: number; width: number; height: number } }) {
+  return (
+    <div
+      className="pointer-events-none absolute z-40 transition-all duration-75 ease-out"
+      style={{
+        left: `${union.x * 100}%`, top: `${union.y * 100}%`,
+        width: `${union.width * 100}%`, height: `${union.height * 100}%`,
+        outline: '1px solid rgb(var(--lam-accent) / 0.9)',
+        outlineOffset: '2px',
+        background: 'rgb(var(--lam-accent) / 0.06)',
+      }}
+    />
+  );
+}
+
+export function CellView({ cell }: { cell: Cell }) {
+  const { selected, onSelect, snap } = useSelection();
+  const { lattice } = useLatticeStore();
+  // A staged card is drawn by the stage, so the page leaves a hole where it was. Rendering it in
+  // both places would mean two of it -- and for a card holding a buffer, two running programs.
+  const staged = lattice.stage?.molecules ?? [];
+  // Every card in this field, as the snap maths wants them. Cheap, and only a field has any.
+  const siblings = isField(cell)
+    ? cell.placements.filter((placement) => !staged.includes(placement.molecule.id)).map((placement) => ({
+        id: placement.molecule.id,
+        rect: { x: placement.x, y: placement.y, width: placement.width, height: placement.height },
+      }))
+    : [];
+  const accepts = !isSplit(cell);
+  const { zone, handlers } = useDropTarget(cell.id, accepts);
+
+  if (isSplit(cell)) return <SplitView cell={cell} />;
+
+  const isSelected = selected === cell.id;
+  return (
+    <div
+      data-lam-cell={cell.id}
+      className={`lam-cell relative h-full min-h-0 w-full min-w-0 ${isSelected ? 'lam-selected' : ''}`}
+      onMouseDown={() => onSelect(cell.id)}
+      {...handlers}
+    >
+      {zone && <DockPreview zone={zone} />}
+      {isMount(cell) && (cell.molecule
+        ? <MoleculeView molecule={cell.molecule} />
+        : <Vacant hint="drop an atom here" />)}
+      {isTile(cell) && (cell.contents.length
+        ? <TileContents cell={cell} />
+        : <Vacant hint={`${cell.arrangement} — drop an atom here`} />)}
+      {isField(cell) && (
+        <div className="relative h-full w-full">
+          {cell.placements.length === 0 && <Vacant hint="open field — drop an atom anywhere" />}
+          {cell.placements.filter((placement) => !staged.includes(placement.molecule.id)).map((placement) => (
+            <Placed
+              key={placement.molecule.id}
+              molecule={placement.molecule}
+              rect={{ x: placement.x, y: placement.y, width: placement.width, height: placement.height }}
+              z={placement.above ? 60 + placement.z : placement.z}
+              above={placement.above}
+              cellId={cell.id}
+              siblings={siblings}
+            />
+          ))}
+          {snap && snap.cell === cell.id && <SnapPreview union={snap.union} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SplitView({ cell }: { cell: Extract<Cell, { kind: 'split' }> }) {
+  const { dispatch } = useLatticeStore();
+  const frame = useRef<HTMLDivElement>(null);
+  const row = cell.direction === 'row';
+
+  const drag = (index: number) => (event: React.PointerEvent) => {
+    if (event.button !== 0) return;
+    const box = frame.current?.getBoundingClientRect();
+    if (!box) return;
+    const total = row ? box.width : box.height;
+    const start = row ? event.clientX : event.clientY;
+    const before = cell.children[index].fraction;
+    const after = cell.children[index + 1].fraction;
+    event.preventDefault();
+
+    const move = (motion: PointerEvent) => {
+      const delta = ((row ? motion.clientX : motion.clientY) - start) / Math.max(total, 1);
+      // A divider only moves the two panes it sits between; the rest of the split holds still,
+      // which is what someone dragging one edge expects.
+      const fractions = cell.children.map((child) => child.fraction);
+      fractions[index] = Math.max(before + delta, 0.05);
+      fractions[index + 1] = Math.max(after - delta, 0.05);
+      dispatch({ kind: 'resize-split', cell: cell.id, fractions });
+    };
+    const done = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', done);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', done);
+  };
+
+  return (
+    <div ref={frame} className={`flex h-full min-h-0 w-full min-w-0 ${row ? 'flex-row' : 'flex-col'}`}>
+      {cell.children.map((child, index) => (
+        <div key={child.cell.id} className="contents">
+          <div className="min-h-0 min-w-0" style={{ flex: `${child.fraction} 1 0%` }}>
+            <CellView cell={child.cell} />
+          </div>
+          {index < cell.children.length - 1 && (
+            <div
+              role="separator"
+              aria-orientation={row ? 'vertical' : 'horizontal'}
+              className={`lam-divider shrink-0 ${row ? 'w-px cursor-col-resize' : 'h-px cursor-row-resize'}`}
+              style={row ? { width: '3px' } : { height: '3px' }}
+              onPointerDown={drag(index)}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}

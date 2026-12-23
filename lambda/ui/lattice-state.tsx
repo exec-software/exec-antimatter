@@ -1,0 +1,221 @@
+/**
+ * The page in the renderer: one store, one dispatch, one undo stack, and the shelf of saved
+ * arrangements the open one came from.
+ *
+ * Everything that changes the arrangement calls `dispatch`, which calls `applyOperation`. There is
+ * no second path, and that is the point -- see LAM-0001. A refusal is kept rather than thrown so
+ * the surface can say why a drop was not allowed, and so an agent gets the same sentence a person
+ * would read.
+ */
+import {
+  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode,
+} from 'react';
+import { type Lattice, validateLattice } from '../core/lattice';
+import { renameSaved, storedUnderEitherName } from './renamed';
+import {
+  type Library, type View, activeView, addView, libraryOf, openView as openIn, readLibrary,
+  recordActive, removeView as removeIn, renameView as renameIn, searchViews,
+} from '../core/library';
+import { type Operation, applyOperation, applyOperations } from '../core/operations';
+import { defaultLattice } from '../core/presets';
+
+const renameSavedOrNull = (raw: string | null) => (raw === null ? null : renameSaved(raw));
+
+const STORAGE_KEY = 'antimatter.lambda.views';
+/** What a single arrangement was stored under before the shelf existed. Read once, then migrated. */
+const LEGACY_KEY = 'antimatter.lambda.lattice';
+const UNDO_DEPTH = 50;
+
+export interface LatticeStore {
+  lattice: Lattice;
+  /** Applies an operation. Returns null on success, or why it was refused. */
+  dispatch(operation: Operation): string | null;
+  /**
+   * Applies several as one step: all of them or none.
+   *
+   * Docking a card is a split and a move, and half of that is not a state anyone should be able to
+   * reach -- a region divided for a card that never arrived. It is also one undo, which is what
+   * someone who made one gesture expects.
+   */
+  dispatchAll(operations: Operation[]): string | null;
+  /** The last refusal, for showing the person what the surface would not do. */
+  refusal: string | null;
+  clearRefusal(): void;
+  undo(): void;
+  redo(): void;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** Replaces the whole arrangement in place -- loading a preset, or an agent proposing one. */
+  replace(lattice: Lattice): string | null;
+
+  // The shelf.
+  views: View[];
+  activeId: string;
+  open(id: string): void;
+  saveAs(name: string): void;
+  rename(id: string, name: string): void;
+  remove(id: string): void;
+  search(query: string): View[];
+}
+
+const StoreContext = createContext<LatticeStore | null>(null);
+
+export function useLatticeStore(): LatticeStore {
+  const store = useContext(StoreContext);
+  if (!store) throw new Error('Lambda surfaces must be rendered inside a LatticeProvider.');
+  return store;
+}
+
+function load(): Library {
+  try {
+    // Saved arrangements name their atoms, and the atoms were renamed with everything else.
+    // Without this a person's own pages open with every card missing. See `renamed.ts`.
+    const stored = storedUnderEitherName(STORAGE_KEY);
+    const library = readLibrary(
+      renameSavedOrNull(stored ?? storedUnderEitherName(LEGACY_KEY)),
+      defaultLattice,
+    );
+    const open = activeView(library);
+    const problems = open ? validateLattice(open.lattice) : [{ path: '', problem: 'missing' }];
+    if (problems.length) {
+      // A stored arrangement that no longer validates is the format having moved under it. Say so
+      // and start from the default rather than showing a broken surface: the alternative is an
+      // interface that cannot be used to fix itself.
+      console.warn('[lambda] stored arrangement rejected, starting from the default', problems);
+      return libraryOf(defaultLattice());
+    }
+    return library;
+  } catch (error) {
+    console.warn('[lambda] could not read the saved arrangements', error);
+    return libraryOf(defaultLattice());
+  }
+}
+
+export function LatticeProvider({ children }: { children: ReactNode }) {
+  const [library, setLibrary] = useState<Library>(load);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const past = useRef<Lattice[]>([]);
+  const future = useRef<Lattice[]>([]);
+  const [depths, setDepths] = useState({ past: 0, future: 0 });
+
+  const lattice = activeView(library)?.lattice ?? defaultLattice();
+
+  const noteDepths = useCallback(() => {
+    setDepths({ past: past.current.length, future: future.current.length });
+  }, []);
+
+  /** Every change to the open arrangement lands here, so the shelf is written in one place. */
+  const commit = useCallback((change: (current: Lattice) => Lattice | string) => {
+    let outcome: string | null = null;
+    setLibrary((current) => {
+      const open = activeView(current);
+      if (!open) return current;
+      const next = change(open.lattice);
+      if (typeof next === 'string') {
+        outcome = next;
+        return current;
+      }
+      past.current = [...past.current.slice(-(UNDO_DEPTH - 1)), open.lattice];
+      future.current = [];
+      return recordActive(current, next);
+    });
+    noteDepths();
+    setRefusal(outcome);
+    return outcome;
+  }, [noteDepths]);
+
+  const dispatch = useCallback((operation: Operation): string | null => commit((current) => {
+    const result = applyOperation(current, operation);
+    return result.ok ? result.lattice : result.reason;
+  }), [commit]);
+
+  const dispatchAll = useCallback((operations: Operation[]): string | null => commit((current) => {
+    const result = applyOperations(current, operations);
+    return result.ok ? result.lattice : result.reason;
+  }), [commit]);
+
+  const replace = useCallback((next: Lattice): string | null => {
+    const problems = validateLattice(next);
+    if (problems.length) {
+      const reason = `that arrangement is not valid: ${problems[0].path} ${problems[0].problem}`;
+      setRefusal(reason);
+      return reason;
+    }
+    return commit(() => next);
+  }, [commit]);
+
+  const step = useCallback((from: 'past' | 'future') => {
+    setLibrary((current) => {
+      const open = activeView(current);
+      if (!open) return current;
+      const source = from === 'past' ? past : future;
+      const sink = from === 'past' ? future : past;
+      const next = source.current[source.current.length - 1];
+      if (!next) return current;
+      source.current = source.current.slice(0, -1);
+      sink.current = [...sink.current, open.lattice];
+      noteDepths();
+      return recordActive(current, next);
+    });
+  }, [noteDepths]);
+
+  const undo = useCallback(() => step('past'), [step]);
+  const redo = useCallback(() => step('future'), [step]);
+
+  /** Switching arrangements clears the history: undoing across them would be undoing elsewhere. */
+  const forgetHistory = useCallback(() => {
+    past.current = [];
+    future.current = [];
+    noteDepths();
+  }, [noteDepths]);
+
+  const open = useCallback((id: string) => {
+    forgetHistory();
+    setLibrary((current) => openIn(current, id));
+  }, [forgetHistory]);
+
+  const saveAs = useCallback((name: string) => {
+    forgetHistory();
+    setLibrary((current) => {
+      const current_open = activeView(current);
+      return current_open ? addView(current, name, current_open.lattice) : current;
+    });
+  }, [forgetHistory]);
+
+  const rename = useCallback((id: string, name: string) => {
+    setLibrary((current) => renameIn(current, id, name));
+  }, []);
+
+  const remove = useCallback((id: string) => {
+    forgetHistory();
+    setLibrary((current) => removeIn(current, id));
+  }, [forgetHistory]);
+
+  const search = useCallback((query: string) => searchViews(library, query), [library]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(library));
+      // The pre-shelf key has been read and folded in; leaving it would resurrect a stale page.
+      window.localStorage.removeItem(LEGACY_KEY);
+    } catch (error) {
+      console.warn('[lambda] could not store the arrangements', error);
+    }
+  }, [library]);
+
+  const store = useMemo<LatticeStore>(() => ({
+    lattice, dispatch, dispatchAll, refusal, clearRefusal: () => setRefusal(null),
+    undo, redo, canUndo: depths.past > 0, canRedo: depths.future > 0, replace,
+    views: library.views, activeId: library.activeId, open, saveAs, rename, remove, search,
+  }), [lattice, dispatch, dispatchAll, refusal, undo, redo, depths, replace, library, open, saveAs, rename, remove, search]);
+
+  return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
+}
+
+/** Clears every saved arrangement. Used by "start again" in Lambda's own settings. */
+export function forgetStoredLattice(): void {
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_KEY);
+  } catch { /* nothing to forget */ }
+}
