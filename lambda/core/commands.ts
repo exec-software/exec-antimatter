@@ -35,6 +35,8 @@ export interface CommandContext {
   card?: string | null;
   /** Whether that card holds a region rather than atoms, which is the only kind that can break apart. */
   cardIsLayout?: boolean;
+  /** The other cards sharing a page with it, which is the set "put these together" means. */
+  siblings?: readonly string[];
 }
 
 /** Ids for the parts a command invents. Short, and unique enough for one surface. */
@@ -135,6 +137,20 @@ export function commands(): Command[] {
       */
       available: (context) => !!context.card && context.cardIsLayout === true,
       run: ({ card }) => ({ operations: [{ kind: 'break-molecule', molecule: card! }] }),
+    },
+    {
+      id: 'lattice.gather',
+      title: 'Put the cards on this page together',
+      description: 'One card holding the lot, in the arrangement they are already in.',
+      category: 'Cards',
+      keywords: ['gather', 'together', 'group', 'merge', 'collect', 'assemble', 'combine'],
+      /*
+        The other half of breaking apart. The set is every card on the page rather than a
+        selection, because there is no way to select several -- and because the page is the
+        unit somebody taking a desk apart was working with in the first place.
+      */
+      available: (context) => (context.siblings?.length ?? 0) > 1,
+      run: ({ siblings }) => ({ operations: [{ kind: 'gather-molecules', molecules: siblings! }] }),
     },
   ];
 

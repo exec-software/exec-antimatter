@@ -157,3 +157,179 @@ test('a card holding a field keeps the arrangement inside it', () => {
   close(by.get('m-two')!.x, 0.5, 'a card inside a field keeps its own place');
   close(by.get('m-two')!.height, 0.5, 'and its own size');
 });
+
+/*
+ * And putting them back.
+ *
+ * The property worth having is that the two are one gesture: break a card apart, move nothing,
+ * put the pieces together, and you have the card you started with. Everything else about
+ * gathering follows from reading the arrangement off the cards rather than choosing one.
+ */
+
+const gathered = (lattice: Lattice, ids: string[], title?: string) =>
+  applyOperation(lattice, { kind: 'gather-molecules', molecules: ids, title, id: 'm-app' });
+
+/** The same tree, ignoring the ids the operation invents for its regions. */
+const shape = (cell: Cell): unknown => {
+  if (cell.kind === 'mount') return { mount: cell.molecule?.id };
+  if (cell.kind === 'split') {
+    return {
+      direction: cell.direction,
+      children: cell.children.map((child) => ({
+        fraction: Math.round(child.fraction * 1000) / 1000,
+        cell: shape(child.cell),
+      })),
+    };
+  }
+  if (cell.kind === 'tile') return { tile: cell.contents.map((molecule) => molecule.id) };
+  return { field: cell.placements.map((placement) => placement.molecule.id) };
+};
+
+test('break it apart, put it back, and it is the card you started with', () => {
+  const before = desktop(application());
+  const open = applyOperation(before, { kind: 'break-molecule', molecule: 'm-app' });
+  assert.ok(open.ok);
+  if (!open.ok) return;
+
+  const again = gathered(open.lattice, ['m-rail', 'm-top', 'm-bottom'], 'Antimatter');
+  assert.ok(again.ok, again.ok ? '' : again.reason);
+  if (!again.ok) return;
+
+  const was = findMolecule(before, 'm-app')!.molecule;
+  const now = findMolecule(again.lattice, 'm-app')!.molecule;
+  assert.deepEqual(shape(now.layout!), shape(was.layout!), 'the same rail beside the same column');
+  assert.equal(now.title, 'Antimatter');
+
+  /* And in the same place, so the page looks exactly as it did. */
+  const back = field(again.lattice.root).placements[0];
+  const start = field(before.root).placements[0];
+  for (const side of ['x', 'y', 'width', 'height'] as const) close(back[side], start[side], side);
+});
+
+test('three cards in a row become one split with three children, not a split inside a split', () => {
+  const lattice: Lattice = {
+    version: 1, id: 'test', name: 'Test', revision: 1,
+    root: { kind: 'field', id: 'c-desktop', placements: [
+      { molecule: piece('m-a'), x: 0, y: 0, width: 0.25, height: 1, z: 1 },
+      { molecule: piece('m-b'), x: 0.25, y: 0, width: 0.25, height: 1, z: 2 },
+      { molecule: piece('m-c'), x: 0.5, y: 0, width: 0.5, height: 1, z: 3 },
+    ] },
+  };
+  const result = gathered(lattice, ['m-a', 'm-b', 'm-c']);
+  assert.ok(result.ok, result.ok ? '' : result.reason);
+  if (!result.ok) return;
+
+  assert.deepEqual(shape(findMolecule(result.lattice, 'm-app')!.molecule.layout!), {
+    direction: 'row',
+    children: [
+      { fraction: 0.25, cell: { mount: 'm-a' } },
+      { fraction: 0.25, cell: { mount: 'm-b' } },
+      { fraction: 0.5, cell: { mount: 'm-c' } },
+    ],
+  });
+});
+
+test('cards that overlap are tiled, because no division describes them', () => {
+  const lattice: Lattice = {
+    version: 1, id: 'test', name: 'Test', revision: 1,
+    root: { kind: 'field', id: 'c-desktop', placements: [
+      { molecule: piece('m-a'), x: 0.1, y: 0.1, width: 0.5, height: 0.5, z: 1 },
+      { molecule: piece('m-b'), x: 0.3, y: 0.3, width: 0.5, height: 0.5, z: 2 },
+    ] },
+  };
+  const result = gathered(lattice, ['m-a', 'm-b']);
+  assert.ok(result.ok, result.ok ? '' : result.reason);
+  if (!result.ok) return;
+  assert.deepEqual(shape(findMolecule(result.lattice, 'm-app')!.molecule.layout!), { tile: ['m-a', 'm-b'] });
+});
+
+test('it names itself after what is in it, since nothing knows what the set was called', () => {
+  const lattice: Lattice = {
+    version: 1, id: 'test', name: 'Test', revision: 1,
+    root: { kind: 'field', id: 'c-desktop', placements: [
+      { molecule: { ...piece('m-a'), title: 'Clock' }, x: 0, y: 0, width: 0.5, height: 1, z: 1 },
+      { molecule: { ...piece('m-b'), title: 'Notes' }, x: 0.5, y: 0, width: 0.5, height: 1, z: 2 },
+    ] },
+  };
+  const result = gathered(lattice, ['m-a', 'm-b']);
+  assert.ok(result.ok);
+  if (!result.ok) return;
+  assert.equal(findMolecule(result.lattice, 'm-app')!.molecule.title, 'Clock \u00b7 Notes');
+});
+
+test('the card left on the page is the only one, and the lattice is still legal', () => {
+  const lattice: Lattice = {
+    version: 1, id: 'test', name: 'Test', revision: 1,
+    root: { kind: 'field', id: 'c-desktop', placements: [
+      { molecule: piece('m-a'), x: 0, y: 0, width: 0.5, height: 1, z: 1 },
+      { molecule: piece('m-b'), x: 0.5, y: 0, width: 0.5, height: 1, z: 2 },
+      { molecule: piece('m-keep'), x: 0.2, y: 0.8, width: 0.2, height: 0.2, z: 9 },
+    ] },
+  };
+  const result = gathered(lattice, ['m-a', 'm-b']);
+  assert.ok(result.ok);
+  if (!result.ok) return;
+
+  assert.deepEqual(
+    field(result.lattice.root).placements.map((placement) => placement.molecule.id).sort(),
+    ['m-app', 'm-keep'],
+    'a card nobody named is left where it was',
+  );
+  assert.deepEqual(validateLattice(result.lattice), []);
+});
+
+test('one card is already together, and cards on different pages are not a set', () => {
+  const lattice: Lattice = {
+    version: 1, id: 'test', name: 'Test', revision: 1,
+    root: { kind: 'split', id: 'c-root', direction: 'row', children: [
+      { fraction: 0.5, cell: { kind: 'field', id: 'c-left', placements: [
+        { molecule: piece('m-a'), x: 0, y: 0, width: 1, height: 1, z: 1 }] } },
+      { fraction: 0.5, cell: { kind: 'field', id: 'c-right', placements: [
+        { molecule: piece('m-b'), x: 0, y: 0, width: 1, height: 1, z: 1 }] } },
+    ] },
+  };
+  const alone = applyOperation(lattice, { kind: 'gather-molecules', molecules: ['m-a'] });
+  assert.equal(alone.ok, false);
+  if (!alone.ok) assert.match(alone.reason, /already is/);
+
+  const apart = gathered(lattice, ['m-a', 'm-b']);
+  assert.equal(apart.ok, false);
+  if (!apart.ok) assert.match(apart.reason, /not on the same page/);
+});
+
+test('an id already on the lattice is refused rather than duplicated', () => {
+  const lattice: Lattice = {
+    version: 1, id: 'test', name: 'Test', revision: 1,
+    root: { kind: 'field', id: 'c-desktop', placements: [
+      { molecule: piece('m-a'), x: 0, y: 0, width: 0.5, height: 1, z: 1 },
+      { molecule: piece('m-b'), x: 0.5, y: 0, width: 0.5, height: 1, z: 2 },
+      { molecule: piece('m-keep'), x: 0, y: 0, width: 0.1, height: 0.1, z: 3 },
+    ] },
+  };
+  const result = applyOperation(lattice,
+    { kind: 'gather-molecules', molecules: ['m-a', 'm-b'], id: 'm-keep' });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.reason, /already on this lattice/);
+
+  /* But reusing the id of a card being gathered is fine: it is going away. */
+  const reuse = applyOperation(lattice,
+    { kind: 'gather-molecules', molecules: ['m-a', 'm-b'], id: 'm-a' });
+  assert.equal(reuse.ok, true);
+});
+
+test('gathering a card that already holds a region nests it, rather than flattening it', () => {
+  const lattice = desktop(application(), { x: 0, y: 0, width: 0.5, height: 1 });
+  (lattice.root as { placements: unknown[] }).placements.push(
+    { molecule: piece('m-side'), x: 0.5, y: 0, width: 0.5, height: 1, z: 2 } as never,
+  );
+  const result = applyOperation(lattice,
+    { kind: 'gather-molecules', molecules: ['m-app', 'm-side'], title: 'Both', id: 'm-both' });
+  assert.ok(result.ok, result.ok ? '' : result.reason);
+  if (!result.ok) return;
+
+  const outer = findMolecule(result.lattice, 'm-both')!.molecule;
+  assert.equal(outer.title, 'Both');
+  const first = (outer.layout as { children: { cell: Cell }[] }).children[0].cell;
+  assert.equal(first.kind, 'mount', 'the application stays one card inside the new one');
+  assert.deepEqual(validateLattice(result.lattice), []);
+});

@@ -112,6 +112,27 @@ were deliberately not carried across, and one that nothing installed here exerci
 | Tool windows | Dock, stripe, floating layer | Replaced, not missing: every panel is an atom and goes where you drop it. |
 | Window chrome | The legacy title bar | Replaced by Lambda's bar. |
 
+## Taking a card apart, and putting it back
+
+The desktop is the point, and the application is one card on it. Both directions have to work,
+or the first one is a trap.
+
+**Break apart** lifts every card out of a layout card and places them where they already
+appear: the split fractions are walked and mapped into the rect the card occupied, so nothing
+moves. On the card, beside full screen; in the palette, "Break this card apart".
+
+**Put together** reads the arrangement back off the cards. A straight line is passed wherever
+one can go between them without crossing any, every such line at once so three columns stay
+three columns, and then the same again in the other direction on each group. Cards that overlap
+admit no line and become a tile, which is the honest answer -- no division describes them, and
+inventing one would move them. In the palette, "Put the cards on this page together". There is
+no card button for it, because the set is the page rather than the card, and a per-card button
+for a page-wide action would be a lie about what it does.
+
+Together they are one gesture with two directions: break, move nothing, gather, and you have
+the card you started with -- the same region tree, the same fractions, the same rect. That is a
+test, and it is also the only reason to read the layout off the geometry instead of asking.
+
 ## Where it ships
 
 Lambda is the default interface in **Antimatter Next**, and stays opt-in in Antimatter. The

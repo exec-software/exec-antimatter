@@ -69,6 +69,7 @@ export type Operation =
   /** Take an atom back out of a cluster, as its own card again. */
   | { kind: 'detach-atom'; atom: string; at?: Rect }
   | { kind: 'break-molecule'; molecule: string }
+  | { kind: 'gather-molecules'; molecules: readonly string[]; title?: string; id?: string }
   | { kind: 'resize-split'; cell: string; fractions: number[] }
   | { kind: 'set-arrangement'; cell: string; arrangement: TileArrangement }
   /** Change what kind of region a cell is, carrying its molecules across. */
@@ -136,6 +137,71 @@ const DEFAULT_RECT: Rect = { x: 0.1, y: 0.1, width: 0.35, height: 0.35 };
 const clampUnit = (value: number): number => Math.min(Math.max(value, 0), 1);
 
 /** Keeps a placement inside the field it belongs to, whatever the caller asked for. */
+/**
+ * The shape a set of cards is already in, read back as a region.
+ *
+ * The inverse of `placesWithin`: that one turns a region into rectangles, this one turns
+ * rectangles into a region. Cut the set with a straight line wherever one can pass between the
+ * cards without crossing any of them, take every such line at once so three columns stay three
+ * columns rather than becoming a column inside a column, then do the same to each group in the
+ * other direction.
+ *
+ * Cards that overlap admit no cut, and a tile is the honest answer: no division describes them,
+ * and inventing one would move them. That is also what makes this safe to offer for a desk
+ * somebody arranged by hand rather than only for one that came apart.
+ */
+function regionFrom(
+  places: readonly { molecule: Molecule; rect: Rect }[],
+  within: Rect,
+  nextId: () => string,
+): Cell {
+  if (places.length === 1) return { kind: 'mount', id: nextId(), molecule: places[0].molecule };
+
+  for (const direction of ['row', 'column'] as const) {
+    const near = direction === 'row'
+      ? (rect: Rect) => rect.x
+      : (rect: Rect) => rect.y;
+    const far = direction === 'row'
+      ? (rect: Rect) => rect.x + rect.width
+      : (rect: Rect) => rect.y + rect.height;
+    const span = direction === 'row' ? within.width : within.height;
+    if (span <= 0) continue;
+
+    const sorted = [...places].sort((a, b) => near(a.rect) - near(b.rect));
+    const groups: { molecule: Molecule; rect: Rect }[][] = [];
+    let group: { molecule: Molecule; rect: Rect }[] = [];
+    let edge = -Infinity;
+    for (const place of sorted) {
+      /* A card starting past everything so far means a line can pass in front of it. */
+      if (group.length > 0 && near(place.rect) >= edge - EDGE) {
+        groups.push(group);
+        group = [];
+      }
+      group.push(place);
+      edge = Math.max(edge, far(place.rect));
+    }
+    groups.push(group);
+    if (groups.length < 2) continue;
+
+    return {
+      kind: 'split', id: nextId(), direction,
+      children: normalizeFractions(groups.map((members) => {
+        const low = Math.min(...members.map((place) => near(place.rect)));
+        const high = Math.max(...members.map((place) => far(place.rect)));
+        const box: Rect = direction === 'row'
+          ? { x: low, y: within.y, width: high - low, height: within.height }
+          : { x: within.x, y: low, width: within.width, height: high - low };
+        return { fraction: (high - low) / span, cell: regionFrom(members, box, nextId) };
+      })),
+    };
+  }
+
+  return { kind: 'tile', id: nextId(), arrangement: 'grid', contents: places.map((place) => place.molecule) };
+}
+
+/** Close enough to a shared boundary. Placements are fractions, and two edges meant to touch rarely do exactly. */
+const EDGE = 1e-6;
+
 /**
  * Where each card inside a region actually is, as a fraction of that region.
  *
@@ -609,6 +675,86 @@ export function applyOperation(
 
       // A mount holds one card, so there is nowhere for the pieces to go but on top of each other.
       return refuse(`this region holds one card and that one holds ${parts.length}; make the region free first`);
+    }
+
+    case 'gather-molecules': {
+      /*
+        The inverse of `break-molecule`, and the other half of the same gesture: a desk you can
+        take apart and not put back is a desk you take apart once. Break then gather, with
+        nothing moved in between, returns the card it started as -- which is the property worth
+        having, and the reason the arrangement is read off the cards rather than chosen.
+      */
+      const wanted = [...new Set(operation.molecules)];
+      if (wanted.length < 2) return refuse('putting one card together is what it already is');
+
+      const hosts = new Set<string>();
+      const places: { molecule: Molecule; rect: Rect }[] = [];
+      for (const id of wanted) {
+        const found = findMolecule(lattice, id);
+        if (!found) return refuse(`no card ${id}`);
+        if (!isField(found.cell)) return refuse(`${id} is in a region that arranges its own contents`);
+        hosts.add(found.cell.id);
+        const placement = found.cell.placements.find((entry) => entry.molecule.id === id)!;
+        places.push({
+          molecule: found.molecule,
+          rect: { x: placement.x, y: placement.y, width: placement.width, height: placement.height },
+        });
+      }
+      if (hosts.size > 1) return refuse('those cards are not on the same page');
+
+      const host = findCell(lattice, [...hosts][0]);
+      if (!host || !isField(host)) return refuse('those cards are not on a page that places them freely');
+
+      /* The new card takes exactly the space the set took, so nothing on the page moves. */
+      const frame: Rect = {
+        x: Math.min(...places.map((place) => place.rect.x)),
+        y: Math.min(...places.map((place) => place.rect.y)),
+        width: 0, height: 0,
+      };
+      frame.width = Math.max(...places.map((place) => place.rect.x + place.rect.width)) - frame.x;
+      frame.height = Math.max(...places.map((place) => place.rect.y + place.rect.height)) - frame.y;
+
+      const z = Math.max(...host.placements
+        .filter((placement) => wanted.includes(placement.molecule.id))
+        .map((placement) => placement.z));
+
+      const inside = regionFrom(
+        places.map((place) => ({
+          molecule: place.molecule,
+          rect: {
+            x: (place.rect.x - frame.x) / (frame.width || 1),
+            y: (place.rect.y - frame.y) / (frame.height || 1),
+            width: place.rect.width / (frame.width || 1),
+            height: place.rect.height / (frame.height || 1),
+          },
+        })),
+        { x: 0, y: 0, width: 1, height: 1 },
+        nextId,
+      );
+
+      /* A caller-chosen id that is already on the lattice would make two cards one card. */
+      if (operation.id) {
+        const taken = moleculeIds(lattice);
+        for (const id of wanted) taken.delete(id);
+        if (taken.has(operation.id)) return refuse(`${operation.id} is already on this lattice`);
+      }
+
+      const names = places.map((place) => place.molecule.title ?? place.molecule.id);
+      const molecule: Molecule = {
+        id: operation.id ?? nextId(),
+        /* Named for what is in it, because nothing here knows what the set used to be called. */
+        title: operation.title ?? (names.length > 3 ? `${names.slice(0, 3).join(' \u00b7 ')}\u2026` : names.join(' \u00b7 ')),
+        layout: inside,
+      };
+
+      let thinned = lattice.root;
+      for (const id of wanted) thinned = withoutMolecule(thinned, id);
+      const standing = [...walkCells(thinned)].find((cell) => cell.id === host.id);
+      if (!standing || !isField(standing)) return refuse(`no page ${host.id}`);
+      return settle(replaceCell(thinned, standing.id, {
+        ...standing,
+        placements: [...standing.placements, { molecule, ...clampRect(frame), z }],
+      }));
     }
 
     case 'collapse-cell': {

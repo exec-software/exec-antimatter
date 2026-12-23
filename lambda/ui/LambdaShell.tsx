@@ -32,7 +32,21 @@ import { Instruments } from './Instruments';
 import { mirrorConsole } from './journal';
 import { useWires } from './flow';
 import { Launcher } from './Launcher';
-import { anyCleared, findCell, findMolecule, firstFieldOf, visibleAtom } from '../core/lattice';
+import { type Lattice, anyCleared, findCell, findMolecule, firstFieldOf, isField, visibleAtom } from '../core/lattice';
+
+/**
+ * The cards sharing a page with this one.
+ *
+ * What "put these together" means, given there is no way to select several cards. A page here
+ * is a region that places things freely -- in a region that arranges its own contents the
+ * cards are already together, which is what that region is.
+ */
+function pageOf(lattice: Lattice, card: string | null): readonly string[] {
+  if (!card) return [];
+  const found = findMolecule(lattice, card);
+  if (!found || !isField(found.cell)) return [];
+  return found.cell.placements.map((placement) => placement.molecule.id);
+}
 import { atomSpec } from './registry';
 import { actionFor } from '../core/keys';
 import { Bar, WindowCorner } from './Bar';
@@ -266,6 +280,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       arrangements: shelf.length,
       card,
       cardIsLayout: !!(card && findMolecule(lattice, card)?.molecule.layout),
+      siblings: pageOf(lattice, card),
     }),
     [lattice, selected, canUndo, canRedo, shelf.length, card],
   );
