@@ -14,6 +14,102 @@ import { install } from '../core/packages';
 import { antimatterLattice, defaultLattice, panesLattice } from '../core/presets';
 
 export function installShipped(): void {
+  /*
+    The surface itself is a package.
+
+    It was not, and the launcher said so: the bar, the palette and the launcher turned up under
+    "loose pieces -- registered by something that has not described itself". Which was true. The
+    surface shipped pieces and never declared them, so the one screen whose whole job is
+    answering "what is installed here" could not name its own.
+
+    It also puts the two kinds of piece in the right places. A clock, a note and the transport
+    pair are not chat; they are things any desktop has, and they sat under Antimatter only
+    because Antimatter was the only package there was. Antimatter keeps what is actually its
+    own: the conversations, the transcript, the composer.
+  */
+  install({
+    id: 'lambda',
+    title: 'Lambda',
+    by: 'Antimatter',
+    version: '1',
+    says: 'The surface itself: the desktop, its controls, and the pieces any arrangement can use.',
+    blocks: [
+      {
+        id: 'bar',
+        atom: 'lambda.bar',
+        title: 'Bar',
+        does: 'Undo, regions, layers, and the way into everything else. Place one and the chrome bar stands down.',
+      },
+      {
+        id: 'commands',
+        atom: 'lambda.palette',
+        title: 'Commands',
+        does: 'Everything you can do here, searchable, kept open rather than summoned.',
+      },
+      {
+        id: 'installed',
+        atom: 'lambda.launcher',
+        title: 'Installed',
+        does: 'This screen, as a card: every package, its arrangements and its pieces.',
+      },
+      {
+        id: 'clock',
+        atom: 'lambda.clock',
+        title: 'Clock',
+        does: 'The time, in any zone, published every second.',
+        gives: ['instant'],
+      },
+      {
+        id: 'note',
+        atom: 'lambda.note',
+        title: 'Note',
+        does: 'Text you type, or text fed to it by something else.',
+        takes: ['text', 'instant'],
+        gives: ['text'],
+      },
+      {
+        id: 'send',
+        atom: 'lambda.send',
+        title: 'Send',
+        does: 'Carries a value to another desktop, by name. Wire anything into it.',
+        takes: ['text', 'number', 'instant', 'conversation'],
+      },
+      {
+        id: 'receive',
+        atom: 'lambda.receive',
+        title: 'Receive',
+        does: 'Gives whatever arrives on that name, so one desktop can report on another.',
+        gives: ['text', 'number', 'instant', 'conversation'],
+      },
+      {
+        id: 'arrangement',
+        atom: 'lambda.lattice',
+        title: 'This arrangement',
+        does: 'How many atoms and cells are on this lattice, live.',
+      },
+      {
+        id: 'identity',
+        atom: 'lambda.identity',
+        title: 'Who this is',
+        does: 'The person this surface belongs to.',
+      },
+      {
+        id: 'pending',
+        atom: 'lambda.pending',
+        title: 'Pending',
+        does: 'Marks a seat for something that has not been built yet.',
+      },
+    ],
+    views: [
+      {
+        id: 'lambda.desktop',
+        title: 'A blank desktop',
+        says: 'Nothing on it. The surface as it is before anything is arranged.',
+        build: defaultLattice,
+      },
+    ],
+  });
+
   install({
     id: 'antimatter',
     title: 'Antimatter',
@@ -51,35 +147,6 @@ export function installShipped(): void {
         does: 'Compiles and runs a Matrix program, and gives back what it returned.',
         takes: ['text', 'number'],
         gives: ['number', 'text'],
-      },
-      {
-        id: 'clock',
-        atom: 'lambda.clock',
-        title: 'Clock',
-        does: 'The time, in any zone, published every second.',
-        gives: ['instant'],
-      },
-      {
-        id: 'note',
-        atom: 'lambda.note',
-        title: 'Note',
-        does: 'Text you type, or text fed to it by something else.',
-        takes: ['text', 'instant'],
-        gives: ['text'],
-      },
-      {
-        id: 'send',
-        atom: 'lambda.send',
-        title: 'Send',
-        does: 'Carries a value to another desktop, by name. Wire anything into it.',
-        takes: ['text', 'number', 'instant', 'conversation'],
-      },
-      {
-        id: 'receive',
-        atom: 'lambda.receive',
-        title: 'Receive',
-        does: 'Gives whatever arrives on that name, so one desktop can report on another.',
-        gives: ['text', 'number', 'instant', 'conversation'],
       },
       {
         id: 'doom',

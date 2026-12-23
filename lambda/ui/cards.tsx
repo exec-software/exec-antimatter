@@ -28,6 +28,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import type { CommandContext } from '../core/commands';
 import { useLatticeStore } from './lattice-state';
+import { Launcher } from './Launcher';
 import { PaletteBody } from './Palette';
 import { shellControls, shellRevision, subscribeShell } from './shell';
 
@@ -75,4 +76,18 @@ export function PaletteCard() {
       autoFocus={false}
     />
   );
+}
+
+/**
+ * The launcher, kept open.
+ *
+ * The one the user described as an NPM search: you want it beside the desktop while you build,
+ * not summoned thirty times. Pieces land in the selected region if there is one, exactly as the
+ * overlay does -- a piece should arrive where you were looking.
+ */
+export function LauncherCard() {
+  useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
+  const shell = shellControls();
+  if (!shell) return <Adrift what="launcher" />;
+  return <Launcher open onClose={() => {}} target={shell.selected} home="card" />;
 }

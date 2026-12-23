@@ -72,11 +72,20 @@ function ViewRow({ view, onOpen }: { view: ShippedView; onOpen(view: ShippedView
   );
 }
 
-export function Launcher({ open, onClose, target }: {
+export function Launcher({ open, onClose, target, home = 'overlay' }: {
   open: boolean;
   onClose(): void;
   /** The selected cell, if there is one: a piece should land where you were looking. */
   target: string | null;
+  /**
+   * Which home this is drawing in.
+   *
+   * As an overlay it covers the surface, takes the caret and closes when you pick something --
+   * you came for one piece. As a card it sits beside the desktop and stays, which is what
+   * building an arrangement actually looks like: place, look, place again. The catalogue is
+   * identical; only the leaving differs.
+   */
+  home?: 'overlay' | 'card';
 }) {
   const { dispatch, replace, lattice } = useLatticeStore();
   const [query, setQuery] = useState('');
@@ -95,7 +104,8 @@ export function Launcher({ open, onClose, target }: {
     return searchAtoms(specs, query).filter((spec) => !claimed.has(spec.id));
   }, [specs, query]);
 
-  if (!open) return null;
+  const overlay = home === 'overlay';
+  if (overlay && !open) return null;
 
   const openView = (view: ShippedView) => {
     /*
@@ -104,7 +114,7 @@ export function Launcher({ open, onClose, target }: {
       on, so trying somebody's shipped view costs one keystroke to regret.
     */
     replace(view.build());
-    onClose();
+    if (overlay) onClose();
   };
 
   const place = (block: Block) => {
@@ -118,28 +128,37 @@ export function Launcher({ open, onClose, target }: {
       molecule: { id: `m-${block.id}-${stamp}`, atoms: [{ id: `a-${block.id}-${stamp}`, atom: block.atom, props: {} }] },
       at: { x: 0.2, y: 0.2, width: 0.3, height: 0.26 },
     });
-    onClose();
+    if (overlay) onClose();
   };
 
   return (
     <section
       aria-label="Launcher"
-      className="absolute inset-0 z-[80] flex flex-col overflow-auto"
-      style={{ background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }}
+      className={overlay
+        ? 'absolute inset-0 z-[80] flex flex-col overflow-auto'
+        : 'flex h-full min-h-0 w-full flex-col overflow-auto'}
+      style={overlay
+        ? { background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }
+        : undefined}
     >
       <header className="flex shrink-0 items-center gap-2 px-3 py-2"
         style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.2)' }}>
         <h2 className="text-[11px] uppercase tracking-wider lam-dim">Installed</h2>
         <input
-          autoFocus
+          autoFocus={overlay}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="search everything installed — a package, a piece, or what it carries"
+          placeholder={overlay
+            ? 'search everything installed — a package, a piece, or what it carries'
+            : 'search installed'}
           className="ml-2 min-w-0 flex-1 bg-transparent px-2 py-1 text-[11px] outline-none"
           style={{ boxShadow: 'inset 0 0 0 1px rgb(var(--lam-line) / 0.25)' }}
         />
-        <button type="button" onClick={onClose} aria-label="Close launcher"
-          className="lam-dim hover:text-[rgb(var(--lam-accent))]"><CloseIcon /></button>
+        {/* A card has a close button of its own, on its frame. Two would be furniture about furniture. */}
+        {overlay && (
+          <button type="button" onClick={onClose} aria-label="Close launcher"
+            className="lam-dim hover:text-[rgb(var(--lam-accent))]"><CloseIcon /></button>
+        )}
       </header>
 
       <div className="min-h-0 flex-1 p-3">

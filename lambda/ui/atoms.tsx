@@ -15,7 +15,7 @@ import { Composer, Conversations, Transcript } from './atoms/chat';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
-import { PaletteCard } from './cards';
+import { LauncherCard, PaletteCard } from './cards';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
 import { acceptAtomSwap } from './hot';
@@ -79,6 +79,24 @@ export function registerNativeAtoms(): void {
       <Identity name={typeof props.name === 'string' && props.name ? props.name : DEFAULT_IDENTITY} />
     </div>
   ));
+
+  registerAtom({
+    /*
+      The launcher, kept open.
+
+      Everything installed, searchable, beside the desktop rather than over it -- which is what
+      building an arrangement actually looks like: place, look, place again.
+    */
+    id: 'lambda.launcher',
+    title: 'Installed',
+    description: 'Every package, its arrangements and its pieces, searchable.',
+    keywords: ['launcher', 'installed', 'packages', 'pieces', 'blocks', 'catalogue', 'library'],
+    category: 'Lambda',
+    origin: 'native',
+    accepts: {},
+    size: { width: 0.3, height: 0.6, minPixels: { width: 260, height: 200 } },
+    repeatable: false,
+  }, () => <LauncherCard />);
 
   registerAtom({
     /*
