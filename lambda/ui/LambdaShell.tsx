@@ -285,6 +285,14 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     selected,
     runCommand,
     placeAtom: place,
+    theme,
+    toggleTheme: onTheme,
+    motion,
+    setMotion: onMotion,
+    setDeveloper: (next) => { setDeveloper(next); storeDeveloper(next); if (!next) setInstruments(false); },
+    keymap,
+    setKeymap: (next) => { setKeymap(next); storeKeymap(next); },
+    toLegacy: () => { void returnToLegacy(); },
   });
 
   /*

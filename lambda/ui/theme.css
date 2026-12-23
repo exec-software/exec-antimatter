@@ -448,14 +448,28 @@
   as one thing you can pick up. The edge is what says "this is a card", and on a free desktop
   that is the whole claim.
 */
+/*
+  A card on the desktop.
+
+  It needs an edge. It had a background and nothing else, which works while the desktop is plain
+  and fails the moment anything is behind it: the contents read as loose text lying on the
+  surface rather than as one thing you can pick up.
+
+  And it needs to be read. The background was 0.86, chosen when a card held a clock or a note and
+  the thing behind it was a background image. Cards hold Settings now, and a transcript showing
+  through a column of settings is not atmosphere -- it is two documents in the same space, and
+  the eye cannot leave either alone.
+
+  Per LAM-0002 opacity means something here. An overlay is translucent because the page has gone
+  *back*: it is still there, you are coming straight back to it. A card on the desktop has not
+  gone anywhere and nothing behind it is waiting -- so it is near-solid, with just enough left to
+  say the desktop continues underneath.
+*/
 .lam-cell[data-floating='true'] {
   box-shadow: 0 0 0 1px rgb(var(--lam-line) / 0.55), 0 8px 24px rgb(0 0 0 / 0.28);
   border-radius: 2px;
-}
-
-.lam-cell[data-floating='true'] {
-  background: rgb(var(--lam-field) / 0.86);
-  backdrop-filter: blur(2px);
+  background: rgb(var(--lam-field) / 0.97);
+  backdrop-filter: blur(6px);
 }
 
 /*

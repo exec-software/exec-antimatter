@@ -25,7 +25,9 @@
  * on instruments. Not the lattice, not dispatch, not undo -- those already have a store, and
  * duplicating them here would make two answers to one question.
  */
+import type { Keymap } from '../core/keys';
 import type { Layer } from './layers';
+import type { MotionMode } from './motion';
 
 export interface ShellControls {
   openPalette(): void;
@@ -51,6 +53,22 @@ export interface ShellControls {
    */
   runCommand(id: string): void;
   placeAtom(atom: string): void;
+  /**
+   * The settings a surface keeps about itself.
+   *
+   * Here because Settings is a card now, and a card cannot be handed props by the shell. They
+   * are settings *of the surface* rather than of the lattice, which is why they are not in the
+   * document: a person's preference for reduced motion is theirs, not part of an arrangement
+   * they might share.
+   */
+  theme: string;
+  toggleTheme(): void;
+  motion: MotionMode;
+  setMotion(next: MotionMode): void;
+  setDeveloper(next: boolean): void;
+  keymap: Keymap;
+  setKeymap(next: Keymap): void;
+  toLegacy(): void;
 }
 
 let controls: ShellControls | null = null;
@@ -76,7 +94,11 @@ function same(a: ShellControls, b: ShellControls): boolean {
     && a.developer === b.developer
     && a.layer === b.layer
     && a.snapMode === b.snapMode
-    && a.selected === b.selected;
+    && a.selected === b.selected
+    && a.theme === b.theme
+    && a.motion === b.motion
+    // By identity: the keymap is replaced wholesale when it changes, never mutated.
+    && a.keymap === b.keymap;
 }
 
 export function shellRevision(): number {

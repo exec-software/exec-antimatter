@@ -47,6 +47,12 @@ export function installShipped(): void {
         does: 'Everything you can do here, searchable, kept open rather than summoned.',
       },
       {
+        id: 'settings',
+        atom: 'lambda.settings',
+        title: 'Settings',
+        does: 'Background, theme, keys and behaviour, beside what they change rather than over it.',
+      },
+      {
         id: 'arrangements',
         atom: 'lambda.views',
         title: 'Arrangements',

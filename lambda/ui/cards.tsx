@@ -30,6 +30,7 @@ import type { CommandContext } from '../core/commands';
 import { useLatticeStore } from './lattice-state';
 import { Launcher } from './Launcher';
 import { PaletteBody } from './Palette';
+import { Settings } from './Settings';
 import { Views } from './Views';
 import { shellControls, shellRevision, subscribeShell } from './shell';
 
@@ -105,4 +106,35 @@ export function LauncherCard() {
  */
 export function ViewsCard() {
   return <Views open onClose={() => {}} home="card" />;
+}
+
+/**
+ * Settings, beside what it changes.
+ *
+ * The reason to want this one as a card is that almost every setting here is judged by looking
+ * at the surface while you change it -- the theme, the motion, whether cards snap. As an overlay
+ * you change a thing, close, look, and go back; as a card you change it and see it.
+ */
+export function SettingsCard() {
+  useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
+  const shell = shellControls();
+  if (!shell) return <Adrift what="settings" />;
+  return (
+    <Settings
+      open
+      home="card"
+      onClose={() => {}}
+      theme={shell.theme}
+      onTheme={shell.toggleTheme}
+      motion={shell.motion}
+      onMotion={shell.setMotion}
+      snapMode={shell.snapMode}
+      onSnapMode={shell.setSnapMode}
+      developer={shell.developer}
+      onDeveloper={shell.setDeveloper}
+      keymap={shell.keymap}
+      onKeymap={shell.setKeymap}
+      onLegacy={shell.toLegacy}
+    />
+  );
 }

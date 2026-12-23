@@ -49,7 +49,7 @@ function Choice({ title, hint, onClick }: { title: string; hint?: string; onClic
 
 export function Settings({
   open, onClose, theme, onTheme, motion, onMotion, snapMode, onSnapMode, onLegacy,
-  developer, onDeveloper, keymap, onKeymap,
+  developer, onDeveloper, keymap, onKeymap, home = 'overlay',
 }: {
   open: boolean;
   onClose(): void;
@@ -64,41 +64,54 @@ export function Settings({
   onDeveloper(next: boolean): void;
   keymap: Keymap;
   onKeymap(next: Keymap): void;
+  /**
+   * As an overlay this is a place you go, read down, and leave. As a card it sits beside the
+   * thing you are changing -- which is the whole reason to want it, because almost every setting
+   * here is one you judge by looking at the surface while you change it.
+   */
+  home?: 'overlay' | 'card';
 }) {
   const { lattice, replace } = useLatticeStore();
 
+  const overlay = home === 'overlay';
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || !overlay) return;
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, overlay, onClose]);
 
-  if (!open) return null;
+  if (overlay && !open) return null;
 
   return (
     <div
-      className="absolute inset-0 z-[80] overflow-auto"
+      className={overlay ? 'absolute inset-0 z-[80] overflow-auto' : 'h-full w-full overflow-auto'}
       // Laid into the surface: the desktop's own colour, let through enough to still be read.
       // Per LAM-0002 the opacity means something -- it is how far back the page has gone, not a
       // texture. Supervision, not decoration.
-      style={{ background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }}
+      style={overlay
+        ? { background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }
+        : undefined}
       role="region"
       aria-label="Settings"
     >
-      <div className="mx-auto w-full max-w-[640px] px-8 py-10">
-        <header className="mb-10 flex items-baseline gap-3">
-          <h1 className="lam-display text-[26px]" style={{ letterSpacing: '0.12em' }}>SETTINGS</h1>
+      <div className={overlay ? 'mx-auto w-full max-w-[640px] px-8 py-10' : 'w-full px-4 py-4'}>
+        <header className={overlay ? 'mb-10 flex items-baseline gap-3' : 'mb-5 flex items-baseline gap-2'}>
+          <h1 className="lam-display" style={{ letterSpacing: '0.12em', fontSize: overlay ? 26 : 15 }}>SETTINGS</h1>
           <span className="lam-dim text-[11px]">{lattice.name}</span>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close settings"
-            title="Close settings (esc)"
-            className="ml-auto lam-dim hover:text-[rgb(var(--lam-accent))]"
-          >
-            <CloseIcon />
-          </button>
+          {/* A card closes by its own frame; a second close that did nothing would be worse than none. */}
+          {overlay && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              title="Close settings (esc)"
+              className="ml-auto lam-dim hover:text-[rgb(var(--lam-accent))]"
+            >
+              <CloseIcon />
+            </button>
+          )}
         </header>
 
         <Section title="Background">

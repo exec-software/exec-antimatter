@@ -15,7 +15,7 @@ import { Composer, Conversations, Transcript } from './atoms/chat';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
-import { LauncherCard, PaletteCard, ViewsCard } from './cards';
+import { LauncherCard, PaletteCard, SettingsCard, ViewsCard } from './cards';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
 import { acceptAtomSwap } from './hot';
@@ -79,6 +79,24 @@ export function registerNativeAtoms(): void {
       <Identity name={typeof props.name === 'string' && props.name ? props.name : DEFAULT_IDENTITY} />
     </div>
   ));
+
+  registerAtom({
+    /*
+      Settings, beside what it changes.
+
+      Almost every setting here is judged by looking at the surface while you change it. As an
+      overlay you change a thing, close, look, and go back.
+    */
+    id: 'lambda.settings',
+    title: 'Settings',
+    description: 'Background, theme, keys, and how this surface behaves.',
+    keywords: ['settings', 'preferences', 'options', 'theme', 'keys', 'configure'],
+    category: 'Lambda',
+    origin: 'native',
+    accepts: {},
+    size: { width: 0.3, height: 0.7, minPixels: { width: 300, height: 240 } },
+    repeatable: false,
+  }, () => <SettingsCard />);
 
   registerAtom({
     /*
