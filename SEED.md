@@ -65,8 +65,24 @@ is why the journal, the harness and the instruments all read the same records.
 ### 2.3 Free mode is the substrate
 
 The default is the free desktop: cards where you put them. Snapping, docking, tiles, splits,
-fences and the stage are **extensions inside free mode**, not alternatives to it. The code can be
-misread here -- the cell kinds look like four peers -- but the field is what the surface *is*.
+fences and the stage are **extensions inside free mode**, not alternatives to it. The code used
+to be misreadable here -- the cell kinds looked like four peers -- and as of LAM-0009 it is not:
+the root of the shipped arrangement is a field, and Antimatter is one card on it.
+
+**Today's Antimatter is that card full screen.** The rail, the transcript and the composer live
+inside it either way, which is why full screen carries them along and why Escape does not take
+the application apart. The familiar interface is `stage` pointing at one card -- the same
+mechanism that full-screens anything else. This is the structural claim the rest depends on; if
+it ever reverts to a split at the root, the desktop has gone back to being a mode.
+
+Two questions that look like one: *what does the surface default to* (nothing -- a blank
+desktop, `defaultLattice`) and *what is on screen when I open Antimatter* (the kit assembled,
+`shippedLattice`). A package answers the second. Only the platform answers the first.
+
+Chrome is pieces too. The menu bar is an atom; place one on the desktop and the chrome bar
+stands down. The rule that fell out: **what a placeable control carries that belongs to the
+window cannot go with it** -- window buttons on a card you could drag away or delete are worse
+than none, so they return to the corner on their own.
 
 ### 2.4 Applications do not exist
 
