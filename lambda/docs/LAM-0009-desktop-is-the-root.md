@@ -60,8 +60,30 @@ the array meant every layout card carried an empty one to satisfy a type, and th
 real -- `place-molecule` crashed rather than refused when the field was absent, because the type
 promised what the data did not always have. Read it through `atomsOf`.
 
-## What is still chrome
+## All of it, now
 
-The palette, the arrangements overview, Settings, the launcher and the instruments are overlays
-that cover the surface. Each is a candidate to become a card, and the bar is the worked example
-of how: publish what the shell can do, take a flag for the home, register an atom.
+The palette, the arrangements overview, the launcher and Settings are all atoms as well as
+overlays, by the bar's recipe: publish what the shell can do, take one `home` flag for what
+genuinely differs, register an atom. Only the instruments are still overlay-only.
+
+Each is reachable by a **pin** in the overlay's own header -- the thing is open, you want to keep
+it, so you say so where it is. A card reachable only through the launcher, by somebody who
+already knows it exists, is no way to find out that it does.
+
+### What turning chrome into pieces keeps costing
+
+Four separate ways to lose something, one per screen converted:
+
+1. **The window buttons** lived on the chrome bar, so placing a bar card meant the window could
+   no longer be closed. They are the window's, not the bar's; they return to the corner on their
+   own.
+2. **Clearing the surface** hid a bar card while the chrome stayed down -- no bar at all. The
+   chrome now asks whether it can *see* one.
+3. **Dead close buttons.** A card closes by its own frame; the overlay's close had to be told it
+   is not in charge of its container. Three times.
+4. **Legibility.** Floating cards were 0.86 opaque, fine for a clock, hopeless under Settings.
+   Per LAM-0002 opacity means the page has gone back -- a card on the desktop has not gone
+   anywhere, so it is near-solid.
+
+None of these were visible while the thing was chrome, because chrome has one home and never has
+to say which of its habits are really about being chrome. Expect a fifth on the next one.

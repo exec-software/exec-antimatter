@@ -108,7 +108,9 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
   const unclaimed = useMemo(() => {
     const claimed = new Set(search('').flatMap(({ pack }) => pack.blocks.map((block) => block.atom)));
     return searchAtoms(specs, query).filter((spec) => !claimed.has(spec.id));
-  }, [specs, query]);
+    // The revision matters here too: without it a package installed later would still have its
+    // pieces listed as loose, because the set of claimed atoms was computed before it arrived.
+  }, [specs, query, packageRevision]);
 
   const overlay = home === 'overlay';
   if (overlay && !open) return null;

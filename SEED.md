@@ -79,8 +79,8 @@ Two questions that look like one: *what does the surface default to* (nothing --
 desktop, `defaultLattice`) and *what is on screen when I open Antimatter* (the kit assembled,
 `shippedLattice`). A package answers the second. Only the platform answers the first.
 
-Chrome is pieces too. The menu bar, the command palette, the launcher and the arrangements
-overview are all atoms; place one on the desktop and its overlay counterpart steps aside.
+Chrome is pieces too. The menu bar, the command palette, the launcher, the arrangements overview
+and Settings are all atoms, each with a **pin** in its overlay header; place one on the desktop and its overlay counterpart steps aside.
 **Open the "Desk" arrangement to see the whole claim at once**: the same Antimatter, as six free
 cards -- rail, transcript, composer, bar, clock, palette -- with no code that the shipped
 arrangement does not also use. If taking the application apart ever needs new code, the pieces
