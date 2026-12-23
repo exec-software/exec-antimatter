@@ -47,6 +47,7 @@ import { Screensaver, idleSeconds, useIdle } from './Screensaver';
 import { Views } from './Views';
 import { registerNativeAtoms } from './atoms';
 import { adoptPluginToolWindows } from './registry';
+import { installPluginPackages } from './plugin-packages';
 import './theme.css';
 
 const THEME_KEY = 'antimatter.lambda.theme';
@@ -425,11 +426,18 @@ export function LambdaShell() {
   const [snapMode, chooseSnapMode] = useSnapMode();
   const { plugins } = usePluginRegistry();
 
-  // Native atoms first, then the panels. A plugin switched on while Lambda is open re-runs this,
-  // and registration is last-wins precisely so that is harmless.
+  /*
+    Native atoms first, then the panels, then a package for each plugin that brought any. A
+    plugin switched on while Lambda is open re-runs all three, and registration is last-wins
+    precisely so that is harmless.
+
+    The packages come last because they name the atoms: deriving a package from a plugin whose
+    panels had not been adopted yet would describe blocks that point at nothing.
+  */
   useEffect(() => {
     registerNativeAtoms();
     adoptPluginToolWindows();
+    installPluginPackages();
   }, [plugins]);
 
   /**

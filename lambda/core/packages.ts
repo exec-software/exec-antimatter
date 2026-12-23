@@ -71,6 +71,20 @@ const installed = new Map<string, Package>();
 let revision = 0;
 const listeners = new Set<() => void>();
 
+/**
+ * Take a package away.
+ *
+ * Here because packages are derived from things that can be switched off while the surface is
+ * open. A plugin that is disabled and leaves its package behind is worse than one that never
+ * declared itself: the launcher would offer blocks whose atoms no longer exist.
+ */
+export function uninstall(id: string): boolean {
+  if (!installed.delete(id)) return false;
+  revision += 1;
+  for (const listener of listeners) listener();
+  return true;
+}
+
 export function install(pack: Package): void {
   installed.set(pack.id, pack);
   revision += 1;
