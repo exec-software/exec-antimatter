@@ -1,0 +1,280 @@
+book particle.cli
+
+read nil.std.core
+read nil.std.core.option
+read nil.std.io
+read nil.std.io.terminal
+read nil.std.text.string_utils
+read nil.std.system.environment
+read nil.std.system.std_sys
+read particle.types
+read particle.settings
+read particle.provider
+read particle.commands
+read particle.chat
+
+!!! Antimatter: Particle -- the command line.
+!!!
+!!! Antimatter is a desktop application with a window, a model library, agents,
+!!! transcripts and a whiteboard. Particle is the part of it that fits in a
+!!! terminal and starts in a tenth of a second: a conversation with a model,
+!!! and the few things around a conversation that cannot be said to a model.
+!!!
+!!! Two shapes, and which one you get depends on where the output is going:
+!!!
+!!!   particle                 the animated surface, when a person is watching
+!!!   particle ask "..."       one answer on standard output, for a pipe
+!!!
+!!! That is not a flag. A program that draws a full-screen interface into a pipe
+!!! has produced an unusable file, and one that asks which you wanted has asked
+!!! a question the answer to which it can see. `ask` writes plain text, always,
+!!! so it composes; the surface refuses to open when nothing is watching.
+
+VERSION returns text begin paragraph
+    give "0.1.0"
+end paragraph
+
+!!! What `particle help` prints.
+usage returns text begin paragraph
+    give begin text
+        Antimatter: Particle
+
+          particle                    talk to the model, on a surface
+          particle ask <question>     one answer, as plain text
+          particle models             what the server is holding
+          particle doctor             check the settings and the server
+          particle settings           where the settings live, and write them if absent
+          particle version            the version
+          particle help               this
+
+        Settings live in ~/.antimatter/particle.nildata, beside Antimatter's own.
+        `particle settings` writes a starting one, with comments, and never
+        overwrites one that is there.
+    end text
+end paragraph
+
+!!! A session over the loaded settings.
+open-session returns Result of Session, text begin paragraph
+    consider particle::load-settings with nothing
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding chosen then
+            give Result.Ok holding (build particle.Session with
+                turns being [], profile being chosen, started-at being 0,
+                tokens-sent being 0, last-error being "")
+        otherwise give Result.Error holding "the settings neither loaded nor failed"
+    end consider
+end paragraph
+
+!!! Everything after the subcommand, joined back up.
+!!!
+!!! Joined with single spaces, which loses the exact spacing a shell was given.
+!!! The alternative is to make a person quote every question, and the spacing
+!!! inside a question is never the point.
+rest-of-line receives after as number returns text begin paragraph
+    value given is nil.std.system::arg_count with nothing
+    variable built as text is ""
+    variable scan as number is after
+    repeat while scan is less than given
+        when scan is greater than after then
+            set built to built plus " "
+        end when
+        set built to built plus (nil.std.system::arg with index being scan)
+        set scan to scan plus 1
+    end repeat
+    give built
+end paragraph
+
+!!! `particle ask` -- one question, one answer, on standard output.
+run-ask receives talk as Session, asked as text returns number begin paragraph
+    when (nil.std.text::length with s being (talk.profile.model)) equals 0 then
+        evaluate nil.std.io::writeln with s being "particle: no model chosen. Name one in the settings, or run `particle models`."
+        give 2
+    end when
+
+    evaluate particle::add-turn with talk being talk, role being "user", content being asked, pending being false
+    consider particle::ask with talk being talk
+        when Result.Error holding why then begin block
+            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            give 1
+        end block
+        when Result.Ok holding answered then begin block
+            evaluate nil.std.io::writeln with s being answered
+            give 0
+        end block
+        otherwise give 1
+    end consider
+end paragraph
+
+!!! `particle models`.
+run-models receives talk as Session returns number begin paragraph
+    consider particle::list-models with chosen being (talk.profile)
+        when Result.Error holding why then begin block
+            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            give 1
+        end block
+        when Result.Ok holding cards then begin block
+            value count is the length of cards
+            variable scan as number is 0
+            repeat while scan is less than count
+                value card as ModelCard is cards at scan
+                value here is when (card.id) equals (talk.profile.model) give "* " otherwise give "  " end when
+                evaluate nil.std.io::writeln with s being (here plus (card.id))
+                set scan to scan plus 1
+            end repeat
+            give 0
+        end block
+        otherwise give 1
+    end consider
+end paragraph
+
+!!! `particle doctor` -- say what is true, in order, and stop at the first
+!!! thing that is not.
+!!!
+!!! Every line is a fact that was checked rather than a configuration value
+!!! read back. A doctor that prints the settings it loaded has not checked
+!!! anything.
+run-doctor receives talk as Session returns number begin paragraph
+    evaluate nil.std.io::writeln with s being ("settings file  " plus (particle::settings-path with nothing))
+    evaluate nil.std.io::writeln with s being ("server         " plus (talk.profile.host) plus ":" plus (formatted "{talk.profile.port}"))
+
+    variable named as text is talk.profile.model
+    when (nil.std.text::length with s being named) equals 0 then
+        set named to "(none chosen)"
+    end when
+    evaluate nil.std.io::writeln with s being ("model          " plus named)
+
+    evaluate nil.std.io::writeln with s being ""
+    consider particle::list-models with chosen being (talk.profile)
+        when Result.Error holding why then begin block
+            evaluate nil.std.io::writeln with s being ("the server did not answer: " plus why)
+            evaluate nil.std.io::writeln with s being "Particle cannot do anything without it. Check that it is running and that the host and port above are right."
+            give 1
+        end block
+        when Result.Ok holding cards then begin block
+            evaluate nil.std.io::writeln with s being (formatted "the server answered, holding {the length of cards} models")
+            variable found as boolean is false
+            variable scan as number is 0
+            repeat while scan is less than (the length of cards)
+                value card as ModelCard is cards at scan
+                when (card.id) equals (talk.profile.model) then
+                    set found to true
+                end when
+                set scan to scan plus 1
+            end repeat
+
+            when (nil.std.text::length with s being (talk.profile.model)) equals 0 then
+                evaluate nil.std.io::writeln with s being "no model is chosen, so nothing can be asked yet. `particle models` lists them."
+                give 1
+            end when
+            when found equals false then
+                evaluate nil.std.io::writeln with s being ("the chosen model is not one of them: " plus (talk.profile.model))
+                give 1
+            end when
+            evaluate nil.std.io::writeln with s being "the chosen model is one of them"
+            evaluate nil.std.io::writeln with s being ""
+            evaluate nil.std.io::writeln with s being "Particle is ready."
+            give 0
+        end block
+        otherwise give 1
+    end consider
+end paragraph
+
+!!! `particle settings`.
+run-settings returns number begin paragraph
+    consider particle::write-settings-if-absent with nothing
+        when Result.Error holding why then begin block
+            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            give 1
+        end block
+        when Result.Ok holding written then begin block
+            when (nil.std.text::length with s being written) is greater than 0 then
+                evaluate nil.std.io::writeln with s being ("written  " plus written)
+            end when
+            when (nil.std.text::length with s being written) equals 0 then
+                evaluate nil.std.io::writeln with s being ("already there  " plus (particle::settings-path with nothing))
+            end when
+            give 0
+        end block
+        otherwise give 1
+    end consider
+end paragraph
+
+!!! The surface, or a reason it cannot open.
+run-surface receives talk as Session returns number begin paragraph
+    consider particle::run-chat with talk being talk
+        when Result.Error holding why then begin block
+            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            !!! The common one, said plainly: a surface in a pipe is not a
+            !!! thing, and `ask` is what the person wanted.
+            consider nil.std.io::is_output_terminal with nothing
+                when Result.Ok holding watching then begin block
+                    when watching equals 0 then
+                        evaluate nil.std.io::writeln with s being ("Nothing is watching this output. Use "
+                            plus quote plus "particle ask " plus quote plus "your question" plus quote
+                            plus quote plus " to get plain text instead.")
+                    end when
+                end block
+                otherwise evaluate 0
+            end consider
+            give 1
+        end block
+        otherwise give 0
+    end consider
+end paragraph
+
+main returns number begin paragraph
+    value given is nil.std.system::arg_count with nothing
+
+    variable word as text is ""
+    when given is greater than 0 then
+        set word to nil.std.text::to_lower with s being (nil.std.system::arg with index being 0)
+    end when
+
+    when word equals "version" or word equals "--version" or word equals "-v" then
+        evaluate nil.std.io::writeln with s being ("Antimatter: Particle " plus (VERSION with nothing))
+        give 0
+    end when
+
+    when word equals "help" or word equals "--help" or word equals "-h" then
+        evaluate nil.std.io::writeln with s being (usage with nothing)
+        give 0
+    end when
+
+    when word equals "settings" then
+        give run-settings with nothing
+    end when
+
+    consider open-session with nothing
+        when Result.Error holding why then begin block
+            evaluate nil.std.io::writeln with s being why
+            give 2
+        end block
+        when Result.Ok holding talk then begin block
+            when word equals "ask" then
+                value asked is rest-of-line with after being 1
+                when (nil.std.text::length with s being asked) equals 0 then
+                    evaluate nil.std.io::writeln with s being ("particle: say what to ask -- particle ask " plus quote plus "what is a particle" plus quote)
+                    give 2
+                end when
+                give run-ask with talk being talk, asked being asked
+            end when
+
+            when word equals "models" then
+                give run-models with talk being talk
+            end when
+
+            when word equals "doctor" then
+                give run-doctor with talk being talk
+            end when
+
+            when (nil.std.text::length with s being word) equals 0 then
+                give run-surface with talk being talk
+            end when
+
+            evaluate nil.std.io::writeln with s being ("particle: no such command: " plus word)
+            evaluate nil.std.io::writeln with s being (usage with nothing)
+            give 2
+        end block
+        otherwise give 2
+    end consider
+end paragraph

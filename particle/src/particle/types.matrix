@@ -1,0 +1,76 @@
+@pragma once
+book particle
+
+read nil.std.core
+
+!!! Every record Particle hands around, on one page.
+!!!
+!!! Matrix will not let a parameter share a name with a type declared beside
+!!! it, so the records live together and every paragraph elsewhere can name its
+!!! parameters after what they hold.
+
+!!! Where to find a model, and which one.
+!!!
+!!! A profile is the whole of what Particle needs to talk to something: a host,
+!!! a port, a model id and how long to wait. Antimatter keeps the same shape in
+!!! its sources list, deliberately -- a person who has set one up should not
+!!! have to learn a second vocabulary to use the other.
+public Profile begin record
+    field name as text
+    field host as text
+    field port as number
+    field model as text
+    field timeout-ms as number
+    field system-prompt as text
+end record
+
+!!! One turn in the conversation.
+!!!
+!!! `role` is "user", "assistant" or "system", which is what every model server
+!!! in this house expects on the wire. `pending` marks a reply still arriving,
+!!! so the surface can draw it as it lands rather than only once it is whole.
+public Turn begin record
+    field role as text
+    field content as text
+    field pending as boolean
+end record
+
+!!! The conversation, and what is known about it.
+!!!
+!!! `turns` is the whole history. Nothing is dropped and nothing is summarised:
+!!! a CLI that silently forgets the middle of a conversation is a CLI whose
+!!! answers change for reasons the person cannot see. When the window is too
+!!! small for the history, the honest answer is to say so.
+public Session begin record
+    field turns as array of Turn
+    field profile as Profile
+    field started-at as number
+    field tokens-sent as number
+    field last-error as text
+end record
+
+!!! What the chat surface is showing and what the person is typing.
+!!!
+!!! Separate from the session on purpose. The session is what would be saved;
+!!! this is what is on screen, including the half-typed line and where the
+!!! history is scrolled to. Mixing them is how a transcript ends up with a
+!!! scroll position in it.
+public Composing begin record
+    field typed as text
+    field caret-at as number
+    field scrolled-by as number
+    field waiting as boolean
+    field waiting-since as number
+    field notice as text
+    field leaving as boolean
+end record
+
+!!! A transcript laid out as rows, each with the role it is drawn in.
+!!!
+!!! Two arrays rather than an array of pairs, because a Matrix array holds one
+!!! type and a row is a text and a number. They are the same length, always,
+!!! and only `transcript-rows` builds them.
+public Rendered begin record
+    field lines as array of text
+    field roles as array of number
+end record

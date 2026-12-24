@@ -1,0 +1,87 @@
+book particle.tools
+
+read nil.std.core
+read nil.std.io
+read nil.std.io.file
+read nil.std.text.string_utils
+read nilweb.template.context
+read nilweb.template.render
+read particle.settings
+
+!!! Generate the manual.
+!!!
+!!! The manual is a .nilhtml template rendered by nil-web's template engine,
+!!! which is the house rule for generated documentation. The reason it is
+!!! generated rather than written as HTML is that most of what a manual
+!!! contains is a table of things the program knows about itself -- its
+!!! commands, its keys, its settings keys -- and a hand-written table is one
+!!! that disagrees with the program as soon as either changes.
+!!!
+!!! This is a tool rather than part of Particle. nil-web is on the include path
+!!! for the docs and nowhere else: Particle itself has no web framework in it.
+
+a-line receives spelling as text, purpose as text returns nilweb.template.context.row begin paragraph
+    value started is nilweb.template.context::new-row with nothing
+    value named is nilweb.template.context::row-with with one-row being started, name being "spelling", content being spelling
+    give nilweb.template.context::row-with with one-row being named, name being "purpose", content being purpose
+end paragraph
+
+main returns number begin paragraph
+    variable commands as array of nilweb.template.context.row is []
+    append (a-line with spelling being "particle", purpose being "Talk to the model, on a surface.") to commands
+    append (a-line with spelling being "particle ask <question>", purpose being "One answer, as plain text, for a pipe.") to commands
+    append (a-line with spelling being "particle models", purpose being "What the server is holding. The chosen one is marked.") to commands
+    append (a-line with spelling being "particle doctor", purpose being "Check the settings and the server, and say what is wrong.") to commands
+    append (a-line with spelling being "particle settings", purpose being "Write a starting settings file, if there is not one.") to commands
+    append (a-line with spelling being "particle version", purpose being "The version.") to commands
+    append (a-line with spelling being "particle help", purpose being "The commands.") to commands
+
+    variable slashes as array of nilweb.template.context.row is []
+    append (a-line with spelling being "/help", purpose being "The commands and keys, in the conversation where you can scroll back to them.") to slashes
+    append (a-line with spelling being "/models", purpose being "What the server is holding.") to slashes
+    append (a-line with spelling being "/model <id>", purpose being "Answer with a different model, for this conversation.") to slashes
+    append (a-line with spelling being "/clear", purpose being "Start the conversation over.") to slashes
+    append (a-line with spelling being "/save <path>", purpose being "Write the conversation out as Markdown.") to slashes
+    append (a-line with spelling being "/quit", purpose being "Leave.") to slashes
+
+    variable keys as array of nilweb.template.context.row is []
+    append (a-line with spelling being "Enter", purpose being "Send what is typed.") to keys
+    append (a-line with spelling being "Backspace", purpose being "Rub out a character, not a byte.") to keys
+    append (a-line with spelling being "Escape", purpose being "Clear the line.") to keys
+    append (a-line with spelling being "PgUp / PgDn", purpose being "Scroll the conversation. The footer says how much is below.") to keys
+    append (a-line with spelling being "Ctrl-C", purpose being "While an answer is arriving, stop waiting and keep what arrived. Otherwise, leave.") to keys
+
+    variable settings as array of nilweb.template.context.row is []
+    append (a-line with spelling being "name", purpose being "What to call this provider on screen.") to settings
+    append (a-line with spelling being "host, port", purpose being "Where the model server is.") to settings
+    append (a-line with spelling being "model", purpose being "Which model answers. Empty means Particle will say so rather than guess.") to settings
+    append (a-line with spelling being "timeoutMilliseconds", purpose being "How long to wait. A large local model can think for minutes before its first token.") to settings
+    append (a-line with spelling being "systemPrompt", purpose being "Prepended to every conversation. Empty means none is sent at all.") to settings
+
+    variable page-data is nilweb.template.context::empty-context with nothing
+    set page-data to nilweb.template.context::with-value with page-data being page-data, name being "title", content being "Antimatter: Particle"
+    set page-data to nilweb.template.context::with-value with page-data being page-data, name being "version", content being "0.1.0"
+    set page-data to nilweb.template.context::with-value with page-data being page-data, name being "lede",
+        content being "A terminal for Antimatter: a conversation with a model, and the few things around a conversation that cannot be said to a model."
+    set page-data to nilweb.template.context::with-value with page-data being page-data, name being "settings-path",
+        content being "~/.antimatter/particle.nildata"
+    set page-data to nilweb.template.context::with-rows with page-data being page-data, name being "commands", rows being commands
+    set page-data to nilweb.template.context::with-rows with page-data being page-data, name being "slashes", rows being slashes
+    set page-data to nilweb.template.context::with-rows with page-data being page-data, name being "keys", rows being keys
+    set page-data to nilweb.template.context::with-rows with page-data being page-data, name being "settings", rows being settings
+
+    value made is nilweb.template.render::render-file with name being "manual.nilhtml", page-data being page-data, root being "docs"
+    when (made.rendered) equals false then
+        evaluate nil.std.io::writeln with s being ("make-docs: " plus (made.complaint))
+        give 1
+    end when
+
+    consider nil.std.io::write_text with path being "docs/manual.html", content being (made.text-out)
+        when Result.Error holding why then begin block
+            evaluate nil.std.io::writeln with s being ("make-docs: cannot write docs/manual.html: " plus why)
+            give 1
+        end block
+        otherwise evaluate nil.std.io::writeln with s being "written  docs/manual.html"
+    end consider
+    give 0
+end paragraph

@@ -1,0 +1,26 @@
+plain [hello]
+quote [\"q\"]
+newline [a\nb]
+tab [a\tb]
+control [\u0001]
+utf8 [caf日]
+body parses as JSON
+body says stream false [true]
+command [true]
+not command [false]
+word [model]
+word alone [clear]
+rest [laguna-xs]
+rest empty []
+after /model [other] notice [now answering with other]
+after /quit leaving [true]
+unknown [no such command: /nope · /help lists them]
+rows 7
+0|3|▌ you
+1|0|  short
+2|0|
+3|2|◆ m
+4|0|  a reply long enough to need two rows
+5|0|  at this width, which is the case worth
+6|0|  checking
+the settings template parses

@@ -1,0 +1,566 @@
+@pragma once
+book particle
+
+read nil.std.core
+read nil.std.core.option
+read nil.std.io
+read nil.std.io.terminal
+read nil.std.text.string_utils
+read nil.std.net.http_client
+read nilshell.types
+read nilshell.measure
+read nilshell.theme
+read nilshell.sequences
+read nilshell.keys
+read nilshell.surface
+read nilshell.draw
+read nilshell.motion
+read particle.types
+read particle.provider
+read particle.commands
+
+!!! The chat surface.
+!!!
+!!! One screen, composed from scratch every frame and published as a diff. What
+!!! it shows: who said what, what is arriving now, what is being typed, and
+!!! what keys do. What it does not show: a progress bar for something with no
+!!! known length, a percentage nobody can act on, or a box drawn around a box.
+!!!
+!!! The animation is here for one reason and it is not decoration. A local
+!!! model can think for ten seconds before its first token, and a terminal that
+!!! prints nothing for ten seconds is indistinguishable from a terminal that
+!!! has hung. The spinner says the program is alive; the elapsed count says how
+!!! long it has been thinking; the mark changes when the answer starts
+!!! arriving. Each is a fact a person can act on.
+
+!!! How often a frame may be composed, in milliseconds.
+!!!
+!!! Not a frame rate: an upper bound on how long a key waits to be noticed.
+!!! Nothing is published unless something changed, so a still screen costs a
+!!! poll of the keyboard and nothing else.
+FRAME-BUDGET-MS returns number begin paragraph
+    give 33
+end paragraph
+
+!!! How many stream reads one frame may take.
+!!!
+!!! A fast model sends tokens faster than 30 frames a second, and taking one
+!!! per frame would let the surface fall behind the answer. Bounded so that a
+!!! very fast model cannot starve the keyboard.
+READS-PER-FRAME returns number begin paragraph
+    give 24
+end paragraph
+
+!!! How a speaker is named in the transcript.
+speaker-name receives role as text, talk as Session returns text begin paragraph
+    when role equals "user" then
+        give "you"
+    end when
+    when role equals "system" then
+        give "system"
+    end when
+    value named is talk.profile.model
+    when (nil.std.text::length with s being named) equals 0 then
+        give "model"
+    end when
+    give named
+end paragraph
+
+!!! Lay the whole conversation out as rows.
+!!!
+!!! Rebuilt every frame rather than kept and appended to. The reason is the
+!!! same one the frame model rests on: a transcript that is edited in place is
+!!! a transcript that can be wrong for a reason outside the conversation, and
+!!! the cost of being right is wrapping a few thousand bytes, which the
+!!! interpreter does in under a millisecond.
+public transcript-rows receives talk as Session, width as number returns Rendered begin paragraph
+    variable lines as array of text is []
+    variable roles as array of number is []
+
+    value count is the length of (talk.turns)
+    variable scan as number is 0
+    repeat while scan is less than count
+        value said as Turn is (talk.turns) at scan
+
+        when scan is greater than 0 then
+            append "" to lines
+            append nilshell::ROLE-PLAIN to roles
+        end when
+
+        value who is speaker-name with role being (said.role), talk being talk
+        value marker is when (said.role) equals "user" give "▌ " otherwise give "◆ " end when
+        append (marker plus who) to lines
+        when (said.role) equals "user" then
+            append nilshell::ROLE-ACCENT to roles
+        end when
+        when (said.role) does not equal "user" then
+            append nilshell::ROLE-STRONG to roles
+        end when
+
+        value body is nilshell::wrap-to with content being (said.content), width being (width minus 2)
+        value body-count is the length of body
+        variable inner as number is 0
+        repeat while inner is less than body-count
+            append ("  " plus (body at inner)) to lines
+            append nilshell::ROLE-PLAIN to roles
+            set inner to inner plus 1
+        end repeat
+
+        !!! A turn that is still arriving and has said nothing yet still takes
+        !!! a row, so the caret-sized gap where the answer will appear is
+        !!! already there and the screen does not jump when it starts.
+        when body-count equals 0 then
+            append "" to lines
+            append nilshell::ROLE-PLAIN to roles
+        end when
+
+        set scan to scan plus 1
+    end repeat
+
+    give build particle.Rendered with lines being lines, roles being roles
+end paragraph
+
+!!! Draw the header.
+draw-header receives drawn as Frame, talk as Session, elapsed-ms as number returns nothing begin paragraph
+    value width is drawn.columns
+
+    !!! A slow travelling highlight across the title. The one piece of motion
+    !!! with no information in it, kept to three cells and a gentle period
+    !!! because a terminal a person works in all day should not pulse at them.
+    value glow is nilshell::cycle with elapsed-ms being elapsed-ms, period-ms being 4200
+    value title is "ANTIMATTER · PARTICLE"
+    value title-cells is nilshell::display-width with content being title
+    evaluate nilshell::place with drawn being drawn, row-index being 0, column being 2,
+        content being title, role being nilshell::ROLE-STRONG
+    value lit is 2 plus ((glow times (title-cells minus 1)) over 1000)
+    value under is nilshell::scalar-at with content being title, index being (lit minus 2)
+    when under.bytes-used is at least 1 then
+        evaluate nilshell::place with drawn being drawn, row-index being 0, column being lit,
+            content being (nil.std.text::substring with s being title,
+                start being (lit minus 2), length being (under.bytes-used)),
+            role being nilshell::ROLE-ACCENT
+    end when
+
+    variable named as text is talk.profile.model
+    when (nil.std.text::length with s being named) equals 0 then
+        set named to "no model chosen"
+    end when
+    value whereabouts is named plus " · " plus (talk.profile.host) plus ":" plus (formatted "{talk.profile.port}")
+    evaluate nilshell::place-right with drawn being drawn, row-index being 0, column being 0,
+        width being (width minus 2), content being whereabouts, role being nilshell::ROLE-QUIET
+
+    evaluate nilshell::rule with drawn being drawn, row-index being 1, column being 2,
+        width being (width minus 4), role being nilshell::ROLE-EDGE
+end paragraph
+
+!!! Draw the transcript, scrolled.
+!!!
+!!! Answers how many rows were off the top, so the footer can say so. A person
+!!! scrolled up in a conversation that is still arriving needs to know the
+!!! answer is still coming in below them.
+draw-transcript receives drawn as Frame, talk as Session, composed as Composing,
+        top-row as number, height as number returns number begin paragraph
+    value width is (drawn.columns) minus 4
+    value shown is transcript-rows with talk being talk, width being width
+    value total is the length of (shown.lines)
+
+    !!! The window sits at the bottom unless the person has scrolled it up.
+    variable first as number is total minus height
+    when first is less than 0 then
+        set first to 0
+    end when
+    set first to first minus (composed.scrolled-by)
+    when first is less than 0 then
+        set first to 0
+    end when
+
+    !!! Nothing said yet. An empty region with a cursor in it does not tell a
+    !!! person what this is or what it will do, and the first run is exactly
+    !!! when that is worth saying.
+    when total equals 0 then
+        value middle is top-row plus (height over 2) minus 1
+        evaluate nilshell::place-centre with drawn being drawn, row-index being middle, column being 2,
+            width being (drawn.columns) minus 4, content being "a terminal for Antimatter",
+            role being nilshell::ROLE-QUIET
+        evaluate nilshell::place-centre with drawn being drawn, row-index being (middle plus 2), column being 2,
+            width being (drawn.columns) minus 4,
+            content being ("asking " plus (talk.profile.model)), role being nilshell::ROLE-QUIET
+        give 0
+    end when
+
+    variable drawn-rows as number is 0
+    repeat while drawn-rows is less than height and (first plus drawn-rows) is less than total
+        value index is first plus drawn-rows
+        evaluate nilshell::place with drawn being drawn, row-index being (top-row plus drawn-rows),
+            column being 2, content being ((shown.lines) at index),
+            role being ((shown.roles) at index)
+        set drawn-rows to drawn-rows plus 1
+    end repeat
+
+    give (total minus first) minus drawn-rows
+end paragraph
+
+!!! Draw the box the person types into.
+draw-composer receives drawn as Frame, composed as Composing, talk as Session,
+        top-row as number, elapsed-ms as number returns nothing begin paragraph
+    value width is (drawn.columns) minus 4
+    evaluate nilshell::panel with drawn being drawn, row-index being top-row, column being 2,
+        width being width, height being 3, title being "",
+        edge-role being nilshell::ROLE-EDGE,
+        title-role being nilshell::ROLE-QUIET
+
+    value inner-width is width minus 4
+    value prompt is "› "
+    evaluate nilshell::place with drawn being drawn, row-index being (top-row plus 1), column being 4,
+        content being prompt, role being nilshell::ROLE-ACCENT
+
+    when composed.waiting then
+        !!! Nothing may be typed while an answer is arriving, so the box says
+        !!! what it is doing instead of pretending to accept input.
+        value waited is elapsed-ms minus (composed.waiting-since)
+        value mark is nilshell::spinner with elapsed-ms being elapsed-ms
+        evaluate nilshell::place with drawn being drawn, row-index being (top-row plus 1), column being 6,
+            content being (mark plus (formatted "  thinking · {waited over 1000}s  ") plus
+                "· Ctrl-C to stop waiting"),
+            role being nilshell::ROLE-QUIET
+    end when
+
+    when (composed.waiting) equals false then
+        value typed is composed.typed
+        value typed-cells is nilshell::display-width with content being typed
+        !!! Show the end of a line too long for the box, because that is where
+        !!! the caret is and what is being typed now.
+        variable visible as text is typed
+        when typed-cells is greater than (inner-width minus 1) then
+            set visible to nilshell::truncate-to with content being typed, cells being (inner-width minus 1)
+        end when
+
+        !!! The placeholder starts clear of the caret. Drawing both in the same
+        !!! cell eats its first letter, which reads as a typo in the program.
+        when (nil.std.text::length with s being typed) equals 0 then
+            evaluate nilshell::place with drawn being drawn, row-index being (top-row plus 1), column being 8,
+                content being "ask anything, or /help", role being nilshell::ROLE-QUIET
+        end when
+        when (nil.std.text::length with s being typed) is greater than 0 then
+            evaluate nilshell::place with drawn being drawn, row-index being (top-row plus 1), column being 6,
+                content being visible, role being nilshell::ROLE-INPUT
+        end when
+
+        value caret-column is 6 plus (nilshell::display-width with content being visible)
+        evaluate nilshell::place with drawn being drawn, row-index being (top-row plus 1),
+            column being caret-column, content being (nilshell::caret with elapsed-ms being elapsed-ms),
+            role being nilshell::ROLE-ACCENT
+        !!! The real cursor goes where the caret is drawn, so a screen reader
+        !!! and a terminal's own idea of the cursor agree with the picture.
+        evaluate nilshell::place-cursor with drawn being drawn, row-index being (top-row plus 1),
+            column being caret-column
+    end when
+end paragraph
+
+!!! Draw the bottom line: a notice if there is one, otherwise the keys.
+draw-footer receives drawn as Frame, talk as Session, composed as Composing,
+        below as number returns nothing begin paragraph
+    value row-index is (drawn.rows) minus 1
+    value width is (drawn.columns) minus 4
+
+    value notice is composed.notice
+    when (nil.std.text::length with s being notice) is greater than 0 then
+        evaluate nilshell::place with drawn being drawn, row-index being row-index, column being 2,
+            content being (nilshell::elide-to with content being notice, cells being width),
+            role being nilshell::ROLE-WARNING
+    end when
+    when (nil.std.text::length with s being notice) equals 0 then
+        evaluate nilshell::place with drawn being drawn, row-index being row-index, column being 2,
+            content being "Enter send · /help commands · PgUp PgDn scroll · Ctrl-C quit",
+            role being nilshell::ROLE-QUIET
+    end when
+
+    when below is greater than 0 then
+        evaluate nilshell::place-right with drawn being drawn, row-index being row-index, column being 0,
+            width being width, content being (formatted "{below} more below ▼"),
+            role being nilshell::ROLE-ACCENT
+    end when
+    when below is at most 0 then
+        value turns is the length of (talk.turns)
+        variable counted as text is formatted "{turns} turns"
+        when turns equals 1 then
+            set counted to "1 turn"
+        end when
+        evaluate nilshell::place-right with drawn being drawn, row-index being row-index, column being 0,
+            width being width, content being counted,
+            role being nilshell::ROLE-QUIET
+    end when
+end paragraph
+
+!!! Compose and publish one frame.
+draw-everything receives screen as Surface, talk as Session, composed as Composing returns Result of number, text begin paragraph
+    value drawn is nilshell::begin-frame with screen being screen
+    value elapsed-ms is nilshell::elapsed-ms with screen being screen
+
+    evaluate draw-header with drawn being drawn, talk being talk, elapsed-ms being elapsed-ms
+
+    !!! Two rows of header, three of composer, one of footer, one of air.
+    value transcript-height is (drawn.rows) minus 7
+    variable below as number is 0
+    when transcript-height is greater than 0 then
+        set below to draw-transcript with drawn being drawn, talk being talk, composed being composed,
+            top-row being 3, height being transcript-height
+    end when
+
+    evaluate draw-composer with drawn being drawn, composed being composed, talk being talk,
+        top-row being ((drawn.rows) minus 4), elapsed-ms being elapsed-ms
+    evaluate draw-footer with drawn being drawn, talk being talk, composed being composed, below being below
+
+    give nilshell::publish with screen being screen, drawn being drawn
+end paragraph
+
+!!! Add a turn to the conversation.
+public add-turn receives talk as Session, role as text, content as text, pending as boolean returns nothing begin paragraph
+    append (build particle.Turn with role being role, content being content, pending being pending) to (talk.turns)
+end paragraph
+
+!!! Add text to the turn that is arriving.
+append-to-last receives talk as Session, piece as text returns nothing begin paragraph
+    value count is the length of (talk.turns)
+    when count is greater than 0 then
+        value last as Turn is (talk.turns) at (count minus 1)
+        set last.content to (last.content) plus piece
+    end when
+end paragraph
+
+settle-last receives talk as Session returns nothing begin paragraph
+    value count is the length of (talk.turns)
+    when count is greater than 0 then
+        value last as Turn is (talk.turns) at (count minus 1)
+        set last.pending to false
+    end when
+end paragraph
+
+!!! Remove the text before the caret.
+rub-out receives composed as Composing returns nothing begin paragraph
+    value typed is composed.typed
+    value total is nil.std.text::length with s being typed
+    when total equals 0 then
+        give nothing
+    end when
+    !!! A character, not a byte: deleting one byte of a multi-byte character
+    !!! leaves a broken one on screen.
+    variable cut as number is total minus 1
+    repeat while cut is greater than 0
+        value here is nil.std.text::byte_at with s being typed, index being cut
+        when here is at least 0x80 and here is at most 0xBF then
+            set cut to cut minus 1
+        end when
+        when here is less than 0x80 or here is greater than 0xBF then
+            set cut to 0 minus cut
+        end when
+    end repeat
+    when cut is less than 0 then
+        set cut to 0 minus cut
+    end when
+    set composed.typed to (nil.std.text::substring with s being typed, start being 0, length being cut)
+end paragraph
+
+!!! Send what was typed, and open the stream for the answer.
+!!!
+!!! Answers the stream, or a notice saying why there is none. The user's turn
+!!! is added either way: a question that failed to send is still a question
+!!! they asked, and dropping it from the screen loses what they typed.
+start-answer receives talk as Session, composed as Composing,
+        asked as text returns Result of nil.std.net.Connection, text begin paragraph
+    evaluate add-turn with talk being talk, role being "user", content being asked, pending being false
+
+    when (nil.std.text::length with s being (talk.profile.model)) equals 0 then
+        give Result.Error holding "no model chosen · /models to see them, /model <id> to choose"
+    end when
+
+    consider particle::begin-stream with talk being talk
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding link then begin block
+            evaluate nil.std.net::set-read-timeout with link being link,
+                milliseconds being (particle::STREAM-READ-SLICE-MS with nothing)
+            evaluate add-turn with talk being talk, role being "assistant", content being "", pending being true
+            give Result.Ok holding link
+        end block
+        otherwise give Result.Error holding "the stream neither opened nor failed"
+    end consider
+end paragraph
+
+!!! Run the chat surface until the person leaves.
+!!!
+!!! The loop is: compose a frame, take whatever the stream has, take whatever
+!!! the keyboard has, repeat. Reading the stream and reading the keyboard are
+!!! both bounded, so neither can starve the other, and a key is never waiting
+!!! on a token.
+public run-chat receives talk as Session returns Result of number, text begin paragraph
+    consider nilshell::open-surface with interrupt-mode being nil.std.io::TERMINAL-INTERRUPT-ARRIVES-AS-A-KEY
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding screen then begin block
+            variable composed as Composing is build particle.Composing with
+                typed being "", caret-at being 0, scrolled-by being 0,
+                waiting being false, waiting-since being 0, notice being "", leaving being false
+
+            variable streaming as boolean is false
+            variable link as nil.std.net.Connection is build nil.std.net.Connection with
+                handle being 0, pending being "", at-end being true
+
+            repeat while (composed.leaving) equals false
+                consider draw-everything with screen being screen, talk being talk, composed being composed
+                    when Result.Error holding why then begin block
+                        evaluate nilshell::close-surface with screen being screen
+                        give Result.Error holding why
+                    end block
+                    otherwise evaluate 0
+                end consider
+
+                !!! Whatever the answer has sent since the last frame.
+                when streaming then
+                    variable taken as number is 0
+                    variable still-going as boolean is true
+                    repeat while taken is less than (READS-PER-FRAME with nothing) and still-going
+                        consider particle::poll-token with link being link
+                            when Option.Some holding piece then begin block
+                                when (nil.std.text::length with s being piece) is greater than 0 then
+                                    evaluate append-to-last with talk being talk, piece being piece
+                                end when
+                            end block
+                            otherwise set still-going to false
+                        end consider
+                        set taken to taken plus 1
+                    end repeat
+
+                    when particle::stream-finished with link being link then
+                        evaluate particle::end-stream with link being link
+                        evaluate settle-last with talk being talk
+                        set streaming to false
+                        set composed.waiting to false
+                    end when
+                end when
+
+                !!! Whatever was typed since the last frame.
+                consider nilshell::next-key with screen being screen, budget-ms being (FRAME-BUDGET-MS with nothing)
+                    when Result.Error holding why then begin block
+                        evaluate nilshell::close-surface with screen being screen
+                        give Result.Error holding why
+                    end block
+                    when Result.Ok holding maybe-key then begin block
+                        consider maybe-key
+                            when Option.Some holding pressed then begin block
+                                set composed.notice to ""
+
+                                when nilshell::is-interrupt with pressed being pressed then
+                                    !!! Ctrl-C while an answer is arriving stops
+                                    !!! waiting for it and keeps what arrived.
+                                    !!! Ctrl-C with nothing arriving leaves.
+                                    when streaming then
+                                        evaluate particle::end-stream with link being link
+                                        evaluate settle-last with talk being talk
+                                        set streaming to false
+                                        set composed.waiting to false
+                                        set composed.notice to "stopped waiting · what had arrived was kept"
+                                    end when
+                                    when streaming equals false then
+                                        set composed.leaving to true
+                                    end when
+                                end when
+
+                                when (nilshell::is-interrupt with pressed being pressed) equals false then
+                                    evaluate take-key with talk being talk, composed being composed,
+                                        pressed being pressed, streaming being streaming
+
+                                    !!! A line was submitted: send it.
+                                    when (composed.waiting) and streaming equals false then
+                                        value asked is composed.typed
+                                        set composed.typed to ""
+                                        set composed.scrolled-by to 0
+                                        consider start-answer with talk being talk, composed being composed, asked being asked
+                                            when Result.Error holding why then begin block
+                                                set composed.waiting to false
+                                                set composed.notice to why
+                                            end block
+                                            when Result.Ok holding opened then begin block
+                                                set link to opened
+                                                set streaming to true
+                                                set composed.waiting-since to (nilshell::elapsed-ms with screen being screen)
+                                            end block
+                                            otherwise set composed.waiting to false
+                                        end consider
+                                    end when
+                                end when
+                            end block
+                            otherwise evaluate 0
+                        end consider
+                    end block
+                    otherwise evaluate 0
+                end consider
+            end repeat
+
+            when streaming then
+                evaluate particle::end-stream with link being link
+            end when
+            give nilshell::close-surface with screen being screen
+        end block
+        otherwise give Result.Error holding "the surface neither opened nor failed"
+    end consider
+end paragraph
+
+!!! What one key does.
+!!!
+!!! Submitting is signalled by setting `waiting`, which the loop notices and
+!!! turns into a request. Doing the sending here would mean this paragraph
+!!! needed the connection, the surface and the clock, which is three reasons it
+!!! should not.
+take-key receives talk as Session, composed as Composing, pressed as Key, streaming as boolean returns nothing begin paragraph
+    value named is pressed.name
+
+    when named equals "page-up" then
+        set composed.scrolled-by to (composed.scrolled-by) plus 5
+        give nothing
+    end when
+    when named equals "page-down" then
+        set composed.scrolled-by to (composed.scrolled-by) minus 5
+        when (composed.scrolled-by) is less than 0 then
+            set composed.scrolled-by to 0
+        end when
+        give nothing
+    end when
+
+    !!! Everything below types or submits, and neither is allowed while an
+    !!! answer is arriving: a half-typed second question appearing under a
+    !!! streaming answer is confusing, and queueing it silently is worse.
+    when streaming then
+        give nothing
+    end when
+
+    when named equals "escape" then
+        set composed.typed to ""
+        give nothing
+    end when
+
+    when named equals "backspace" then
+        evaluate rub-out with composed being composed
+        give nothing
+    end when
+
+    when named equals "enter" then
+        value spelled is nil.std.text::trim with s being (composed.typed)
+        when (nil.std.text::length with s being spelled) equals 0 then
+            give nothing
+        end when
+        when particle::is-command with spelled being spelled then
+            set composed.typed to ""
+            set composed.notice to (particle::run-command with talk being talk,
+                composed being composed, spelled being spelled)
+            set composed.scrolled-by to 0
+            give nothing
+        end when
+        !!! Not a command: the loop sends it.
+        set composed.typed to spelled
+        set composed.waiting to true
+        give nothing
+    end when
+
+    when nilshell::is-character with pressed being pressed then
+        set composed.typed to (composed.typed) plus (pressed.glyph)
+    end when
+end paragraph

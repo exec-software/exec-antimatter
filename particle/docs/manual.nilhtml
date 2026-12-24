@@ -1,0 +1,63 @@
+<%@ layout "layouts/manual.nilhtml" %>
+<h1><%= title %></h1>
+<p class="lede"><%= lede %></p>
+
+<h2>Commands</h2>
+<table>
+  <tr><th>Command</th><th>What it does</th></tr>
+  <% for command in commands %>
+  <tr><td><code><%= command.spelling %></code></td><td><%= command.purpose %></td></tr>
+  <% end %>
+</table>
+
+<h2>Inside a conversation</h2>
+<table>
+  <tr><th>Typed</th><th>What it does</th></tr>
+  <% for slash in slashes %>
+  <tr><td><code><%= slash.spelling %></code></td><td><%= slash.purpose %></td></tr>
+  <% end %>
+</table>
+
+<h2>Keys</h2>
+<table>
+  <tr><th>Key</th><th>What it does</th></tr>
+  <% for key in keys %>
+  <tr><td><code><%= key.spelling %></code></td><td><%= key.purpose %></td></tr>
+  <% end %>
+</table>
+
+<h2>Settings</h2>
+<p>
+  Settings live in <code><%= settings-path %></code>, beside Antimatter's own, and are written in
+  NILData. Loading a NILData document never evaluates an expression, expands a variable or imports
+  anything: it is read, not run. A settings file is the thing most likely to have arrived from
+  somewhere else, and a settings format that can execute is a settings format that will.
+</p>
+<table>
+  <tr><th>Key</th><th>Meaning</th></tr>
+  <% for setting in settings %>
+  <tr><td><code><%= setting.spelling %></code></td><td><%= setting.purpose %></td></tr>
+  <% end %>
+</table>
+<p>
+  <code>particle settings</code> writes a starting file, with those comments in it, and never
+  overwrites one that is already there.
+</p>
+
+<h2>One answer, or a conversation</h2>
+<p>
+  <code>particle</code> on its own opens the surface. <code>particle ask</code> writes one answer to
+  standard output as plain text. That is not a flag, because it is not a preference: a full-screen
+  interface drawn into a pipe is an unusable file, and a program that asks which you meant has asked
+  a question it can see the answer to.
+</p>
+<pre><code>particle ask "summarise this" &lt; notes.txt   # plain text, composes
+particle                                    # the surface, when someone is watching</code></pre>
+
+<h2>What it needs</h2>
+<p>
+  A server speaking the chat-completions shape on the host and port in the settings. Every local
+  model server in this house already does: beholdd, llama-server, LM Studio, vLLM.
+  <code>particle doctor</code> checks the settings, reaches the server, and says which of those is
+  wrong when something is.
+</p>

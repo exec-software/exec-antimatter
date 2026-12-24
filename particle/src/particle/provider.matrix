@@ -1,0 +1,471 @@
+@pragma once
+book particle
+
+read nil.std.core
+read nil.std.core.option
+read nil.std.text.string_utils
+read nil.std.nildata.nildata
+read nil.std.net.http_client
+read particle.types
+
+!!! Talking to a model.
+!!!
+!!! One wire format: the chat-completions shape every local server in this
+!!! house already speaks -- beholdd, llama-server, LM Studio, vLLM. Particle
+!!! does not abstract over providers. An abstraction over two providers is a
+!!! guess about the third, and the cost of being wrong is paid at exactly the
+!!! moment a person is trying to get an answer out of a model.
+!!!
+!!! Both shapes of reply are here. `ask` sends a request and waits for the
+!!! whole answer, which is what a one-shot command wants. `begin-stream` and
+!!! `next-token` read the answer as it arrives, which is what the chat surface
+!!! wants, and what makes the difference between a CLI that feels alive and one
+!!! that appears to have hung for ninety seconds.
+
+!!! A model as the server describes it.
+public ModelCard begin record
+    field id as text
+    field state as text
+end record
+
+!!! Escape a text for a JSON string.
+!!!
+!!! Written here rather than taken from NILData because building the request
+!!! through the NILData API and serialising it would be more code and would
+!!! still need this: what goes on the wire is JSON, and a conversation turn is
+!!! arbitrary text from a person that will contain quotes and newlines.
+public as-json-text receives content as text returns text begin paragraph
+    value total is nil.std.text::length with s being content
+    variable built as text is ""
+    variable scan as number is 0
+    repeat while scan is less than total
+        value byte-value is nil.std.text::byte_at with s being content, index being scan
+        when byte-value equals 0x22 then
+            set built to built plus "\" plus quote
+        end when
+        when byte-value equals 0x5C then
+            set built to built plus "\" plus "\"
+        end when
+        when byte-value equals 0x0A then
+            set built to built plus "\" plus "n"
+        end when
+        when byte-value equals 0x0D then
+            set built to built plus "\" plus "r"
+        end when
+        when byte-value equals 0x09 then
+            set built to built plus "\" plus "t"
+        end when
+        !!! Every other control byte becomes a numeric escape; everything from
+        !!! space upward goes through as itself, including UTF-8, which JSON
+        !!! permits unescaped.
+        when byte-value is less than 0x20 and byte-value does not equal 0x0A and byte-value does not equal 0x0D and byte-value does not equal 0x09 then
+            set built to built plus "\" plus "u00" plus (hex-pair with byte-value being byte-value)
+        end when
+        when byte-value is at least 0x20 and byte-value does not equal 0x22 and byte-value does not equal 0x5C then
+            set built to built plus (nil.std.text::from_byte with code being byte-value)
+        end when
+        set scan to scan plus 1
+    end repeat
+    give built
+end paragraph
+
+hex-pair receives byte-value as number returns text begin paragraph
+    value digits is "0123456789abcdef"
+    value high is nil.std.text::substring with s being digits, start being (byte-value over 16), length being 1
+    value low is nil.std.text::substring with s being digits, start being (byte-value remainder 16), length being 1
+    give high plus low
+end paragraph
+
+!!! The request body for a conversation.
+!!!
+!!! `streaming` is a named constant at the call site rather than a bare true or
+!!! false, because a reader of `build-body with ..., streaming being true` has
+!!! to go and find out what the fourth argument means.
+public STREAMED returns boolean begin paragraph
+    give true
+end paragraph
+
+public WHOLE-ANSWER returns boolean begin paragraph
+    give false
+end paragraph
+
+public build-body receives talk as Session, streaming as boolean returns text begin paragraph
+    variable messages as text is ""
+    variable first as boolean is true
+
+    value instruction is talk.profile.system-prompt
+    when (nil.std.text::length with s being instruction) is greater than 0 then
+        set messages to "{" plus (formatted "{quote}role{quote}:{quote}system{quote},{quote}content{quote}:{quote}")
+            plus (as-json-text with content being instruction) plus quote plus "}"
+        set first to false
+    end when
+
+    value spoken is talk.turns
+    value count is the length of spoken
+    variable scan as number is 0
+    repeat while scan is less than count
+        value turn as Turn is (talk.turns) at scan
+        when (nil.std.text::length with s being (turn.content)) is greater than 0 then
+            when first equals false then
+                set messages to messages plus ","
+            end when
+            set messages to messages plus "{" plus (formatted "{quote}role{quote}:{quote}")
+                plus (turn.role) plus (formatted "{quote},{quote}content{quote}:{quote}")
+                plus (as-json-text with content being (turn.content)) plus quote plus "}"
+            set first to false
+        end when
+        set scan to scan plus 1
+    end repeat
+
+    variable stream-flag as text is "false"
+    when streaming then
+        set stream-flag to "true"
+    end when
+    give "{" plus (formatted "{quote}model{quote}:{quote}") plus (talk.profile.model)
+        plus (formatted "{quote},{quote}stream{quote}:") plus stream-flag
+        plus (formatted ",{quote}messages{quote}:[") plus messages plus "]}"
+end paragraph
+
+!!! The headers a chat request needs.
+request-headers returns text begin paragraph
+    give "Content-Type: application/json" plus (nil.std.net::carriage-return with nothing)
+        plus "Accept: application/json" plus (nil.std.net::carriage-return with nothing)
+end paragraph
+
+!!! Dig a text out of a parsed JSON document by a path of keys.
+!!!
+!!! Answers None rather than an error for a missing key, because a streaming
+!!! delta legitimately has no content field on the frames that carry a role or
+!!! a finish reason, and those are not failures.
+reach-text receives root as nil.std.nildata.Value, first-key as text, index as number,
+        second-key as text, third-key as text returns Option of text begin paragraph
+    variable here as nil.std.nildata.Value is root
+    consider nil.std.nildata::object_get with `value` being here, key being first-key
+        when Result.Ok holding found then begin block
+            consider found
+                when Option.Some holding held then set here to held
+                otherwise give Option.None
+            end consider
+        end block
+        otherwise give Option.None
+    end consider
+    consider nil.std.nildata::array_get with `value` being here, index being index
+        when Result.Ok holding found then begin block
+            consider found
+                when Option.Some holding held then set here to held
+                otherwise give Option.None
+            end consider
+        end block
+        otherwise give Option.None
+    end consider
+    consider nil.std.nildata::object_get with `value` being here, key being second-key
+        when Result.Ok holding found then begin block
+            consider found
+                when Option.Some holding held then set here to held
+                otherwise give Option.None
+            end consider
+        end block
+        otherwise give Option.None
+    end consider
+    consider nil.std.nildata::object_get with `value` being here, key being third-key
+        when Result.Ok holding found then begin block
+            consider found
+                when Option.Some holding held then begin block
+                    consider nil.std.nildata::text_value with `value` being held
+                        when Result.Ok holding stated then give Option.Some holding stated
+                        otherwise give Option.None
+                    end consider
+                end block
+                otherwise give Option.None
+            end consider
+        end block
+        otherwise give Option.None
+    end consider
+end paragraph
+
+!!! An error message the server sent, if it sent one.
+!!!
+!!! Worth digging out: a model server's own words about what was wrong with a
+!!! request are far more useful than "status 400", and dropping them is how a
+!!! person ends up reading a status code and guessing.
+public stated-error receives body as text returns text begin paragraph
+    consider nil.std.nildata::from_json with source being body
+        when Result.Ok holding root then begin block
+            consider nil.std.nildata::object_get with `value` being root, key being "error"
+                when Result.Ok holding found then begin block
+                    consider found
+                        when Option.Some holding held then begin block
+                            consider nil.std.nildata::object_get with `value` being held, key being "message"
+                                when Result.Ok holding inner then begin block
+                                    consider inner
+                                        when Option.Some holding stated then begin block
+                                            consider nil.std.nildata::text_value with `value` being stated
+                                                when Result.Ok holding spelled then give spelled
+                                                otherwise give body
+                                            end consider
+                                        end block
+                                        otherwise give body
+                                    end consider
+                                end block
+                                otherwise give body
+                            end consider
+                        end block
+                        otherwise give body
+                    end consider
+                end block
+                otherwise give body
+            end consider
+        end block
+        otherwise give body
+    end consider
+end paragraph
+
+!!! Ask for a whole answer and wait for it.
+public ask receives talk as Session returns Result of text, text begin paragraph
+    value body is build-body with talk being talk, streaming being (WHOLE-ANSWER with nothing)
+    consider nil.std.net::request with host being (talk.profile.host), port being (talk.profile.port),
+            method being "POST", path being "/v1/chat/completions",
+            headers being (request-headers with nothing), body being body,
+            timeout-ms being (talk.profile.timeout-ms)
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding answered then begin block
+            when (answered.status) does not equal 200 then
+                give Result.Error holding ((formatted "the server answered {answered.status}: ")
+                    plus (stated-error with body being (answered.body)))
+            end when
+            consider nil.std.nildata::from_json with source being (answered.body)
+                when Result.Error holding why then
+                    give Result.Error holding ("the answer was not JSON: " plus why)
+                when Result.Ok holding root then begin block
+                    consider reach-text with root being root, first-key being "choices", index being 0,
+                            second-key being "message", third-key being "content"
+                        when Option.Some holding content then give Result.Ok holding content
+                        otherwise give Result.Error holding "the answer carried no content"
+                    end consider
+                end block
+                otherwise give Result.Error holding "the answer neither parsed nor failed"
+            end consider
+        end block
+        otherwise give Result.Error holding "the request neither answered nor failed"
+    end consider
+end paragraph
+
+!!! Start a streamed answer. The caller then reads it with `next-token`.
+public begin-stream receives talk as Session returns Result of nil.std.net.Connection, text begin paragraph
+    value body is build-body with talk being talk, streaming being (STREAMED with nothing)
+    consider nil.std.net::connect-http with host being (talk.profile.host), port being (talk.profile.port)
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding link then begin block
+            evaluate nil.std.net::set-read-timeout with link being link, milliseconds being (talk.profile.timeout-ms)
+            value host-header is (talk.profile.host) plus ":" plus (formatted "{talk.profile.port}")
+            consider nil.std.net::send-request with link being link, method being "POST",
+                    path being "/v1/chat/completions", host-header being host-header,
+                    headers being (request-headers with nothing), body being body
+                when Result.Error holding why then begin block
+                    evaluate nil.std.net::close-http with link being link
+                    give Result.Error holding why
+                end block
+                otherwise evaluate 0
+            end consider
+            consider nil.std.net::read-head with link being link
+                when Result.Error holding why then begin block
+                    evaluate nil.std.net::close-http with link being link
+                    give Result.Error holding why
+                end block
+                when Result.Ok holding answered then begin block
+                    when (answered.status) does not equal 200 then
+                        value said is nil.std.net::read-body with link being link, answered being answered
+                        evaluate nil.std.net::close-http with link being link
+                        consider said
+                            when Result.Ok holding content then
+                                give Result.Error holding ((formatted "the server answered {answered.status}: ")
+                                    plus (stated-error with body being content))
+                            otherwise give Result.Error holding (formatted "the server answered {answered.status}")
+                        end consider
+                    end when
+                    give Result.Ok holding link
+                end block
+                otherwise begin block
+                    evaluate nil.std.net::close-http with link being link
+                    give Result.Error holding "the stream neither opened nor failed"
+                end block
+            end consider
+        end block
+        otherwise give Result.Error holding "the connection neither opened nor failed"
+    end consider
+end paragraph
+
+!!! The next piece of a streamed answer.
+!!!
+!!! Answers Some with the text to add, Some with an empty text for a frame that
+!!! carried no content, and None when the answer is finished. The empty case is
+!!! deliberately not folded into None: the caller is drawing a frame per token
+!!! and needs to know the stream is alive even on a frame that says nothing.
+public next-token receives link as nil.std.net.Connection returns Result of Option of text, text begin paragraph
+    consider nil.std.net::next-line with link being link
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding maybe-line then begin block
+            consider maybe-line
+                when Option.None then give Result.Ok holding Option.None
+                when Option.Some holding line then begin block
+                    value tidied is nil.std.text::trim with s being line
+                    when (nil.std.text::length with s being tidied) equals 0 then
+                        give Result.Ok holding (Option.Some holding "")
+                    end when
+                    when (nil.std.text::starts_with with s being tidied, prefix being "data: ") equals false then
+                        !!! A chunk-size line or a comment. Neither is content.
+                        give Result.Ok holding (Option.Some holding "")
+                    end when
+                    value payload is nil.std.text::substring with s being tidied, start being 6,
+                        length being ((nil.std.text::length with s being tidied) minus 6)
+                    when payload equals "[DONE]" then
+                        give Result.Ok holding Option.None
+                    end when
+                    consider nil.std.nildata::from_json with source being payload
+                        when Result.Ok holding root then begin block
+                            consider reach-text with root being root, first-key being "choices", index being 0,
+                                    second-key being "delta", third-key being "content"
+                                when Option.Some holding piece then give Result.Ok holding (Option.Some holding piece)
+                                otherwise give Result.Ok holding (Option.Some holding "")
+                            end consider
+                        end block
+                        otherwise give Result.Ok holding (Option.Some holding "")
+                    end consider
+                end block
+                otherwise give Result.Ok holding Option.None
+            end consider
+        end block
+        otherwise give Result.Ok holding Option.None
+    end consider
+end paragraph
+
+public end-stream receives link as nil.std.net.Connection returns nothing begin paragraph
+    evaluate nil.std.net::close-http with link being link
+end paragraph
+
+!!! What models the server is holding.
+public list-models receives chosen as Profile returns Result of array of ModelCard, text begin paragraph
+    consider nil.std.net::request with host being (chosen.host), port being (chosen.port),
+            method being "GET", path being "/v1/models", headers being "", body being "",
+            timeout-ms being 15000
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding answered then begin block
+            when (answered.status) does not equal 200 then
+                give Result.Error holding (formatted "the server answered {answered.status}")
+            end when
+            consider nil.std.nildata::from_json with source being (answered.body)
+                when Result.Error holding why then give Result.Error holding ("the list was not JSON: " plus why)
+                when Result.Ok holding root then begin block
+                    variable held as nil.std.nildata.Value is root
+                    consider nil.std.nildata::object_get with `value` being root, key being "data"
+                        when Result.Ok holding found then begin block
+                            consider found
+                                when Option.Some holding inner then set held to inner
+                                otherwise give Result.Error holding "the list carried no models"
+                            end consider
+                        end block
+                        otherwise give Result.Error holding "the list carried no models"
+                    end consider
+
+                    variable count as number is 0
+                    consider nil.std.nildata::size with `value` being held
+                        when Result.Ok holding measured then set count to measured
+                        otherwise give Result.Error holding "the list had no length"
+                    end consider
+
+                    variable cards as array of ModelCard is []
+                    variable scan as number is 0
+                    repeat while scan is less than count
+                        consider nil.std.nildata::array_get with `value` being held, index being scan
+                            when Result.Ok holding found then begin block
+                                consider found
+                                    when Option.Some holding entry then begin block
+                                        variable named as text is ""
+                                        consider nil.std.nildata::object_get with `value` being entry, key being "id"
+                                            when Result.Ok holding maybe-id then begin block
+                                                consider maybe-id
+                                                    when Option.Some holding spelled then begin block
+                                                        consider nil.std.nildata::text_value with `value` being spelled
+                                                            when Result.Ok holding stated then set named to stated
+                                                            otherwise evaluate 0
+                                                        end consider
+                                                    end block
+                                                    otherwise evaluate 0
+                                                end consider
+                                            end block
+                                            otherwise evaluate 0
+                                        end consider
+                                        when (nil.std.text::length with s being named) is greater than 0 then
+                                            append (build particle.ModelCard with id being named, state being "") to cards
+                                        end when
+                                    end block
+                                    otherwise evaluate 0
+                                end consider
+                            end block
+                            otherwise evaluate 0
+                        end consider
+                        set scan to scan plus 1
+                    end repeat
+                    give Result.Ok holding cards
+                end block
+                otherwise give Result.Error holding "the list neither parsed nor failed"
+            end consider
+        end block
+        otherwise give Result.Error holding "the request neither answered nor failed"
+    end consider
+end paragraph
+
+!!! The next piece of a streamed answer, without waiting for it.
+!!!
+!!! The streaming counterpart for a caller that is drawing frames: answers
+!!! Some with text to add, Some with an empty text when the stream is alive but
+!!! said nothing this time, and None when there is nothing to report at all.
+!!! `stream-finished` tells a finished stream from a quiet one.
+!!!
+!!! `[DONE]` is answered as finished rather than as nothing, because a server
+!!! that sends it has said the answer is over and waiting for the socket to
+!!! close as well would add a timeout to the end of every reply.
+public poll-token receives link as nil.std.net.Connection returns Option of text begin paragraph
+    consider nil.std.net::poll-line with link being link
+        when Option.None then give Option.None
+        when Option.Some holding line then begin block
+            value tidied is nil.std.text::trim with s being line
+            when (nil.std.text::length with s being tidied) equals 0 then
+                give Option.Some holding ""
+            end when
+            when (nil.std.text::starts_with with s being tidied, prefix being "data: ") equals false then
+                give Option.Some holding ""
+            end when
+            value payload is nil.std.text::substring with s being tidied, start being 6,
+                length being ((nil.std.text::length with s being tidied) minus 6)
+            when payload equals "[DONE]" then
+                set link.at-end to true
+                give Option.None
+            end when
+            consider nil.std.nildata::from_json with source being payload
+                when Result.Ok holding root then begin block
+                    consider reach-text with root being root, first-key being "choices", index being 0,
+                            second-key being "delta", third-key being "content"
+                        when Option.Some holding piece then give Option.Some holding piece
+                        otherwise give Option.Some holding ""
+                    end consider
+                end block
+                otherwise give Option.Some holding ""
+            end consider
+        end block
+        otherwise give Option.None
+    end consider
+end paragraph
+
+!!! Whether a stream has finished, as opposed to merely being quiet.
+public stream-finished receives link as nil.std.net.Connection returns boolean begin paragraph
+    give link.at-end
+end paragraph
+
+!!! How long to let a single read wait inside a frame loop.
+!!!
+!!! Short enough that the frame rate is set by the loop rather than by the
+!!! network, long enough that a frame does not cost a system call per token.
+public STREAM-READ-SLICE-MS returns number begin paragraph
+    give 40
+end paragraph
