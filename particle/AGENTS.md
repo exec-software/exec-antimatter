@@ -35,11 +35,13 @@ access on it is `any`, which surfaces as "cannot interpolate value of type
 `chosen` for a `Profile`, `talk` for a `Session`, `composed` for a `Composing`,
 `said` for a `Turn`, `screen` for a `Surface`, `drawn` for a `Frame`.
 
-**A constant is not a paragraph.** `nilshell::ROLE-STRONG` is a constant;
-`nilshell::ROLE-STRONG with nothing` type-checks, compiles, and fails at runtime
-with `unknown function 'particle__nilshell__ROLE_STRONG'`. The call is mangled
-against the calling book, so the error names a function nobody wrote. If you see
-a symbol with two books in it, you called a constant.
+**A constant is not a paragraph.** `nilshell::ROLE-STRONG` is a constant, so
+`nilshell::ROLE-STRONG with nothing` is wrong. It used to type-check, compile,
+and fail at runtime with `unknown function 'particle__nilshell__ROLE_STRONG'` —
+a name nobody wrote, because the call was mangled against the calling book. The
+compiler now rejects it and names the value and its type, which is the one entry
+in this list that has been fixed rather than worked around. If you are on an
+older framework and see a symbol with two books in it, you called a constant.
 
 **`begin block` is only valid in a `consider` arm.** A `when ... then` body is
 statements until `end when`; putting `begin block` after `then` is a parse
