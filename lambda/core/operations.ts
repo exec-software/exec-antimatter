@@ -12,7 +12,7 @@
  */
 import {
   type AtomInstance, type Cell, type CellKind, type Lattice, type Molecule, type Placement,
-  type SplitCell, type SplitDirection, type StageMode, type TileArrangement,
+  type SplitCell, type SplitDirection, type Stage, type StageMode, type TileArrangement,
   STAGE_MODES, TILE_ARRANGEMENTS,
   findAtom, findCell, findMolecule, isField, isMount, isSplit, isTile, moleculesOf,
   normalizeFractions, parentOf, replaceCell, walkCells,
@@ -51,6 +51,22 @@ export type Operation =
   /** Fill the surface with one card, or clear that. A view of the page, not a change to it. */
   | { kind: 'stage-molecule'; molecule: string; mode?: StageMode }
   | { kind: 'unstage-molecule'; molecule: string | null }
+  /**
+   * Put a whole stage back as it was.
+   *
+   * Here rather than a run of `stage-molecule` calls and a `set-stage-mode`, because the stage is
+   * one value and restoring a held one is one act. Done as a sequence it is three operations that
+   * each have to succeed, with two intermediate states nobody should be able to reach -- a stage
+   * holding half its cards, and a stage in the wrong mode because the mode is set last. It would
+   * also flip to `split` on the way past, since a second card arriving on a `single` stage is
+   * taken to mean the person wants them side by side, which is right for somebody adding a card
+   * and wrong for a restore that already knows the answer.
+   *
+   * Cards that no longer exist are refused rather than skipped: the caller knows which of the
+   * ones it held are still there -- it has the lattice -- and a restore that quietly drops cards
+   * is one that cannot tell "the view came back" from "most of the view came back".
+   */
+  | { kind: 'restore-stage'; stage: Stage }
   | { kind: 'set-stage-mode'; mode: StageMode }
   | { kind: 'raise-card'; molecule: string; above: boolean }
   /**
@@ -532,6 +548,19 @@ export function applyOperation(
       return settle(lattice.root, {
         stage: molecules.length ? { ...lattice.stage, molecules } : null,
       });
+    }
+
+    case 'restore-stage': {
+      const { molecules, mode } = operation.stage;
+      if (!molecules.length) return refuse('a stage with no cards is not a stage');
+      if (!STAGE_MODES.includes(mode)) return refuse(`unknown mode ${mode}`);
+      const seen = new Set<string>();
+      for (const id of molecules) {
+        if (!findMolecule(lattice, id)) return refuse(`no card ${id}`);
+        if (seen.has(id)) return refuse(`${id} twice`);
+        seen.add(id);
+      }
+      return settle(lattice.root, { stage: { molecules: [...molecules], mode } });
     }
 
     case 'set-stage-mode': {

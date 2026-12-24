@@ -37,6 +37,7 @@ export const BAR_APPS: Readonly<Record<string, BarApp>> = {
   views: { id: 'views', title: 'Arrangements', atoms: ['lambda.views'] },
   launcher: { id: 'launcher', title: 'Installed', atoms: ['lambda.launcher'] },
   settings: { id: 'settings', title: 'Settings', atoms: ['lambda.settings'] },
+  notifications: { id: 'notifications', title: 'Notifications', atoms: ['lambda.notifications'] },
 };
 
 export function appFor(id: string): BarApp | undefined {

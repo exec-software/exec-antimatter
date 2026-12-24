@@ -7,7 +7,7 @@
  * Two full shells must never be alive at once — both would subscribe to the same stores and both
  * would think they owned the window.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { storedUnderEitherName } from './renamed';
 // Importing the plugin barrel is what puts the builtin plugins in the registry; the legacy shell
 // does the same. Without it Lambda adopts an empty list and the Reactor holds only native atoms.
@@ -19,6 +19,9 @@ import { Album } from './Album';
 import { ContextMenu, type ContextTarget } from './Context';
 import { APP_MIME, type BarApp, appFor } from './apps';
 import { markEmplaced } from './arrivals';
+import { recalling, staging } from '../core/attention';
+import { attentionRevision, currentNotices, subscribeAttention } from './attention';
+import { homecomingRevision, hold, reclaim, release, setAside, subscribeHomecoming } from './homecoming';
 import { storePanes, storedPanes } from './panes';
 import { SidePane } from './SidePane';
 import { type CommandContext, commands } from '../core/commands';
@@ -142,7 +145,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   const showSettings = (open: boolean) => { setSettings(open); if (open) setViews(false); };
   const showViews = (open: boolean) => { setViews(open); if (open) setSettings(false); };
   const store = useLatticeStore();
-  const { lattice, dispatch, undo, redo, canUndo, canRedo, replace, flick, views: shelf } = store;
+  const { lattice, dispatch, dispatchQuietly, undo, redo, canUndo, canRedo, replace, flick, views: shelf } = store;
 
   /*
     How many presses of the album chord there have been.
@@ -402,6 +405,38 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     }
   }, [context, dispatch, replace, undo, redo, onTheme, onSnapMode, snapMode, flickTo]);
 
+  /*
+    Going home, and coming back.
+
+    One function for both directions, because from where the person is sitting it is one key.
+    What decides the direction is whether anything is being held: something full screen means the
+    press sets it aside and shows the desktop, nothing held and nothing staged means the press is
+    asking for what was set aside back.
+
+    `dispatchQuietly` rather than `dispatch` on both legs. The stage is a view of the page and
+    glancing at your desktop is not an edit -- undo has to mean "undo what I changed", not "undo
+    what I looked at", which is the reason that variant exists at all. It would otherwise take
+    two undos to get back past a glance, and the person would have no idea why.
+  */
+  const goHome = useCallback(() => {
+    const held = setAside();
+    const stage = lattice.stage;
+    if (stage && stage.molecules.length) {
+      hold(stage, 'person');
+      dispatchQuietly({ kind: 'unstage-molecule', molecule: null });
+      return;
+    }
+    if (!held) return;
+    reclaim();
+    /*
+      Put back only what is still there. A card can be closed while the desktop is showing, and
+      insisting on a stale id would refuse the whole return over one card that no longer matters.
+    */
+    const alive = held.stage.molecules.filter((id) => !!findMolecule(lattice, id));
+    if (!alive.length) return;
+    dispatchQuietly({ kind: 'restore-stage', stage: { molecules: alive, mode: held.stage.mode } });
+  }, [lattice, dispatchQuietly]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!shouldHandle(event)) return;
@@ -455,6 +490,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           else dispatch({ kind: 'unstage-molecule', molecule: null });
           break;
         case 'stage': if (selected) dispatch({ kind: 'stage-molecule', molecule: selected }); break;
+        case 'home': goHome(); break;
         case 'clear': dispatch({ kind: 'clear-surface', cleared: !anyCleared(lattice) }); break;
         case 'undo': undo(); break;
         case 'redo': redo(); break;
@@ -463,7 +499,82 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo, flickTo,
-      palette, reactor, instruments, menu]);
+      palette, reactor, instruments, menu, goHome]);
+
+
+  /*
+    A notice asking for the desktop.
+
+    The agent case: reports are on the desktop, the person is full screen in something else,
+    something flags. The surface pulls back so they can see it in the context it was built in,
+    and then returns -- when they acknowledge the notice, or when it expires.
+
+    In an effect rather than at the raise, because raising a notice is not allowed to know what
+    the surface is currently showing: `ui/attention` is outside React and deliberately ignorant
+    of the lattice, and a store that reaches into the document to move it is a store that cannot
+    be tested or reasoned about. So the notice says what it wants and the surface decides.
+
+    The return is driven by the notice going away, which covers acknowledgement and timeout with
+    one rule instead of two. `raiseNotice` already schedules the sweep that drops an expired one,
+    so a notice with `until` ends its own interruption and nothing here needs a second timer.
+  */
+  /*
+    Both stores, subscribed before either is read.
+
+    The homecoming one matters as much as the notices: `homeHeld` is published from it on every
+    render, and without a subscription the bar would light up only when something else happened to
+    re-render the shell. That works by accident today -- a hold is always followed by a dispatch --
+    and an accident is exactly what stops working the first time somebody holds without dispatching.
+  */
+  useSyncExternalStore(subscribeAttention, attentionRevision, () => 0);
+  useSyncExternalStore(subscribeHomecoming, homecomingRevision, () => 0);
+  const asking = recalling(currentNotices(), Date.now());
+  useEffect(() => {
+    const held = setAside();
+    if (asking) {
+      const stage = lattice.stage;
+      if (stage && stage.molecules.length) {
+        hold(stage, 'notice', asking.key);
+        dispatchQuietly({ kind: 'unstage-molecule', molecule: null });
+      }
+      return;
+    }
+    /* Only a notice's own interruption ends this way. A person's glance waits for the person. */
+    if (!held || held.by !== 'notice') return;
+    reclaim();
+    const alive = held.stage.molecules.filter((id) => !!findMolecule(lattice, id));
+    if (!alive.length) return;
+    dispatchQuietly({ kind: 'restore-stage', stage: { molecules: alive, mode: held.stage.mode } });
+  }, [asking, lattice, dispatchQuietly]);
+
+  /*
+    A notice asking to be put full screen.
+
+    `recall`'s sibling, and dead on arrival until now: `Escalation` has offered `stage` since the
+    attention model was written, the type documents it, the journal records it, and nothing
+    anywhere acted on it. A capability that is declared, enabled and unreachable reads exactly
+    like a working one from the source, which is why it survived this long.
+
+    Separate from the recall effect rather than folded into it, because they are opposite acts and
+    the conditions that end them differ. Nothing is held: the person's own stage is replaced, and
+    putting it back is what `recall` is for. A notice that wants the desktop back afterwards
+    should ask for the desktop.
+  */
+  const demanding = staging(currentNotices(), Date.now());
+  useEffect(() => {
+    if (!demanding?.subject) return;
+    if (!findMolecule(lattice, demanding.subject)) return;
+    if (lattice.stage?.molecules.includes(demanding.subject)) return;
+    dispatchQuietly({ kind: 'stage-molecule', molecule: demanding.subject });
+  }, [demanding, lattice, dispatchQuietly]);
+
+  /*
+    Staging something else while the desktop is showing makes the way back moot: they chose a new
+    full screen, so there is nothing to return to and the held one should not ambush them later.
+  */
+  useEffect(() => {
+    if (lattice.stage?.molecules.length && setAside()) release();
+  }, [lattice.stage]);
 
   const selection = useMemo(
     () => ({ selected, onSelect: setSelected, card, onCard: setCard, snapMode }),
@@ -492,6 +603,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     card,
     runCommand,
     placeAtom: place,
+    goHome,
+    homeHeld: !!setAside(),
+    staged: !!lattice.stage?.molecules.length,
     theme,
     toggleTheme: onTheme,
     motion,

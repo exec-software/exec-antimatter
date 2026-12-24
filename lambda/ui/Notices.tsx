@@ -15,7 +15,8 @@
  */
 import { useSyncExternalStore } from 'react';
 import type { Notice } from '../core/attention';
-import { attentionRevision, clearNotice, cornerNotices, subscribeAttention } from './attention';
+import { recalling } from '../core/attention';
+import { attentionRevision, clearNotice, cornerNotices, currentNotices, subscribeAttention } from './attention';
 import { CloseIcon } from './icons';
 
 const COLOUR: Record<Notice['level'], string> = {
@@ -60,7 +61,23 @@ function One({ notice }: { notice: Notice }) {
 export function Notices({ present }: { present: ReadonlySet<string> }) {
   // Subscribe to the revision, then derive during render: see `attentionRevision`.
   useSyncExternalStore(subscribeAttention, attentionRevision, () => 0);
-  const notices = cornerNotices(present);
+  const homeless = cornerNotices(present);
+  /*
+    A notice that pulled the surface back to the desktop is shown here even when it has a card on
+    the page, which is the one exception to "a notice about something on the page belongs on that
+    thing".
+
+    Two reasons, and the second is the important one. The first is that an interruption owes the
+    person a sentence: the view just moved under them, and a card quietly turning amber somewhere
+    on the desktop does not explain why. The second is that dismissing it is the way back --
+    clearing the notice is what ends the interruption and returns them to what they were doing,
+    so without a dismiss button within reach the only route back is to wait out a timer. The
+    corner is where a dismiss button already lives.
+  */
+  const asking = recalling(currentNotices(), Date.now());
+  const notices = asking && !homeless.some((notice) => notice.key === asking.key)
+    ? [...homeless, asking]
+    : homeless;
   if (notices.length === 0) return null;
 
   return (

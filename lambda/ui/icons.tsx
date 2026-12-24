@@ -39,6 +39,44 @@ export const RedoIcon = () => (
 );
 
 /** Two cards closing on each other. The gesture, drawn literally. */
+/**
+ * Four loose cards, which is what the desktop is.
+ *
+ * Not a house. A house is the web's icon for "the page you started on", and this key does not go
+ * to a start page -- it sets what is full screen aside and shows the person their own desktop,
+ * with their cards where they left them. Drawing a house would promise a destination; four
+ * rectangles with space between them promise the arrangement, which is the actual thing behind
+ * the key.
+ *
+ * Deliberately not the snap glyph's two panes meeting. That one is about cards joining; this one
+ * is about them being apart, so the gaps carry the meaning and are drawn wide enough to survive
+ * fourteen pixels.
+ */
+export const HomeIcon = () => (
+  <Glyph label="Desktop">
+    <rect x="1.5" y="2.5" width="5" height="4.5" />
+    <rect x="9.5" y="2.5" width="5" height="4.5" />
+    <rect x="1.5" y="9" width="5" height="4.5" />
+    <rect x="9.5" y="9" width="5" height="4.5" />
+  </Glyph>
+);
+
+/**
+ * A bell, flattened.
+ *
+ * The one place a literal metaphor earns its place: a bell is what everything else calls this, so
+ * drawing anything cleverer would make the person learn a private word for a thing they already
+ * know. Wide and shallow rather than tall, because at fourteen pixels a tall bell is a blob with
+ * a dot under it.
+ */
+export const BellIcon = () => (
+  <Glyph label="Notifications">
+    <path d="M4 10.5V7a4 4 0 0 1 8 0v3.5" />
+    <path d="M2.5 10.5h11" />
+    <path d="M6.8 12.5a1.4 1.4 0 0 0 2.4 0" />
+  </Glyph>
+);
+
 export const SnapIcon = () => (
   <Glyph label="Snap">
     <rect x="1.5" y="4.5" width="5" height="7" />

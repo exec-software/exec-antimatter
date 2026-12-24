@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
-  type Notice, about, clear, flashingFor, homeless, levelFor, live, raise,
+  type Notice, about, clear, flashingFor, homeless, interrupts, levelFor, live, raise, recalling,
+  staging, subdued,
 } from '../lambda/core/attention';
 
 const at = 1000;
@@ -70,4 +71,55 @@ test('a card can be asked what is being said about it', () => {
   ];
   const found = about(notices, 'm1', at);
   assert.deepEqual(found.map((one) => one.message), ['one']);
+});
+
+test('a notice asking for the desktop is the one the surface acts on', () => {
+  const notices = [
+    notice({ key: 'a', escalate: 'flash' }),
+    notice({ key: 'b', escalate: 'recall' }),
+  ];
+  assert.equal(recalling(notices, at)?.key, 'b');
+});
+
+test('an expired recall has stopped asking', () => {
+  /*
+    The whole return path hangs off this. A notice with `until` ends its own interruption by
+    expiring, so a selector that kept reporting a dead notice would strand the person on their
+    desktop with no way back but the home key.
+  */
+  const notices = [notice({ key: 'b', escalate: 'recall', until: at - 1 })];
+  assert.equal(recalling(notices, at), undefined);
+});
+
+test('nothing is recalling when nothing asked', () => {
+  assert.equal(recalling([notice({ escalate: 'flash' }), notice({ key: 'z' })], at), undefined);
+});
+
+test('a notice asking to be staged must say what about', () => {
+  // Staging needs a card to stage. One without a subject names nothing to put full screen.
+  assert.equal(staging([notice({ escalate: 'stage' })], at), undefined);
+  assert.equal(staging([notice({ escalate: 'stage', subject: 'm1' })], at)?.subject, 'm1');
+});
+
+test('only the escalations that move the view count as interrupting', () => {
+  assert.equal(interrupts(undefined), false);
+  assert.equal(interrupts('quiet'), false);
+  assert.equal(interrupts('flash'), false);
+  assert.equal(interrupts('stage'), true);
+  assert.equal(interrupts('recall'), true);
+});
+
+test('a notice turned down keeps everything but the part that moved the view', () => {
+  const asked = notice({ key: 'scan', level: 'alert', message: 'found something', escalate: 'recall' });
+  const given = subdued(asked);
+  assert.equal(given.escalate, 'flash');
+  // The news is the point. Turning down the escalation must not turn down the notice.
+  assert.equal(given.message, 'found something');
+  assert.equal(given.level, 'alert');
+  assert.equal(given.key, 'scan');
+});
+
+test('a notice that was not interrupting is left exactly alone', () => {
+  const asked = notice({ escalate: 'flash' });
+  assert.equal(subdued(asked), asked);
 });

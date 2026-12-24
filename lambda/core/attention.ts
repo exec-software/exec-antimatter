@@ -51,7 +51,26 @@ export type Escalation =
   /** Colour it and pulse, so it is found on a page of many cards without being read. */
   | 'flash'
   /** Put it full screen. For things that genuinely cannot wait, which is very few things. */
-  | 'stage';
+  | 'stage'
+  /**
+   * Set full screen aside and show the desktop, then go back.
+   *
+   * The opposite of `stage` and the more useful of the two, because of where the work actually
+   * is. An agent reporting on something long-running has its cards on the desktop; the person is
+   * full screen in something else; something flags. `stage` would put *the notice's card* over
+   * everything, which answers the wrong question -- what the person needs to see is the desktop
+   * they already had, with the reports on it in the context they were built in.
+   *
+   * It is a round trip, not a change of place. The surface comes back by itself, so this is a
+   * glance the agent asks for on the person's behalf rather than a move it makes for them: they
+   * are returned to what they were doing when they acknowledge it, or when `until` runs out.
+   * See `ui/homecoming`.
+   *
+   * This is the loudest thing a program can ask for and the one to be most sceptical of. It
+   * interrupts, and `act` in the permission model is exactly the question of whether this actor
+   * may do that unattended -- see `sdk/permission.ts`.
+   */
+  | 'recall';
 
 export interface Notice {
   /** Stable per condition, not per occurrence: the same thing recurring is one notice. */
@@ -73,6 +92,33 @@ export interface Notice {
   until?: number;
 }
 
+/**
+ * Which escalations take the person's attention rather than merely colouring something.
+ *
+ * `quiet` and `flash` act on a card that is already on the page: they change how it looks and
+ * leave the person where they are. `stage` and `recall` move the view, which is a different kind
+ * of act and the one the permission model has a word for -- see `interrupt` in `core/policy`.
+ */
+export function interrupts(escalate: Escalation | undefined): boolean {
+  return escalate === 'stage' || escalate === 'recall';
+}
+
+/**
+ * The same notice, turned down to what it may do.
+ *
+ * Used when an actor asked for an escalation it is not permitted: the notice still arrives, still
+ * colours its card, still counts in the bell and still goes in the journal. Only the part that
+ * would have moved the view is dropped.
+ *
+ * Turned down rather than refused, deliberately. A refusal would mean a program that asked for
+ * too much says nothing at all, and the thing it was trying to report is usually not the thing
+ * that was wrong about the request. `flash` rather than `quiet` because something that judged
+ * itself worth an interruption is at least worth finding on a crowded page.
+ */
+export function subdued(notice: Notice): Notice {
+  return interrupts(notice.escalate) ? { ...notice, escalate: 'flash' } : notice;
+}
+
 /** The loudest level among notices for one subject, which is what the card shows. */
 export function levelFor(notices: readonly Notice[], subject: string, now: number): Level {
   let found: Level = 'calm';
@@ -89,6 +135,32 @@ export function levelFor(notices: readonly Notice[], subject: string, now: numbe
 export function flashingFor(notices: readonly Notice[], subject: string, now: number): boolean {
   return notices.some((notice) => notice.subject === subject
     && notice.escalate === 'flash'
+    && (notice.until === undefined || notice.until > now));
+}
+
+/**
+ * The notice asking for the desktop, if one is.
+ *
+ * The first rather than all of them, because what it asks for cannot be done twice: the surface
+ * is either set aside or it is not. A second notice arriving while the desktop is already showing
+ * has already got what it wanted.
+ *
+ * Pure and separate from the acting on it, so what counts as "asking" can be tested without a
+ * surface, a timer or a stage.
+ */
+export function recalling(notices: readonly Notice[], now: number): Notice | undefined {
+  return notices.find((notice) => notice.escalate === 'recall'
+    && (notice.until === undefined || notice.until > now));
+}
+
+/**
+ * The notice asking to be put full screen, if one is.
+ *
+ * The counterpart to `recalling`, and read the same way.
+ */
+export function staging(notices: readonly Notice[], now: number): Notice | undefined {
+  return notices.find((notice) => notice.escalate === 'stage'
+    && notice.subject !== undefined
     && (notice.until === undefined || notice.until > now));
 }
 

@@ -759,3 +759,44 @@ test('connecting refuses an atom that is not there, and says which', () => {
   assert.equal(refused.ok, false);
   if (!refused.ok) assert.match(refused.reason, /ghost/);
 });
+
+test('a held stage comes back whole, in the mode it had', () => {
+  /*
+    The round trip the home key and an agent's recall both use. Done as a run of `stage-molecule`
+    calls this would arrive in `split` -- a second card landing on a `single` stage is taken to
+    mean somebody wants them side by side, which is right when a person is adding one and wrong
+    for a restore that already knows the answer.
+  */
+  const start = fixture();
+  const held = { molecules: ['m3', 'm1'], mode: 'single' as const };
+  const back = applyOperation(start, { kind: 'restore-stage', stage: held });
+  assert.ok(back.ok, back.ok ? '' : back.reason);
+  assert.deepEqual(back.lattice.stage, { molecules: ['m3', 'm1'], mode: 'single' });
+  assert.deepEqual(validateLattice(back.lattice), []);
+});
+
+test('a restore holds no reference to the stage it was handed', () => {
+  // The caller's held copy outlives the operation; sharing the array would let one mutate the other.
+  const start = fixture();
+  const held = { molecules: ['m3'], mode: 'single' as const };
+  const back = applyOperation(start, { kind: 'restore-stage', stage: held });
+  assert.ok(back.ok);
+  assert.notEqual(back.lattice.stage?.molecules, held.molecules);
+});
+
+test('a restore refuses a card that is gone rather than quietly dropping it', () => {
+  /*
+    Refusing is what lets the caller tell "the view came back" from "most of it came back". The
+    shell filters to what still exists before asking, so reaching this means a real disagreement
+    about what is on the page.
+  */
+  const start = fixture();
+  const gone = applyOperation(start, { kind: 'restore-stage', stage: { molecules: ['m3', 'nope'], mode: 'single' } });
+  assert.equal(gone.ok, false);
+
+  const twice = applyOperation(start, { kind: 'restore-stage', stage: { molecules: ['m3', 'm3'], mode: 'single' } });
+  assert.equal(twice.ok, false, 'a card cannot be full screen twice over');
+
+  const empty = applyOperation(start, { kind: 'restore-stage', stage: { molecules: [], mode: 'single' } });
+  assert.equal(empty.ok, false, 'an empty stage is not a stage; null is how nothing is said');
+});

@@ -84,7 +84,7 @@ export const chordText = (chord: Chord): string =>
 /** Everything a chord can do here. Adding one means answering what it is called. */
 export const ACTIONS = [
   'palette', 'arrangements', 'forward', 'back', 'launcher', 'settings', 'instruments',
-  'wiring', 'stage', 'leave', 'clear', 'undo', 'redo',
+  'wiring', 'stage', 'leave', 'home', 'clear', 'undo', 'redo',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
@@ -99,6 +99,7 @@ export const ACTION_TITLE: Record<Action, string> = {
   wiring: 'Wiring layer',
   stage: 'Full screen the selected card',
   leave: 'Leave full screen',
+  home: 'Show the desktop, or go back',
   clear: 'Clear the surface',
   undo: 'Undo',
   redo: 'Redo',
@@ -129,6 +130,12 @@ export const DEFAULT_KEYS: Keymap = {
   wiring: { key: 'w', ctrl: true, shift: true },
   stage: { key: 'f', ctrl: true, shift: true },
   leave: { key: 'escape' },
+  /*
+    What GNOME, KDE and Windows all use for "show me my desktop". The same reasoning as the
+    arrangement chords: somebody who already reaches for this will reach for it here, and the
+    return trip being the same key is what every one of those desktops does too.
+  */
+  home: { key: 'd', ctrl: true, alt: true },
   clear: { key: 'd', ctrl: true, shift: true },
   undo: { key: 'z', ctrl: true },
   redo: { key: 'z', ctrl: true, shift: true },

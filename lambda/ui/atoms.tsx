@@ -16,6 +16,7 @@ import { PluginStrip } from './atoms/plugins';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
+import { Notifications } from './Notifications';
 import { LauncherCard, PaletteCard, SettingsCard, ViewsCard } from './cards';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
@@ -116,6 +117,25 @@ export function registerNativeAtoms(): void {
     size: { width: 0.28, height: 0.5, minPixels: { width: 260, height: 180 } },
     repeatable: false,
   }, () => <ViewsCard />);
+
+  registerAtom({
+    /*
+      The notification section.
+
+      A place for attention to persist. The corner is for interrupting and the cards are for
+      saying which work a thing is about; neither survives being dismissed, and dismissing at
+      speed is what people actually do. This is where you look afterwards.
+    */
+    id: 'lambda.notifications',
+    title: 'Notifications',
+    description: 'Everything that has asked for your attention, standing and earlier.',
+    keywords: ['notifications', 'notices', 'alerts', 'attention', 'warnings', 'history', 'bell'],
+    category: 'Lambda',
+    origin: 'native',
+    accepts: {},
+    size: { width: 0.26, height: 0.46, minPixels: { width: 240, height: 160 } },
+    repeatable: false,
+  }, () => <Notifications />);
 
   registerAtom({
     /*

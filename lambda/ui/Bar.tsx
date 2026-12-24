@@ -28,12 +28,13 @@ import { SORTS, type Sort } from '../core/fences';
 import { LAYERS, LAYER_SAYS, LAYER_TITLE } from './layers';
 import { useLatticeStore } from './lattice-state';
 import { shellControls, shellRevision, subscribeShell } from './shell';
+import { attentionRevision, currentNotices, subscribeAttention } from './attention';
 import { APP_MIME } from './apps';
 import { carry } from './ghost';
 import { WindowKeys, dragRegion, noDragRegion, useWindowFrame } from './WindowFrame';
 import {
-  ArrangementsIcon, CloseRegionIcon, CommandsIcon, InstrumentsIcon, ReactorIcon, RedoIcon,
-  SettingsIcon, SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
+  ArrangementsIcon, BellIcon, CloseRegionIcon, CommandsIcon, HomeIcon, InstrumentsIcon,
+  ReactorIcon, RedoIcon, SettingsIcon, SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
 } from './icons';
 
 /**
@@ -107,6 +108,8 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
   const frame = useWindowFrame();
   const { lattice, dispatch, undo, redo, canUndo, canRedo, refusal, clearRefusal } = useLatticeStore();
   useSyncExternalStore(subscribeShell, shellRevision, shellRevision);
+  // And to the notices, for the bell's count: see `attentionRevision` for why it is a number.
+  useSyncExternalStore(subscribeAttention, attentionRevision, () => 0);
   const shell = shellControls();
   /*
     A bar drawn with no shell behind it says so rather than drawing dead buttons. It happens for
@@ -119,9 +122,13 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
   const {
     settingsOpen, selected, snapMode, setSnapMode: onSnapMode, layer, setLayer: onLayer,
     developer, instrumentsOpen, toggleInstruments: onInstruments, summon,
+    goHome, homeHeld, staged,
   } = shell;
 
   const cell = selected ? findCell(lattice, selected) : null;
+  const notices = currentNotices();
+  const standing = notices.length;
+  const loudest = notices.some((notice) => notice.level === 'alert') ? 'alert' : 'notice';
 
   return (
     <header
@@ -138,6 +145,27 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
       <span className="lam-dim mr-2 max-w-[14ch] truncate" style={{ letterSpacing: '0.16em' }}>
         {lattice.name.toUpperCase()}
       </span>
+
+      {/*
+        Home. Leftmost of the controls because it is the broadest of them: everything else in the
+        bar acts on a card or a region, and this one acts on the whole surface.
+
+        Lit while something is held, which is the state worth showing -- it means the key will
+        take you back rather than away, and it is the only way to tell from the desktop that there
+        is anywhere to go back to.
+      */}
+      <Key
+        onClick={goHome}
+        title={homeHeld
+          ? 'Back to what you had full screen'
+          : 'Show the desktop, keeping what you had full screen'}
+        active={homeHeld}
+        disabled={!homeHeld && !staged}
+      >
+        <HomeIcon />
+      </Key>
+
+      <Rule />
 
       <Key onClick={undo} title="Undo" disabled={!canUndo}><UndoIcon /></Key>
       <Key onClick={redo} title="Redo" disabled={!canRedo}><RedoIcon /></Key>
@@ -252,6 +280,37 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
           <InstrumentsIcon />
         </Key>
       )}
+      {/*
+        The bell, carrying what is standing right now.
+
+        A count rather than a dot, because the two facts a glance wants are "is there anything"
+        and "is it one thing or a pile", and a dot answers only the first. Red when anything is at
+        alert, amber otherwise: the same two colours the cards and the corner use, so the colour
+        means the same thing everywhere it appears.
+      */}
+      <Key
+        onClick={() => summon('notifications')}
+        app="notifications"
+        title={standing
+          ? `${standing} asking for attention`
+          : 'Notifications: what has asked for your attention'}
+      >
+        <span className="relative">
+          <BellIcon />
+          {standing > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute -right-1.5 -top-1 min-w-[12px] px-[3px] text-center text-[8px] leading-[12px]"
+              style={{
+                background: loudest === 'alert' ? 'rgb(198 54 44)' : 'rgb(196 142 36)',
+                color: 'rgb(var(--lam-field))',
+              }}
+            >
+              {standing > 9 ? '9+' : standing}
+            </span>
+          )}
+        </span>
+      </Key>
       <Key onClick={() => summon('views')} app="views" title="Arrangements (ctrl-shift-K)">
         <ArrangementsIcon />
       </Key>

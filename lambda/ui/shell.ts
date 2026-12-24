@@ -62,6 +62,18 @@ export interface ShellControls {
   runCommand(id: string): void;
   placeAtom(atom: string): void;
   /**
+   * Set full screen aside to show the desktop, or go back to what was set aside.
+   *
+   * One function because it is one key: which direction it goes is decided by what the surface is
+   * currently doing, not by the caller. See `ui/homecoming` for why the way back is held outside
+   * the document.
+   */
+  goHome(): void;
+  /** Is there something to go back to? What makes the key a toggle rather than a one-way door. */
+  homeHeld: boolean;
+  /** Is anything full screen? Published so the bar can say which way the key will go. */
+  staged: boolean;
+  /**
    * The settings a surface keeps about itself.
    *
    * Here because Settings is a card now, and a card cannot be handed props by the shell. They
@@ -121,6 +133,8 @@ export function publishShell(next: ShellControls): void {
 
 function same(a: ShellControls, b: ShellControls): boolean {
   return a.settingsOpen === b.settingsOpen
+    && a.homeHeld === b.homeHeld
+    && a.staged === b.staged
     && a.instrumentsOpen === b.instrumentsOpen
     && a.developer === b.developer
     && a.layer === b.layer
