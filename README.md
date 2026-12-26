@@ -1,5 +1,7 @@
 # Antimatter
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/exec-software-exec-antimatter-2f92pm?v=34607048016f027b74a6df9ca9027808)](https://m8ven.ai/mcp/exec-software-exec-antimatter-2f92pm?s=readme)
+
 Antimatter is a desktop workspace for coding with local and hosted AI models.
 Open a project, ask a model to make a change, and review the edits, commands,
 and test results alongside the conversation. You can assign a separate model
