@@ -62,14 +62,12 @@ if (!process.versions.electron) {
       assert.equal(await run('document.title'), 'About Antimatter');
       assert.equal(await run('document.querySelector("#description").textContent'), 'Appearance smoke fixture');
       assert.equal(await run('document.querySelector("#release").textContent'), 'Package 1.0.0');
-      // The credits are static markup, so what is worth asserting is that they
-      // reach the page in the roster's order and that no role lost its people.
+      assert.equal(await run('document.querySelector(".makers .lede").textContent'),
+        'Execute Software is a family-owned and operated company.');
       const credited = await run(`Array.from(document.querySelectorAll('.roles > div'))
         .map((row) => [row.querySelector('dt').textContent, row.querySelector('dd').textContent].join(': '))`);
       assert.deepEqual(credited, [
-        'Programming: Eli Young, Nathan Young',
-        'Art: Evie Young',
-        'Human Resources & Operations: Elizabeth Young',
+        'Core team: Eli Young, Elizabeth Young, Evie Young, Nathan Young',
         'Supporting team: George Gilbert, Ryan Nierman',
         'Special thanks: Jennifer Young, Lance Young',
       ]);
