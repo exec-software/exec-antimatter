@@ -113,6 +113,43 @@ the point of installing something is that it is new. Installing a package *expan
 driving it, post-cutoff, with no retraining. This knowledge cannot live in the model, because the
 model shipped first.
 
+### 2.5a Data is shapes, and the system is a harness
+
+The size of the change, stated plainly: this is a C-to-Haskell shift, not a refactor. The unit
+of thought stops being the program -- a fixed executable with an entry point, a window it owns
+and a boundary nobody crosses -- and becomes the shape.
+
+So the system is not a place programs live. It is a **harness**. Programs expose functionality
+(*export this through that*), what sits behind an export is a node, and nodes connect to other
+nodes the way Blueprints and Scratch blocks do. A virtual desktop is a **testbench**: somewhere
+a workflow is assembled out of whole program molecules or out of single pieces pulled from other
+applications.
+
+Data stops being something we organise. Organising it -- folders, formats, import, export, "save
+as" -- was always the overhead of a person being the only thing that could tell what a pile of
+bytes was. With AI as a co-partner rather than a feature inside one of the windows, that is a
+human coping strategy, not infrastructure. **Data is shapes**, and people are already learning to
+see them that way after two years of asking for outcomes instead of operating tools.
+
+The apple is the whole of it. Not the list of what an apple is made of, but: what *is* an apple,
+what does an apple *give* me, how do I *use* this apple somewhere else. Nothing in those three
+questions is about the file it arrived in or the application that wrote it.
+
+And it is the security model, not just the metaphor. Once functionality moves between programs
+the boundary that used to be the process is gone, so the check moves to the edge: every
+connection is a transaction, authenticated and authorised the whole way down through the kernel.
+A permission chain checked at every link is what lets a kit be taken apart safely; a wall round
+a program is what makes taking it apart impossible.
+
+**An entry is a dynamic unit.** Drag it and you get the whole program in its default view. Open
+it and you get what it exposes, piece by piece, with its layouts beside them -- the developer's
+shipped layouts, tagged and often already wired, and your own saved under the same entry. Which
+forces the ordering: the default view of a package is its **pieces**, and the assembled
+application is a layout you can take. A kit whose default is the glued-together model is not a
+kit.
+
+Long version: [LAM-0011](lambda/docs/LAM-0011-programs-are-shapes.md).
+
 ### 2.6 One pool, tagged
 
 Anomalous has no protected directories because it has no meaningful directories. Every file is a
@@ -189,7 +226,8 @@ lambda/ui/        React. Components-only modules are separate from registration 
   installed.ts    Antimatter declaring itself as a package
 lambda/sdk/       specification-only TypeScript. The OS's APIs, pseudo-coded here so the
                   logic is worked out before anything implements it.
-lambda/docs/      LAM-0000..0008. Read LAM-0000 first (scope markers).
+lambda/docs/      LAM-0000..0012. Read LAM-0000 first (scope markers), then LAM-0011
+                  for what a program is here and why the system is a harness.
 src/main/matrix.ts  compiles and runs Matrix programs via the NIL SDK
 ```
 
@@ -239,12 +277,44 @@ Since then: transport between desktops (Send/Receive blocks), fences (a region w
 maintains, roll-up, and the clear-the-surface gesture), the theme specification, the development
 splash with its old-UI/new-UI switch, and `npm run develop`.
 
-Open and wanted, roughly in the order discussed: a command palette as a pinnable, movable card;
-hotkeys for full screen, stage and palette, configurable in settings; the reaction dock sliding
-from any side and merging into the bar; an album-scroll hotkey through arrangements with
-descriptions under each saved view; implementing the theme specification's density and frame
-tokens, which today exist only as a specification; multiple docked full-screen applications,
-which the user named as an open problem rather than a task.
+Since then, the parity pass, which is written up properly in
+[LAM-0010](lambda/docs/LAM-0010-parity.md): everything the application can do is now reachable
+from Lambda. The conversation list searches, pins, groups and files; the application's own
+project tree is a card beside it; the transcript offers all five readings; the conversation area
+carries the runs panel, the subagent sheet, connected chats, diagnostics and the debug overlay;
+the sixteen screens are cards, with the core floating over the editor; plugin actions are
+commands and whatever a plugin draws itself is a card; and the host's own dialogs -- first-run
+setup, delete confirmation, recovery -- render under both shells.
+
+Three things were left out on purpose and are listed as such: the docked prompt, the tool-window
+dock, and the legacy window chrome, each replaced rather than missing.
+
+Of the earlier open list: the palette is a pinnable card, the hotkeys exist and are configurable
+in settings, and arrangements have the album-scroll chord with a description under each saved
+view. Still open: the reaction dock sliding from any side and merging into the bar; the theme
+specification's density and frame tokens, which exist only as a specification; and multiple
+docked full-screen applications, which the user named as an open problem rather than a task.
+
+**Where this ships: Antimatter Next.** Lambda becomes the default interface in Antimatter
+Next, and stays opt-in in Antimatter. Mechanically that is one line -- `chosenShell()` in
+`renderer/src/main.tsx` treats an unset flag as legacy, and Next treats it as Lambda -- but the
+edition does not exist yet, so the line has nowhere to be gated and the flag still ships off.
+
+The splash stays. It began as development scaffolding and earned its place: it is the one
+screen that does not depend on either interface working, which is what makes reverting possible
+when the new one is too broken to show its own settings. In development it asks and remembers;
+elsewhere it is the same screen without the question, which is also the honest answer to a
+launch that takes a second and a half. **The default is whatever was chosen there.** Nothing
+overrides a remembered choice -- not a build, not an edition -- because a choice that does not
+stick is worse than no choice.
+
+**What the migration still needs, as distinct from parity.** `App.tsx` is 2908 lines of which
+only about 140 are either shell -- the rest is shared -- so retiring the legacy branch is cheap,
+but nothing has been retired yet and both are maintained. Until one is retired, the seam has
+tests (`test/lambda-contract.test.ts`) that read both shells' source and fail when a field is
+declared and never filled, when the host hands over something the surface cannot see, or when a
+piece of the conversation is rendered in one shell and not the other -- the three ways the two
+drifted before, each of which failed nothing at the time.
 
 Known rough edges: the stud positions in a docked arrangement are tight even with the six-pixel
 stand-off, because two cards genuinely share a boundary; the Matrix atom runs a compiler and its

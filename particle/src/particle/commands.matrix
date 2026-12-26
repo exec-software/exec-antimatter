@@ -1,0 +1,172 @@
+@pragma once
+book particle
+
+read nil.std.core
+read nil.std.core.option
+read nil.std.io.file
+read nil.std.text.string_utils
+read particle.types
+read particle.provider
+
+!!! The slash commands.
+!!!
+!!! Deliberately few. Every command here is something a person cannot do by
+!!! typing a sentence to the model, which is the test for whether it belongs:
+!!! changing which model answers, seeing what models there are, starting over,
+!!! keeping the conversation, leaving. Anything the model can do is the model's
+!!! job and does not need a command.
+!!!
+!!! Each answers a notice to show in the footer, and sets `leaving` when the
+!!! command was to leave.
+
+!!! Whether a line is a command rather than something to ask.
+public is-command receives spelled as text returns boolean begin paragraph
+    give nil.std.text::starts_with with s being spelled, prefix being "/"
+end paragraph
+
+!!! The word after the slash.
+public command-word receives spelled as text returns text begin paragraph
+    value cut is nil.std.text::index_of with s being spelled, needle being " "
+    when cut is less than 0 then
+        give nil.std.text::substring with s being spelled, start being 1,
+            length being ((nil.std.text::length with s being spelled) minus 1)
+    end when
+    give nil.std.text::substring with s being spelled, start being 1, length being (cut minus 1)
+end paragraph
+
+!!! Everything after the first space.
+public command-rest receives spelled as text returns text begin paragraph
+    value cut is nil.std.text::index_of with s being spelled, needle being " "
+    when cut is less than 0 then
+        give ""
+    end when
+    value tail is nil.std.text::substring with s being spelled, start being (cut plus 1),
+        length being ((nil.std.text::length with s being spelled) minus cut minus 1)
+    give nil.std.text::trim with s being tail
+end paragraph
+
+!!! What /help says.
+!!!
+!!! Shown in the conversation rather than over it. Help that covers the screen
+!!! and then takes it away leaves a person to remember what it said; help in
+!!! the transcript stays where they can scroll back to it.
+public help-text returns text begin paragraph
+    give begin text
+        Commands
+
+          /help            this
+          /models          what the server is holding
+          /model <id>      answer with a different model
+          /clear           start the conversation over
+          /save <path>     write the conversation to a file
+          /quit            leave
+
+        Keys
+
+          Enter            send
+          Backspace        rub out
+          PgUp / PgDn      scroll the conversation
+          Ctrl-C           leave
+
+        Particle talks to one server at a time, named in the top right. Change
+        it in the settings file rather than here, so the change survives.
+    end text
+end paragraph
+
+!!! The conversation as prose, for /save.
+!!!
+!!! Markdown, because what is being saved is a conversation someone will read,
+!!! and the other shapes in reach -- JSON for a machine, NILData for settings --
+!!! are both worse at that. nil.std.markup would check it; this is plain
+!!! enough not to need checking.
+public conversation-as-text receives talk as Session returns text begin paragraph
+    variable built as text is "# Conversation" plus newline plus newline
+    set built to built plus "Model: " plus (talk.profile.model) plus newline
+    set built to built plus "Server: " plus (talk.profile.host) plus ":" plus (formatted "{talk.profile.port}") plus newline plus newline
+
+    value count is the length of (talk.turns)
+    variable scan as number is 0
+    repeat while scan is less than count
+        value said as Turn is (talk.turns) at scan
+        set built to built plus "## " plus (said.role) plus newline plus newline
+        set built to built plus (said.content) plus newline plus newline
+        set scan to scan plus 1
+    end repeat
+    give built
+end paragraph
+
+!!! Run a command. Answers the notice for the footer.
+!!!
+!!! A command that changes the conversation does it here, which is why both
+!!! records are passed: /clear empties the turns and /quit sets `leaving`, and
+!!! neither is something the caller can infer from a message.
+public run-command receives talk as Session, composed as Composing, spelled as text returns text begin paragraph
+    value word is nil.std.text::to_lower with s being (command-word with spelled being spelled)
+    value rest is command-rest with spelled being spelled
+
+    when word equals "quit" or word equals "exit" or word equals "q" then
+        set composed.leaving to true
+        give ""
+    end when
+
+    when word equals "help" or word equals "?" then
+        append (build particle.Turn with role being "system",
+            content being (help-text with nothing), pending being false) to (talk.turns)
+        give ""
+    end when
+
+    when word equals "clear" then
+        set talk.turns to []
+        set composed.scrolled-by to 0
+        give "the conversation was cleared"
+    end when
+
+    when word equals "model" then
+        when (nil.std.text::length with s being rest) equals 0 then
+            give ("answering with " plus (talk.profile.model))
+        end when
+        set talk.profile.model to rest
+        give ("now answering with " plus rest)
+    end when
+
+    when word equals "models" then
+        consider particle::list-models with chosen being (talk.profile)
+            when Result.Error holding why then give ("could not ask the server: " plus why)
+            when Result.Ok holding cards then
+                append (build particle.Turn with role being "system",
+                    content being (models-as-text with cards being cards, talk being talk),
+                    pending being false) to (talk.turns)
+            otherwise give "the server neither answered nor failed"
+        end consider
+        give ""
+    end when
+
+    when word equals "save" then
+        when (nil.std.text::length with s being rest) equals 0 then
+            give "say where: /save <path>"
+        end when
+        consider nil.std.io::write_text with path being rest,
+                content being (conversation-as-text with talk being talk)
+            when Result.Error holding why then give ("could not write " plus rest plus ": " plus why)
+            otherwise give ("written to " plus rest)
+        end consider
+    end when
+
+    give ("no such command: /" plus word plus " · /help lists them")
+end paragraph
+
+!!! The model list as something to read.
+models-as-text receives cards as array of ModelCard, talk as Session returns text begin paragraph
+    value count is the length of cards
+    variable built as text is (formatted "{count} models on ") plus (talk.profile.host) plus ":"
+        plus (formatted "{talk.profile.port}") plus newline plus newline
+    variable scan as number is 0
+    repeat while scan is less than count
+        value card as ModelCard is cards at scan
+        value here is when (card.id) equals (talk.profile.model) give "  ▸ " otherwise give "    " end when
+        set built to built plus here plus (card.id) plus newline
+        set scan to scan plus 1
+    end repeat
+    set built to built plus newline plus "  /model <id> to change which one answers"
+    give built
+end paragraph

@@ -53,6 +53,24 @@ export interface ShippedView {
   build(): Lattice;
   /** The one you get by dragging the package itself onto the surface. */
   default?: boolean;
+  /**
+   * What this arrangement is for, in a word or two.
+   *
+   * The developer's opinion about how to hold their own kit, said out loud: *editing*,
+   * *debugging*, *the pieces*, *as an application*. An IDE would ship one for writing code and
+   * another for chasing a bug, the second with the panels loose and the wiring already made,
+   * and a person choosing between them needs more than two product names to go on.
+   *
+   * Free text for now. The vocabulary is open -- see LAM-0011.
+   */
+  tags?: readonly string[];
+  /**
+   * True for an arrangement somebody made here rather than one that arrived in the package.
+   *
+   * Set by the surface, never by a package. It is what lets a person's own arrangement sit
+   * under the same entry as the developer's without pretending to have shipped with it.
+   */
+  mine?: boolean;
 }
 
 export interface Package {

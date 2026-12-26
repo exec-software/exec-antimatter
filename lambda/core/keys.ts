@@ -83,20 +83,23 @@ export const chordText = (chord: Chord): string =>
 
 /** Everything a chord can do here. Adding one means answering what it is called. */
 export const ACTIONS = [
-  'palette', 'arrangements', 'launcher', 'settings', 'instruments',
-  'wiring', 'stage', 'leave', 'clear', 'undo', 'redo',
+  'palette', 'arrangements', 'forward', 'back', 'launcher', 'settings', 'instruments',
+  'wiring', 'stage', 'leave', 'home', 'clear', 'undo', 'redo',
 ] as const;
 export type Action = (typeof ACTIONS)[number];
 
 export const ACTION_TITLE: Record<Action, string> = {
   palette: 'Commands',
   arrangements: 'Arrangements',
+  forward: 'Next arrangement',
+  back: 'Previous arrangement',
   launcher: 'Installed',
   settings: 'Settings',
   instruments: 'Instruments',
   wiring: 'Wiring layer',
   stage: 'Full screen the selected card',
   leave: 'Leave full screen',
+  home: 'Show the desktop, or go back',
   clear: 'Clear the surface',
   undo: 'Undo',
   redo: 'Redo',
@@ -114,12 +117,25 @@ export type Keymap = Record<Action, Chord>;
 export const DEFAULT_KEYS: Keymap = {
   palette: { key: 'k', ctrl: true },
   arrangements: { key: 'k', ctrl: true, shift: true },
+  /*
+    The chord every Linux desktop already uses to change workspace, for the thing an arrangement
+    most resembles. Borrowed rather than invented: somebody who flicks between two arrangements
+    all day is the person a clever binding costs the most.
+  */
+  forward: { key: 'arrowright', ctrl: true, alt: true },
+  back: { key: 'arrowleft', ctrl: true, alt: true },
   launcher: { key: 'o', ctrl: true },
   settings: { key: ',', ctrl: true },
   instruments: { key: 'i', ctrl: true, shift: true },
   wiring: { key: 'w', ctrl: true, shift: true },
   stage: { key: 'f', ctrl: true, shift: true },
   leave: { key: 'escape' },
+  /*
+    What GNOME, KDE and Windows all use for "show me my desktop". The same reasoning as the
+    arrangement chords: somebody who already reaches for this will reach for it here, and the
+    return trip being the same key is what every one of those desktops does too.
+  */
+  home: { key: 'd', ctrl: true, alt: true },
   clear: { key: 'd', ctrl: true, shift: true },
   undo: { key: 'z', ctrl: true },
   redo: { key: 'z', ctrl: true, shift: true },

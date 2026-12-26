@@ -153,6 +153,24 @@ export function installShipped(): void {
         gives: ['text'],
       },
       {
+        id: 'plugin-strip',
+        atom: 'antimatter.plugin-strip',
+        title: 'Plugin strip',
+        does: 'What plugins add to a toolbar, for the ones that draw their own.',
+      },
+      {
+        id: 'tree',
+        atom: 'antimatter.conversation-tree',
+        title: 'Conversations and projects',
+        does: "The application's own filing, for when the light list is not enough.",
+      },
+      {
+        id: 'status',
+        atom: 'lambda.chat.status',
+        title: 'Turn readout',
+        does: 'Speed, context and failures for the turn in flight.',
+      },
+      {
         id: 'matrix',
         atom: 'lambda.matrix',
         title: 'Matrix program',
@@ -169,26 +187,38 @@ export function installShipped(): void {
     ],
     views: [
       {
-        id: 'antimatter.chat',
-        title: 'Antimatter',
-        says: 'The application as it is: conversations, the transcript and the composer.',
-        build: antimatterLattice,
+        id: 'antimatter.desk',
+        title: 'Desk',
+        says: 'The pieces, loose on the page: the rail, the transcript and the composer, each its own card.',
+        tags: ['the pieces'],
+        build: deskLattice,
         /*
-          What you get by dragging the package itself on. This is the "if I build what the box
-          says, I get the flower" case, and it has to be one gesture or nobody will take the
-          pieces apart later -- the first experience has to be the working thing.
+          The default, and the argument of LAM-0004 and LAM-0011 taken seriously rather than
+          written down and quietly not done.
+
+          It used to be the assembled application, on the reasoning that the first experience
+          has to be the working thing or nobody takes the pieces apart later. That reasoning was
+          sound about the gesture and wrong about the default: a kit whose default is the
+          glued-together model is not a kit, whatever the manifest says, and everyone who opened
+          this saw an application and had no reason to think it was anything else.
+
+          The working thing is still one gesture away -- it is the next entry down, and it is
+          what "Antimatter" means when you ask for it by name. What changed is which of the two
+          you have to ask for.
         */
         default: true,
       },
       {
-        id: 'antimatter.desk',
-        title: 'Desk',
-        says: 'The same application taken apart: the rail, the transcript and the composer as separate cards on the desktop.',
-        build: deskLattice,
+        id: 'antimatter.chat',
+        title: 'Antimatter',
+        says: 'The same pieces assembled: conversations, the transcript and the composer, as one card.',
+        tags: ['as an application'],
+        build: antimatterLattice,
       },
       {
         id: 'antimatter.panes',
         title: 'Panes',
+        tags: ['structure'],
         says: 'Structure first: a rail, a middle split in two, and a second rail.',
         build: panesLattice,
       },

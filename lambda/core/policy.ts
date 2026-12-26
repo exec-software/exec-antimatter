@@ -48,7 +48,28 @@ export type Consequence =
   /** Leaves the machine, or is seen by somebody else. Cannot be taken back once done. */
   | 'outward'
   /** Destroys something a person would have to recreate by hand. */
-  | 'destructive';
+  | 'destructive'
+  /**
+   * Takes the person's attention away from what they chose to be doing.
+   *
+   * The sixth, added when the surface gained a way for a program to pull the view back to the
+   * desktop (see `Escalation` in `core/attention`). None of the first five fitted, and bending
+   * one of them to fit would have been the whole mistake: an interruption is undoable, local and
+   * instantly visible, which is `arrangement` word for word, and it runs no code, so by the
+   * letter of the taxonomy an unattended agent could seize the screen as freely as it can move a
+   * card.
+   *
+   * The thing the first five measure is what a change costs to put back. This one measures
+   * something else -- it costs nothing to put back and takes something that cannot be returned,
+   * which is the person's place in their own work. An agent that may interrupt whenever it
+   * judges the matter important is an agent people learn to distrust, and then an agent whose
+   * genuinely urgent interruption is ignored along with the rest.
+   *
+   * So it is the first consequence that is not about damage. It is about who decides where
+   * somebody is looking, which on a system where agents are co-partners is a question that comes
+   * up constantly and deserves its own word rather than a corner of somebody else's.
+   */
+  | 'interrupt';
 
 export interface Request {
   /** What is being attempted, as the shared command vocabulary names it. */
@@ -90,6 +111,22 @@ const UNATTENDED: Record<Consequence, boolean> = {
   execute: false,
   outward: false,
   destructive: false,
+  /*
+    Not unattended, and the reason differs from the two above it.
+
+    Execution and outward effects are refused because noticing afterwards does not undo them. An
+    interruption is refused for the opposite reason: noticing is the entire effect. An unattended
+    agent judging its own news urgent enough to move somebody's screen is the one actor with no
+    way to know whether this is the fourth time in a minute, and the cost of being wrong lands on
+    every later interruption rather than on this one.
+
+    `grant` is the pressure valve and the reason this is a refusal rather than a prohibition. An
+    agent watching something that genuinely cannot wait -- a build that must not be left broken, a
+    scan that found something live -- is exactly what a person would grant this to, for a while,
+    on purpose. That is a decision they make knowing what it means, which is the difference
+    between a permission and an assumption.
+  */
+  interrupt: false,
 };
 
 export interface Entry {

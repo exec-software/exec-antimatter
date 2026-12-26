@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Antimatter: Particle</title>
+<style>
+  :root { color-scheme: light dark; --ink: #16181d; --quiet: #5d6472; --edge: #d8dce4; --accent: #0b6e99; --panel: #f7f8fa; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e6e9ef; --quiet: #9aa3b2; --edge: #2c313b; --accent: #6cc2e8; --panel: #14171c; }
+  }
+  body { margin: 0 auto; max-width: 46rem; padding: 3rem 1.5rem 6rem; color: var(--ink);
+         font: 16px/1.65 ui-sans-serif, system-ui, sans-serif; }
+  h1 { font-size: 1.9rem; letter-spacing: -0.015em; margin: 0 0 0.25rem; }
+  h2 { font-size: 1.15rem; margin: 2.75rem 0 0.75rem; }
+  p.lede { color: var(--quiet); margin: 0 0 2rem; }
+  table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1rem; }
+  th, td { text-align: left; padding: 0.4rem 0.75rem 0.4rem 0; border-bottom: 1px solid var(--edge);
+           vertical-align: top; }
+  th { color: var(--quiet); font-weight: 600; font-size: 0.85rem; text-transform: uppercase;
+       letter-spacing: 0.04em; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+  td code { color: var(--accent); white-space: nowrap; }
+  pre { background: var(--panel); border: 1px solid var(--edge); border-radius: 6px;
+        padding: 0.9rem 1rem; overflow-x: auto; font-size: 0.88rem; }
+  footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid var(--edge);
+           color: var(--quiet); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+
+<h1>Antimatter: Particle</h1>
+<p class="lede">A terminal for Antimatter: a conversation with a model, and the few things around a conversation that cannot be said to a model.</p>
+
+<h2>Commands</h2>
+<table>
+  <tr><th>Command</th><th>What it does</th></tr>
+  
+  <tr><td><code>particle</code></td><td>Talk to the model, on a surface.</td></tr>
+  
+  <tr><td><code>particle ask &lt;question&gt;</code></td><td>One answer, as plain text, for a pipe.</td></tr>
+  
+  <tr><td><code>particle models</code></td><td>What the server is holding. The chosen one is marked.</td></tr>
+  
+  <tr><td><code>particle doctor</code></td><td>Check the settings and the server, and say what is wrong.</td></tr>
+  
+  <tr><td><code>particle settings</code></td><td>Write a starting settings file, if there is not one.</td></tr>
+  
+  <tr><td><code>particle version</code></td><td>The version.</td></tr>
+  
+  <tr><td><code>particle help</code></td><td>The commands.</td></tr>
+  
+</table>
+
+<h2>Inside a conversation</h2>
+<table>
+  <tr><th>Typed</th><th>What it does</th></tr>
+  
+  <tr><td><code>/help</code></td><td>The commands and keys, in the conversation where you can scroll back to them.</td></tr>
+  
+  <tr><td><code>/models</code></td><td>What the server is holding.</td></tr>
+  
+  <tr><td><code>/model &lt;id&gt;</code></td><td>Answer with a different model, for this conversation.</td></tr>
+  
+  <tr><td><code>/clear</code></td><td>Start the conversation over.</td></tr>
+  
+  <tr><td><code>/save &lt;path&gt;</code></td><td>Write the conversation out as Markdown.</td></tr>
+  
+  <tr><td><code>/quit</code></td><td>Leave.</td></tr>
+  
+</table>
+
+<h2>Keys</h2>
+<table>
+  <tr><th>Key</th><th>What it does</th></tr>
+  
+  <tr><td><code>Enter</code></td><td>Send what is typed.</td></tr>
+  
+  <tr><td><code>Backspace</code></td><td>Rub out a character, not a byte.</td></tr>
+  
+  <tr><td><code>Escape</code></td><td>Clear the line.</td></tr>
+  
+  <tr><td><code>PgUp / PgDn</code></td><td>Scroll the conversation. The footer says how much is below.</td></tr>
+  
+  <tr><td><code>Ctrl-C</code></td><td>While an answer is arriving, stop waiting and keep what arrived. Otherwise, leave.</td></tr>
+  
+</table>
+
+<h2>Settings</h2>
+<p>
+  Settings live in <code>~/.antimatter/particle.nildata</code>, beside Antimatter's own, and are written in
+  NILData. Loading a NILData document never evaluates an expression, expands a variable or imports
+  anything: it is read, not run. A settings file is the thing most likely to have arrived from
+  somewhere else, and a settings format that can execute is a settings format that will.
+</p>
+<table>
+  <tr><th>Key</th><th>Meaning</th></tr>
+  
+  <tr><td><code>name</code></td><td>What to call this provider on screen.</td></tr>
+  
+  <tr><td><code>host, port</code></td><td>Where the model server is.</td></tr>
+  
+  <tr><td><code>model</code></td><td>Which model answers. Empty means Particle will say so rather than guess.</td></tr>
+  
+  <tr><td><code>timeoutMilliseconds</code></td><td>How long to wait. A large local model can think for minutes before its first token.</td></tr>
+  
+  <tr><td><code>systemPrompt</code></td><td>Prepended to every conversation. Empty means none is sent at all.</td></tr>
+  
+</table>
+<p>
+  <code>particle settings</code> writes a starting file, with those comments in it, and never
+  overwrites one that is already there.
+</p>
+
+<h2>One answer, or a conversation</h2>
+<p>
+  <code>particle</code> on its own opens the surface. <code>particle ask</code> writes one answer to
+  standard output as plain text. That is not a flag, because it is not a preference: a full-screen
+  interface drawn into a pipe is an unusable file, and a program that asks which you meant has asked
+  a question it can see the answer to.
+</p>
+<pre><code>particle ask "summarise this" &lt; notes.txt   # plain text, composes
+particle                                    # the surface, when someone is watching</code></pre>
+
+<h2>What it needs</h2>
+<p>
+  A server speaking the chat-completions shape on the host and port in the settings. Every local
+  model server in this house already does: beholdd, llama-server, LM Studio, vLLM.
+  <code>particle doctor</code> checks the settings, reaches the server, and says which of those is
+  wrong when something is.
+</p>
+
+<footer>
+  Antimatter: Particle 0.1.0 &middot; generated from <code>docs/manual.nilhtml</code>
+  by <code>tools/make-docs.matrix</code>. Do not edit the HTML.
+</footer>
+</body>
+</html>

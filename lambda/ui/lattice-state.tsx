@@ -13,8 +13,9 @@ import {
 import { type Lattice, validateLattice } from '../core/lattice';
 import { renameSaved, storedUnderEitherName } from './renamed';
 import {
-  type Library, type View, activeView, addView, libraryOf, openView as openIn, readLibrary,
-  recordActive, removeView as removeIn, renameView as renameIn, searchViews,
+  type Library, type View, activeView, addView, describeView, libraryOf, neighbourView,
+  openView as openIn, readLibrary, recordActive, removeView as removeIn, renameView as renameIn,
+  searchViews,
 } from '../core/library';
 import { type ApplyOptions, type Operation, applyOperation, applyOperations } from '../core/operations';
 import { atomSpec } from './registry';
@@ -73,8 +74,19 @@ export interface LatticeStore {
   views: View[];
   activeId: string;
   open(id: string): void;
+  /**
+   * Open the arrangement one step along the shelf: the album flick.
+   *
+   * A step rather than an id, because the caller is a key press and a key press does not know
+   * what it is going to land on. It also must not: holding the chord sends several presses
+   * before React has re-rendered once, and anything that worked out the destination from the
+   * arrangement it could see would send every one of them to the same place.
+   */
+  flick(step: number): void;
   saveAs(name: string): void;
   rename(id: string, name: string): void;
+  /** What an arrangement is for, in the person's own words. Empty removes it. */
+  describe(id: string, note: string): void;
   remove(id: string): void;
   search(query: string): View[];
 }
@@ -239,6 +251,19 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
     return null;
   }, [forgetHistory]);
 
+  /*
+    One step along the shelf.
+
+    The destination is worked out *inside* the updater, where the library is whatever the last
+    press left behind. Computing it outside, from the `library` this render closed over, is the
+    bug that looks like the key having stopped working: hold the chord and all five repeats read
+    the same arrangement and all five land on its neighbour.
+  */
+  const flick = useCallback((step: number) => {
+    forgetHistory();
+    setLibrary((current) => openIn(current, neighbourView(current, step)));
+  }, [forgetHistory]);
+
   const saveAs = useCallback((name: string) => {
     forgetHistory();
     setLibrary((current) => {
@@ -249,6 +274,10 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
 
   const rename = useCallback((id: string, name: string) => {
     setLibrary((current) => renameIn(current, id, name));
+  }, []);
+
+  const describe = useCallback((id: string, note: string) => {
+    setLibrary((current) => describeView(current, id, note));
   }, []);
 
   const remove = useCallback((id: string) => {
@@ -271,8 +300,9 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
   const store = useMemo<LatticeStore>(() => ({
     lattice, dispatch, dispatchAll, dispatchQuietly, refusal, clearRefusal: () => setRefusal(null),
     undo, redo, canUndo: depths.past > 0, canRedo: depths.future > 0, replace, adopt,
-    views: library.views, activeId: library.activeId, open, saveAs, rename, remove, search,
-  }), [lattice, dispatch, dispatchAll, dispatchQuietly, refusal, undo, redo, depths, replace, adopt, library, open, saveAs, rename, remove, search]);
+    views: library.views, activeId: library.activeId, open, flick, saveAs, rename, describe,
+    remove, search,
+  }), [lattice, dispatch, dispatchAll, dispatchQuietly, refusal, undo, redo, depths, replace, adopt, library, open, flick, saveAs, rename, describe, remove, search]);
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;
 }

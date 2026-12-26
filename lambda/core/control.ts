@@ -46,10 +46,23 @@ export const CONSEQUENCE: Record<Operation['kind'], Consequence> = {
   'stage-molecule': 'arrangement',
   'unstage-molecule': 'arrangement',
   'set-stage-mode': 'arrangement',
+  /*
+    An arrangement like its siblings, which is what lets a notice ask for it unattended.
+
+    Worth being explicit about, because this is the one stage operation a program reaches by
+    itself: `recall` sets the stage aside and this puts it back. Putting somebody back where they
+    were is the gentler half of that round trip -- it is the *interruption* that deserves
+    scepticism, and the interruption is the notice, which is governed where notices are. A
+    restore classified any heavier than this would strand a person on their desktop after an
+    unattended agent pulled them there, which is a worse outcome than the pull.
+  */
+  'restore-stage': 'arrangement',
   'bring-to-front': 'arrangement',
   'raise-card': 'arrangement',
   'merge-molecules': 'arrangement',
   'detach-atom': 'arrangement',
+  'break-molecule': 'arrangement',
+  'gather-molecules': 'arrangement',
   'resize-split': 'arrangement',
   'set-arrangement': 'arrangement',
   'convert-cell': 'arrangement',

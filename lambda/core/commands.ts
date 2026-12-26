@@ -20,9 +20,23 @@ export interface CommandContext {
   selected: string | null;
   canUndo: boolean;
   canRedo: boolean;
+  /**
+   * How many arrangements are on the shelf.
+   *
+   * Only so that flicking to the next one can hide itself when there is no next one. A command
+   * that is visible and does nothing reads as broken, which is the whole reason `available`
+   * exists -- and the count is the one thing about the shelf a command needs to know.
+   */
+  arrangements?: number;
   /** The card filling the surface, if one is. */
   /** The cards filling the surface, if any are. */
   staged?: readonly string[];
+  /** The card the person last touched, which is what a command about "this card" means. */
+  card?: string | null;
+  /** Whether that card holds a region rather than atoms, which is the only kind that can break apart. */
+  cardIsLayout?: boolean;
+  /** The other cards sharing a page with it, which is the set "put these together" means. */
+  siblings?: readonly string[];
 }
 
 /** Ids for the parts a command invents. Short, and unique enough for one surface. */
@@ -32,7 +46,10 @@ const fresh = (prefix: string): string =>
 export interface CommandEffect {
   /** Changes to apply, in order. */
   operations?: Operation[];
-  /** Something only the shell can do: 'undo' | 'redo' | 'reactor' | 'clear-surface' | 'legacy' | 'forget' | a preset id. */
+  /**
+   * Something only the shell can do: 'undo' | 'redo' | 'reactor' | 'clear-surface' | 'legacy' |
+   * 'forget' | 'next-arrangement' | 'previous-arrangement' | a preset id.
+   */
   shell?: string;
   /** A whole arrangement to adopt. */
   lattice?: Lattice;
@@ -40,11 +57,39 @@ export interface CommandEffect {
 
 export interface Command extends Searchable {
   /** False hides it: a command that cannot run now is worse than absent, because it reads as broken. */
+  /**
+   * What this acts on, if it acts on one thing you can point at.
+   *
+   * Only the context menu reads it, and it is the reason that menu needs no list of its own: a
+   * right-click has a subject, so the menu is the commands whose subject is what is under the
+   * pointer. A command that changes the whole surface -- loading an arrangement, switching the
+   * theme -- names nothing here and stays in the palette, where you went looking for it.
+   */
+  subject?: 'cell' | 'card';
   available(context: CommandContext): boolean;
   run(context: CommandContext): CommandEffect;
 }
 
 const needsCell = (context: CommandContext) => context.selected !== null;
+
+/**
+ * Commands contributed from outside this file, by source.
+ *
+ * The palette is where an action goes when the interface that used to hold it is gone. Lambda
+ * draws no menu bar and no toolbar, so a plugin's actions -- which the legacy shell put in both
+ * -- would otherwise have nowhere at all to appear, and a plugin contributing only actions would
+ * be installed, running and completely unreachable.
+ *
+ * Keyed by source so re-adopting replaces rather than piles up, and so a plugin switched off
+ * takes its commands with it. Same shape as the package and atom registries, for the same
+ * reason: topology stays out of this repository.
+ */
+const adopted = new Map<string, readonly Command[]>();
+
+export function adoptCommands(source: string, list: readonly Command[]): void {
+  if (list.length === 0) adopted.delete(source);
+  else adopted.set(source, list);
+}
 
 /**
  * Built fresh per call rather than held as a constant, so a command's availability is always
@@ -54,6 +99,7 @@ export function commands(): Command[] {
   const list: Command[] = [
     {
       id: 'lattice.split-across',
+      subject: 'cell',
       title: 'Split across',
       description: 'Divide the selected region left and right.',
       category: 'Arrangement',
@@ -63,6 +109,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.split-down',
+      subject: 'cell',
       title: 'Split down',
       description: 'Divide the selected region top and bottom.',
       category: 'Arrangement',
@@ -72,6 +119,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.close-cell',
+      subject: 'cell',
       title: 'Close this region',
       description: 'Remove the selected region and give its space to its neighbour.',
       category: 'Arrangement',
@@ -81,6 +129,7 @@ export function commands(): Command[] {
     },
     {
       id: 'lattice.as-field',
+      subject: 'cell',
       title: 'Make this region a field',
       description: 'Place things freely, where you drop them.',
       category: 'Arrangement',
@@ -88,11 +137,42 @@ export function commands(): Command[] {
       available: needsCell,
       run: ({ selected }) => ({ operations: [{ kind: 'convert-cell', cell: selected!, to: 'field' }] }),
     },
+    {
+      id: 'lattice.break-apart',
+      subject: 'card',
+      title: 'Break this card apart',
+      description: 'Put the pieces on the page where they already are, and keep the card no longer.',
+      category: 'Cards',
+      keywords: ['break', 'apart', 'ungroup', 'split', 'scatter', 'unmerge', 'free', 'widgets'],
+      /*
+        Cards could be snapped together and never taken apart, which is half a gesture. Offered
+        only for a card that holds a region, because that is the only kind with pieces to put
+        back -- a card of atoms is `detach-atom`'s question.
+      */
+      available: (context) => !!context.card && context.cardIsLayout === true,
+      run: ({ card }) => ({ operations: [{ kind: 'break-molecule', molecule: card! }] }),
+    },
+    {
+      id: 'lattice.gather',
+      subject: 'card',
+      title: 'Put the cards on this page together',
+      description: 'One card holding the lot, in the arrangement they are already in.',
+      category: 'Cards',
+      keywords: ['gather', 'together', 'group', 'merge', 'collect', 'assemble', 'combine'],
+      /*
+        The other half of breaking apart. The set is every card on the page rather than a
+        selection, because there is no way to select several -- and because the page is the
+        unit somebody taking a desk apart was working with in the first place.
+      */
+      available: (context) => (context.siblings?.length ?? 0) > 1,
+      run: ({ siblings }) => ({ operations: [{ kind: 'gather-molecules', molecules: siblings! }] }),
+    },
   ];
 
   for (const arrangement of ['stack', 'columns', 'grid', 'hex'] as const) {
     list.push({
       id: `lattice.tile-${arrangement}`,
+      subject: 'cell' as const,
       title: {
         stack: 'Tile in a stack', columns: 'Tile in columns',
         grid: 'Tile in a grid', hex: 'Tile as a honeycomb',
@@ -116,6 +196,7 @@ export function commands(): Command[] {
   list.push(
     {
       id: 'card.layout',
+      subject: 'cell',
       title: 'Add a layout card',
       description: 'A card that holds a region of its own, so a dashboard can house other dashboards.',
       category: 'Cards',
@@ -147,6 +228,7 @@ export function commands(): Command[] {
     },
     {
       id: 'card.leave-full-screen',
+      subject: 'card',
       title: 'Leave full screen',
       description: 'Put the card back where it was on the page.',
       category: 'Cards',
@@ -203,6 +285,24 @@ export function commands(): Command[] {
       keywords: ['views', 'arrangements', 'overview', 'saved', 'dashboards', 'activities', 'switch'],
       available: () => true,
       run: () => ({ shell: 'views' }),
+    },
+    {
+      id: 'shell.next-arrangement',
+      title: 'Next arrangement',
+      description: 'Flick to the one after this on the shelf, without opening the overview.',
+      category: 'Arrangements',
+      keywords: ['next', 'forward', 'switch', 'arrangement', 'album', 'workspace', 'cycle'],
+      available: (context) => (context.arrangements ?? 0) > 1,
+      run: () => ({ shell: 'next-arrangement' }),
+    },
+    {
+      id: 'shell.previous-arrangement',
+      title: 'Previous arrangement',
+      description: 'Flick back to the one before this on the shelf.',
+      category: 'Arrangements',
+      keywords: ['previous', 'back', 'switch', 'arrangement', 'album', 'workspace', 'cycle'],
+      available: (context) => (context.arrangements ?? 0) > 1,
+      run: () => ({ shell: 'previous-arrangement' }),
     },
     {
       id: 'stage.split',
@@ -280,6 +380,8 @@ export function commands(): Command[] {
       run: () => ({ lattice: preset.build() }),
     });
   }
+
+  for (const contributed of adopted.values()) list.push(...contributed);
 
   return list;
 }

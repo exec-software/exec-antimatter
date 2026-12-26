@@ -42,7 +42,7 @@ import { atomGeneration, canRevertAtom, catalogue, revertAtom } from './registry
 import { reloadHealth, reloads } from './reloads';
 import { clearNotice, currentNotices, raiseNotice } from './attention';
 import { entries, note } from './journal';
-import type { Notice } from '../core/attention';
+import { interrupts, subdued, type Notice } from '../core/attention';
 
 /**
  * Who is driving, when the caller does not say.
@@ -108,6 +108,19 @@ export interface BoundHarness {
   inspect: Control['inspect'];
   apply(operation: Operation): ReturnType<Control['apply']>;
   ledger: Control['ledger'];
+  /**
+   * Say that something needs looking at, as this actor.
+   *
+   * Declared here and not only implemented, because a method the type does not mention is a
+   * method nobody calls: an agent reads `BoundHarness` to find out what it may do, and the
+   * governed path being invisible would leave the ungoverned one on the unbound harness as the
+   * only one anybody could find. That is how a permission check ends up optional in practice
+   * while looking mandatory in the source.
+   *
+   * Differs from `Harness.notice` in exactly one way: an escalation that moves the view is put
+   * to the policy first, and turned down to `flash` if this actor may not interrupt.
+   */
+  notice(notice: Omit<Notice, 'at'> & { at?: number }): void;
 }
 
 /**
@@ -241,6 +254,28 @@ export function createHarness(
         inspect: driver.inspect,
         apply: (operation: Operation) => driver.apply(operation, bound),
         ledger: driver.ledger,
+        /*
+          A notice from this actor, governed.
+
+          `notice` on the unbound harness is ungoverned, like the rest of it -- the unbound
+          handle is the surface's own, and the surface is `host`. What goes through here has said
+          who it is, and an escalation that moves the view is the one thing a notice can ask for
+          that the permission model has an opinion about.
+
+          Turned down rather than refused: see `subdued`. The news still arrives either way, so a
+          program that overreached is not also silenced about whatever it was reporting, and the
+          ledger carries the fact that it asked.
+        */
+        notice: (notice: Omit<Notice, 'at'> & { at?: number }) => {
+          if (!interrupts(notice.escalate)) { raiseNotice(notice); return; }
+          const verdict = policy.decide({
+            operation: `attention.${notice.escalate}`,
+            consequence: 'interrupt',
+            actor: bound,
+            detail: { key: notice.key, level: notice.level, escalate: notice.escalate },
+          });
+          raiseNotice(verdict.allowed ? notice : subdued({ at: Date.now(), ...notice }));
+        },
       };
     },
   };

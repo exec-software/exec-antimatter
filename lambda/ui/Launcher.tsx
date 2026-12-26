@@ -21,7 +21,10 @@
  */
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { type Block, type ShippedView, defaultView, search, packagesRevision, subscribePackages } from '../core/packages';
+import { layoutsRevision, myLayouts, removeLayout, saveLayout, subscribeLayouts } from './myLayouts';
+import { findMolecule } from '../core/lattice';
 import { useLatticeStore } from './lattice-state';
+import { Properties } from './Properties';
 import { catalogue, subscribeCatalogue } from './registry';
 import { searchAtoms } from '../core/atom';
 import { CloseIcon } from './icons';
@@ -55,29 +58,71 @@ function BlockRow({ block, onPlace }: { block: Block; onPlace(block: Block): voi
   );
 }
 
-function ViewRow({ view, onOpen }: { view: ShippedView; onOpen(view: ShippedView): void }) {
+/*
+  A layout, with what it is for beside it.
+
+  `tags` is the developer saying what their own arrangement is *for* -- editing, debugging, the
+  pieces -- which is the thing somebody choosing between two of them actually needs and which
+  two product names do not give. See LAM-0011.
+*/
+function ViewRow({ view, onOpen, onForget }: {
+  view: ShippedView;
+  onOpen(view: ShippedView): void;
+  onForget?(view: ShippedView): void;
+}) {
   return (
-    <li>
+    <li className="group/row flex items-baseline">
       <button
         type="button"
         onClick={() => onOpen(view)}
-        className="flex w-full items-baseline gap-2 px-2 py-1 text-left transition-colors hover:bg-[rgb(var(--lam-ink)/0.05)]"
+        className="flex min-w-0 flex-1 items-baseline gap-2 px-2 py-1 text-left transition-colors hover:bg-[rgb(var(--lam-ink)/0.05)]"
       >
         <span className="w-[120px] shrink-0 truncate text-[11px]">
           {view.title}
           {view.default && <span className="ml-1 text-[9px] uppercase tracking-wider lam-dim">default</span>}
         </span>
         <span className="min-w-0 flex-1 truncate text-[11px] lam-dim">{view.says}</span>
+        {view.tags?.map((tag) => (
+          <span
+            key={tag}
+            className="shrink-0 text-[9px] uppercase tracking-wider"
+            style={{ color: 'rgb(var(--lam-ink-dim))', boxShadow: 'inset 0 0 0 1px rgb(var(--lam-line) / 0.35)', padding: '0 4px' }}
+          >
+            {tag}
+          </span>
+        ))}
       </button>
+      {onForget && (
+        <button
+          type="button"
+          title="Forget this layout"
+          aria-label="Forget this layout"
+          className="shrink-0 px-2 text-[10px] opacity-0 group-hover/row:opacity-100 hover:text-[rgb(var(--lam-accent))]"
+          onClick={() => onForget(view)}
+        >
+          ×
+        </button>
+      )}
     </li>
   );
 }
 
-export function Launcher({ open, onClose, target, home = 'overlay' }: {
+export function Launcher({ open, onClose, target, focused, home = 'overlay' }: {
   open: boolean;
   onClose(): void;
   /** The selected cell, if there is one: a piece should land where you were looking. */
   target: string | null;
+  /**
+   * The card you last touched, whose properties this leads with.
+   *
+   * LAM-0005 says the pane *becomes* that card's properties and goes back to being the catalogue
+   * when nothing is focused. Softened here to leading with them, because the two are not
+   * exclusive in practice: the commonest reason this is open at all is to put another piece next
+   * to the one you are looking at, and a pane that hid the catalogue the moment you touched a
+   * card would make that impossible. The ordering carries the same claim -- what you are looking
+   * at comes first.
+   */
+  focused?: string | null;
   /**
    * Which home this is drawing in.
    *
@@ -89,6 +134,7 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
   home?: 'overlay' | 'card';
 }) {
   const { dispatch, adopt, lattice } = useLatticeStore();
+  const card = focused ? findMolecule(lattice, focused)?.molecule ?? null : null;
   const [query, setQuery] = useState('');
   const [opened, setOpened] = useState<string | null>(null);
   /*
@@ -98,6 +144,8 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
   const packageRevision = useSyncExternalStore(subscribePackages, packagesRevision, packagesRevision);
   const found = useMemo(() => search(query), [query, packageRevision]);
   const specs = useSyncExternalStore(subscribeCatalogue, catalogue, catalogue);
+  /* Yours, filed under the package they are of, redrawn when you save or forget one. */
+  useSyncExternalStore(subscribeLayouts, layoutsRevision, layoutsRevision);
   /*
     Atoms no package claims.
 
@@ -176,6 +224,20 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
         )}
       </header>
 
+      {/*
+        What you are looking at, before what you could add.
+
+        An atom's schema has always been there and nothing could write to it: see
+        `Properties.tsx`. This is where it is reachable from, because the pane that answers
+        "what about this thing" and the pane that answers "what could be here" are the same pane
+        in LAM-0005, and building two would be two places to look for one control.
+      */}
+      {card && (
+        <div className="shrink-0" style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.2)' }}>
+          <Properties molecule={card} lattice={lattice} />
+        </div>
+      )}
+
       <div className="min-h-0 flex-1 p-3">
         {found.length === 0 && unclaimed.length === 0 && (
           <p className="text-[11px] lam-dim">Nothing installed matches that.</p>
@@ -183,6 +245,7 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
         {found.map(({ pack, blocks, views }) => {
           const isOpen = opened === pack.id || query.trim().length > 0;
           const main = defaultView(pack);
+          const mine = myLayouts(pack.id);
           return (
             <article key={pack.id} className="mb-3" style={{ boxShadow: 'inset 0 0 0 1px rgb(var(--lam-line) / 0.2)' }}>
               <header className="flex items-baseline gap-2 px-2 py-1.5">
@@ -212,9 +275,45 @@ export function Launcher({ open, onClose, target, home = 'overlay' }: {
                 <div style={{ borderTop: '1px solid rgb(var(--lam-line) / 0.15)' }}>
                   {views.length > 0 && (
                     <>
-                      <h3 className="px-2 pt-1.5 text-[9px] uppercase tracking-wider lam-dim">Arrangements it ships</h3>
+                      <h3 className="px-2 pt-1.5 text-[9px] uppercase tracking-wider lam-dim">
+                        Layouts it ships — the authors&rsquo; opinion about how to hold it
+                      </h3>
                       <ul className="pb-1">{views.map((view) => <ViewRow key={view.id} view={view} onOpen={openView} />)}</ul>
                     </>
+                  )}
+                  {/*
+                    Yours, under the same entry.
+
+                    Filed here rather than on the shelf because this is where you will look for
+                    it: an arrangement made because none of theirs suited is plainly *about* this
+                    package. See LAM-0011.
+                  */}
+                  <h3 className="flex items-baseline gap-2 px-2 pt-1.5 text-[9px] uppercase tracking-wider lam-dim">
+                    <span>Your layouts</span>
+                    <button
+                      type="button"
+                      className="ml-auto normal-case tracking-normal hover:text-[rgb(var(--lam-accent))]"
+                      title={`Save the page as it is now, under ${pack.title}`}
+                      onClick={() => saveLayout(pack.id, `${pack.title} — mine`, lattice)}
+                    >
+                      save the page here
+                    </button>
+                  </h3>
+                  {mine.length === 0 ? (
+                    <p className="px-2 pb-1 text-[11px] lam-dim">
+                      None yet. Arrange the page how you want it and save it here.
+                    </p>
+                  ) : (
+                    <ul className="pb-1">
+                      {mine.map((view) => (
+                        <ViewRow
+                          key={view.id}
+                          view={view}
+                          onOpen={openView}
+                          onForget={(entry) => removeLayout(entry.id)}
+                        />
+                      ))}
+                    </ul>
                   )}
                   {blocks.length > 0 && (
                     <>

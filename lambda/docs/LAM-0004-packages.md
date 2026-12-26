@@ -124,6 +124,21 @@ definitions loaded when the thing they define arrives.
 > would ship is not settled. Noted here as the hook, because the manifest has to leave room for
 > it rather than have it bolted on later.
 
+### Data was a filing problem, and the filing was for us
+
+The thing that made "application" necessary was that data had to be organised, and organising it
+was work only a person could do. Folders, formats, import, export: a century of interface design
+is the overhead of a human being the only one who could tell what a pile of bytes was.
+
+That is no longer true, and it changes what a package is for. Data is **shapes** — what a thing
+is, what it gives, what it takes — and those three answers are enough for a person, an agent or
+another program to use something without being told which application made it. The apple
+question, not the list of what an apple is made of: what is it, what does it give me, how do I
+use it somewhere else.
+
+[LAM-0011](LAM-0011-programs-are-shapes.md) is the long version, including why this has to be
+the security model as well.
+
 ## An application is a package of modules
 
 The model is the one phones already use, and the one desktops never adopted. An application is not
@@ -272,6 +287,26 @@ That is the whole argument for building Lambda inside Antimatter instead of star
 operating system: the shapes get tested against something real, by somebody using it daily, long
 before anything depends on them. The parts that cannot be tested here are marked application or
 desktop scope in [LAM-0000](LAM-0000-scope.md) -- and the list of those is shorter than it looks.
+
+## An entry is a dynamic unit
+
+A package in the launcher is not an icon that starts something. It answers the two questions
+above at two ends, by two gestures:
+
+- **Drag it onto the surface** and you get the whole thing in its default view, working on
+  arrival. Somebody who wants Antimatter wants Antimatter.
+- **Open it** and you get what it exposes, piece by piece, with its layouts beside them.
+
+A **shipped layout** is the developer's arrangement: configured, tagged, pieces placed and
+often already wired. The traditional Antimatter — rail, transcript, composer — is one of these
+rather than a privileged mode, which is the whole argument of this document arriving from the
+other side: the developer's arrangement is an opinion about how to arrange the kit, usually a
+good one, and still only one. A **user layout** is yours, saved under the same entry for when
+none of theirs suit.
+
+Which forces the ordering to be honest. **The default view of a package is its pieces**, and the
+assembled application is a layout you can take. A kit whose default is the glued-together model
+is not a kit, whatever the manifest says.
 
 ## Order of work
 

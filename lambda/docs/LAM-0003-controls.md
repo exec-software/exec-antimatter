@@ -61,6 +61,66 @@ and promoting a few of them into the bar costs nothing but the choosing.
 The choosing is the open question. A bar with every panel in it is a tool bar, which is the thing
 this interface is supposed to be an argument against.
 
+## The menu under the pointer
+
+A right-click opens the commands that act on what is under it. It holds no list of its own: a
+command already says what it is called, what group it is in, whether it applies right now and --
+since this -- what it acts on, so a second list kept beside the first would be a second
+description free to disagree with it. Same rule as the plugin packages and the host pages.
+
+`subject` is the whole of the addition. `'cell'` or `'card'` means the command is about
+something you can point at and belongs in the menu; naming nothing means it changes the surface
+rather than a part of it, and stays in the palette where you went looking for it on purpose. The
+first version filtered by category instead and offered eighteen things, five of which replaced
+the whole arrangement -- a menu that answers every question is a menu you read instead of use.
+
+This is how a division gets deleted. Splitting a region was two clicks and undoing it meant
+selecting the region first and knowing that clicking it had selected it; the command existed and
+was, for practical purposes, unreachable. A right-click names its own subject, which is the one
+thing a right-click is unambiguous about.
+
+It does not take the gesture inside a card, in a text field, or over a selection. A guest
+application has its own menus and the browser has one of its own, and helping ourselves to the
+gesture everywhere would be Lambda taking something it does not own. The strip, the edges and
+the page are Lambda's; the inside of a card is not.
+
+**Keys belong to the menu, not to the window.** The first version listened on the window with
+capture, so Enter ran whatever was highlighted wherever the keystroke was aimed -- press Enter
+in the composer with a menu open behind it and the surface splits itself in two. It did exactly
+that, to a real arrangement, during testing. A menu that can act on a keystroke meant for
+something else is worse than a menu with no keys at all, and this one offers to cut a page
+apart. It takes focus when it opens, handles its own keys, and closes when focus leaves.
+
+## A key in the bar is an entry, not a button
+
+Each key along the right of the bar is an application entry in the sense LAM-0011 means it: a
+dynamic unit. It answers two gestures, and the answers differ on purpose.
+
+**Click it and it comes onto the page.** Where depends on where your work is, which is the whole
+of the rule:
+
+| You are | It arrives | Because |
+| --- | --- | --- |
+| With an application full screen | Over the top, as a card you can move | Taking the screen away to show somebody a terminal is the behaviour being replaced |
+| In free mode | Emplaced into the page itself | The page *is* the work, so a tool belongs on it rather than over it |
+| Having asked for panes | In a drawer down the right | The one answer that disturbs nothing, for somebody who thinks of these as drawers |
+
+A card arriving over a full-screen application is kept above it explicitly. This is not a detail:
+a card placed on the page while something is staged is *behind* it, so without that the gesture
+looks like it did nothing at all, which is the worst failure a control can have.
+
+**Drag it and it is always a floating card**, wherever you let go. A drag is a statement about
+placement, and a rule about the current mode that overrode it would make one gesture mean two
+things. It carries its own kind rather than a plain atom, because a plain atom dropped against a
+region divides it, and "put this here" must never sometimes mean "rebuild this region".
+
+An entry naming more than one atom arrives as **one molecule**, not several cards. It is one
+thing with parts. Handing somebody three loose cards would be the kit argument misapplied: a kit
+is pieces you *may* take apart, not pieces you are handed loose.
+
+The chords are unchanged and still summon the overlay form. A thing you want for four seconds and
+a thing you want beside your work are different wants, and the surface now has a gesture for each.
+
 ## Where this is going
 
 Anomalous's desktop layer takes this whole folder, not just the lattice. The controls are part of

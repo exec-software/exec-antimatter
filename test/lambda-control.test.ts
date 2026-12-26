@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { createPolicy } from '../lambda/core/policy';
-import { control, inspect } from '../lambda/core/control';
+import { CONSEQUENCE, control, inspect } from '../lambda/core/control';
 import { antimatterLattice, defaultLattice, deskLattice } from '../lambda/core/presets';
 import { atomSpec } from '../lambda/ui/registry';
 import { registerNativeAtoms } from '../lambda/ui/atoms';
@@ -202,4 +202,50 @@ test('no card in the free desktop opens below its own minimum', () => {
     checked += 1;
   }
   assert.equal(checked, root.placements.length, 'every card was actually measured');
+});
+
+test('an unattended agent may rearrange a surface but not seize it', () => {
+  /*
+    The distinction the sixth consequence exists to draw. Moving a card and pulling the view back
+    to the desktop are both instantly visible and both trivially undone, so by the measure the
+    other five use -- what it costs to put back -- they are the same act. They are not: one
+    changes the arrangement, the other decides where a person is looking.
+  */
+  const policy = createPolicy();
+  const agent = { kind: 'agent' as const, id: 'watcher', attended: false };
+  assert.equal(policy.check({ operation: 'lattice.move-molecule', consequence: 'arrangement', actor: agent }).allowed, true);
+  assert.equal(policy.check({ operation: 'attention.recall', consequence: 'interrupt', actor: agent }).allowed, false);
+  assert.equal(policy.check({ operation: 'attention.stage', consequence: 'interrupt', actor: agent }).allowed, false);
+});
+
+test('an attended agent may interrupt, because somebody is there to be interrupted', () => {
+  const policy = createPolicy();
+  const agent = { kind: 'agent' as const, id: 'watcher', attended: true };
+  assert.equal(policy.check({ operation: 'attention.recall', consequence: 'interrupt', actor: agent }).allowed, true);
+});
+
+test('a person can grant an unattended agent the right to interrupt', () => {
+  /*
+    The pressure valve, and the reason this is a refusal rather than a prohibition. An agent
+    watching something that genuinely cannot wait is exactly what somebody would grant this to,
+    knowing what it means.
+  */
+  const policy = createPolicy();
+  const agent = { kind: 'agent' as const, id: 'watcher', attended: false };
+  policy.grant('attention.recall', { kind: 'person' });
+  assert.equal(policy.check({ operation: 'attention.recall', consequence: 'interrupt', actor: agent }).allowed, true);
+  assert.equal(
+    policy.check({ operation: 'attention.stage', consequence: 'interrupt', actor: agent }).allowed, false,
+    'a grant is for the thing granted, not for interrupting in general',
+  );
+});
+
+test('restoring a stage is an arrangement, so a recall can always be undone', () => {
+  /*
+    Deliberate and worth a test: were the restore classified any heavier than the pull, an
+    unattended agent granted the right to interrupt could pull somebody to their desktop and then
+    be refused the return, which is a worse place to leave them than where they started.
+  */
+  assert.equal(CONSEQUENCE['restore-stage'], 'arrangement');
+  assert.equal(CONSEQUENCE['unstage-molecule'], 'arrangement');
 });

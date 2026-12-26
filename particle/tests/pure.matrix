@@ -1,0 +1,110 @@
+book particle.tests
+
+read nil.std.core
+read nil.std.core.option
+read nil.std.text.string_utils
+read nil.std.nildata.nildata
+read nilshell.types
+read particle.types
+read particle.settings
+read particle.provider
+read particle.commands
+read particle.chat
+
+!!! Everything about Particle that is a function of its arguments.
+!!!
+!!! What is checked here is the part that is wrong silently: a JSON body with
+!!! an unescaped quote in it is a request a server rejects with a message about
+!!! column 94, and a transcript laid out one row short is a conversation with a
+!!! line missing. Both look like the model's fault.
+
+a-session receives model as text returns Session begin paragraph
+    give build particle.Session with
+        turns being [],
+        profile being (build particle.Profile with
+            name being "test", host being "127.0.0.1", port being 6767,
+            model being model, timeout-ms being 1000, system-prompt being ""),
+        started-at being 0, tokens-sent being 0, last-error being ""
+end paragraph
+
+main returns number begin paragraph
+    !!! Escaping. A quote, a backslash and a newline are the three that break a
+    !!! request, and a tab and a control byte are the two that break it quietly.
+    value plain is particle::as-json-text with content being "hello"
+    value quoted is particle::as-json-text with content being (quote plus "q" plus quote)
+    value broken is particle::as-json-text with content being ("a" plus newline plus "b")
+    value tabbed is particle::as-json-text with content being ("a" plus tab plus "b")
+    value controlled is particle::as-json-text with content being (nil.std.text::from_byte with code being 1)
+    value wide is particle::as-json-text with content being "caf日"
+    say formatted "plain [{plain}]"
+    say formatted "quote [{quoted}]"
+    say formatted "newline [{broken}]"
+    say formatted "tab [{tabbed}]"
+    say formatted "control [{controlled}]"
+    say formatted "utf8 [{wide}]"
+
+    !!! A body is JSON, and the proof is that a JSON parser reads it back.
+    variable talk as Session is a-session with model being "a-model"
+    evaluate particle::add-turn with talk being talk, role being "user",
+        content being (quote plus "quoted" plus quote), pending being false
+    value body is particle::build-body with talk being talk, streaming being (particle::WHOLE-ANSWER with nothing)
+    consider nil.std.nildata::from_json with source being body
+        when Result.Ok holding root then say "body parses as JSON"
+        when Result.Error holding why then say formatted "body is not JSON: {why}"
+        otherwise say "body neither parsed nor failed"
+    end consider
+    value wanted is quote plus "stream" plus quote plus ":false"
+    value says-so is nil.std.text::contains with s being body, needle being wanted
+    say formatted "body says stream false [{says-so}]"
+
+    !!! Commands.
+    value is-one is particle::is-command with spelled being "/model x"
+    value is-not is particle::is-command with spelled being "model x"
+    value word-of is particle::command-word with spelled being "/model laguna"
+    value word-alone is particle::command-word with spelled being "/clear"
+    value rest-of is particle::command-rest with spelled being "/model  laguna-xs "
+    value rest-none is particle::command-rest with spelled being "/clear"
+    say formatted "command [{is-one}]"
+    say formatted "not command [{is-not}]"
+    say formatted "word [{word-of}]"
+    say formatted "word alone [{word-alone}]"
+    say formatted "rest [{rest-of}]"
+    say formatted "rest empty [{rest-none}]"
+
+    !!! /model changes which model answers, and nothing else.
+    variable composed as Composing is build particle.Composing with
+        typed being "", caret-at being 0, scrolled-by being 0, waiting being false,
+        waiting-since being 0, notice being "", leaving being false
+    value said is particle::run-command with talk being talk, composed being composed, spelled being "/model other"
+    say formatted "after /model [{talk.profile.model}] notice [{said}]"
+    value left is particle::run-command with talk being talk, composed being composed, spelled being "/quit"
+    say formatted "after /quit leaving [{composed.leaving}]"
+    value unknown is particle::run-command with talk being talk, composed being composed, spelled being "/nope"
+    say formatted "unknown [{unknown}]"
+
+    !!! The transcript. A turn is a speaker row plus its wrapped content, and
+    !!! turns are separated by one blank row.
+    variable two as Session is a-session with model being "m"
+    evaluate particle::add-turn with talk being two, role being "user", content being "short", pending being false
+    evaluate particle::add-turn with talk being two, role being "assistant",
+        content being "a reply long enough to need two rows at this width, which is the case worth checking",
+        pending being false
+    value shown is particle::transcript-rows with talk being two, width being 40
+    say formatted "rows {the length of (shown.lines)}"
+    variable scan as number is 0
+    repeat while scan is less than (the length of (shown.lines))
+        say formatted "{scan}|{(shown.roles) at scan}|{(shown.lines) at scan}"
+        set scan to scan plus 1
+    end repeat
+
+    !!! The settings template has to be loadable by the loader that will meet
+    !!! it. A template that does not parse is a first run that fails.
+    value template is particle::settings-template with chosen being (particle::default-profile with nothing)
+    consider nil.std.nildata::loads with source being template
+        when Result.Ok holding root then say "the settings template parses"
+        when Result.Error holding why then say formatted "the settings template does not parse: {why}"
+        otherwise say "the template neither parsed nor failed"
+    end consider
+
+    give 0
+end paragraph

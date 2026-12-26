@@ -98,14 +98,22 @@ export function Clock({ instance, props }: { instance: { id: string }; props: Re
   */
   useEffect(() => { publish(instance.id, 'time', now.toISOString()); }, [instance.id, now]);
   const zone = typeof props.zone === 'string' && props.zone ? props.zone : undefined;
+  const hour12 = props.hours === '12';
+  // `seconds` defaults to true, and the schema says so; an explicit false is the only way off.
+  const shape: Intl.DateTimeFormatOptions = {
+    hour12,
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(props.seconds === false ? {} : { second: '2-digit' }),
+  };
   let time: string;
   let label: string;
   try {
-    time = now.toLocaleTimeString('en-GB', { hour12: false, timeZone: zone });
+    time = now.toLocaleTimeString('en-GB', { ...shape, timeZone: zone });
     label = zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   } catch {
     // An unknown zone is the person's typing, not a fault: show this machine's time and say so.
-    time = now.toLocaleTimeString('en-GB', { hour12: false });
+    time = now.toLocaleTimeString('en-GB', shape);
     label = `${zone} is not a time zone`;
   }
   return (

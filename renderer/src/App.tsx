@@ -1,6 +1,9 @@
 import { mergeTypedGuidance, settleRestoredTypedGuidance } from '../../src/api/typedGuidance';
 import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
-import { ChatSurfaceProvider, type ChatSurface } from './chatSurface';
+import { ChatSurfaceProvider, type ChatSurface, type HostPage, type PageControls } from './chatSurface';
+import Sidebar from './components/Sidebar/Sidebar';
+import { loadSidebarVisibility, SIDEBAR_VISIBILITY_EVENT, SIDEBAR_VISIBILITY_KEY } from './lib/sidebarVisibility';
+import { CHAT_VIEW_MODES } from './components/layout/ViewModeSwitch';
 import { LambdaShell } from '../../lambda/ui/LambdaShell';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { LeftRail } from './components/layout/LeftRail';
@@ -294,6 +297,11 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     [sidebarWorkspace.state.projects]
   );
   const promptStudioInbox = sidebarWorkspace.state.projects.some((project) => project.id === 'inbox') ? 'inbox' : UNGROUPED_PROJECT;
+  /** Project names by id, so a conversation list can say what a chat is filed under. */
+  const projectNames = useMemo(
+    () => new Map(sidebarWorkspace.state.projects.map((project) => [project.id, project.name])),
+    [sidebarWorkspace.state.projects],
+  );
   useEffect(() => {
     if (!sidebarWorkspace.ready) return;
     setActiveProjectId((current) => current === ALL_CHATS_PROJECT || current === UNGROUPED_PROJECT || sidebarWorkspace.state.projects.some((project) => project.id === current) ? current : UNGROUPED_PROJECT);
@@ -400,7 +408,17 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const openPreview = previewSelection?.threadId === activeThreadId ? previewSelection.preview : null;
   const [conversationWidth, setConversationWidth] = useState(0);
   const [restartPreparing, setRestartPreparing] = useState<{ requestId: string; version: string } | null>(null);
-  const conversationAreaRef = useRef<HTMLDivElement>(null);
+  /*
+    The conversation area, as an element rather than a ref.
+
+    A ref plus an effect only attaches the observer if the element happens to be mounted the one
+    time the effect runs. The area now lives inside whatever the shell renders -- a card under
+    Lambda, which mounts after the shell -- so the ref was null when the effect looked, the
+    width stayed zero, and the panel of runs "did not fit" beside a conversation nine hundred
+    pixels wide. A callback ref re-runs the effect whenever the element itself changes, which is
+    the question actually being asked.
+  */
+  const [conversationArea, setConversationArea] = useState<HTMLDivElement | null>(null);
   const appRootRef = useRef<HTMLDivElement>(null);
 
   const toolWindows = useToolWindowLayout();
@@ -1684,15 +1702,30 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     // typing goes. Deferred a frame: the composer may have just been mounted by setPage.
     requestAnimationFrame(() => composerRef.current?.focus());
   };
+  /*
+    The desktop hotkeys, and which of them this shell is entitled to.
+
+    They are bound in the capture phase and stop propagation, so whatever they claim, no other
+    handler ever sees. Under Lambda three of the four claimed chords that point at chrome Lambda
+    does not draw: Mod+K focused a sidebar search box that is not on the page, Mod+B toggled a
+    sidebar that does not exist, and Mod+, opened the legacy settings page over a surface with
+    settings of its own. Worse, all three are chords Lambda publishes in its own keymap -- so the
+    palette's documented shortcut silently did nothing, which reads as a broken keymap rather
+    than as two layers disagreeing.
+
+    An action that is left out is skipped by the loop, and the press carries on to the surface.
+    `newChat` stays in both, because a new conversation is the application's, not the shell's.
+  */
+  const lambdaSurface = surface === 'lambda';
   useDesktopHotkeys({
     newChat: handleNewThread,
-    searchChats: () => {
+    searchChats: lambdaSurface ? undefined : () => {
       setSidebarOpen(true);
       if (page === 'environment') setPage('chat');
       requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-chat-search]')?.focus());
     },
-    settings: () => openSettings(),
-    toggleSidebar: () => setSidebarOpen((visible) => !visible),
+    settings: lambdaSurface ? undefined : () => openSettings(),
+    toggleSidebar: lambdaSurface ? undefined : () => setSidebarOpen((visible) => !visible),
   });
 
   // A review or skill action drafts its own message; it never overwrites an existing draft or sends.
@@ -1762,12 +1795,12 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
 
   // How much room the conversation has decides whether the panel fits beside it.
   useEffect(() => {
-    const area = conversationAreaRef.current;
-    if (!area || typeof ResizeObserver === 'undefined') return;
+    if (!conversationArea || typeof ResizeObserver === 'undefined') return;
+    setConversationWidth(conversationArea.getBoundingClientRect().width);
     const observer = new ResizeObserver(([entry]) => setConversationWidth(entry.contentRect.width));
-    observer.observe(area);
+    observer.observe(conversationArea);
     return () => observer.disconnect();
-  }, [page]);
+  }, [conversationArea]);
 
   const handleSelectProject = (projectId: string) => {
     setActiveProjectId(projectId);
@@ -2065,6 +2098,111 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     than duplicating its props is the whole point of the bridge: there is one way to send a
     message, and a change to it cannot land in one shell and miss the other.
   */
+  /*
+    The two things that live with the composer rather than in it: a steer waiting to be delivered
+    to a running turn, and the voice panel. They are defined here, beside the composer, because
+    both shells need them and the surface that was handed only the composer could neither steer a
+    turn in flight nor speak -- two controls that exist, are reachable by keyboard, and had
+    nowhere to appear.
+  */
+  const steerElement = activeTurn.steer && activeTurn.steer.runId === activeTurn.runId ? (
+    <div className="px-4">
+      <div className="mx-auto w-full max-w-3xl">
+        <PendingSteer
+          note={activeTurn.steer.note}
+          delivered={activeTurn.steer.delivered}
+          onEdit={() => {
+            const note = activeTurn.steer?.note ?? '';
+            handleCancelSteer();
+            composerRef.current?.setText(note);
+          }}
+          onCancel={handleCancelSteer}
+          onSteerNow={handleSteerNow}
+        />
+      </div>
+    </div>
+  ) : null;
+
+  const voiceElement = voiceOpen ? (
+    <div className="mx-auto max-h-[48vh] w-full max-w-3xl shrink-0 overflow-y-auto px-4 pb-2">
+      {voiceLoadError && <p role="alert" className="mb-2 text-xs text-danger">{voiceLoadError} <button onClick={loadVoice} className="underline">Retry</button></p>}
+      {!voiceConfiguration ? <p className="text-xs text-ink-3">Loading voice sources…</p> : (
+        <>
+          <p className="mb-1 px-1 text-[10px] text-ink-3">Input: {voiceConfiguration.settings.inputModel || 'not configured'} · Replies: {voiceConfiguration.settings.speechEnabled ? voiceConfiguration.settings.speechModel : 'text only'} · Coding: {selectedModel?.name ?? selectedModel?.id ?? 'choose a chat model'}</p>
+          <VoicePanel
+            voice={voice}
+            onClose={() => setVoiceOpen(false)}
+            onOpenSettings={() => { voice.stop(); openSettings({ section: 'voice' }); }}
+            onInsertDraft={(text) => {
+              const draft = composerRef.current?.currentDraft().text ?? '';
+              composerRef.current?.setText([draft, text].filter(Boolean).join('\n\n'));
+            }}
+          />
+        </>
+      )}
+    </div>
+  ) : null;
+
+  /*
+    The conversation tree: the application's own, with its projects.
+
+    Lambda's conversation list is a reinterpretation -- search, pins, groups, and the three
+    things you can do to a conversation. What it is not is a project manager: creating a project,
+    renaming one, dragging a conversation into it, and the import sections all live in this
+    component and nowhere else. Rebuilding that in the surface would be a second implementation
+    of the application's filing system, free to disagree with the first about where a
+    conversation actually is.
+
+    So it is handed over whole, the way the sixteen screens are, and Lambda offers both: the
+    light list for finding something, and this for filing it.
+  */
+  const [sidebarSections, setSidebarSections] = useState(loadSidebarVisibility);
+  useEffect(() => {
+    const local = () => setSidebarSections(loadSidebarVisibility());
+    const remote = (event: StorageEvent) => { if (event.key === SIDEBAR_VISIBILITY_KEY || event.key === null) local(); };
+    window.addEventListener(SIDEBAR_VISIBILITY_EVENT, local);
+    window.addEventListener('storage', remote);
+    return () => { window.removeEventListener(SIDEBAR_VISIBILITY_EVENT, local); window.removeEventListener('storage', remote); };
+  }, []);
+
+  /*
+    Which sections the tree shows, read from the same place the rail reads it and kept in step
+    with the box in Settings. Read once on mount and never again, and ticking "Projects" would
+    take effect on the next reload -- the setting is a chokepoint only if something listens.
+  */
+  const conversationTree = (
+    <div className="flex h-full min-h-0 flex-col">
+      <input
+        value={threadSearch}
+        placeholder="Search conversations"
+        onChange={(event) => setThreadSearch(event.target.value)}
+        className="m-2 shrink-0 rounded border border-line bg-surface-2 px-2 py-1 text-xs text-ink outline-none focus:border-primary"
+      />
+      <div className="min-h-0 flex-1 overflow-auto">
+        <Sidebar
+          visibility={sidebarSections}
+          threads={threads}
+          projects={sidebarWorkspace.state.projects}
+          pinned={pinned}
+          activeProjectId={activeProjectId}
+          activeThreadId={activeThreadId}
+          search={threadSearch}
+          workspace={sidebarWorkspace}
+          drafts={drafts}
+          working={workingThreads}
+          onSelectThread={handleSelectThread}
+          onSelectProject={handleSelectProject}
+          onOpenPinned={handleOpenPinned}
+          onUnpin={handleUnpin}
+          onDeleteThread={(id) => setPendingDelete(threads.find((thread) => thread.id === id) ?? null)}
+          onRenameThread={handleRenameThread}
+          onPinThread={handlePinThread}
+          onImportChats={(source) => { setImportSource(source); navigatePage('imports'); }}
+        />
+      </div>
+    </div>
+  );
+
   const composerElement = (
   <ChatComposer
     variant={promptDock ? 'band' : 'float'}
@@ -2140,24 +2278,478 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   );
 
   /*
+    The application's own pages, declared once.
+
+    They used to be a chain of ternaries inside the legacy shell's `<main>`, which made them
+    things that only a shell with a route could show. Lambda has no routes -- it has a desktop
+    and cards -- so in the new interface every one of these screens was simply unreachable:
+    Settings, the model library, the whiteboard, the security review, all of it.
+
+    Declaring them here is the same move the transcript and the composer already made. The host
+    renders the page, the surface decides what showing it means, and neither has to know the
+    other's job. The legacy shell reads this list and puts the page in its main area; Lambda
+    reads it and puts the page in a card. One definition, so there is nothing to drift.
+
+    `leave` and `open` come from whichever surface is asking: going back to the chat and closing
+    a card are the same intention expressed in two interfaces.
+  */
+  const hostPages: HostPage[] = [
+    {
+      id: 'settings',
+      title: 'Settings',
+      says: 'Models, memory, tools, plugins and everything else the application keeps.',
+      render: ({ leave, open }) => (
+        <SettingsPage
+          sources={providers}
+          target={settingsTarget}
+          onNavigate={(target) => { setModelSelection(null); modelSettingsReturn.current = null; setSettingsTarget(target); }}
+          onSourcesChanged={refreshProviders}
+          onClose={() => {
+            setModelSelection(null);
+            if (modelSettingsReturn.current) { setSettingsTarget(modelSettingsReturn.current); modelSettingsReturn.current = null; }
+            else leave();
+          }}
+          onOpenMemory={() => openSettings({ section: 'memory' })}
+          onOpenModels={() => showModelLibrary()}
+          workspacePath={workspace}
+          botChatEnabled={!!publicBotChat?.enabled}
+          onUseSkill={(name) => composeNewDraft(`$${name} `)}
+          content={{
+            memory: <div className="space-y-6"><PensieveLibraryPanel workspace={workspace} /><MemoryPage embedded onClose={leave} /></div>,
+            models: <HubPage embedded providers={providers}
+              providerId={modelSelection ? modelSelection.providerId ?? '' : resolvedProvider?.id ?? ''}
+              modelId={modelSelection ? modelSelection.modelId ?? '' : selectedModel?.id ?? ''}
+              selection={modelSelection ?? undefined} onClose={leave}
+              onOpenSettings={(target) => openSettings(target ?? { section: 'models', detail: 'sources' })}
+              onOpenSetup={() => setShowSetup(true)}
+              onUseModel={(providerId, modelId, workloadId) => {
+                if (modelSelection) modelSelection.onSelect(providerId, modelId);
+                else handleSelectModel(providerId, modelId, workloadId);
+                setModelSelection(null);
+                if (modelSettingsReturn.current) setSettingsTarget(modelSettingsReturn.current);
+                else leave();
+                modelSettingsReturn.current = null;
+              }} />,
+          }}
+          onOpenSetup={() => setShowSetup(true)}
+          onOpenBotChat={() => open('bot-chat')}
+          onVoiceConfigurationChanged={setVoiceConfiguration}
+        />
+      ),
+    },
+    {
+      id: 'bot-chat',
+      title: 'Bot chat',
+      says: 'Public channels across projects on this computer.',
+      render: ({ leave, open }) => (
+        <BotChatPage draftState={publicBotChatDrafts} onClose={leave} onOpenSettings={() => open('settings')}
+          onOpenThread={(id) => { if (!threads.some((thread) => thread.id === id)) return false; handleSelectThread(id); return true; }} />
+      ),
+    },
+    {
+      id: 'comms',
+      title: 'Comms',
+      says: 'Messages from the services this conversation is connected to.',
+      render: ({ leave }) => (
+        <ConnectionsPage key="comms" api={window.electronAPI.connections} plugin="comms" threadId={activeThreadId} workspace={workspace} onClose={leave} />
+      ),
+    },
+    {
+      id: 'email',
+      title: 'Email',
+      says: 'Mail from the accounts this conversation is connected to.',
+      render: ({ leave }) => (
+        <ConnectionsPage key="email" api={window.electronAPI.connections} plugin="email" threadId={activeThreadId} workspace={workspace} onClose={leave} />
+      ),
+    },
+    {
+      id: 'security',
+      title: 'Security',
+      says: 'What the workspace scan found, and where it found it.',
+      render: ({ leave, open }) => (
+        <SecurityPage api={window.electronAPI.security} threadId={activeThreadId} workspace={workspace}
+          onClose={leave} onOpenFile={(path, line) => {
+            void environmentActions.open(workspace, activeThreadId, activeThread?.title).then((opened) => {
+              if (opened) { open('environment'); void environmentActions.reveal(path, line); }
+            });
+          }} />
+      ),
+    },
+    {
+      id: 'features',
+      title: 'Features',
+      says: 'What is switched on in this install, and what it costs.',
+      render: ({ leave }) => <FeaturesPage api={window.electronAPI.features} onClose={leave} />,
+    },
+    {
+      id: 'cluster',
+      title: 'Cluster',
+      says: 'The machines this install can reach, and what they are running.',
+      render: ({ leave }) => (
+        <ClusterPage api={window.electronAPI.cluster} onClose={leave} onOpenPairing={() => openSettings({ section: 'models', detail: 'nodes' })} />
+      ),
+    },
+    {
+      id: 'developer',
+      title: 'Developer',
+      says: "Antimatter's own diagnostics, logs and switches.",
+      render: ({ leave }) => <DeveloperPage onClose={leave} />,
+    },
+    {
+      id: 'imports',
+      title: 'Import chats',
+      says: 'Bring conversations in from another tool.',
+      render: ({ leave }) => (
+        <ImportChatsPage key={importSource} source={importSource} projects={importProjects} projectId={newChatProjectId}
+          threadCount={threads.length} onClose={leave} onOpenThread={handleSelectThread} />
+      ),
+    },
+    {
+      id: 'scheduled',
+      title: 'Scheduled',
+      says: 'Turns set to run on their own, and what they did.',
+      render: ({ leave }) => (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <header className="flex items-center justify-between border-b border-line bg-surface-2 px-4 py-3">
+            <h1 className="text-sm font-semibold">Scheduled</h1>
+            <button type="button" onClick={leave} className="text-xs text-ink-2 hover:text-ink">Done</button>
+          </header>
+          <TasksPanel scheduledOnly />
+        </div>
+      ),
+    },
+    {
+      id: 'pull-requests',
+      title: 'Pull requests',
+      says: 'Open pull requests for this workspace, and a review to start from.',
+      render: ({ leave }) => (
+        <PullRequestsPage workspace={workspace}
+          onOpenTerminal={() => {
+            revealTerminal();
+            void startTerminal(workspace).catch((error) => console.error('Could not open terminal:', error));
+          }}
+          onClose={leave} onReview={(prompt) => composeNewDraft(prompt, true)} />
+      ),
+    },
+    {
+      id: 'prompt-studio',
+      title: 'Prompt studio',
+      says: 'Draft, check and run a prompt for this conversation.',
+      render: ({ leave }) => (
+        <PromptStudioPage
+          threadId={activeThreadId}
+          threadTitle={activeThread?.title || 'New chat'}
+          draft={drafts[activeThreadId ?? '']}
+          onDraftChange={handleDraftChange}
+          onRun={(text, attachments) => handleSubmit(text, attachments)}
+          onNewChat={(text, attachments, options) => composeNewDraft(text, false, attachments, options)}
+          onOpenChat={leave}
+          providerId={resolvedProvider?.id}
+          modelId={selectedModel?.id}
+          projects={promptStudioProjects}
+          defaultProjectId={promptStudioInbox}
+          runBlockedReason={
+            activeThreadIsStreaming ? `${assistant.name} is still answering in this chat.`
+              : restartPreparing ? 'Antimatter is restarting.'
+                : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
+          }
+          tokenBudget={selectedModel?.contextWindow}
+          modelName={selectedModel?.name || selectedModel?.id}
+        />
+      ),
+    },
+    {
+      id: 'universe',
+      title: 'Universe',
+      says: 'The workbench this install is wearing, with Atoma alongside it.',
+      /*
+       * Atoma is passed as a callback rather than mounted inside the page: the conversation is
+       * application state and where the panel sits is part of a universe's layout, so each side
+       * owns the half it actually knows about. The thread, the model and the submit path are the
+       * same ones the chat uses — there is no second conversation and no second turn loop.
+       */
+      render: ({ leave, open }) => (
+        <UniversePage
+          onLeave={leave}
+          // Code is a universe served by a page it already had. The switcher goes there rather
+          // than assembling a worse copy of the Code tab out of generic panels.
+          onOpenPage={(target) => open(target)}
+          onManageConnections={() => openSettings({ section: 'models', detail: 'sources' })}
+          atoma={(control) => (
+            <AtomaDock
+              messages={activeThread?.messages ?? []}
+              threadTitle={activeThread?.title || 'New chat'}
+              assistantName={assistant.name}
+              streaming={activeThreadIsStreaming}
+              blockedReason={
+                restartPreparing
+                  ? 'Antimatter is restarting.'
+                  : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
+              }
+              onSubmit={(text) => void handleSubmit(text, [])}
+              placement={control.placement}
+              onPlacement={control.onPlacement}
+              onClose={control.onClose}
+              context={control.context}
+            />
+          )}
+        />
+      ),
+    },
+    {
+      id: 'whiteboard',
+      title: 'Whiteboard',
+      says: 'The scene for this conversation, drawn with the model.',
+      render: ({ leave }) => (
+        <WhiteboardPage
+          threadId={activeThreadId}
+          threadTitle={activeThread?.title || 'New chat'}
+          onLeave={leave}
+        />
+      ),
+    },
+    {
+      id: 'achievements',
+      title: 'Achievements',
+      says: 'What this install has been used for, kept as a record.',
+      render: ({ leave }) => <AchievementsPage onLeave={leave} />,
+    },
+    {
+      id: 'environment',
+      title: 'Environment',
+      says: 'The workspace: projects, code, language tools and debugging.',
+      render: ({ leave }) => (
+        <>
+          <EnvironmentPage onLeave={leave}
+            workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
+              path: currentWorkspaceState?.path || workspace, available: currentWorkspaceState?.available !== false,
+              reason: currentWorkspaceState?.reason, ready: hydrated && !!currentWorkspaceState &&
+                (currentWorkspaceState.available === false || currentWorkspaceState.path === workspace) }}
+            onChooseWorkspace={chooseChatWorkspace} onBindWorkspace={bindChatWorkspace} />
+          {/*
+            The core floats over the editor, and only there -- it is a coding companion, not a
+            mascot. It used to be mounted beside the shell and gated on the page being the
+            editor, which under Lambda is never true: the editor is a card and the page is still
+            the chat. Mounted with the page instead, it travels with it, into a card or out of
+            one, and the gate is the page's own presence rather than a route.
+          */}
+          <Avatar
+            source={{
+              providerId: resolvedProvider?.id ?? '',
+              model: selectedModel?.id ?? '',
+              accessMode: access.mode,
+            }}
+          />
+        </>
+      ),
+    },
+  ];
+
+  /** Showing one of them the way the legacy shell does: in the main area, with a route. */
+  const openPage = hostPages.find((entry) => entry.id === page);
+  const pageControls: PageControls = {
+    leave: () => setPage(page === 'settings' ? settingsReturnPage : 'chat'),
+    open: (id) => navigatePage(id as AppPage),
+  };
+
+  /*
+    What the application is showing over everything, whatever the interface.
+
+    First-run setup, a chat being recovered, "delete this conversation?", the overlay while a
+    source loads, the dimming while a new version restarts. None of these is a page and none of
+    them is chrome: they are the application asking a question or reporting a state, and the
+    answer has to be reachable in whichever shell is drawing.
+
+    They used to live in the legacy shell's tree alone, so under Lambda none of them rendered.
+    That is worse than missing: a confirmation nobody can see is a delete that silently never
+    happens, and first-run setup that cannot open is an install that cannot be finished.
+
+    Declared once here and rendered by both, for the same reason as the pages and the composer.
+  */
+  const hostOverlays = (
+    <>
+      {recovery && <RecoverChatDialog
+        sourceTitle={recovery.thread.title}
+        messages={recovery.thread.messages}
+        running={!!recovery.runId && runOf(turns, recovery.thread.id) === recovery.runId}
+        onCreate={createRecoveryChat}
+        onClose={() => setRecovery(null)}
+      />}
+      {pendingDelete && (
+        <ConfirmDialog
+          title="Delete this conversation?"
+          message={`"${pendingDelete.title}" and its ${pendingDelete.messages.length} ${
+            pendingDelete.messages.length === 1 ? 'message' : 'messages'
+          } will be gone. This cannot be undone.`}
+          confirmLabel="Delete"
+          tone="danger"
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setPendingDelete(null)}
+        />
+      )}
+      {!showSetup && page === 'chat' && sourceLoading && loadingSince !== null && (
+        <SourceLoadingOverlay
+          sourceName={resolvedProvider?.name ?? 'The selected source'}
+          modelId={selectedModel?.id ?? activeModelId ?? 'the model'}
+          detail={readiness.detail}
+          since={loadingSince}
+          onStop={activeThreadIsStreaming ? handleStopTurn : undefined}
+          onChooseModel={() => { setModelSelection(null); showModelLibrary(); }}
+        />
+      )}
+      {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); showModelLibrary(); }} onOpenRemoteSettings={() => { setShowSetup(false); openSettings({ section: 'devices' }); }} />}
+      {showHagWelcome && <HagWelcomeDialog controller={hagExperimental} onEnabled={refreshProviders} />}
+      {restartPreparing && (
+        <div
+          className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"
+          aria-label={`Preparing Antimatter ${restartPreparing.version} restart`}
+        />
+      )}
+    </>
+  );
+
+  /*
     What the host hands Lambda. Built here, beside the legacy render, so the two interfaces
     cannot drift: there is one composer and one transcript, and both shells show that one.
   */
   const chatSurface: ChatSurface = {
-    transcript: activeThread ? renderConversation(activeThread) : null,
-    composer: composerElement,
+    /*
+      The conversation area, not only the messages.
+
+      Everything that happens *over* a conversation is in here: the empty state, the panel of
+      runs beside the transcript, the sheet for one subagent, the connected-chats panel, and the
+      record of failures this conversation has collected. Each of those was written as a sibling
+      of the transcript in the legacy chat area, which is a layout fact, not a meaning -- so
+      handing over the messages alone left four things that exist, are reachable by keyboard or
+      by a button elsewhere, and had nowhere at all to appear.
+
+      An empty conversation belongs here for the same reason: it is a state the application has
+      something to say about, and a surface handed only the messages would show a blank card to
+      exactly the person who needs that most.
+
+      The wrapper is measured and positioned. Measured, because how much room the conversation
+      has is what decides whether the runs panel fits beside it -- under Lambda that is the
+      card's width, and the observer was on a div the legacy shell alone rendered, so the width
+      was zero and the panel never fitted. Positioned, because the overlay places itself against
+      its nearest positioned ancestor, which should be this area and not whatever the shell
+      happens to have.
+    */
+    transcript: (
+      <>
+        <div
+          ref={setConversationArea}
+          /*
+            Room to scroll clear of a prompt that floats over the conversation. That is a legacy
+            arrangement: under Lambda the composer is a card of its own and overlaps nothing, so
+            the padding would be a gap with nothing in it.
+          */
+          className={`relative min-h-0 flex-1 overflow-hidden ${lambdaSurface || promptDock ? '' : 'pb-28'}`}
+          style={!lambdaSurface && !promptDock && resolvedProvider?.id === HAG_SOURCE_ID
+            ? { paddingBottom: hagComposerHeight + 16 }
+            : undefined}
+        >
+          {emptyState ? (
+            <EmptyState
+              seed={activeThread?.createdAt ?? 0}
+              hasSources={providers.length > 0}
+              workspace={access.directory}
+              name={person?.name || null}
+            />
+          ) : renderConversation(activeThread!)}
+
+          {activeThread && !coordinationOpen && !emptyState && (
+            <ConversationOverlay panelShown={panelShown} panelWidth={panelWidth} sheetWidth={sheetWidth}
+              messages={activeThread.messages} isActive={activeThreadIsStreaming}
+              taskId={openSubagentId} subagent={openSubagent} onOpenSubagent={showSubagent}
+              onCloseSubagent={() => setOpenSubagentId(null)} onAttach={() => composerRef.current?.openFiles()} />
+          )}
+          {activeThread && <ChatCoordinationPanel
+            api={window.electronAPI.chatCoordination}
+            threadId={activeThread.id} threadTitle={activeThread.title} workspaceKey={activeThread.directory ?? ''}
+            open={coordinationOpen} running={activeThreadIsStreaming}
+            canContinue={hydrated && !!resolvedProvider && !!selectedModel && !sourceLoading && !sourceUnreachable && !restartPreparing}
+            beforeLoad={checkpointForCoordination} onPendingChange={updateCoordinationPending}
+            onOpenThread={(id) => { if (threads.some((thread) => thread.id === id)) handleSelectThread(id); }}
+            onContinue={() => handleSubmit('Continue with the notes from connected chats.', [])}
+            onClose={() => setCoordinationOpen(false)}
+          />}
+          {/*
+            In the conversation area rather than beside the shell, where it was gated on the
+            route being the chat. Under Lambda the route is always the chat and the conversation
+            may not be on screen at all, so the honest gate is this area's own presence.
+          */}
+          {debugOverlay && <InferenceDebugOverlay
+            events={activeInferenceEvents}
+            active={activeThreadIsStreaming}
+            sourceName={activeTurn.source?.name}
+            onClose={toggleDebugOverlay}
+          />}
+        </div>
+        <ChatDiagnostics messages={activeThread?.messages ?? []} />
+      </>
+    ),
+    /* What the application is saying about this turn: speed, context, and anything that failed. */
+    status: (
+      <ChatHeader
+        assistantName={assistant.name}
+        /*
+          The toggle for connected chats, which is only honest now that the panel it opens
+          renders in both shells. A button that opens nothing is worse than an absent one, so
+          while the panel was legacy-only this was deliberately left off.
+        */
+        coordination={activeThread && window.electronAPI.chatCoordination ? {
+          open: coordinationOpen,
+          pending: coordinationPending.threadId === activeThread.id ? coordinationPending.count : 0,
+          onToggle: () => setCoordinationOpen((current) => !current),
+        } : undefined}
+        debug={{ open: debugOverlay, onToggle: toggleDebugOverlay }}
+        stats={activeTurn.stats}
+        inference={activeInferenceEvents[activeInferenceEvents.length - 1]?.metrics}
+        sessionStartedAt={sessionStartedAt}
+        error={activeTurn.error}
+        context={activeTurn.context}
+        thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
+        onRecover={activeThread?.messages.length ? openRecovery : undefined}
+        source={activeTurn.runId ? activeTurn.source : resolvedProvider ?? null}
+        modelId={selectedModel?.id ?? ''}
+        viewMode={viewMode}
+        onChangeViewMode={handleChangeViewMode}
+      />
+    ),
+    error: activeTurn.error,
+    tree: conversationTree,
+    /* The prompt area: the composer, and the two things that live with it. */
+    composer: (
+      <>
+        {steerElement}
+        {voiceElement}
+        {composerElement}
+      </>
+    ),
     conversations: threads.map((thread) => ({
       id: thread.id,
       title: thread.title || 'New conversation',
       updatedAt: thread.pinnedAt ?? thread.createdAt,
       pinned: thread.pinnedAt !== undefined,
       messages: thread.messages.length,
+      group: projectNames.get(thread.projectId),
     })),
     active: activeThreadId,
     select: handleSelectThread,
     create: handleNewThread,
+    rename: handleRenameThread,
+    // The host's own delete, confirmation and all -- the dialog is in `hostOverlays`, so it
+    // appears in whichever shell is drawing.
+    remove: (id) => setPendingDelete(threads.find((thread) => thread.id === id) ?? null),
+    pin: handlePinThread,
     streaming: activeThreadIsStreaming,
     title: activeThread?.title || 'New conversation',
+    view: {
+      mode: viewMode,
+      modes: CHAT_VIEW_MODES.map(({ id, label, description }) => ({ id, label, description })),
+      set: (mode) => handleChangeViewMode(mode as ViewMode),
+    },
+    pages: hostPages,
   };
 
   if (surface === 'lambda') {
@@ -2175,6 +2767,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
           */}
           <div ref={appRootRef} className="relative h-screen w-screen overflow-hidden bg-surface text-ink">
             <LambdaShell />
+            {hostOverlays}
             <ToastHost />
           </div>
         </ChatSurfaceProvider>
@@ -2246,149 +2839,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
               <DropConsole layout={toolWindows} />
 
               <PageErrorBoundary onLeave={() => setPage('chat')}>
-              {page === 'settings' ? (
-                <SettingsPage
-                  sources={providers}
-                  target={settingsTarget}
-                  onNavigate={(target) => { setModelSelection(null); modelSettingsReturn.current = null; setSettingsTarget(target); }}
-                  onSourcesChanged={refreshProviders}
-                  onClose={() => {
-                    setModelSelection(null);
-                    if (modelSettingsReturn.current) { setSettingsTarget(modelSettingsReturn.current); modelSettingsReturn.current = null; }
-                    else setPage(settingsReturnPage);
-                  }}
-                  onOpenMemory={() => openSettings({ section: 'memory' })}
-                  onOpenModels={() => showModelLibrary()}
-                  workspacePath={workspace}
-                  botChatEnabled={!!publicBotChat?.enabled}
-                  onUseSkill={(name) => composeNewDraft(`$${name} `)}
-                  content={{
-                    memory: <div className="space-y-6"><PensieveLibraryPanel workspace={workspace} /><MemoryPage embedded onClose={() => setPage('chat')} /></div>,
-                    models: <HubPage embedded providers={providers}
-                      providerId={modelSelection ? modelSelection.providerId ?? '' : resolvedProvider?.id ?? ''}
-                      modelId={modelSelection ? modelSelection.modelId ?? '' : selectedModel?.id ?? ''}
-                      selection={modelSelection ?? undefined} onClose={() => setPage('chat')}
-                      onOpenSettings={(target) => openSettings(target ?? { section: 'models', detail: 'sources' })}
-                      onOpenSetup={() => setShowSetup(true)}
-                      onUseModel={(providerId, modelId, workloadId) => {
-                        if (modelSelection) modelSelection.onSelect(providerId, modelId);
-                        else handleSelectModel(providerId, modelId, workloadId);
-                        setModelSelection(null);
-                        if (modelSettingsReturn.current) setSettingsTarget(modelSettingsReturn.current);
-                        else setPage('chat');
-                        modelSettingsReturn.current = null;
-                      }} />,
-                  }}
-                  onOpenSetup={() => setShowSetup(true)}
-                  onOpenBotChat={() => setPage('bot-chat')}
-                  onVoiceConfigurationChanged={setVoiceConfiguration}
-                />
-              ) : page === 'bot-chat' ? (
-                <BotChatPage draftState={publicBotChatDrafts} onClose={() => setPage('chat')} onOpenSettings={() => openSettings({ section: 'experimental' })}
-                  onOpenThread={(id) => { if (!threads.some((thread) => thread.id === id)) return false; handleSelectThread(id); return true; }} />
-              ) : page === 'comms' || page === 'email' ? (
-                <ConnectionsPage key={page} api={window.electronAPI.connections} plugin={page} threadId={activeThreadId} workspace={workspace} onClose={() => setPage('chat')} />
-              ) : page === 'security' ? (
-                <SecurityPage api={window.electronAPI.security} threadId={activeThreadId} workspace={workspace}
-                  onClose={() => setPage('chat')} onOpenFile={(path, line) => {
-                    void environmentActions.open(workspace, activeThreadId, activeThread?.title).then((opened) => {
-                      if (opened) { setPage('environment'); void environmentActions.reveal(path, line); }
-                    });
-                  }} />
-              ) : page === 'features' ? (
-                <FeaturesPage api={window.electronAPI.features} onClose={() => setPage('chat')} />
-              ) : page === 'cluster' ? (
-                <ClusterPage api={window.electronAPI.cluster} onClose={() => setPage('chat')} onOpenPairing={() => openSettings({ section: 'models', detail: 'nodes' })} />
-              ) : page === 'developer' ? (
-                <DeveloperPage onClose={() => setPage('chat')} />
-              ) : page === 'imports' ? (
-                <ImportChatsPage key={importSource} source={importSource} projects={importProjects} projectId={newChatProjectId}
-                  threadCount={threads.length} onClose={() => setPage('chat')} onOpenThread={handleSelectThread} />
-              ) : page === 'scheduled' ? (
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <header className="flex items-center justify-between border-b border-line bg-surface-2 px-4 py-3">
-                    <h1 className="text-sm font-semibold">Scheduled</h1>
-                    <button type="button" onClick={() => setPage('chat')} className="text-xs text-ink-2 hover:text-ink">Done</button>
-                  </header>
-                  <TasksPanel scheduledOnly />
-                </div>
-              ) : page === 'pull-requests' ? (
-                <PullRequestsPage workspace={workspace}
-                  onOpenTerminal={() => {
-                    revealTerminal();
-                    void startTerminal(workspace).catch((error) => console.error('Could not open terminal:', error));
-                  }}
-                  onClose={() => setPage('chat')} onReview={(prompt) => composeNewDraft(prompt, true)} />
-              ) : page === 'prompt-studio' ? (
-                <PromptStudioPage
-                  threadId={activeThreadId}
-                  threadTitle={activeThread?.title || 'New chat'}
-                  draft={drafts[activeThreadId ?? '']}
-                  onDraftChange={handleDraftChange}
-                  onRun={(text, attachments) => handleSubmit(text, attachments)}
-                  onNewChat={(text, attachments, options) => composeNewDraft(text, false, attachments, options)}
-                  onOpenChat={() => setPage('chat')}
-                  providerId={resolvedProvider?.id}
-                  modelId={selectedModel?.id}
-                  projects={promptStudioProjects}
-                  defaultProjectId={promptStudioInbox}
-                  runBlockedReason={
-                    activeThreadIsStreaming ? `${assistant.name} is still answering in this chat.`
-                      : restartPreparing ? 'Antimatter is restarting.'
-                        : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
-                  }
-                  tokenBudget={selectedModel?.contextWindow}
-                  modelName={selectedModel?.name || selectedModel?.id}
-                />
-              ) : page === 'universe' ? (
-                /*
-                 * The workbench. Atoma is passed as a callback rather than mounted inside the
-                 * page: the conversation is application state and where the panel sits is part
-                 * of a universe's layout, so each side owns the half it actually knows about.
-                 * The thread, the model and the submit path are the same ones the chat uses —
-                 * there is no second conversation and no second turn loop.
-                 */
-                <UniversePage
-                  onLeave={() => setPage('chat')}
-                  // Code is a universe served by a page it already had. The switcher goes there
-                  // rather than assembling a worse copy of the Code tab out of generic panels.
-                  onOpenPage={(target) => navigatePage(target as AppPage)}
-                  onManageConnections={() => openSettings({ section: 'models', detail: 'sources' })}
-                  atoma={(control) => (
-                    <AtomaDock
-                      messages={activeThread?.messages ?? []}
-                      threadTitle={activeThread?.title || 'New chat'}
-                      assistantName={assistant.name}
-                      streaming={activeThreadIsStreaming}
-                      blockedReason={
-                        restartPreparing
-                          ? 'Antimatter is restarting.'
-                          : modelUnavailableReason ?? hagHistoryBlockedReason ?? sourceBlockedReason ?? undefined
-                      }
-                      onSubmit={(text) => void handleSubmit(text, [])}
-                      placement={control.placement}
-                      onPlacement={control.onPlacement}
-                      onClose={control.onClose}
-                      context={control.context}
-                    />
-                  )}
-                />
-              ) : page === 'whiteboard' ? (
-                <WhiteboardPage
-                  threadId={activeThreadId}
-                  threadTitle={activeThread?.title || 'New chat'}
-                  onLeave={() => setPage('chat')}
-                />
-              ) : page === 'achievements' ? (
-                <AchievementsPage onLeave={() => setPage('chat')} />
-              ) : page === 'environment' ? (
-                <EnvironmentPage onLeave={() => setPage('chat')}
-                  workspaceContext={{ threadId: activeThreadId, title: activeThread?.title || 'New chat',
-                    path: currentWorkspaceState?.path || workspace, available: currentWorkspaceState?.available !== false,
-                    reason: currentWorkspaceState?.reason, ready: hydrated && !!currentWorkspaceState &&
-                      (currentWorkspaceState.available === false || currentWorkspaceState.path === workspace) }}
-                  onChooseWorkspace={chooseChatWorkspace} onBindWorkspace={bindChatWorkspace} />
-              ) : (
+              {openPage ? openPage.render(pageControls) : (
                 <>
                   <ChatHeader
                     assistantName={assistant.name}
@@ -2419,85 +2870,17 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
                   <div className="shrink-0 border-b border-line bg-surface-2 px-3 py-0.5 empty:hidden">
                     <PluginToolbar location="chat" />
                   </div>
-                  <div ref={conversationAreaRef}
-                    // A floating prompt sits over this, so the transcript needs room to scroll
-                    // clear of it; in the band it has its own row and needs none.
-                    className={`relative flex-1 overflow-hidden ${promptDock ? '' : 'pb-28'}`}
-                    style={!promptDock && resolvedProvider?.id === HAG_SOURCE_ID ? { paddingBottom: hagComposerHeight + 16 } : undefined}>
-                      {emptyState ? (
-                        <EmptyState
-                          seed={activeThread?.createdAt ?? 0}
-                          hasSources={providers.length > 0}
-                          workspace={access.directory}
-                          name={person?.name || null}
-                        />
-                      ) : (
-                        renderConversation(activeThread)
-                      )}
+                  {/* The same node Lambda is handed: one conversation area, two shells. */}
+                  {chatSurface.transcript}
 
-                      {activeThread && !coordinationOpen && !emptyState && (
-                        <ConversationOverlay panelShown={panelShown} panelWidth={panelWidth} sheetWidth={sheetWidth}
-                          messages={activeThread.messages} isActive={activeThreadIsStreaming}
-                          taskId={openSubagentId} subagent={openSubagent} onOpenSubagent={showSubagent}
-                          onCloseSubagent={() => setOpenSubagentId(null)} onAttach={() => composerRef.current?.openFiles()} />
-                      )}
-                      {activeThread && <ChatCoordinationPanel
-                        api={window.electronAPI.chatCoordination}
-                        threadId={activeThread.id} threadTitle={activeThread.title} workspaceKey={activeThread.directory ?? ''}
-                        open={coordinationOpen} running={activeThreadIsStreaming}
-                        canContinue={hydrated && !!resolvedProvider && !!selectedModel && !sourceLoading && !sourceUnreachable && !restartPreparing}
-                        beforeLoad={checkpointForCoordination} onPendingChange={updateCoordinationPending}
-                        onOpenThread={(id) => { if (threads.some((thread) => thread.id === id)) handleSelectThread(id); }}
-                        onContinue={() => handleSubmit('Continue with the notes from connected chats.', [])}
-                        onClose={() => setCoordinationOpen(false)}
-                      />}
-                  </div>
-
-                  <ChatDiagnostics messages={activeThread?.messages ?? []} />
-
-                  {activeTurn.steer && activeTurn.steer.runId === activeTurn.runId && (
-                    <div className="px-4">
-                      <div className="mx-auto w-full max-w-3xl">
-                        <PendingSteer
-                          note={activeTurn.steer.note}
-                          delivered={activeTurn.steer.delivered}
-                          onEdit={() => {
-                            const note = activeTurn.steer?.note ?? '';
-                            handleCancelSteer();
-                            composerRef.current?.setText(note);
-                          }}
-                          onCancel={handleCancelSteer}
-                          onSteerNow={handleSteerNow}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {voiceOpen && <div className="mx-auto max-h-[48vh] w-full max-w-3xl shrink-0 overflow-y-auto px-4 pb-2">
-                    {voiceLoadError && <p role="alert" className="mb-2 text-xs text-danger">{voiceLoadError} <button onClick={loadVoice} className="underline">Retry</button></p>}
-                    {!voiceConfiguration ? <p className="text-xs text-ink-3">Loading voice sources…</p> : <>
-                      <p className="mb-1 px-1 text-[10px] text-ink-3">Input: {voiceConfiguration.settings.inputModel || 'not configured'} · Replies: {voiceConfiguration.settings.speechEnabled ? voiceConfiguration.settings.speechModel : 'text only'} · Coding: {selectedModel?.name ?? selectedModel?.id ?? 'choose a chat model'}</p>
-                      <VoicePanel voice={voice} onClose={() => setVoiceOpen(false)} onOpenSettings={() => {
-                        voice.stop(); openSettings({ section: 'voice' });
-                      }}
-                        onInsertDraft={(text) => {
-                          const draft = composerRef.current?.currentDraft().text ?? '';
-                          composerRef.current?.setText([draft, text].filter(Boolean).join('\n\n'));
-                        }} />
-                    </>}
-                  </div>}
+                  {steerElement}
+                  {voiceElement}
                   <PromptSurface docked={promptDock} layout={toolWindows}>
                   {composerElement}
                   </PromptSurface>
                 </>
               )}
               </PageErrorBoundary>
-              {page === 'chat' && debugOverlay && <InferenceDebugOverlay
-                events={activeInferenceEvents}
-                active={activeThreadIsStreaming}
-                sourceName={activeTurn.source?.name}
-                onClose={toggleDebugOverlay}
-              />}
             </main>
 
             <Dock anchor="right" layout={toolWindows} />
@@ -2509,54 +2892,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
         <ToolStripe layout={toolWindows} />
         <FloatingLayer layout={toolWindows} />
 
-        {/* The core floats over the editor, and only there — it is a coding companion, not a mascot. */}
-        {page === 'environment' && (
-          <Avatar
-            source={{
-              providerId: resolvedProvider?.id ?? '',
-              model: selectedModel?.id ?? '',
-              accessMode: access.mode,
-            }}
-          />
-        )}
-
-        {recovery && <RecoverChatDialog
-          sourceTitle={recovery.thread.title}
-          messages={recovery.thread.messages}
-          running={!!recovery.runId && runOf(turns, recovery.thread.id) === recovery.runId}
-          onCreate={createRecoveryChat}
-          onClose={() => setRecovery(null)}
-        />}
-        {pendingDelete && (
-          <ConfirmDialog
-            title="Delete this conversation?"
-            message={`"${pendingDelete.title}" and its ${pendingDelete.messages.length} ${
-              pendingDelete.messages.length === 1 ? 'message' : 'messages'
-            } will be gone. This cannot be undone.`}
-            confirmLabel="Delete"
-            tone="danger"
-            onConfirm={handleConfirmDelete}
-            onCancel={() => setPendingDelete(null)}
-          />
-        )}
-        {!showSetup && page === 'chat' && sourceLoading && loadingSince !== null && (
-          <SourceLoadingOverlay
-            sourceName={resolvedProvider?.name ?? 'The selected source'}
-            modelId={selectedModel?.id ?? activeModelId ?? 'the model'}
-            detail={readiness.detail}
-            since={loadingSince}
-            onStop={activeThreadIsStreaming ? handleStopTurn : undefined}
-            onChooseModel={() => { setModelSelection(null); showModelLibrary(); }}
-          />
-        )}
-        {showSetup && <SetupWizard onClose={() => setShowSetup(false)} onOpenModels={() => { setShowSetup(false); showModelLibrary(); }} onOpenRemoteSettings={() => { setShowSetup(false); openSettings({ section: 'devices' }); }} />}
-        {showHagWelcome && <HagWelcomeDialog controller={hagExperimental} onEnabled={refreshProviders} />}
-        {restartPreparing && (
-          <div
-            className="pointer-events-none absolute inset-0 z-[100] cursor-wait bg-surface/5"
-            aria-label={`Preparing Antimatter ${restartPreparing.version} restart`}
-          />
-        )}
+        {hostOverlays}
         {/*
           Last in the shell and position: fixed, so a notice is not clipped by whichever panel
           raised it. Renders nothing at all while the list is empty.

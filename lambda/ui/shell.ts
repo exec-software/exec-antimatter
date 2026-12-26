@@ -45,6 +45,14 @@ export interface ShellControls {
   /** What the person has selected, which decides whether the region controls appear. */
   selected: string | null;
   /**
+   * The card they last touched, which the properties pane is about (LAM-0005).
+   *
+   * Published rather than read from the selection context, for the reason this whole handle
+   * exists: a card is rendered by the registry, and the launcher drawn as a card must see the
+   * same focus as the launcher drawn as an overlay.
+   */
+  card: string | null;
+  /**
    * Run a command by id, and place an atom into the selected region.
    *
    * Here rather than reachable from the lattice store, because neither is only a lattice change:
@@ -53,6 +61,18 @@ export interface ShellControls {
    */
   runCommand(id: string): void;
   placeAtom(atom: string): void;
+  /**
+   * Set full screen aside to show the desktop, or go back to what was set aside.
+   *
+   * One function because it is one key: which direction it goes is decided by what the surface is
+   * currently doing, not by the caller. See `ui/homecoming` for why the way back is held outside
+   * the document.
+   */
+  goHome(): void;
+  /** Is there something to go back to? What makes the key a toggle rather than a one-way door. */
+  homeHeld: boolean;
+  /** Is anything full screen? Published so the bar can say which way the key will go. */
+  staged: boolean;
   /**
    * The settings a surface keeps about itself.
    *
@@ -80,6 +100,18 @@ export interface ShellControls {
   pin(atom: string): void;
   /** Is one of these already on the surface? A pin is a one-way door, so it should say so. */
   pinned(atom: string): boolean;
+  /**
+   * Bring an entry from the bar onto the surface. See `apps.ts`.
+   *
+   * `at` is given by a drag -- fractions of the surface, where you let go -- and withheld by a
+   * click. That difference is the whole of what makes the two gestures mean different things:
+   * a drag says where, so it is obeyed and the card floats there; a click says only *bring it*,
+   * so the surface decides, and what it decides from is whether something has the screen.
+   */
+  summon(app: string, at?: { x: number; y: number }): void;
+  /** Whether this person has asked for these as a pane down the side rather than as cards. */
+  panes: boolean;
+  setPanes(next: boolean): void;
 }
 
 let controls: ShellControls | null = null;
@@ -101,6 +133,8 @@ export function publishShell(next: ShellControls): void {
 
 function same(a: ShellControls, b: ShellControls): boolean {
   return a.settingsOpen === b.settingsOpen
+    && a.homeHeld === b.homeHeld
+    && a.staged === b.staged
     && a.instrumentsOpen === b.instrumentsOpen
     && a.developer === b.developer
     && a.layer === b.layer
@@ -108,6 +142,7 @@ function same(a: ShellControls, b: ShellControls): boolean {
     && a.selected === b.selected
     && a.theme === b.theme
     && a.motion === b.motion
+    && a.panes === b.panes
     // By identity: the keymap is replaced wholesale when it changes, never mutated.
     && a.keymap === b.keymap;
 }

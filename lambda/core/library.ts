@@ -101,6 +101,53 @@ export function removeView(library: Library, id: string): Library {
 export const openView = (library: Library, id: string): Library =>
   (library.views.some((view) => view.id === id) ? { ...library, activeId: id } : library);
 
+/**
+ * The id one step along the shelf: what a flick forward or back lands on.
+ *
+ * ## Why it wraps
+ *
+ * An album has a first page and a last one, so stopping at the end is the honest reading. It is
+ * also the wrong one here. Most people keep two or three arrangements and spend their time going
+ * between them, and with a hard stop the same chord works going one way and does nothing coming
+ * back -- which reads as a broken key rather than as an edge. The shelf is short enough that a
+ * ring never loses you, and the switcher says where you are anyway.
+ *
+ * An active id naming nothing lands on the first arrangement rather than the second: the chord
+ * should go somewhere sensible, not count from a place that does not exist.
+ */
+export function neighbourView(library: Library, step: number): string {
+  if (library.views.length === 0) return library.activeId;
+  const index = library.views.findIndex((view) => view.id === library.activeId);
+  if (index < 0) return library.views[0].id;
+  const count = library.views.length;
+  return library.views[((index + step) % count + count) % count].id;
+}
+
+/**
+ * What an arrangement is for, in the person's own words.
+ *
+ * The field has been in `View` and in the search index since the shelf existed, and nothing has
+ * ever been able to write it -- so every arrangement was findable by a description none of them
+ * could have. This is the writer.
+ *
+ * Emptying it removes it, where emptying a name is refused. A name is how an arrangement is
+ * referred to and it must be something; a note is a thing you may be finished with, and storing
+ * an empty string would leave an arrangement claiming to have a description.
+ */
+export function describeView(library: Library, id: string, note: string): Library {
+  const trimmed = note.trim();
+  return {
+    ...library,
+    views: library.views.map((view) => {
+      if (view.id !== id) return view;
+      const next: View = { ...view };
+      if (trimmed) next.note = trimmed;
+      else delete next.note;
+      return next;
+    }),
+  };
+}
+
 /** Ranked, so a long shelf of arrangements stays findable. */
 export function searchViews(library: Library, query: string): View[] {
   const searchable: (Searchable & { view: View })[] = library.views.map((view) => ({

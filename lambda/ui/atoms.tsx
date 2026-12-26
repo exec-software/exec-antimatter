@@ -11,10 +11,12 @@
  * exists to show what a reading should look like under LAM-0002.
  */
 import { DoomCard } from './atoms/doom';
-import { Composer, Conversations, Transcript } from './atoms/chat';
+import { Composer, Conversations, Status, Transcript, Tree } from './atoms/chat';
+import { PluginStrip } from './atoms/plugins';
 import { Receive, Send } from './atoms/transport';
 import { MatrixCard } from './atoms/matrix';
 import { Bar } from './Bar';
+import { Notifications } from './Notifications';
 import { LauncherCard, PaletteCard, SettingsCard, ViewsCard } from './cards';
 import { Clock, LatticeReadout, Note, Pending } from './atoms/native';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
@@ -118,6 +120,25 @@ export function registerNativeAtoms(): void {
 
   registerAtom({
     /*
+      The notification section.
+
+      A place for attention to persist. The corner is for interrupting and the cards are for
+      saying which work a thing is about; neither survives being dismissed, and dismissing at
+      speed is what people actually do. This is where you look afterwards.
+    */
+    id: 'lambda.notifications',
+    title: 'Notifications',
+    description: 'Everything that has asked for your attention, standing and earlier.',
+    keywords: ['notifications', 'notices', 'alerts', 'attention', 'warnings', 'history', 'bell'],
+    category: 'Lambda',
+    origin: 'native',
+    accepts: {},
+    size: { width: 0.26, height: 0.46, minPixels: { width: 240, height: 160 } },
+    repeatable: false,
+  }, () => <Notifications />);
+
+  registerAtom({
+    /*
       The launcher, kept open.
 
       Everything installed, searchable, beside the desktop rather than over it -- which is what
@@ -189,7 +210,19 @@ export function registerNativeAtoms(): void {
     keywords: ['clock', 'time', 'zone', 'utc'],
     category: 'Lambda',
     origin: 'native',
-    accepts: { zone: { type: 'string', description: 'An IANA time zone, or blank for this machine' } },
+    /*
+      Three properties, of three types, because until the properties pane existed a schema with
+      anything but a string in it would have been a declaration nobody could reach. A clock that
+      can only be 24-hour and can only show seconds is not a clock somebody chose; it is the one
+      that happened to be written.
+    */
+    accepts: {
+      zone: { type: 'string', description: 'An IANA time zone, or blank for this machine' },
+      hours: {
+        type: 'enum', description: 'How the hour is counted', values: ['24', '12'], default: '24',
+      },
+      seconds: { type: 'boolean', description: 'Show seconds', default: true },
+    },
     size: { width: 0.18, height: 0.16, minPixels: { width: 130, height: 70 } },
     repeatable: true,
   }, ({ instance, props }) => <Clock instance={instance} props={props} />);
@@ -218,6 +251,49 @@ export function registerChatAtoms(): void {
     origin: 'native',
     keywords: ['chat', 'conversation', 'messages', 'transcript', 'history'],
   }, ({ instance }) => <Transcript instance={instance} />);
+
+  registerAtom({
+    id: 'antimatter.plugin-strip',
+    title: 'Plugin strip',
+    description: 'What plugins add to one of the application\u2019s toolbars, as a card.',
+    category: 'Antimatter',
+    accepts: {
+      where: {
+        type: 'enum',
+        description: 'Which strip to collect',
+        values: ['workspace', 'chat', 'developer'],
+        default: 'workspace',
+      },
+    },
+    repeatable: true,
+    size: { width: 0.3, height: 0.1, minPixels: { width: 200, height: 56 } },
+    origin: 'adapted',
+    keywords: ['plugin', 'toolbar', 'strip', 'extension', 'contribution'],
+  }, ({ props }) => <PluginStrip props={props} />);
+
+  registerAtom({
+    id: 'antimatter.conversation-tree',
+    title: 'Conversations and projects',
+    description: "The application's own filing: projects, pinned, imported, and dragging between them.",
+    category: 'Antimatter',
+    accepts: {},
+    repeatable: false,
+    size: { width: 0.22, height: 0.8, minPixels: { width: 220, height: 280 } },
+    origin: 'adapted',
+    keywords: ['projects', 'folders', 'filing', 'sidebar', 'conversations', 'pinned', 'imported'],
+  }, () => <Tree />);
+
+  registerAtom({
+    id: 'lambda.chat.status',
+    title: 'Turn readout',
+    description: 'What the application is saying about the current turn: speed, context, failures.',
+    category: 'Chat',
+    accepts: {},
+    repeatable: false,
+    size: { width: 0.4, height: 0.12, minPixels: { width: 300, height: 60 } },
+    origin: 'native',
+    keywords: ['status', 'turn', 'tokens', 'speed', 'context', 'error', 'telemetry'],
+  }, () => <Status />);
 
   registerAtom({
     id: 'lambda.chat.composer',

@@ -16,8 +16,10 @@ import {
 } from '../core/lattice';
 import { type DockZone, previewRect, splitFor, zoneFor } from '../core/docking';
 import { type Snap, snapFor } from '../core/snapping';
-import { AboveIcon, RollIcon, CloseIcon, FullScreenIcon } from './icons';
-import { Framed } from './frame';
+import { AboveIcon, BreakApartIcon, RollIcon, CloseIcon, FullScreenIcon } from './icons';
+import { flushSync } from 'react-dom';
+import { wasEmplaced } from './arrivals';
+import { CARD_CHROME, Framed } from './frame';
 import { atomGeneration, atomSpec, registryRevision, renderAtom, subscribeCatalogue } from './registry';
 import { useSwapped } from './swapped';
 import { attentionFor, attentionRevision, isFlashing, subscribeAttention } from './attention';
@@ -37,6 +39,16 @@ export const ATOM_MIME = 'application/x-lambda-atom';
 interface SelectionValue {
   selected: string | null;
   onSelect(id: string): void;
+  /**
+   * The card you last touched, wherever it lives.
+   *
+   * Distinct from `selected`, which is a *region*. A region is where a new piece would go; a
+   * card is a thing with properties, connections and a state -- and LAM-0005 asks for one pane
+   * that is always about the card you are looking at. Keeping them apart is also what lets you
+   * select a region and still see what the card you came from was set to.
+   */
+  card: string | null;
+  onCard(id: string): void;
   /**
    * Whether dragging a card next to another joins them.
    *
@@ -67,7 +79,7 @@ interface ShellValue extends SelectionValue {
 }
 
 const SelectionContext = createContext<ShellValue>({
-  selected: null, onSelect: () => {}, snapMode: false,
+  selected: null, onSelect: () => {}, card: null, onCard: () => {}, snapMode: false,
   dock: null, setDock: () => {}, snap: null, setSnap: () => {},
 });
 
@@ -193,7 +205,7 @@ function DockPreview({ zone }: { zone: DockZone }) {
   const rect = previewRect(zone);
   return (
     <div
-      className="pointer-events-none absolute z-30 transition-all duration-100 ease-out"
+      className="lam-preview pointer-events-none absolute z-30 transition-all duration-100 ease-out"
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
         width: `${rect.width * 100}%`, height: `${rect.height * 100}%`,
@@ -227,6 +239,19 @@ export function useAttentionClass(molecule: string): string {
 
 export function MoleculeView({ molecule }: { molecule: Molecule }) {
   const attention = useAttentionClass(molecule.id);
+  const { onCard } = useSelection();
+  /*
+    Touching a card makes it the one the properties pane is about (LAM-0005).
+
+    On the capture phase and without stopping anything, exactly like bringing a card to the
+    front: noticing which card you touched is a side effect of having touched it, not a
+    consumption of the click, so every control inside the card still works.
+
+    Here rather than on `Placed`, because a card is a card in every home. The first wiring of
+    bringing-to-front made that mistake and the shipped arrangement -- mounts all the way down --
+    was left out of it entirely.
+  */
+  const touch = () => onCard(molecule.id);
   /*
     Here rather than only on a free-floating card. A molecule in a mount is just as capable of
     having something wrong with it, and the first wiring put this on `Placed` alone -- so the
@@ -257,8 +282,10 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
   // A layout card is its region. Rendering it through the same CellView is what makes a dashboard
   // inside a dashboard behave exactly like one at the top level, splitting and all.
   if (molecule.layout) {
+    // A layout card is a region wearing a card. What you touch inside it is a card of its own,
+    // and that is the one the pane should follow, so this one does not claim the touch.
     return (
-      <div ref={frame} className={`h-full min-h-0 w-full min-w-0 ${attention}`}>
+      <div ref={frame} data-lam-card={molecule.id} className={`h-full min-h-0 w-full min-w-0 ${attention}`}>
         <CellView cell={molecule.layout} />
       </div>
     );
@@ -266,7 +293,13 @@ export function MoleculeView({ molecule }: { molecule: Molecule }) {
 
   const many = atomsOf(molecule).length > 1;
   return (
-    <div ref={frame} className={`flex h-full min-h-0 w-full min-w-0 flex-col ${attention}`}>
+    <div
+      ref={frame}
+      /* So a right-click can say which card it landed on without guessing from geometry. */
+      data-lam-card={molecule.id}
+      className={`flex h-full min-h-0 w-full min-w-0 flex-col ${attention}`}
+      onPointerDownCapture={touch}
+    >
       {atomsOf(molecule).map((instance) => {
         const spec = atomSpec(instance.atom);
         const minimum = spec?.size.minPixels;
@@ -345,7 +378,7 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
   rolled?: boolean;
 }) {
   const { dispatch, dispatchAll, dispatchQuietly } = useLatticeStore();
-  const { setDock, setSnap, snapMode } = useSelection();
+  const { onCard, setDock, setSnap, snapMode } = useSelection();
   const frame = useRef<HTMLDivElement>(null);
   const landing = useRef<DockState | null>(null);
 
@@ -369,6 +402,11 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
   };
   const joining = useRef<SnapState | null>(null);
   const [dragging, setDragging] = useState(false);
+  /*
+    Read once, on the first draw. A card emplaced from the bar lands rather than fades up, and
+    asking again on later renders would replay the landing every time anything else changed.
+  */
+  const [emplaced] = useState(() => wasEmplaced(molecule.id));
 
   const begin = (event: React.PointerEvent, mode: 'move' | 'resize') => {
     // Only a plain primary drag on the frame itself, so a control inside the atom still works.
@@ -385,15 +423,39 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
     try { (event.target as HTMLElement).setPointerCapture?.(event.pointerId); } catch { /* fine */ }
 
     setDragging(true);
+    /*
+      The card is moved on the element and committed once, on release.
+
+      It used to dispatch an operation per pointer move: the whole pipeline -- permission,
+      a rebuilt tree, a new revision, every card re-rendered and the arrangement written to
+      storage -- a hundred and twenty times a second, for a gesture whose only outcome is one
+      rectangle. That is what made dragging feel like dragging something heavy. It also put a
+      few hundred steps into undo for one drag, so undoing a move meant holding the key down.
+
+      Applied to the frame's style directly, and coalesced to animation frames, so the card
+      tracks the pointer exactly. The lattice hears about it when you let go.
+    */
+    let pending: number | null = null;
+    let latest = { ...rect };
+    const paint = () => {
+      pending = null;
+      const element = frame.current;
+      if (!element) return;
+      if (mode === 'move') {
+        element.style.transform =
+          `translate(${(latest.x - origin.x) * box.width}px, ${(latest.y - origin.y) * box.height}px)`;
+      } else {
+        element.style.width = `${latest.width * 100}%`;
+        element.style.height = `${latest.height * 100}%`;
+      }
+    };
     const move = (motion: PointerEvent) => {
       const dx = (motion.clientX - startX) / Math.max(box.width, 1);
       const dy = (motion.clientY - startY) / Math.max(box.height, 1);
-      dispatch(mode === 'move'
-        ? { kind: 'move-placement', molecule: molecule.id, at: { x: origin.x + dx, y: origin.y + dy } }
-        : {
-            kind: 'move-placement', molecule: molecule.id,
-            at: { width: origin.width + dx, height: origin.height + dy },
-          });
+      latest = mode === 'move'
+        ? { ...origin, x: origin.x + dx, y: origin.y + dy }
+        : { ...origin, width: Math.max(origin.width + dx, 0.05), height: Math.max(origin.height + dy, 0.05) };
+      if (pending === null) pending = window.requestAnimationFrame(paint);
 
       if (mode !== 'move') return;
 
@@ -403,7 +465,7 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
        * ranges barely overlap, because a neighbour close enough to snap to is rarely sitting in
        * the outer band of its own region.
        */
-      const here = { x: origin.x + dx, y: origin.y + dy, width: origin.width, height: origin.height };
+      const here = { x: latest.x, y: latest.y, width: origin.width, height: origin.height };
       const near = snapMode
         ? snapFor(here, siblings.filter((other) => other.id !== molecule.id), box)
         : null;
@@ -447,9 +509,46 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       setDock(next);
     };
     const done = () => {
-      setDragging(false);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', done);
+      if (pending !== null) window.cancelAnimationFrame(pending);
+
+      /*
+        Letting go, without the flinch.
+        
+        The card is sitting where the pointer left it because of a transform; the document still
+        has it where the drag started. Getting from one to the other is the fiddly part, and
+        doing it in the obvious order is what made the end of every drag snap:
+        
+        - Clear the transform first and the card jumps back to its old position for a frame,
+          then slides to the new one. Visibly wrong, twice.
+        - Dispatch first and clear after, without forcing the render, and React has not written
+          the new position yet when the transform goes -- same jump, harder to see.
+        - Let `lam-settling` come back in the same frame and the 180ms glide for a card somebody
+          *else* moved gets applied to the card you are putting down yourself.
+        
+        So: commit synchronously, so the element already carries its final position; clear the
+        transform against that, which is now a no-op in appearance; and only on the next frame
+        let the transition return. Three steps, one of which is a `flushSync`, and between them
+        the card never occupies a position that is not the one under the pointer.
+      */
+      const element = frame.current;
+      const moved = latest.x !== origin.x || latest.y !== origin.y
+        || latest.width !== origin.width || latest.height !== origin.height;
+      if (moved) {
+        flushSync(() => {
+          dispatch(mode === 'move'
+            ? { kind: 'move-placement', molecule: molecule.id, at: { x: latest.x, y: latest.y } }
+            : { kind: 'move-placement', molecule: molecule.id,
+                at: { width: latest.width, height: latest.height } });
+        });
+      }
+      if (element) {
+        element.style.transform = '';
+        element.style.width = '';
+        element.style.height = '';
+      }
+      window.requestAnimationFrame(() => setDragging(false));
       const target = landing.current;
       const join = joining.current;
       landing.current = null;
@@ -482,7 +581,10 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
       /* A card in a field floats over whatever is behind it, so it carries its own surface. */
       data-floating="true"
       onPointerDownCapture={front}
-      className={`lam-cell group absolute min-h-0 min-w-0 lam-arriving ${dragging ? '' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
+      /* A column, so the strip the card keeps for itself takes its space out of the content's
+         rather than sitting on top of it. See CARD_CHROME. */
+      /* `lam-dragging` so the whole card wears the held cursor, not only the strip you grabbed. */
+      className={`lam-cell group absolute flex min-h-0 min-w-0 flex-col ${emplaced ? 'lam-emplacing' : 'lam-arriving'} ${dragging ? 'lam-dragging' : 'lam-settling'} ${rolled ? 'lam-rolled' : ''}`}
       style={{
         left: `${rect.x * 100}%`, top: `${rect.y * 100}%`,
         width: `${rect.width * 100}%`, zIndex: z,
@@ -500,8 +602,23 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
         that was still here. The atom's own controls sit on the left of this row and the card's
         on the right, so there is one row of controls rather than the application's and the
         system's competing for the same edge.
+
+        In flow rather than over the content, and the same height on every card. Invisible until
+        the pointer arrives, so at rest it reads as the card breathing at the top rather than as
+        a bar -- but the space is always reserved, which is what makes the card grabbable when
+        what it holds paints to its own edges.
       */}
-      <div className="lam-chrome absolute left-0 right-0 top-0 z-20 flex items-center gap-2 px-1.5 py-1 text-[10px] lam-dim">
+      <div
+        /*
+          Taking hold of a card by its handle is touching that card, and until the handle had
+          space of its own nobody could: `touch` is on the card's contents, and the strip is not
+          its contents. So the one gesture that is unambiguously about a card -- grabbing it --
+          was the one that did not tell the pane which card you meant.
+        */
+        onPointerDownCapture={() => onCard(molecule.id)}
+        className="lam-chrome relative z-20 flex shrink-0 items-center gap-2 px-1.5 text-[10px] lam-dim"
+        style={{ height: CARD_CHROME }}
+      >
         <span
           className="cursor-move truncate"
           onPointerDown={(event) => begin(event, 'move')}
@@ -530,6 +647,25 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
         >
           <AboveIcon />
         </button>
+        {/*
+          Only on a card that holds a region, which is the only kind with pieces to give back.
+
+          Cards could be snapped together and never taken apart, so a page assembled into one
+          card was a page you could not get back -- the gesture had one direction. It sits
+          beside full screen because the two are the same question asked in opposite directions:
+          the application as one thing, or the desk it was made of.
+        */}
+        {molecule.layout && (
+          <button
+            type="button"
+            title="Break apart: put the pieces back on the page"
+            aria-label="Break apart"
+            className="hover:text-[rgb(var(--lam-accent))]"
+            onClick={() => dispatch({ kind: 'break-molecule', molecule: molecule.id })}
+          >
+            <BreakApartIcon />
+          </button>
+        )}
         <button
           type="button"
           title="Full screen"
@@ -558,9 +694,16 @@ function Placed({ molecule, rect, z, cellId, siblings, above, rolled }: {
         reason roll-up is offered for cards rather than for anything mid-task.
       */}
       {!rolled && (
-        <Framed frame={molecule.layout ? 'none' : 'corners'}>
-          <MoleculeView molecule={molecule} />
-        </Framed>
+        <div className="relative min-h-0 min-w-0 flex-1">
+          {/*
+            Marks on every floating card, a layout card included. They used to be left off one
+            holding a region, because the ring round the card was already drawing its boundary
+            and two boundaries is one too many. The ring is gone, so this is the boundary.
+          */}
+          <Framed frame="corners">
+            <MoleculeView molecule={molecule} />
+          </Framed>
+        </div>
       )}
       <span
         hidden={rolled}
@@ -670,7 +813,7 @@ function Vacant({ hint }: { hint: string }) {
 function SnapPreview({ union }: { union: { x: number; y: number; width: number; height: number } }) {
   return (
     <div
-      className="pointer-events-none absolute z-40 transition-all duration-75 ease-out"
+      className="lam-preview pointer-events-none absolute z-40 transition-all duration-75 ease-out"
       style={{
         left: `${union.x * 100}%`, top: `${union.y * 100}%`,
         width: `${union.width * 100}%`, height: `${union.height * 100}%`,
