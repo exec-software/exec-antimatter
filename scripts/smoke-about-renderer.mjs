@@ -62,6 +62,17 @@ if (!process.versions.electron) {
       assert.equal(await run('document.title'), 'About Antimatter');
       assert.equal(await run('document.querySelector("#description").textContent'), 'Appearance smoke fixture');
       assert.equal(await run('document.querySelector("#release").textContent'), 'Package 1.0.0');
+      // The credits are static markup, so what is worth asserting is that they
+      // reach the page in the roster's order and that no role lost its people.
+      const credited = await run(`Array.from(document.querySelectorAll('.roles > div'))
+        .map((row) => [row.querySelector('dt').textContent, row.querySelector('dd').textContent].join(': '))`);
+      assert.deepEqual(credited, [
+        'Programming: Eli Young, Nathan Young',
+        'Art: Evie Young',
+        'Human Resources & Operations: Elizabeth Young',
+        'Supporting team: George Gilbert, Ryan Nierman',
+        'Special thanks: Jennifer Young, Lance Young',
+      ]);
       const light = await styles();
       assert.equal(light.scheme, 'light');
       // The chosen #7352b6 is darkened to #6c4dab to meet contrast on light/tinted surfaces.
