@@ -7,7 +7,8 @@ to review the change while keeping your original chat on the same provider.
 
 [Download for Linux](https://github.com/exec-software/exec-antimatter/releases) ·
 [Build from source](#build-from-source) · [Model setup](docs/byok-and-model-library.md) ·
-[Android companion](android/README.md)
+[Android companion](android/README.md) ·
+[Support Execute Software on Ko-fi](https://ko-fi.com/execsoftware)
 
 ![Antimatter showing a Rust health endpoint change, the files edited, and the test results](docs/screenshots/desktop-workspace.png)
 
@@ -153,5 +154,4 @@ Current release: **v66** (compatibility package 66.0.0).
 Antimatter is available under the [MIT License](LICENSE). Bundled software
 and model weights retain their own [licenses and notices](releases/THIRD_PARTY_NOTICES.md).
 
-[Support development on Ko-fi](https://ko-fi.com/execsoftware) ·
 [Enterprise licensing and support](mailto:admin@executesoftware.com)
