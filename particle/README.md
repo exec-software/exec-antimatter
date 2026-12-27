@@ -1,7 +1,8 @@
 # Antimatter: Particle
 
-A terminal for [Antimatter](../README.md). A conversation with a model, and the
-few things around a conversation that cannot be said to a model.
+Particle brings [Antimatter](https://github.com/exec-software/exec-antimatter)
+to the terminal. Chat with a configured model, check the connection or send
+a single answer through a pipeline.
 
 Antimatter is a desktop application: a window, a model library, agents,
 transcripts, a whiteboard. Particle is the part of it that fits in a terminal
@@ -43,9 +44,15 @@ indistinguishable from a terminal that has hung. The spinner says the program is
 alive, the count says how long it has been thinking, and the mark changes when
 the answer starts arriving. Each is a fact a person can act on.
 
-## Getting it running
+## Build or package Particle
 
-Particle needs three checkouts beside each other and a built NIL framework:
+[Package Particle with Djinn](docs/djinn.md) to create a local source archive,
+or use its build and test actions with your NIL checkouts. To run the
+existing build script directly, follow the steps below.
+
+Particle needs a built NIL framework and nil-shell. Add nil-web to regenerate
+the manual. If your local directories have different names, adjust the paths
+in this example. Run it from `particle/`.
 
 ```sh
 NIL_FRAMEWORK=../../exec-nil-framework \
@@ -114,9 +121,9 @@ commands, and a saved conversation is something a person reads.
 
 | | |
 | --- | --- |
-| [exec-nil-framework](https://github.com/exec-software/exec-nil-framework) | the Matrix language, and `nil.std.io.terminal` |
-| [exec-nil-framework-shell](https://github.com/exec-software/exec-nil-framework-shell) | nil-shell: frames, keys, drawing, motion |
-| [exec-nil-framework-web](https://github.com/exec-software/exec-nil-framework-web) | nil-web's template engine, for the manual only |
+| [exec-nilf](https://github.com/exec-software/exec-nilf) | the Matrix language, and `nil.std.io.terminal` |
+| [exec-nilf-shell](https://github.com/exec-software/exec-nilf-shell) | nil-shell: frames, keys, drawing, motion |
+| [exec-nilf-web](https://github.com/exec-software/exec-nilf-web) | nil-web's template engine, for the manual only |
 
 The HTTP client Particle talks over is `nil.std.net.http_client`, in the
 standard library. It was written for Particle and put there rather than here,

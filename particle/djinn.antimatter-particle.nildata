@@ -1,0 +1,30 @@
+nildata 1
+object
+  schema is "djinn.project.v1"
+  name is "antimatter-particle"
+  version is "v0.1.0"
+  build is an object
+    driver is "project-unit"
+    versionFile is "VERSION"
+    licenseFile is "LICENSE"
+    packageFiles is an array
+      item is "AGENTS.md"
+      item is "CONTRIBUTING.md"
+      item is "README.md"
+      item is "SECURITY.md"
+      item is "docs"
+      item is "nil.project.nildata"
+      item is "scripts"
+      item is "src"
+      item is "tests"
+      item is "tools"
+    end array
+    command is an array
+      item is "./scripts/build.sh"
+      item is "--build-only"
+    end array
+    test is an array
+      item is "./scripts/build.sh"
+    end array
+  end object
+end object
