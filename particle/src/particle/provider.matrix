@@ -6,6 +6,7 @@ read nil.std.core.option
 read nil.std.text.string_utils
 read nil.std.nildata.nildata
 read nil.std.net.http_client
+read nil.std.net.socket
 read particle.types
 
 !!! Talking to a model.
@@ -105,7 +106,8 @@ public build-body receives talk as Session, streaming as boolean returns text be
     variable scan as number is 0
     repeat while scan is less than count
         value turn as Turn is (talk.turns) at scan
-        when (nil.std.text::length with s being (turn.content)) is greater than 0 then
+        when (turn.role) does not equal "notice"
+            and (nil.std.text::length with s being (turn.content)) is greater than 0 then
             when first equals false then
                 set messages to messages plus ","
             end when
@@ -121,7 +123,7 @@ public build-body receives talk as Session, streaming as boolean returns text be
     when streaming then
         set stream-flag to "true"
     end when
-    give "{" plus (formatted "{quote}model{quote}:{quote}") plus (talk.profile.model)
+    give "{" plus (formatted "{quote}model{quote}:{quote}") plus (as-json-text with content being (talk.profile.model))
         plus (formatted "{quote},{quote}stream{quote}:") plus stream-flag
         plus (formatted ",{quote}messages{quote}:[") plus messages plus "]}"
 end paragraph
@@ -167,18 +169,19 @@ reach-text receives root as nil.std.nildata.Value, first-key as text, index as n
         end block
         otherwise give Option.None
     end consider
-    consider nil.std.nildata::object_get with `value` being here, key being third-key
-        when Result.Ok holding found then begin block
-            consider found
-                when Option.Some holding held then begin block
-                    consider nil.std.nildata::text_value with `value` being held
-                        when Result.Ok holding stated then give Option.Some holding stated
-                        otherwise give Option.None
-                    end consider
-                end block
-                otherwise give Option.None
-            end consider
-        end block
+    when third-key does not equal "" then
+        consider nil.std.nildata::object_get with `value` being here, key being third-key
+            when Result.Ok holding found then begin block
+                consider found
+                    when Option.Some holding held then set here to held
+                    otherwise give Option.None
+                end consider
+            end block
+            otherwise give Option.None
+        end consider
+    end when
+    consider nil.std.nildata::text_value with `value` being here
+        when Result.Ok holding stated then give Option.Some holding stated
         otherwise give Option.None
     end consider
 end paragraph
@@ -250,7 +253,8 @@ public ask receives talk as Session returns Result of text, text begin paragraph
     end consider
 end paragraph
 
-!!! Start a streamed answer. The caller then reads it with `next-token`.
+!!! Send the request for a streamed answer. The surface polls the headers
+!!! separately so it can draw and accept Ctrl-C while the server prepares them.
 public begin-stream receives talk as Session returns Result of nil.std.net.Connection, text begin paragraph
     value body is build-body with talk being talk, streaming being (STREAMED with nothing)
     consider nil.std.net::connect-http with host being (talk.profile.host), port being (talk.profile.port)
@@ -267,31 +271,50 @@ public begin-stream receives talk as Session returns Result of nil.std.net.Conne
                 end block
                 otherwise evaluate 0
             end consider
-            consider nil.std.net::read-head with link being link
-                when Result.Error holding why then begin block
-                    evaluate nil.std.net::close-http with link being link
-                    give Result.Error holding why
-                end block
-                when Result.Ok holding answered then begin block
-                    when (answered.status) does not equal 200 then
-                        value said is nil.std.net::read-body with link being link, answered being answered
-                        evaluate nil.std.net::close-http with link being link
-                        consider said
-                            when Result.Ok holding content then
-                                give Result.Error holding ((formatted "the server answered {answered.status}: ")
-                                    plus (stated-error with body being content))
-                            otherwise give Result.Error holding (formatted "the server answered {answered.status}")
-                        end consider
-                    end when
-                    give Result.Ok holding link
-                end block
-                otherwise begin block
-                    evaluate nil.std.net::close-http with link being link
-                    give Result.Error holding "the stream neither opened nor failed"
-                end block
-            end consider
+            give Result.Ok holding link
         end block
         otherwise give Result.Error holding "the connection neither opened nor failed"
+    end consider
+end paragraph
+
+!!! Check the completion response once per frame until its HTTP headers arrive.
+!!! The nilstd parser only runs when all headers are in its buffer, leaving
+!!! any bytes of the first SSE frame for the normal token reader.
+public poll-stream-head receives link as nil.std.net.Connection, expired as boolean returns Result of boolean, text begin paragraph
+    value boundary is (nil.std.net::carriage-return with nothing) plus (nil.std.net::carriage-return with nothing)
+    when (nil.std.text::contains with s being (link.pending), needle being boundary) equals false then
+        when expired then give Result.Error holding "timed out waiting for the model server's response headers" end when
+        consider nil.std.net::read with handle being (link.handle), maximum_bytes being 65536
+            when Result.Ok holding received then begin block
+                when (nil.std.text::length with s being received) equals 0 then
+                    give Result.Error holding "the model server closed before sending response headers"
+                end when
+                set link.pending to (link.pending) plus received
+            end block
+            when Result.Error holding why then begin block
+                when nil.std.text::contains with s being why, needle being "deadline" then
+                    give Result.Ok holding false
+                end when
+                give Result.Error holding why
+            end block
+            otherwise give Result.Error holding "the model server returned neither headers nor an error"
+        end consider
+    end when
+    when (nil.std.text::contains with s being (link.pending), needle being boundary) equals false then
+        give Result.Ok holding false
+    end when
+    consider nil.std.net::read-head with link being link
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding answered then begin block
+            when (answered.status) equals 200 then give Result.Ok holding true end when
+            consider nil.std.net::read-body with link being link, answered being answered
+                when Result.Ok holding content then
+                    give Result.Error holding ((formatted "the server answered {answered.status}: ")
+                        plus (stated-error with body being content))
+                otherwise give Result.Error holding (formatted "the server answered {answered.status}")
+            end consider
+        end block
+        otherwise give Result.Error holding "the stream neither opened nor failed"
     end consider
 end paragraph
 
@@ -425,7 +448,7 @@ end paragraph
 !!! `[DONE]` is answered as finished rather than as nothing, because a server
 !!! that sends it has said the answer is over and waiting for the socket to
 !!! close as well would add a timeout to the end of every reply.
-public poll-token receives link as nil.std.net.Connection returns Option of text begin paragraph
+public poll-token receives link as nil.std.net.Connection, progress as StreamProgress returns Option of text begin paragraph
     consider nil.std.net::poll-line with link being link
         when Option.None then give Option.None
         when Option.Some holding line then begin block
@@ -439,11 +462,22 @@ public poll-token receives link as nil.std.net.Connection returns Option of text
             value payload is nil.std.text::substring with s being tidied, start being 6,
                 length being ((nil.std.text::length with s being tidied) minus 6)
             when payload equals "[DONE]" then
+                set progress.completed to true
                 set link.at-end to true
                 give Option.None
             end when
             consider nil.std.nildata::from_json with source being payload
                 when Result.Ok holding root then begin block
+                    consider reach-text with root being root, first-key being "choices", index being 0,
+                            second-key being "finish_reason", third-key being ""
+                        when Option.Some holding reason then begin block
+                            when reason does not equal "" then
+                                set progress.completed to true
+                                set link.at-end to true
+                            end when
+                        end block
+                        otherwise evaluate 0
+                    end consider
                     consider reach-text with root being root, first-key being "choices", index being 0,
                             second-key being "delta", third-key being "content"
                         when Option.Some holding piece then give Option.Some holding piece

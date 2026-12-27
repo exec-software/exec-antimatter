@@ -7,6 +7,7 @@ read nil.std.io.file
 read nil.std.text.string_utils
 read particle.types
 read particle.provider
+read particle.history
 
 !!! The slash commands.
 !!!
@@ -57,7 +58,11 @@ public help-text returns text begin paragraph
           /help            this
           /models          what the server is holding
           /model <id>      answer with a different model
-          /clear           start the conversation over
+          /chats           list chats saved by Antimatter
+          /open [id]       open a shared chat or resume an interrupted one
+          /resume          continue an interrupted reply
+          /sync            retry saving a shared turn
+          /clear           start a new chat
           /save <path>     write the conversation to a file
           /quit            leave
 
@@ -66,7 +71,7 @@ public help-text returns text begin paragraph
           Enter            send
           Backspace        rub out
           PgUp / PgDn      scroll the conversation
-          Ctrl-C           leave
+          Ctrl-C           stop a reply, or leave when idle
 
         Particle talks to one server at a time, named in the top right. Change
         it in the settings file rather than here, so the change survives.
@@ -88,8 +93,10 @@ public conversation-as-text receives talk as Session returns text begin paragrap
     variable scan as number is 0
     repeat while scan is less than count
         value said as Turn is (talk.turns) at scan
-        set built to built plus "## " plus (said.role) plus newline plus newline
-        set built to built plus (said.content) plus newline plus newline
+        when (said.role) does not equal "notice" then
+            set built to built plus "## " plus (said.role) plus newline plus newline
+            set built to built plus (said.content) plus newline plus newline
+        end when
         set scan to scan plus 1
     end repeat
     give built
@@ -110,21 +117,56 @@ public run-command receives talk as Session, composed as Composing, spelled as t
     end when
 
     when word equals "help" or word equals "?" then
-        append (build particle.Turn with role being "system",
+        append (build particle.Turn with role being "notice",
             content being (help-text with nothing), pending being false) to (talk.turns)
         give ""
     end when
 
-    when word equals "clear" then
+    when word equals "chats" then
+        consider particle::list-shared-chats with talk being talk
+            when Result.Error holding why then give why
+            when Result.Ok holding chats then
+                append (build particle.Turn with role being "notice", content being chats, pending being false) to (talk.turns)
+            otherwise give "Antimatter history did not answer."
+        end consider
+        give ""
+    end when
+
+    when word equals "open" then
+        consider particle::open-shared-chat with talk being talk, wanted being rest
+            when Result.Error holding why then give why
+            when Result.Ok holding title then begin block
+                set composed.scrolled-by to 0
+                when talk.history.interrupted then give "Opened " plus title plus " · /resume to continue" end when
+                give "Opened " plus title
+            end block
+            otherwise give "Antimatter history did not answer."
+        end consider
+    end when
+
+    when word equals "sync" then
+        when talk.history.unsaved equals false then give "No turn waiting to sync." end when
+        value problem is particle::sync-shared-turn with talk being talk
+        when problem does not equal "" then give problem end when
+        give "Saved to Antimatter."
+    end when
+
+    when word equals "clear" or word equals "new" then
+        when talk.history.unsaved then give "Use /sync or /save before leaving this chat." end when
         set talk.turns to []
+        set talk.transcript-generation to (talk.transcript-generation) plus 1
+        set talk.history.chat-id to ""
+        set talk.history.revision to 0
+        set talk.history.interrupted to false
         set composed.scrolled-by to 0
-        give "the conversation was cleared"
+        give "Started a new chat."
     end when
 
     when word equals "model" then
         when (nil.std.text::length with s being rest) equals 0 then
             give ("answering with " plus (talk.profile.model))
         end when
+        when talk.history.unsaved then give "Unsaved reply · /sync or /save first." end when
         set talk.profile.model to rest
         give ("now answering with " plus rest)
     end when
@@ -133,7 +175,7 @@ public run-command receives talk as Session, composed as Composing, spelled as t
         consider particle::list-models with chosen being (talk.profile)
             when Result.Error holding why then give ("could not ask the server: " plus why)
             when Result.Ok holding cards then
-                append (build particle.Turn with role being "system",
+                append (build particle.Turn with role being "notice",
                     content being (models-as-text with cards being cards, talk being talk),
                     pending being false) to (talk.turns)
             otherwise give "the server neither answered nor failed"

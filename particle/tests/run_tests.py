@@ -21,17 +21,29 @@ and that the terminal is given back on the way out.
 from __future__ import annotations
 
 import argparse
+import fcntl
+import json
 import os
+import pty
 import select
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from queue import Empty
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PAGES = sorted((ROOT / "src" / "particle").glob("*.matrix"))
+
+# The build runs this file with `python -I`, which leaves its directory off sys.path.
+sys.path.insert(0, str(HERE))
+import fake_server  # noqa: E402
 
 WINDOW_ROWS = 24
 WINDOW_COLUMNS = 80
@@ -98,9 +110,6 @@ def run_particle(program: Path, arguments: list[str], env: dict) -> subprocess.C
 
 
 def check_wire(program: Path, scratch: Path) -> None:
-    sys.path.insert(0, str(HERE))
-    import fake_server  # noqa: E402  -- beside this file, started in this process
-
     server, port = fake_server.serve()
     try:
         env = settings_for(scratch / "home", port, "fake-small")
@@ -116,6 +125,10 @@ def check_wire(program: Path, scratch: Path) -> None:
             raise AssertionError(f"`particle ask` failed: {asked.stdout}{asked.stderr}")
         if asked.stdout.strip() != "A particle is small.":
             raise AssertionError(f"`particle ask` did not read the answer back: {asked.stdout!r}")
+
+        displayed = run_particle(program, ["ask", fake_server.DISPLAY_QUESTION], env)
+        assert displayed.returncode == 0
+        assert displayed.stdout.strip() == "Café 日� then text.", "plain output changed text or wrote a control character"
 
         seen = run_particle(program, ["doctor"], env)
         if seen.returncode != 0 or "Particle is ready." not in seen.stdout:
@@ -140,91 +153,210 @@ def check_wire(program: Path, scratch: Path) -> None:
             raise AssertionError(f"a server that is not there was not reported as such: {nowhere.stdout!r}")
     finally:
         server.shutdown()
+        server.server_close()
+
+
+class ChatSurface:
+    def __init__(self, controller: int):
+        self.controller = controller
+        self.output = bytearray()
+
+    def enter(self, line: str) -> int:
+        return self.press(line.encode() + b"\r")
+
+    def press(self, keys: bytes) -> int:
+        offset = len(self.output)
+        os.write(self.controller, keys)
+        return offset
+
+    def expect(self, expected: str | bytes, after: int = 0) -> None:
+        deadline = time.monotonic() + 12
+        while True:
+            recent = bytes(self.output[after:])
+            if (expected in recent if isinstance(expected, bytes) else expected in plain(recent)):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if not select.select([self.controller], [], [], remaining)[0]:
+                break
+            try:
+                chunk = os.read(self.controller, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            self.output.extend(chunk)
+        raise AssertionError(f"the surface did not show {expected!r}: {plain(bytes(self.output[-1200:]))}")
+
+
+@contextmanager
+def particle_surface(program: Path, arguments: list[str], env: dict):
+    child, controller = pty.fork()
+    if child == 0:
+        try:
+            os.execve(str(program), [str(program), *arguments], {**env, "TERM": "xterm-256color"})
+        finally:
+            os._exit(127)
+
+    try:
+        fcntl.ioctl(controller, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", WINDOW_ROWS, WINDOW_COLUMNS, 0, 0))
+        surface = ChatSurface(controller)
+        surface.expect("ANTIMATTER · PARTICLE")
+        surface.expect(b"\x1b[?1049h")
+        yield surface
+    finally:
+        os.close(controller)
+        exited, _ = os.waitpid(child, os.WNOHANG)
+        if not exited:
+            os.kill(child, signal.SIGKILL)
+            os.waitpid(child, 0)
 
 
 def check_surface(program: Path, scratch: Path) -> None:
-    import fcntl
-    import pty
-    import struct
-    import termios
-
-    sys.path.insert(0, str(HERE))
-    import fake_server  # noqa: E402
-
     server, port = fake_server.serve()
     env = settings_for(scratch / "surface-home", port, "fake-small")
     try:
-        child, controller = pty.fork()
-        if child == 0:
-            try:
-                os.environ.clear()
-                os.environ.update(env)
-                os.environ["TERM"] = "xterm-256color"
-                os.execv(str(program), [str(program)])
-            finally:
-                os._exit(127)
+        with particle_surface(program, [], env) as surface:
+            # A command pasted as one burst must be received whole.
+            surface.expect("/save <path>", surface.enter("/help"))
+            surface.expect("A particle is small.", surface.enter("what is a particle"))
 
-        fcntl.ioctl(controller, termios.TIOCSWINSZ,
-                    struct.pack("HHHH", WINDOW_ROWS, WINDOW_COLUMNS, 0, 0))
-        produced = b""
+            slow = surface.enter(fake_server.INTERRUPTED_QUESTION)
+            surface.expect(fake_server.PARTIAL_REPLY, slow)
+            stopped = surface.press(b"\x03")
+            surface.expect("/resume to continue", stopped)
+            assert b"\x1b[?1049l" not in surface.output, "Ctrl+C exited instead of stopping the turn"
+            surface.expect(fake_server.CONTINUED_REPLY, surface.enter("/resume"))
+            assert server.requests[-1]["messages"][-3:] == [
+                {"role": "user", "content": fake_server.INTERRUPTED_QUESTION},
+                {"role": "assistant", "content": fake_server.PARTIAL_REPLY},
+                {"role": "user", "content": fake_server.CONTINUE_QUESTION},
+            ], "resume did not submit the retained partial reply as context"
 
-        def pump(seconds: float) -> None:
-            nonlocal produced
-            until = time.time() + seconds
-            while time.time() < until:
-                readable, _, _ = select.select([controller], [], [], 0.1)
-                if not readable:
-                    continue
-                try:
-                    chunk = os.read(controller, 65536)
-                except OSError:
-                    return
-                if not chunk:
-                    return
-                produced += chunk
+            waiting = surface.enter(fake_server.EMPTY_QUESTION)
+            assert server.waiting_for_headers.wait(timeout=12), "the slow request did not reach the model"
+            surface.expect("thinking", waiting)
+            surface.expect("/resume to continue", surface.press(b"\x03"))
+            surface.expect(fake_server.RETRIED_REPLY, surface.enter("/resume"))
+            prompts = [message["content"] for message in server.requests[-1]["messages"] if message["role"] == "user"]
+            assert prompts[-1] == fake_server.EMPTY_QUESTION
+            assert prompts.count(fake_server.EMPTY_QUESTION) == 1, "retry duplicated the original question"
 
-        pump(1.5)
-        if "ANTIMATTER · PARTICLE" not in plain(produced):
-            raise AssertionError("the surface did not draw its header; it wrote: "
-                                 + repr(produced[:400]))
-        if b"\x1b[?1049h" not in produced:
-            raise AssertionError("the surface did not take the alternate screen")
-
-        # A whole command written in one go, the way a paste arrives. Every
-        # byte of it has to be noticed: dropping all but the first is the
-        # failure this exists to catch.
-        os.write(controller, b"/help\r")
-        pump(1.5)
-        if "/save <path>" not in plain(produced):
-            raise AssertionError("a command typed in one burst was not received whole")
-
-        # A question, answered by the fake server over a stream.
-        os.write(controller, b"what is a particle\r")
-        pump(3.0)
-        if "A particle is small." not in plain(produced):
-            raise AssertionError("a streamed answer did not reach the screen")
-
-        os.write(controller, b"\x03")
-        pump(1.5)
-        try:
-            _, status = os.waitpid(child, os.WNOHANG)
-        except ChildProcessError:
-            status = 0
-        if b"\x1b[?1049l" not in produced:
-            raise AssertionError("the surface did not leave the alternate screen")
-        if b"\x1b[?25h" not in produced:
-            raise AssertionError("the cursor was never shown again")
-        if "what is a particle\r\n" in plain(produced):
-            raise AssertionError("the terminal echoed what was typed, so raw mode was not in force")
-
-        try:
-            os.kill(child, 9)
-            os.waitpid(child, 0)
-        except (ProcessLookupError, ChildProcessError):
-            pass
-        os.close(controller)
+            quit_started = surface.press(b"\x03")
+            surface.expect(b"\x1b[?1049l", quit_started)
+            surface.expect(b"\x1b[?25h", quit_started)
+            assert "what is a particle\r\n" not in plain(bytes(surface.output)), "raw mode echoed typing"
     finally:
+        server.release.set()
         server.shutdown()
+        server.server_close()
+
+
+def check_shared_history(program: Path, scratch: Path) -> None:
+    model, model_port = fake_server.serve()
+    host, host_port = fake_server.serve_history()
+    profile = scratch / "shared-home"
+    env = settings_for(profile, model_port, "fake-small")
+    with open(
+        profile / "particle-history.json", "w", opener=lambda path, flags: os.open(path, flags, 0o600)
+    ) as discovery:
+        json.dump({"version": 1, "port": host_port, "token": fake_server.HISTORY_TOKEN}, discovery)
+
+    def expect_write(identifier: str | None, revision: int | None, user: str, assistant: str,
+                     interrupted: bool) -> str:
+        try:
+            target, exchange = host.writes.get(timeout=12)
+        except Empty:
+            raise AssertionError(f"Particle did not save {user!r} to shared history") from None
+        if identifier is not None:
+            assert target == identifier, f"Particle saved to {target!r} instead of {identifier!r}"
+        assert exchange.get("revision") == revision, f"Particle sent a stale or incorrect revision: {exchange!r}"
+        assert exchange.get("user") == user and exchange.get("assistant") == assistant, exchange
+        assert exchange.get("interrupted", False) is interrupted, exchange
+        return target
+
+    try:
+        listed = run_particle(program, ["chats"], env)
+        assert listed.returncode == 0, f"`particle chats` failed: {listed.stdout}{listed.stderr}"
+        for entry in (fake_server.DESKTOP_CHAT_ID, fake_server.DESKTOP_TITLE, fake_server.ARCHIVE_CHAT_ID):
+            assert entry in listed.stdout, f"missing {entry!r} from `particle chats`: {listed.stdout}"
+
+        with particle_surface(program, ["resume", fake_server.DESKTOP_CHAT_ID], env) as surface:
+            surface.expect(fake_server.DESKTOP_REPLY)
+            surface.expect(fake_server.ARCHIVE_TITLE, surface.enter("/chats"))
+            surface.expect(fake_server.ARCHIVE_MESSAGE, surface.enter(f"/open {fake_server.ARCHIVE_CHAT_ID}"))
+            surface.expect(fake_server.DESKTOP_REPLY, surface.enter(f"/open {fake_server.DESKTOP_CHAT_ID}"))
+
+            question = "Continue this chat from Particle."
+            answer = "A particle is small."
+            surface.expect(answer, surface.enter(question))
+            expect_write(fake_server.DESKTOP_CHAT_ID, 7, question, answer, False)
+            assert model.requests[-1]["model"] == "fake-small"
+            assert model.requests[-1]["messages"] == [
+                {"role": "user", "content": fake_server.DESKTOP_QUESTION},
+                {"role": "assistant", "content": fake_server.DESKTOP_REPLY},
+                {"role": "user", "content": question},
+            ], "Particle did not pass desktop context to its model"
+
+            surface.expect(fake_server.PARTIAL_REPLY, surface.enter(fake_server.INTERRUPTED_QUESTION))
+            surface.expect("/resume to continue", surface.press(b"\x03"))
+            expect_write(fake_server.DESKTOP_CHAT_ID, 8, fake_server.INTERRUPTED_QUESTION,
+                         fake_server.PARTIAL_REPLY, True)
+            surface.expect(b"\x1b[?1049l", surface.press(b"\x03"))
+
+        # An interrupted chat is the default resume target even after switching chats on desktop.
+        host.active = fake_server.ARCHIVE_CHAT_ID
+        with particle_surface(program, ["resume"], env) as surface:
+            surface.expect(fake_server.PARTIAL_REPLY)
+            surface.expect("/resume to continue")
+            surface.expect(fake_server.CONTINUED_REPLY, surface.enter("/resume"))
+            expect_write(fake_server.DESKTOP_CHAT_ID, 9, fake_server.CONTINUE_QUESTION,
+                         fake_server.CONTINUED_REPLY, False)
+            assert model.requests[-1]["messages"][-3:] == [
+                {"role": "user", "content": fake_server.INTERRUPTED_QUESTION},
+                {"role": "assistant", "content": fake_server.PARTIAL_REPLY},
+                {"role": "user", "content": fake_server.CONTINUE_QUESTION},
+            ], "the reopened chat did not carry over the interrupted reply"
+
+            # Desktop or mobile can advance a chat while Particle still has it open.
+            desktop_turn = [
+                {"role": "user", "content": "Continue on Antimatter desktop."},
+                {"role": "assistant", "content": "This reply was added outside Particle."},
+            ]
+            chat = host.chats[fake_server.DESKTOP_CHAT_ID]
+            chat["messages"].extend(desktop_turn)
+            chat["revision"] += 1
+            question = "Continue from the latest Antimatter reply."
+            surface.enter(question)
+            expect_write(fake_server.DESKTOP_CHAT_ID, 11, question, "A particle is small.", False)
+            assert model.requests[-1]["messages"][-3:] == [
+                *desktop_turn, {"role": "user", "content": question},
+            ], "Particle used stale history after another client updated the chat"
+            surface.expect("stream ended early", surface.enter(fake_server.DROPPED_QUESTION))
+            expect_write(fake_server.DESKTOP_CHAT_ID, 12, fake_server.DROPPED_QUESTION,
+                         fake_server.DROPPED_REPLY, True)
+            surface.expect(fake_server.FINISHED_REPLY, surface.enter(fake_server.FINISHED_QUESTION))
+            expect_write(fake_server.DESKTOP_CHAT_ID, 13, fake_server.FINISHED_QUESTION,
+                         fake_server.FINISHED_REPLY, False)
+            host.active = fake_server.ARCHIVE_CHAT_ID
+            surface.expect(fake_server.ARCHIVE_MESSAGE, surface.enter("/open"))
+
+        with particle_surface(program, [], env) as surface:
+            question = "Start a new chat in Particle."
+            answer = "A particle is small."
+            surface.expect(answer, surface.enter(question))
+            new_chat = expect_write(None, None, question, answer, False)
+            assert new_chat not in (fake_server.DESKTOP_CHAT_ID, fake_server.ARCHIVE_CHAT_ID)
+            assert model.requests[-1]["messages"] == [{"role": "user", "content": question}]
+            assert host.chats[new_chat]["messages"][-1] == {"role": "assistant", "content": answer}
+    finally:
+        model.release.set()
+        model.shutdown()
+        model.server_close()
+        host.shutdown()
+        host.server_close()
 
 
 def main() -> int:
@@ -249,9 +381,10 @@ def main() -> int:
                                   [ROOT / "src" / "particle" / "main.matrix"], scratch, "particle")
         check_wire(program, scratch)
         check_surface(program, scratch)
+        check_shared_history(program, scratch)
 
     print("particle: escaping, bodies, commands and layout exact; the four wire shapes read correctly; "
-          "the surface draws, takes a burst of keys whole, streams an answer and gives the terminal back")
+          "the surface draws, handles interruption, resumes, gives the terminal back, and shares desktop history")
     return 0
 
 

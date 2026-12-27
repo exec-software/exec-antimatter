@@ -109,10 +109,13 @@ The [Android preview](android/README.md) pairs with a running desktop over
 a reachable LAN or VPN. Scan the host’s pairing code to continue a conversation,
 review tool activity, or respond to an approval request. Files, tools, and
 provider credentials stay on the [desktop host](docs/remote-workspaces.md).
+[Atoma Host](docs/atoma-host.md) can keep a configured Linux workspace available
+without opening a desktop window.
 
 For terminal use, [Particle](particle/README.md) offers an interactive chat
 and a single-question command for a configured chat-completions server.
-It has its own Matrix build instructions.
+It can [resume shared chats](particle/README.md#shared-chats) through the desktop.
+See Particle's README for its Matrix build instructions.
 
 ## Build from source
 

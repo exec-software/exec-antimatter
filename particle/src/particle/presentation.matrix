@@ -1,0 +1,50 @@
+@pragma once
+book particle
+
+read nil.std.core
+read nil.std.text.string_utils
+read nilshell.measure
+
+!!! Particle keeps model and history text intact for the conversation. At the
+!!! presentation boundary, show control characters as text instead of handing
+!!! them to the terminal. An answer may have line breaks and indentation; a
+!!! title, model name, or status line occupies one line.
+public presented-chat-text receives content as text, multiline as boolean returns text begin paragraph
+    value size is nil.std.text::length with s being content
+    variable shown as text is ""
+    variable start-of-run as number is 0
+    variable scan as number is 0
+    repeat while scan is less than size
+        value part is nilshell::scalar-at with content being content, index being scan
+        value code is part.code-point
+        value bytes is part.bytes-used
+        variable substitute as text is ""
+        when code is less than 32 or (code is at least 127 and code is at most 159) then
+            when multiline equals false or (code does not equal 9 and code does not equal 10) then
+                set substitute to "�"
+            end when
+        end when
+        when bytes equals 1 and code is at least 128 then set substitute to "�" end when
+        when code is at least 0xD800 and code is at most 0xDFFF then set substitute to "�" end when
+        when code is greater than 0x10FFFF then set substitute to "�" end when
+
+        !!! Fold CRLF into the existing LF for model replies and imports.
+        when multiline and code equals 13 and scan plus 1 is less than size then
+            when (nil.std.text::byte_at with s being content, index being (scan plus 1)) equals 10 then
+                set shown to shown plus (nil.std.text::substring with s being content,
+                    start being start-of-run, length being (scan minus start-of-run))
+                set start-of-run to scan plus bytes
+                set substitute to ""
+            end when
+        end when
+        when substitute does not equal "" then
+            set shown to shown plus (nil.std.text::substring with s being content,
+                start being start-of-run, length being (scan minus start-of-run)) plus substitute
+            set start-of-run to scan plus bytes
+        end when
+        set scan to scan plus bytes
+    end repeat
+    when start-of-run equals 0 then give content end when
+    give shown plus (nil.std.text::substring with s being content,
+        start being start-of-run, length being (size minus start-of-run))
+end paragraph
