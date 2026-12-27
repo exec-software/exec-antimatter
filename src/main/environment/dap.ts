@@ -123,9 +123,13 @@ export class DapClient {
   }
 
   close(): void {
+    this.stop(new Error('Debugging stopped.'));
+  }
+
+  private stop(reason: Error): void {
     if (this.closed) return;
     this.closed = true;
-    this.rejectPending(new Error('Debugging stopped.'));
+    this.rejectPending(reason);
     this.child.stdin.end();
     this.child.kill();
     // A foreign call can block the VM's cooperative disconnect. Stop must still finish.
@@ -138,8 +142,8 @@ export class DapClient {
 
   private fail(error: Error): void {
     if (this.closed) return;
+    this.stop(error);
     this.handlers.error(error);
-    this.close();
   }
 
   private rejectPending(error: Error): void {

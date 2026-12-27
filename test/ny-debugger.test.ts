@@ -47,6 +47,21 @@ test('adapter exit rejects outstanding requests instead of leaving Debug stuck',
   } finally { client.close(); }
 });
 
+test('adapter pipe failure preserves the error for outstanding requests', async () => {
+  const observed: Error[] = [];
+  const client = new DapClient(process.execPath, process.cwd(), {
+    event() {}, error(error) { observed.push(error); }, stderr() {}, exit() {},
+  }, ['-e', 'process.stdin.resume()']);
+  try {
+    const pending = client.request('initialize');
+    const brokenPipe = new Error('Could not write to the debug adapter.');
+    client.child.stdin.emit('error', brokenPipe);
+    await assert.rejects(pending, (error: Error) => error === brokenPipe);
+    assert.deepEqual(observed, [brokenPipe]);
+    await assert.rejects(client.request('launch'), /no longer running/);
+  } finally { client.close(); }
+});
+
 test('Ny source and mapped NIL are eligible for debugging; unsupported native files stay disabled', () => {
   assert.equal(debuggable('src/main.ny'), true);
   assert.equal(debuggable('src/main.matrix'), true);
