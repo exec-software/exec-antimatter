@@ -1,14 +1,20 @@
 import { createHash } from 'node:crypto';
+import { CHAT_IMPORT_LABELS, type ChatImportFormat, type ChatImportSource } from '../../api/chatImports';
 import type { ConversationMessage, ConversationToolActivity } from '../conversations';
 
 export interface ParsedImportConversation {
-  source: 'claude' | 'codex' | 'opencode';
-  format: 'claude-export' | 'claude-code' | 'codex-rollout' | 'opencode-export';
+  source: ChatImportSource;
+  format: ChatImportFormat;
   externalId: string;
   title: string;
   createdAt: number;
   updatedAt: number;
   messages: ConversationMessage[];
+}
+
+export interface ParseChatImportOptions {
+  source?: ChatImportSource;
+  externalId?: string;
 }
 
 // These are parsing limits, not retention rules: refuse excess input instead of losing history.
@@ -18,13 +24,13 @@ const MAX_CONVERSATIONS = 1000;
 const MAX_MESSAGES = 20_000;
 const MAX_TOOLS = 2000;
 const MAX_CONTENT = 16 * 1024 * 1024;
+const MAX_REWIND_ENTRIES = MAX_RECORDS * 100;
 type Row = Record<string, unknown>;
 type Entry = { row: Row; index: number; resultsOnly?: boolean };
 const record = (value: unknown): Row | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Row : null;
 const string = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 32);
 const historical = 'Imported historical tool record; not executed or independently verified by Antimatter.';
-const sourceNames = { claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' } as const;
 
 class Context {
   readonly warnings = new Set<string>();
@@ -125,7 +131,7 @@ class Transcript {
     this.context.message();
     const message: ConversationMessage = {
       id: `import-${digest(this.key)}-${++this.sequence}`, role, content: '',
-      meta: { createdAt: at, sourceName: `Imported ${sourceNames[this.source]} history` },
+      meta: { createdAt: at, sourceName: `Imported ${CHAT_IMPORT_LABELS[this.source]} history` },
     };
     this.messages.push(message);
     return message;
@@ -142,7 +148,7 @@ class Transcript {
     const tools = message.meta.tools ??= [];
     if (tools.length >= MAX_TOOLS) throw new Error(`A message exceeds the ${MAX_TOOLS}-tool import limit.`);
     const tool: ConversationToolActivity = {
-      callId, requestId: `import-request-${digest(this.key)}`, serverName: `${sourceNames[this.source]} history`,
+      callId, requestId: `import-request-${digest(this.key)}`, serverName: `${CHAT_IMPORT_LABELS[this.source]} history`,
       toolName: label(value.name, 'unknown imported tool'), tier: 'read', contentOffset: message.content.length,
       args: value.rawArguments && typeof value.args === 'string' ? text(value.args, 'Tool arguments') : json(value.args),
       status: 'failed', result: '[Historical note: no matching tool result was present in this export.]', caution: historical,
@@ -205,7 +211,7 @@ function title(value: unknown, messages: ConversationMessage[], source: string, 
 function finish(transcript: Transcript, format: ParsedImportConversation['format'], externalId: string, name: unknown, updatedAt?: number): ParsedImportConversation | null {
   const messages = transcript.finish();
   if (!messages.length) { transcript.context.warn('Conversations without supported user or assistant history were skipped.'); return null; }
-  return { source: transcript.source, format, externalId, title: title(name, messages, transcript.source, transcript.context),
+  return { source: transcript.source, format, externalId, title: title(name, messages, CHAT_IMPORT_LABELS[transcript.source], transcript.context),
     createdAt: transcript.createdAt, updatedAt: Math.max(transcript.createdAt, updatedAt ?? 0, ...messages.map((message) => message.meta.createdAt)), messages };
 }
 
@@ -638,13 +644,242 @@ function openCodeExport(root: Row, context: Context, fileKey: string): ParsedImp
   return result ? [result] : [];
 }
 
+type TextRole = 'user' | 'assistant';
+
+function appendTextMessage(transcript: Transcript, role: TextRole, content: string, at: number): void {
+  if (content.trim()) transcript.append(transcript.begin(role, at, true), content);
+}
+
+function firstTimestamp(rows: Row[], field: string, context: Context): number {
+  for (const row of rows) {
+    const at = time(row[field], 0, context);
+    if (at > 0) return at;
+  }
+  return 0;
+}
+
+function cursorRole(row: Row): TextRole | undefined {
+  const message = record(row.message);
+  if ((row.role === 'user' || row.role === 'assistant') && message && Object.hasOwn(message, 'content')
+    && (message.role === undefined || message.role === row.role)) return row.role;
+  return undefined;
+}
+
+function cursorUserText(value: string): string {
+  let remaining = value.trimStart();
+  const internal = /^<(user_info|system_reminder|system_notification|timestamp|git_status|attached_files|cursor_rules|rules)>/;
+  for (let match = internal.exec(remaining); match; match = internal.exec(remaining)) {
+    const close = `</${match[1]}>`;
+    const end = remaining.indexOf(close, match[0].length);
+    if (end === -1) return '';
+    remaining = remaining.slice(end + close.length).trimStart();
+  }
+  const prompt = /^<user_query>([\s\S]*)<\/user_query>\s*$/.exec(remaining);
+  if (prompt) return prompt[1].replace(/^\r?\n|\r?\n$/g, '');
+  if (remaining.startsWith('<user_query>')) return '';
+  return remaining === value.trimStart() ? value : remaining;
+}
+
+function cursorJsonl(entries: Entry[], context: Context, externalId: string): ParsedImportConversation | null {
+  const rows = entries.map(({ row }) => row).filter((row) => cursorRole(row) !== undefined);
+  const createdAt = firstTimestamp(rows, 'timestamp', context);
+  const transcript = new Transcript(`cursor:jsonl:${externalId}`, 'cursor', context, createdAt);
+  context.warn('Some Cursor JSONL versions combine assistant prose with reasoning in text blocks. Use the Markdown export to import the visible chat when available.');
+  for (const row of rows) {
+    const role = cursorRole(row)!;
+    if (row.isMeta === true || row.synthetic === true) continue;
+    const raw = record(row.message)!.content;
+    const blocks = Array.isArray(raw) ? raw : typeof raw === 'string' ? [plainBlock(raw)] : [];
+    if (blocks.length > MAX_RECORDS) throw new Error('Imported content has too many blocks.');
+    const content = blocks.flatMap((value) => {
+      const block = record(value);
+      if (block?.type === 'text' && typeof block.text === 'string' && block.thought !== true) {
+        if (role === 'user') return cursorUserText(block.text);
+        return block.text.replace(/^\s*(?:\[REDACTED\]|<(think|thinking)>[\s\S]*?<\/\1>)(?:\s+|$)/, '');
+      }
+      if (block?.type === 'image' || block?.type === 'image_url') return attachment('image', context);
+      return [];
+    }).filter(Boolean).join('\n\n');
+    appendTextMessage(transcript, role, content, time(row.timestamp, createdAt, context));
+  }
+  return finish(transcript, 'cursor-jsonl', externalId, undefined);
+}
+
+const cursorMarkdownHeader = /^# ([^\r\n]+)\r?\n(?:[ \t]*\r?\n)*_Exported on [^\r\n]+ from Cursor(?: \([^\r\n]*\))?_[ \t]*(?:\r?\n|$)/;
+
+function cursorMarkdown(source: string, header: RegExpExecArray, context: Context, fileKey: string): ParsedImportConversation | null {
+  const externalId = `cursor-markdown-${fileKey}`;
+  const transcript = new Transcript(externalId, 'cursor', context, 0);
+  const lines = source.slice(header[0].length).split(/\r?\n/);
+  let fence: string | undefined;
+  let role: TextRole | undefined;
+  let from = 0;
+  let lastNonblank = -1;
+  const appendThrough = (end: number) => {
+    if (!role) return;
+    while (from < end && !lines[from].trim()) from++;
+    while (end > from && !lines[end - 1].trim()) end--;
+    appendTextMessage(transcript, role, lines.slice(from, end).join('\n'), 0);
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const speaker = /^\*\*(User|Cursor|Assistant|Agent)\*\*[ \t]*$/.exec(line);
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = undefined;
+    } else if (mark) fence = mark[1];
+    else if (speaker && ((!role && lastNonblank === -1) || /^ {0,3}---[ \t]*$/.test(lines[lastNonblank] ?? ''))) {
+      appendThrough(lastNonblank);
+      role = speaker[1] === 'User' ? 'user' : 'assistant';
+      from = index + 1;
+    }
+    if (line.trim()) lastNonblank = index;
+  }
+  appendThrough(lines.length);
+  return finish(transcript, 'cursor-markdown', externalId, header[1]);
+}
+
+function antigravityRole(row: Row): TextRole | undefined {
+  if (row.type === 'USER_INPUT' && row.source === 'USER_EXPLICIT') return 'user';
+  if (row.type === 'PLANNER_RESPONSE' && row.source === 'MODEL') return 'assistant';
+  return undefined;
+}
+
+function antigravityJsonl(entries: Entry[], context: Context, externalId: string): ParsedImportConversation | null {
+  const rows = entries.map(({ row }) => row).filter((row) => antigravityRole(row) !== undefined);
+  const createdAt = firstTimestamp(rows, 'created_at', context);
+  const transcript = new Transcript(`antigravity:jsonl:${externalId}`, 'antigravity', context, createdAt);
+  for (const row of rows) {
+    if (Array.isArray(row.truncated_fields) && row.truncated_fields.includes('content')) {
+      context.warn('An Antigravity transcript contains shortened text. Only available text was imported.');
+    }
+    if (typeof row.content === 'string') appendTextMessage(transcript, antigravityRole(row)!, row.content, time(row.created_at, createdAt, context));
+  }
+  return finish(transcript, 'antigravity-jsonl', externalId, undefined);
+}
+
+function isGeminiSession(row: Row): boolean {
+  return typeof row.sessionId === 'string' && typeof row.projectHash === 'string';
+}
+
+function geminiText(value: unknown, context: Context, originalUserParts: boolean): string {
+  const parts = Array.isArray(value) ? value : [value];
+  if (parts.length > MAX_RECORDS) throw new Error('Imported content has too many blocks.');
+  return text(parts.map((part) => {
+    const block = record(part);
+    if (block?.thought === true || block?.functionCall || block?.functionResponse) return '';
+    const prose = string(part) ?? string(block?.text);
+    if (prose !== undefined) {
+      // The CLI appends hook context as an independent text part to the original request.
+      if (originalUserParts && /^<(session_context|hook_context)>/.test(prose.trimStart())) return '';
+      return prose;
+    }
+    const media = record(block?.inlineData ?? block?.fileData);
+    if (!media) return '';
+    const mime = string(media.mimeType) ?? '';
+    return attachment(mime.startsWith('image/') ? 'image' : mime.startsWith('audio/') ? 'audio' : 'file', context);
+  }).join(''));
+}
+
+/** Gemini CLI JSONL is an ordered journal. Its current branch includes rewinds and content patches. */
+function geminiSession(rows: Row[], context: Context): ParsedImportConversation | null {
+  if (!isGeminiSession(record(rows[0]?.$set) ?? rows[0] ?? {})) throw new Error('A Gemini CLI session must start with its session metadata.');
+  const messages = new Map<string, Row>();
+  let externalId = '';
+  let createdAt = 0;
+  let updatedAt = 0;
+  let rewindWork = 0;
+  const messageId = (value: unknown): string => {
+    const key = id(value, '');
+    if (!key.trim()) throw new Error('A Gemini CLI record is missing a required identifier.');
+    return key;
+  };
+  const writeMessage = (row: Row) => messages.set(messageId(row.id), row);
+  const patchMessage = (patch: Row) => {
+    if (patch.id === undefined) return;
+    const key = messageId(patch.id);
+    const existing = messages.get(key);
+    if (existing && Object.hasOwn(patch, 'content')) messages.set(key, { ...existing, content: patch.content });
+  };
+  for (const row of rows) {
+    const patch = record(row.$patch);
+    if (Object.hasOwn(row, '$rewindTo')) {
+      const rewindTo = messageId(row.$rewindTo);
+      if (!messages.has(rewindTo)) messages.clear();
+      else {
+        rewindWork += messages.size;
+        if (rewindWork > MAX_REWIND_ENTRIES) throw new Error('This Gemini CLI session has too many rewind operations to import safely.');
+        let deleteRest = false;
+        for (const key of messages.keys()) {
+          deleteRest ||= key === rewindTo;
+          if (deleteRest) messages.delete(key);
+        }
+      }
+    } else if (Object.hasOwn(row, '$patch')) {
+      if (!patch || ['updates', 'removeIds', 'orderIds'].some((key) => Object.hasOwn(patch, key) && !Array.isArray(patch[key]))) {
+        throw new Error('A Gemini CLI message patch is invalid.');
+      }
+      patchMessage(patch);
+      if (Array.isArray(patch.updates)) for (const raw of patch.updates) {
+        const update = record(raw);
+        if (!update) throw new Error('A Gemini CLI message patch is invalid.');
+        patchMessage(update);
+      }
+      if (Array.isArray(patch.removeIds)) for (const key of patch.removeIds) messages.delete(messageId(key));
+      if (Array.isArray(patch.orderIds)) for (const key of new Set(patch.orderIds.map(messageId))) {
+        const previous = messages.get(key);
+        if (previous) { messages.delete(key); messages.set(key, previous); }
+      }
+    } else if (row.id !== undefined) writeMessage(row);
+    else {
+      const metadata = record(row.$set) ?? row;
+      if (Object.hasOwn(row, '$set') && metadata === row) throw new Error('A Gemini CLI session metadata update is invalid.');
+      if (metadata.sessionId !== undefined) {
+        const key = messageId(metadata.sessionId);
+        if (externalId && externalId !== key) throw new Error('Mixed Gemini CLI session identifiers cannot be imported as one transcript.');
+        externalId = key;
+      }
+      createdAt = time(metadata.startTime, createdAt, context);
+      updatedAt = time(metadata.lastUpdated, updatedAt, context);
+      if (Object.hasOwn(metadata, 'messages')) {
+        if (!Array.isArray(metadata.messages)) throw new Error('A Gemini CLI session messages checkpoint is invalid.');
+        if (metadata.messages.length > MAX_RECORDS) throw new Error('A Gemini CLI session has too many message records.');
+        messages.clear();
+        for (const raw of metadata.messages) {
+          const message = record(raw);
+          if (!message) throw new Error('A Gemini CLI message is not an object.');
+          writeMessage(message);
+        }
+      }
+    }
+  }
+  const transcript = new Transcript(`gemini:${messageId(externalId)}`, 'gemini', context, createdAt);
+  for (const message of messages.values()) {
+    if (message.type !== 'user' && message.type !== 'gemini') continue;
+    const user = message.type === 'user';
+    const rawParts = Array.isArray(message.content) ? message.content : [message.content];
+    if (user && rawParts.some((part) => record(part)?.functionResponse)) continue;
+    const display = user ? message.displayContent : undefined;
+    const content = geminiText(display ?? message.content, context, user && display == null);
+    appendTextMessage(transcript, user ? 'user' : 'assistant', content, time(message.timestamp, createdAt, context));
+  }
+  return finish(transcript, 'gemini-session', externalId, undefined, updatedAt);
+}
+
 /** Pure conversion only. No filesystem access, network requests, tool execution or provider calls. */
-export function parseChatImport(input: string, fileName: string): { conversations: ParsedImportConversation[]; warnings: string[] } {
+export function parseChatImport(input: string, fileName: string, options: ParseChatImportOptions = {}): { conversations: ParsedImportConversation[]; warnings: string[] } {
   if (Buffer.byteLength(input, 'utf8') > MAX_BYTES) throw new Error('The import exceeds the 32 MiB file limit.');
-  const source = input.replace(/^\uFEFF/, '').trim();
+  const document = input.replace(/^\uFEFF/, '');
+  const source = document.trim();
   if (!source) throw new Error('The selected import is empty.');
   const context = new Context();
   const fileKey = digest(source);
+  const markdownHeader = cursorMarkdownHeader.exec(document);
+  if (markdownHeader) {
+    const conversation = cursorMarkdown(document, markdownHeader, context, fileKey);
+    if (!conversation) throw new Error('The import contains no supported user or assistant conversation history.');
+    return { conversations: [conversation], warnings: [...context.warnings] };
+  }
   let whole: unknown;
   try { whole = JSON.parse(source); } catch { /* JSONL is parsed with precise line numbers below. */ }
   const object = record(whole);
@@ -652,6 +887,10 @@ export function parseChatImport(input: string, fileName: string): { conversation
   if (Array.isArray(whole)) conversations = claudeExport(whole, context, fileKey);
   else if (object && Array.isArray(object.conversations)) conversations = claudeExport(object.conversations, context, fileKey);
   else if (object && Array.isArray(object.chat_messages)) conversations = claudeExport([object], context, fileKey);
+  else if (object && isGeminiSession(object)) {
+    const conversation = geminiSession([object], context);
+    conversations = conversation ? [conversation] : [];
+  }
   else if (object && (Object.hasOwn(object, 'info') || Object.hasOwn(object, 'messages'))) conversations = openCodeExport(object, context, fileKey);
   else {
     const entries: Entry[] = [];
@@ -667,12 +906,25 @@ export function parseChatImport(input: string, fileName: string): { conversation
     }
     const codex = entries.some(({ row }) => ['session_meta', 'response_item', 'event_msg'].includes(String(row.type)));
     const claude = entries.some(({ row }) => isClaudeMessage(row));
+    const cursor = entries.some(({ row }) => cursorRole(row) !== undefined && !isClaudeMessage(row));
+    const antigravity = entries.some(({ row }) => antigravityRole(row) !== undefined);
+    const gemini = entries.some(({ row }) => isGeminiSession(row) || isGeminiSession(record(row.$set) ?? {}));
     if (codex && claude) throw new Error('Mixed Claude and Codex records cannot be imported as one transcript.');
+    if ([codex, claude, cursor, antigravity, gemini].filter(Boolean).length > 1) throw new Error('Mixed chat formats cannot be imported as one transcript.');
     if (codex) conversations = codexRollout(entries, context, fileKey);
     else if (claude) conversations = claudeCode(entries, context, fileKey);
+    else if (cursor || antigravity || gemini) {
+      const sourceType = cursor ? 'cursor' : antigravity ? 'antigravity' : 'gemini';
+      const hint = options.source === undefined || options.source === sourceType ? options.externalId : undefined;
+      const cursorId = /(?:^|[\\/])([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})\.jsonl$/i.exec(fileName)?.[1]?.toLowerCase();
+      const conversation = cursor ? cursorJsonl(entries, context, id(hint, cursorId ?? `cursor-jsonl-${fileKey}`))
+        : antigravity ? antigravityJsonl(entries, context, id(hint, `antigravity-jsonl-${fileKey}`))
+        : geminiSession(entries.map(({ row }) => row), context);
+      conversations = conversation ? [conversation] : [];
+    }
     else if (/(?:^|[\\/])history\.jsonl$/i.test(fileName) || entries.some(({ row }) => Object.hasOwn(row, 'session_id') && Object.hasOwn(row, 'text'))) {
       throw new Error('history.jsonl contains prompt history, not a complete Codex conversation. Select a rollout JSONL file instead.');
-    } else throw new Error('This file is not a supported Claude export, Claude Code transcript, Codex rollout, or OpenCode session export.');
+    } else throw new Error('This file is not a supported Claude, Codex, OpenCode, Cursor, Gemini CLI, or Antigravity chat export.');
   }
   if (!conversations.length) throw new Error('The import contains no supported user or assistant conversation history.');
   return { conversations, warnings: [...context.warnings] };

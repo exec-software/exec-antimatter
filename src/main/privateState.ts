@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync, writevSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 
@@ -105,22 +105,49 @@ function refuseLiveState(path: string): void {
   );
 }
 
+/** Write each fragment in order, including when the OS accepts only part of the vector. */
+function writeFragments(descriptor: number, fragments: readonly Uint8Array[]): void {
+  const maxBuffersPerWrite = 1024;
+  const nonempty = fragments.filter((fragment) => fragment.byteLength > 0);
+  let index = 0;
+  let offset = 0;
+  while (index < nonempty.length) {
+    const buffers = nonempty.slice(index, index + maxBuffersPerWrite);
+    if (offset) buffers[0] = buffers[0].subarray(offset);
+    let written = writevSync(descriptor, buffers);
+    if (written === 0) throw new Error('Could not make progress writing private state.');
+    const end = index + buffers.length;
+    while (index < end && written >= nonempty[index].byteLength - offset) {
+      written -= nonempty[index].byteLength - offset;
+      index++;
+      offset = 0;
+    }
+    offset += written;
+  }
+}
+
 /**
  * Replace one private file atomically. A unique, exclusive temporary file prevents a stale temp
  * path or symlink from redirecting a write, and its 0600 mode follows the inode through rename.
  *
- * Bytes are accepted as well as text, for the one piece of private state that is not JSON: the
- * copy of a chosen notification sound. `encoding` applies to a string and is ignored for a
- * buffer, so both take exactly the same path.
+ * Byte fragments let a caller write an encoded snapshot without concatenating it first.
  */
-export function writePrivateFileAtomic(path: string, contents: string | Uint8Array): void {
+export function writePrivateFileAtomic(path: string, contents: string | Uint8Array | readonly Uint8Array[]): void {
   refuseLiveState(path);
   const directory = dirname(path);
   ensurePrivateDirectory(directory);
   const temporary = join(directory, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
-
   try {
-    writeFileSync(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: PRIVATE_FILE_MODE });
+    if (typeof contents === 'string' || ArrayBuffer.isView(contents)) {
+      writeFileSync(temporary, contents, { encoding: 'utf8', flag: 'wx', mode: PRIVATE_FILE_MODE });
+    } else {
+      const descriptor = openSync(temporary, 'wx', PRIVATE_FILE_MODE);
+      try {
+        writeFragments(descriptor, contents);
+      } finally {
+        closeSync(descriptor);
+      }
+    }
     chmodSync(temporary, PRIVATE_FILE_MODE);
     renameSync(temporary, path);
     chmodSync(path, PRIVATE_FILE_MODE);

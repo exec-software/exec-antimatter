@@ -55,7 +55,7 @@ test('send binds the active source run, freezes provenance, deduplicates retries
   const f = fixture(t);
   f.store.connect('a', 'b');
   assert.throws(() => f.store.send('a', 'b', 'forged', { runId: 'run-b', clientMessageId: 'bad' }), /no longer active/);
-  assert.throws(() => f.store.send('imported', 'b', 'forged', { runId: 'run-a', clientMessageId: 'bad' }), /same selected/);
+  assert.throws(() => f.store.send('imported', 'b', 'forged', { runId: 'run-a', clientMessageId: 'bad' }), /not connected/);
   f.store.assertSource('a', f.directory, 'run-a');
   assert.throws(() => f.store.assertSource('a', f.otherDirectory, 'run-a'), /changed project folders/);
   assert.throws(() => f.store.assertSource('a', f.directory, 'run-b'), /no longer active/);
@@ -167,6 +167,128 @@ test('visible transcript pages omit private fields and system messages and bound
   const bounded = f.store.read('a', 'b', { limit: 10000, maxChars: 1000000 });
   assert.ok(bounded.messages.length <= 32);
   assert.ok(bounded.messages.reduce((count, message) => count + message.content.length, 0) <= 32768);
+});
+
+test('metadata-only collaboration loads a transcript after authorizing the requested chat', (t) => {
+  const f = fixture(t);
+  const reads: string[] = [];
+  const store = new ChatCoordinationStore(f.path, {
+    threads: () => f.threads.map(({ id, title, directory }) => ({ id, title, directory })),
+    activeRun: f.dependencies.activeRun,
+    messages: (threadId) => {
+      reads.push(threadId);
+      return [{ id: 'visible', role: 'assistant', content: 'An answer', meta: { createdAt: 1 } }];
+    },
+  });
+  store.connect('a', 'b');
+  store.state('a');
+  assert.throws(() => store.read('a', 'c'), /not connected/);
+  assert.deepEqual(reads, []);
+  assert.equal(store.read('a', 'b').messages[0].content, 'An answer');
+  assert.deepEqual(reads, ['b']);
+});
+
+test('search matches titles and visible dialogue only in the current chat and direct connections', (t) => {
+  const f = fixture(t);
+  f.threads[0].title = 'Release [V2]';
+  f.threads[0].messages = [
+    { id: 'own', role: 'user', content: 'Check [v2] now.', meta: { createdAt: 8 } },
+    { id: 'system', role: 'system', content: 'Private [v2] instruction', meta: { createdAt: 11 } },
+  ];
+  f.threads[1].messages = [
+    { id: 'peer', role: 'assistant', content: 'A [V2] release.', meta: { createdAt: 9, tools: [
+      { callId: 'raw-tool', requestId: 'run', serverName: 'server', toolName: 'read', tier: 'read', status: 'done', args: 'raw arguments [v2]' },
+    ] } },
+    { id: 'attachment-only', role: 'user', content: 'No text match.', meta: { createdAt: 10 },
+      attachments: [{ id: 'file', name: 'secret [v2].txt', size: 10, content: 'hidden [v2] content' }] },
+  ];
+  f.threads.push(
+    { ...f.threads[1], id: 'unlinked', title: 'Unlinked [V2]', messages: [] },
+    { ...f.threads[1], id: 'indirect', title: 'Indirect [V2]', messages: [] },
+  );
+  f.threads[2].title = 'Different folder [v2]';
+  const link = f.store.connect('a', 'b');
+  f.store.connect('b', 'indirect');
+
+  assert.deepEqual(f.store.search('a', '[v2]'), { truncated: false, matches: [
+    { threadId: 'a', title: 'Release [V2]', running: true },
+    { threadId: 'a', title: 'Release [V2]', running: true, messageId: 'own', role: 'user', createdAt: 8, excerpt: 'Check [v2] now.' },
+    { threadId: 'b', title: 'Chat b', running: true, messageId: 'peer', role: 'assistant', createdAt: 9, excerpt: 'A [V2] release.' },
+  ] });
+  assert.deepEqual(f.store.search('a', '.*').matches, []);
+  assert.deepEqual(f.store.search('a', 'release', { chatId: 'b', expectedLinkId: link.id }).matches.map((match) => match.threadId), ['b']);
+  for (const chatId of ['unlinked', 'indirect', 'c', 'unknown']) {
+    assert.throws(() => f.store.search('a', '[v2]', { chatId }), /not connected/);
+  }
+  assert.deepEqual(f.store.search('imported', 'chat', { chatId: 'imported' }).matches, [
+    { threadId: 'imported', title: 'Chat imported', running: false },
+  ]);
+});
+
+test('search rejects a revoked grant and cannot reuse it after the same chats reconnect', (t) => {
+  const f = fixture(t);
+  const old = f.store.connect('a', 'b');
+  f.store.disconnect('a', 'b');
+  assert.throws(() => f.store.search('a', 'chat', { chatId: 'b', expectedLinkId: old.id }), /not connected/);
+  const current = f.store.connect('a', 'b');
+  assert.throws(() => f.store.search('a', 'chat', { chatId: 'b', expectedLinkId: old.id }), /not connected/);
+  assert.deepEqual(f.store.search('a', 'chat', { chatId: 'b', expectedLinkId: current.id }).matches.map(({ threadId }) => threadId), ['b']);
+});
+
+test('search caps old messages, excerpts, per-chat work, and total transcript reads', (t) => {
+  const f = fixture(t);
+  const history = Array.from({ length: 70 }, (_, index) => ({
+    id: `message-${index}`, role: 'assistant' as const, createdAt: index,
+    content: index === 0 ? 'only-old' : index === 69 ? `${'x'.repeat(300)} recent result ${'x'.repeat(9000)} hidden-tail` : 'other',
+  }));
+  const reads: Array<[string, number]> = [];
+  const store = new ChatCoordinationStore(f.path, {
+    ...f.dependencies,
+    messages: () => { throw new Error('Search must use its bounded transcript projection.'); },
+    searchMessages: (threadId, limit) => { reads.push([threadId, limit]); return history.slice(-limit); },
+  });
+  for (let index = 0; index < 8; index++) {
+    const peerId = `peer-${index}`;
+    f.threads.push({ ...f.threads[1], id: peerId });
+    store.connect('a', peerId);
+  }
+  for (const invalid of ['', '  ', 'x'.repeat(129)]) assert.throws(() => store.search('a', invalid), /Search text/);
+  assert.throws(() => store.search('a', 'other', { limit: 0 }), /page size/);
+  assert.throws(() => store.search('a', 'other', { chatId: 'b' }), /not connected/);
+  assert.throws(() => store.search('a', 'other', { chatId: 'c' }), /not connected/);
+  assert.deepEqual(reads, []);
+  for (const query of ['only-old', 'hidden-tail']) assert.deepEqual(store.search('a', query, { chatId: 'a' }), { matches: [], truncated: true });
+  const excerpt = store.search('a', 'recent result', { chatId: 'a' }).matches[0].excerpt!;
+  assert.ok(excerpt.length <= 240);
+  assert.match(excerpt, /^….*recent result.*…$/);
+  const limited = store.search('a', 'other', { chatId: 'a', limit: 2 });
+  assert.deepEqual(limited.matches.map(({ messageId }) => messageId), ['message-68', 'message-67']);
+  assert.equal(limited.truncated, true);
+  assert.equal(store.search('a', 'other', { chatId: 'a', limit: 200 }).matches.length, 32);
+  reads.length = 0;
+  assert.deepEqual(store.search('a', 'not present'), { matches: [], truncated: true });
+  assert.deepEqual(reads, [['a', 65], ['peer-0', 65], ['peer-1', 65], ['peer-2', 65]]);
+});
+
+test('a replaced workspace symlink revokes links frozen to the earlier directory', (t) => {
+  const f = fixture(t);
+  const alias = join(f.root, 'selected-project');
+  symlinkSync(f.directory, alias);
+  f.threads[0].directory = alias;
+  f.threads[0].workspaceBinding = { path: canonicalChatWorkspace(alias)!, confirmed: true };
+  const old = f.store.connect('a', 'b');
+  assert.deepEqual(f.store.search('a', 'chat', { chatId: 'b', expectedLinkId: old.id }).matches.map(({ threadId }) => threadId), ['b']);
+  rmSync(alias); symlinkSync(f.otherDirectory, alias);
+
+  assert.throws(() => f.store.search('a', 'chat', { chatId: 'b', expectedLinkId: old.id }), /not connected/);
+  assert.throws(() => f.store.read('a', 'b'), /not connected/);
+  assert.throws(() => f.store.connect('a', 'c'), /same selected project folder/);
+  assert.deepEqual(f.store.search('a', 'chat').matches.map(({ threadId }) => threadId), ['a']);
+  assert.equal(f.store.state('a').workspace, null);
+  rmSync(alias); symlinkSync(f.directory, alias);
+  assert.throws(() => f.store.search('a', 'chat', { chatId: 'b', expectedLinkId: old.id }), /not connected/);
+  f.threads[0].workspaceBinding.confirmed = false;
+  assert.throws(() => f.store.connect('a', 'b'), /same selected project folder/);
 });
 
 test('note sizes use UTF-8 bytes, queue bounds reject overflow, and only recipients dismiss', (t) => {

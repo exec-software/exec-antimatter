@@ -62,10 +62,10 @@ export interface Command extends Searchable {
    *
    * Only the context menu reads it, and it is the reason that menu needs no list of its own: a
    * right-click has a subject, so the menu is the commands whose subject is what is under the
-   * pointer. A command that changes the whole surface -- loading an arrangement, switching the
-   * theme -- names nothing here and stays in the palette, where you went looking for it.
+   * pointer. Core commands belong to the backdrop outside a card. Other global commands stay
+   * in the palette.
    */
-  subject?: 'cell' | 'card';
+  subject?: 'core' | 'cell' | 'card';
   available(context: CommandContext): boolean;
   run(context: CommandContext): CommandEffect;
 }
@@ -339,6 +339,16 @@ export function commands(): Command[] {
       keywords: ['snap', 'magnet', 'join', 'cluster', 'stick', 'align'],
       available: () => true,
       run: () => ({ shell: 'snap' }),
+    },
+    {
+      id: 'shell.personalize',
+      subject: 'core',
+      title: 'Personalize',
+      description: 'Change the Core theme, backdrop, and display effects.',
+      category: 'Surface',
+      keywords: ['appearance', 'theme', 'wallpaper', 'background', 'shader', 'motion'],
+      available: () => true,
+      run: () => ({ shell: 'personalize' }),
     },
     {
       id: 'shell.theme',

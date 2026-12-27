@@ -16,16 +16,11 @@ const config: ProviderConfig = { id: 'source', name: 'Source', apiKey: '', baseU
 const request: ChatRequest = { providerId: 'source', model: 'qwen3-32b', messages: [{ id: 'u', role: 'user', content: 'hello' }], maxTokens: 16384, thinkingLevel: 'medium' };
 const llama = { kind: 'llama-cpp' as const };
 
-// Wire shapes follow provider documentation, including the pinned llama.cpp b11223 implementation.
+// Wire shapes follow provider documentation and the pinned llama.cpp implementation.
 test('thinking preferences use real protocol controls and respect model capabilities', () => {
   assert.deepEqual(thinkingParameters(llama, request), { reasoning_budget_tokens: 4096, chat_template_kwargs: { enable_thinking: true } });
   assert.deepEqual(thinkingParameters(llama, { ...request, thinkingLevel: 'off' }), { reasoning_budget_tokens: 0, reasoning_effort: 'none', chat_template_kwargs: { enable_thinking: false } });
-  // Qwen4 reasons the way Qwen3 does, so the family regex has to name it or the control never
-    // appears for it at all. The id here is the one a live beholdd reports, mixed case and
-    // underscores included, because that is what the normaliser has to cope with.
-    assert.deepEqual(thinkingParameters(llama, { ...request, model: 'Qwen4-35B-A3B-UD-Q4_K_XL' }), { reasoning_budget_tokens: 4096, chat_template_kwargs: { enable_thinking: true } });
-    assert.deepEqual(thinkingSupport(llama, 'Qwen4-35B-A3B-UD-Q4_K_XL').levels, ['default', 'off', 'low', 'medium', 'high']);
-    for (const model of ['qwen3-coder-30b', 'qwen3-235b-instruct-2507', 'qwen4-coder-30b', 'qwen4-235b-instruct', 'llama-3.3', 'unknown']) {
+  for (const model of ['qwen3-coder-30b', 'qwen3-235b-instruct-2507', 'qwen4-coder-30b', 'qwen4-235b-instruct', 'llama-3.3', 'unknown']) {
     assert.deepEqual(thinkingParameters(llama, { ...request, model }), {});
     assert.deepEqual(thinkingSupport(llama, model).levels, ['default']);
   }
@@ -42,14 +37,47 @@ test('thinking preferences use real protocol controls and respect model capabili
   assert.deepEqual(thinkingParameters({ protocol: 'anthropic-messages' }, { ...request, model: 'claude-3-5-sonnet' }), {});
 });
 
+test('Qwen4 exposes its native levels and sends extra-high thinking on supported local runtimes', () => {
+  const model = 'Qwen4-35B-A3B-UD-Q4_K_XL';
+  assert.deepEqual(thinkingSupport(llama, model).levels, ['default', 'off', 'low', 'high', 'ultra']);
+  assert.deepEqual(thinkingParameters(llama, { ...request, model, thinkingLevel: 'ultra' }),
+    { chat_template_kwargs: { reasoning_effort: 'xhigh', enable_thinking: true } });
+  assert.deepEqual(thinkingParameters(llama, { ...request, model, thinkingLevel: 'off' }),
+    { chat_template_kwargs: { reasoning_effort: 'off', enable_thinking: false } });
+  assert.deepEqual(thinkingParameters(llama, { ...request, model, thinkingLevel: 'medium' }), {});
+  assert.deepEqual(thinkingParameters({ kind: 'ollama' }, { ...request, model: 'qwen4:35b', thinkingLevel: 'ultra' }),
+    { reasoning_effort: 'xhigh' });
+  assert.deepEqual(thinkingParameters({ kind: 'beholdd' }, { ...request, model, thinkingLevel: 'ultra' }), {});
+  assert.deepEqual(thinkingParameters({ kind: 'openai-compatible' }, { ...request, model, thinkingLevel: 'ultra' }), {});
+});
+
+test('Ultra maps to each capable provider’s highest effort or a bounded token budget', () => {
+  const ultra = { ...request, thinkingLevel: 'ultra' as const };
+  const responses = { kind: 'openai', protocol: 'openai-responses' } as const;
+  const anthropic = { protocol: 'anthropic-messages' } as const;
+  assert.deepEqual(thinkingParameters(responses, { ...ultra, model: 'gpt-6.3-astra' }), { reasoning: { effort: 'max' } });
+  assert.deepEqual(thinkingParameters({ kind: 'openai' }, { ...ultra, model: 'gpt-6.3-astra' }), { reasoning_effort: 'xhigh' });
+  assert.deepEqual(thinkingParameters(responses, { ...ultra, model: 'gpt-5.4-mini' }), { reasoning: { effort: 'xhigh' } });
+  assert.deepEqual(thinkingParameters(responses, { ...ultra, model: 'gpt-5.1-codex-max' }), { reasoning: { effort: 'xhigh' } });
+  assert.deepEqual(thinkingParameters(responses, { ...ultra, model: 'gpt-5.1' }), {});
+  assert.deepEqual(thinkingParameters(responses, { ...ultra, model: 'gpt-6.3-astra', thinkingLevel: 'off' }), {});
+  assert.deepEqual(thinkingParameters(anthropic, { ...ultra, model: 'claude-opus-4-6' }),
+    { thinking: { type: 'adaptive' }, output_config: { effort: 'max' } });
+  assert.deepEqual(thinkingParameters(anthropic, { ...ultra, model: 'claude-sonnet-5-6', thinkingLevel: 'off' }), {});
+  assert.deepEqual(thinkingParameters(anthropic, { ...ultra, model: 'claude-sonnet-4-5', maxTokens: 20000 }),
+    { thinking: { type: 'enabled', budget_tokens: 16384 } });
+  assert.deepEqual(thinkingParameters(llama, { ...ultra, maxTokens: 10000 }),
+    { reasoning_budget_tokens: 9999, chat_template_kwargs: { enable_thinking: true } });
+});
+
 test('thinking preferences persist independently per source/model and reset to default', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'antimatter-thinking-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'profiles.json'); useConfigPath(path);
-  setOverride('one', 'qwen3', { thinkingLevel: 'high' });
+  setOverride('one', 'qwen3', { thinkingLevel: 'ultra' });
   setOverride('two', 'qwen3', { thinkingLevel: 'off' });
   useConfigPath(path);
-  assert.equal(resolve({ providerId: 'one', modelId: 'qwen3' }).thinkingLevel, 'high');
+  assert.equal(resolve({ providerId: 'one', modelId: 'qwen3' }).thinkingLevel, 'ultra');
   assert.equal(resolve({ providerId: 'two', modelId: 'qwen3' }).thinkingLevel, 'off');
   assert.equal(resolve({ providerId: 'one', modelId: 'other' }).thinkingLevel, 'default');
   assert.throws(() => setOverride('one', 'qwen3', { thinkingLevel: 'invented' as never }), /Unknown thinking/);
@@ -102,15 +130,15 @@ test('all three adapters send selected settings and expose buffered completion m
   const original = globalThis.fetch;
   try {
     const cases = [
-      { Provider: OpenAICompatibleProvider, source: { ...config, kind: 'llama-cpp' as const }, model: 'qwen3-32b', response: { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 100, completion_tokens: 3 } }, key: 'reasoning_budget_tokens', expected: 4096 },
-      { Provider: OpenAIResponsesProvider, source: { ...config, protocol: 'openai-responses' as const }, model: 'gpt-5.1', response: { status: 'completed', output_text: 'ok', usage: { input_tokens: 100, output_tokens: 3 } }, key: 'reasoning', expected: { effort: 'medium' } },
-      { Provider: AnthropicMessagesProvider, source: { ...config, protocol: 'anthropic-messages' as const }, model: 'claude-sonnet-4-5', response: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 100, output_tokens: 3 } }, key: 'thinking', expected: { type: 'enabled', budget_tokens: 4096 } },
+      { Provider: OpenAICompatibleProvider, source: { ...config, kind: 'llama-cpp' as const }, model: 'qwen4-35b-a3b-q4', response: { choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 100, completion_tokens: 3 } }, key: 'chat_template_kwargs', expected: { reasoning_effort: 'xhigh', enable_thinking: true } },
+      { Provider: OpenAIResponsesProvider, source: { ...config, protocol: 'openai-responses' as const }, model: 'gpt-6.3-astra', response: { status: 'completed', output_text: 'ok', usage: { input_tokens: 100, output_tokens: 3 } }, key: 'reasoning', expected: { effort: 'max' } },
+      { Provider: AnthropicMessagesProvider, source: { ...config, protocol: 'anthropic-messages' as const }, model: 'claude-opus-4-6', response: { content: [{ type: 'text', text: 'ok' }], usage: { input_tokens: 100, output_tokens: 3 } }, key: 'output_config', expected: { effort: 'max' } },
     ];
     for (const entry of cases) {
       let sent: Record<string, unknown> = {};
       globalThis.fetch = (async (_url, init) => { sent = JSON.parse(String(init?.body)); return Response.json(entry.response); }) as typeof fetch;
       const frames: Parameters<StreamCallback>[0][] = [];
-      const result = await new entry.Provider(entry.source).stream({ ...request, model: entry.model }, data => frames.push(data));
+      const result = await new entry.Provider(entry.source).stream({ ...request, model: entry.model, thinkingLevel: 'ultra' }, data => frames.push(data));
       assert.deepEqual(sent[entry.key], entry.expected);
       assert.equal(result.metrics?.promptTokens, 100);
       assert.equal(result.metrics?.completionTokens, 3);

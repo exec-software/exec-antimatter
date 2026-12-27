@@ -30,16 +30,16 @@ export function ModelPicker({ providers, providerId, modelId, disabled = false, 
       title={title}
       disabled={disabled}
       onClick={onOpen}
-      className="flex h-8 min-w-0 max-w-[280px] items-center gap-1.5 rounded-lg px-2.5 text-xs text-ink-2 transition hover:bg-surface-2 hover:text-ink focus:bg-surface-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+      className="flex h-8 min-w-0 max-w-[280px] items-center gap-1.5 rounded-lg px-2.5 text-xs text-ink-2 transition hover:bg-surface-2 hover:text-ink focus:bg-surface-2 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 [@container_composer-thinking-tools_(max-width:400px)]:px-2"
     >
       {model ? <Cpu size={14} className="shrink-0 text-ink-3" /> : <Boxes size={14} className="shrink-0 text-primary" />}
-      <span className="truncate">{label}</span>
+      <span className="truncate [@container_composer-thinking-tools_(max-width:400px)]:sr-only">{label}</span>
       {bundledNative && (
-        <span aria-hidden="true" className="shrink-0 text-[10px] font-medium text-primary">
+        <span aria-hidden="true" className="shrink-0 text-[10px] font-medium text-primary [@container_composer-thinking-tools_(max-width:400px)]:hidden">
           native
         </span>
       )}
-      <ChevronRight size={13} className="shrink-0 text-ink-3" />
+      <ChevronRight size={13} className="shrink-0 text-ink-3 [@container_composer-thinking-tools_(max-width:400px)]:hidden" />
     </button>
   );
 }

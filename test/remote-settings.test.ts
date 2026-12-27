@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -25,4 +25,16 @@ test('remote host is disabled until one exact local interface is selected', () =
 test('remote HTTPS endpoints bracket IPv6 literals', () => {
   assert.equal(httpsEndpoint('100.64.1.2', 43128), 'https://100.64.1.2:43128');
   assert.equal(httpsEndpoint('fd00::2', 43128), 'https://[fd00::2]:43128');
+});
+
+test('a malformed setting cannot opt in to the remote listener', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'antimatter-remote-settings-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const file = join(root, 'remote.json');
+  const store = new RemoteSettingsStore(file, interfaces);
+  const malformed = { address: '100.64.1.2', enabled: 'false' };
+  writeFileSync(file, JSON.stringify({ version: 1, ...malformed }));
+  assert.equal(store.read().enabled, false);
+  assert.throws(() => store.write(malformed as unknown as Parameters<RemoteSettingsStore['write']>[0]), /must be true or false/i);
+  assert.equal(store.read().enabled, false);
 });

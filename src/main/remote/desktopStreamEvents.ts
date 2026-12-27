@@ -1,4 +1,4 @@
-import { chatMetadata, remoteTool, type ConversationThread, type ConversationToolActivity } from '../conversations';
+import { chatMetadataForThread, remoteTool, type ChatMetadata, type ConversationToolActivity } from '../conversations';
 import type { RemoteLiveTranscript } from './liveTranscript';
 import { projectInferenceProgress } from './inferenceProgress';
 
@@ -11,13 +11,39 @@ export interface DesktopStreamEventDependencies {
   live: RemoteLiveTranscript;
   hasConsumers(): boolean;
   activeTurn(runId: string): ActiveDesktopTurn | null | undefined;
-  projectForThread(thread: Pick<ConversationThread, 'id' | 'directory'>): { id: string } | null;
+  projectForThread(thread: ChatMetadata): { id: string } | null;
   toolActivity(data: Record<string, unknown>, runId: string): ConversationToolActivity;
   toolEvent(activity: ConversationToolActivity): unknown;
   emit(kind: string, body: unknown, scope: { projectId: string; threadId: string }): void;
 }
 
 const CHANNELS = new Set(['chat:stream-data', 'chat:alive', 'chat:waiting', 'chat:context', 'chat:metrics', 'tools:activity', 'tools:approval-request']);
+
+function desktopEventRoute(runId: string, deps: DesktopStreamEventDependencies) {
+  if (!deps.hasConsumers()) return null;
+  const active = deps.activeTurn(runId);
+  if (!active) return null;
+  const thread = chatMetadataForThread(active.threadId);
+  if (!thread) return null;
+  // Revalidate the current directory rather than caching a project across moves/deletion.
+  const project = deps.projectForThread(thread);
+  if (!project) return null;
+  return { active, emit: (kind: string, body: unknown) => deps.emit(kind, body, { projectId: project.id, threadId: thread.id }) };
+}
+
+/** Renderer-owned turns need the same scoped terminal event as phone-owned turns. */
+export function relayDesktopTurnEnd(
+  runId: string, outcome: 'finished' | 'cancelled' | 'failed', deps: DesktopStreamEventDependencies,
+): void {
+  const route = desktopEventRoute(runId, deps);
+  if (!route) return;
+  const identity = { requestId: runId, responseMessageId: route.active.responseMessageId ?? runId };
+  if (outcome === 'failed') {
+    route.emit('turn.failed', { ...identity, code: 'internal', userMessage: 'The host could not finish this turn.', retryable: true });
+  } else {
+    route.emit('turn.finished', { ...identity, finishReason: outcome });
+  }
+}
 
 /** Desktop deltas precede durable checkpoints, even when no remote listener is enabled. */
 export function relayDesktopStreamEvent(
@@ -32,16 +58,9 @@ export function relayDesktopStreamEvent(
   if (activity) deps.live.tool(runId, remoteTool(activity));
 
   // Keep the overlay above for a later enable/bootstrap, but do no routing for an empty audience.
-  if (!deps.hasConsumers()) return;
-  const active = deps.activeTurn(runId);
-  if (!active) return;
-  // Only identity and directory are needed. Never clone transcripts, tool results or drafts here.
-  const thread = chatMetadata().find((candidate) => candidate.id === active.threadId);
-  if (!thread) return;
-  // Revalidate the current directory rather than caching a project across moves/deletion.
-  const project = deps.projectForThread(thread);
-  if (!project) return;
-  const emit = (kind: string, body: unknown) => deps.emit(kind, body, { projectId: project.id, threadId: thread.id });
+  const route = desktopEventRoute(runId, deps);
+  if (!route) return;
+  const { active, emit } = route;
   if (channel === 'chat:stream-data' && typeof data.content === 'string') {
     emit('text.delta', { requestId: runId, responseMessageId: active.responseMessageId ?? runId, content: data.content });
   } else if (channel === 'chat:alive') {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import * as conversations from '../src/main/conversations';
 import type { TypedGuidance } from '../src/api/typedGuidance';
@@ -179,6 +180,106 @@ test('typed operations advance store and thread revisions and reject stale write
   assert.deepEqual(changes.map((change) => change.revision), [1, 2, 3, 4, 5, 6, 7]);
 });
 
+test('alternating assistant deltas preserve JSON text and tool sidecars across reload', (t) => {
+  const path = fixture(t);
+  const activity = {
+    callId: 'file', activityId: 'file', requestId: 'reply', serverName: 'Workspace', toolName: 'read_file',
+    tier: 'read' as const, status: 'done' as const, args: '{"path":"資料.txt"}', result: 'Output: "α"\n\t',
+  };
+  conversations.save({ threads: [
+    { id: 'first', title: 'First', createdAt: 1, messages: [
+      { id: 'reply', role: 'assistant', content: '', meta: { createdAt: 2, tools: [activity] } },
+    ] },
+    { id: 'second', title: 'Second', createdAt: 3, messages: [
+      { id: 'reply', role: 'assistant', content: '', meta: { createdAt: 4 } },
+    ] },
+  ] });
+  const initial = conversations.snapshot();
+  const revisions = new Map(initial.threads.map(({ id, revision }) => [id, revision]));
+  const expected = { first: '', second: '' };
+  const deltas = [
+    ['first', 'Quote: " \\ \ud83d'], ['second', 'Παράδειγμα\r\n'],
+    ['first', '\ude80\n\u0000'], ['second', '\t終わり \\'],
+  ] as const;
+  for (const [index, [threadId, delta]] of deltas.entries()) {
+    const updated = conversations.appendAssistantDelta(threadId, 'reply', delta, index + 5, revisions.get(threadId)!);
+    revisions.set(threadId, updated.revision);
+    expected[threadId] += delta;
+
+    const bytes = readFileSync(path, 'utf8');
+    const stored = JSON.parse(bytes) as conversations.ConversationsSnapshot;
+    assert.equal(bytes, `${JSON.stringify(stored)}\n`);
+    assert.equal(stored.revision, initial.revision + index + 1);
+    assert.deepEqual(Object.fromEntries(stored.threads.map(({ id, messages }) => [id, messages[0].content])), expected);
+    assert.deepEqual(new Map(stored.threads.map(({ id, revision }) => [id, revision])), revisions);
+    const tool = stored.threads.find(({ id }) => id === 'first')!.messages[0].meta.tools?.[0];
+    assert.equal(tool?.activityId, activity.activityId);
+    assert.equal(tool?.args, undefined);
+    assert.equal(tool?.result, undefined);
+  }
+
+  const beforeReload = conversations.snapshot();
+  conversations.useStorePath(path);
+  const reloaded = conversations.snapshot();
+  assert.deepEqual(reloaded, beforeReload);
+  const tool = reloaded.threads.find(({ id }) => id === 'first')!.messages[0].meta.tools?.[0];
+  assert.equal(tool?.args, activity.args);
+  assert.equal(tool?.result, activity.result);
+});
+
+test('a different store path preserves its own thread text even with matching IDs and revisions', (t) => {
+  const firstPath = fixture(t);
+  conversations.save({ threads: [
+    { id: 'same', title: 'Same identity', createdAt: 1, messages: [
+      { id: 'reply', role: 'assistant', content: 'First profile only', meta: { createdAt: 2 } },
+    ] },
+    { id: 'edited', title: 'Before edit', createdAt: 3 },
+  ] });
+  const firstBytes = readFileSync(firstPath);
+  const second = conversations.snapshot();
+  second.threads.find(({ id }) => id === 'same')!.messages[0].content = 'Second profile only';
+  const edited = second.threads.find(({ id }) => id === 'edited')!;
+  const secondPath = join(mkdtempSync(join(dirname(firstPath), 'second-profile-')), 'conversations.json');
+  writeFileSync(secondPath, `${JSON.stringify(second)}\n`);
+
+  conversations.useStorePath(secondPath);
+  conversations.renameThread(edited.id, 'After edit', edited.revision);
+  const persisted = JSON.parse(readFileSync(secondPath, 'utf8')) as conversations.ConversationsSnapshot;
+  assert.equal(persisted.threads.find(({ id }) => id === 'edited')?.title, 'After edit');
+  assert.equal(persisted.threads.find(({ id }) => id === 'same')?.messages[0].content, 'Second profile only');
+  assert.deepEqual(readFileSync(firstPath), firstBytes);
+});
+
+test('a failed streaming checkpoint leaves the prior revision available for retry', (t) => {
+  const path = fixture(t);
+  conversations.save({ threads: [{ id: 'chat', title: 'Chat', createdAt: 1, messages: [
+    { id: 'reply', role: 'assistant', content: 'First', meta: { createdAt: 2 } },
+  ] }] });
+  const previous = conversations.snapshot();
+  const previousBytes = readFileSync(path);
+  const revision = previous.threads[0].revision;
+  const changes: conversations.ConversationChange[] = [];
+  t.after(conversations.subscribe((change) => changes.push(change)));
+  const fault = t.mock.method(fs, 'writevSync', () => { throw new Error('Synthetic write failure'); });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => conversations.appendAssistantDelta('chat', 'reply', ' failed', 3, revision), /Synthetic write failure/);
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(conversations.snapshot(), previous);
+  assert.deepEqual(readFileSync(path), previousBytes);
+  assert.deepEqual(changes, []);
+
+  const saved = conversations.appendAssistantDelta('chat', 'reply', ' retry', 4, revision);
+  assert.equal(saved.revision, revision + 1);
+  assert.equal(saved.messages[0].content, 'First retry');
+  assert.equal(changes.length, 1);
+  conversations.useStorePath(path);
+  assert.equal(conversations.snapshot().threads[0].messages[0].content, 'First retry');
+});
+
 test('public-channel identity projection omits private content and cannot mutate stored chats', (t) => {
   fixture(t);
   conversations.save({
@@ -306,6 +407,25 @@ test('thread model changes persist both routing identities behind the thread rev
     () => conversations.setThreadModel(thread.id, 'third-provider', 'third-model', staleRevision),
     conversations.RevisionConflictError
   );
+});
+
+test('desktop chat thinking overrides survive reload and can be cleared', (t) => {
+  const path = fixture(t);
+  const thinkingOverride = { providerId: 'local', modelId: 'Qwen4-35B-A3B', level: 'ultra' };
+  conversations.save({
+    threads: [{ id: 'chat', title: 'Thinking test', createdAt: 1, thinkingOverride }],
+    activeThreadId: 'chat', pinned: [], drafts: {},
+  });
+
+  conversations.useStorePath(path);
+  const loaded = conversations.load();
+  assert.deepEqual(loaded.threads[0].thinkingOverride, thinkingOverride);
+  assert.equal(Object.hasOwn(conversations.remoteProjection('chat').threads[0], 'thinkingOverride'), false);
+
+  const removed = conversations.save({
+    ...loaded, threads: [{ ...loaded.threads[0], thinkingOverride: { ...thinkingOverride, level: 'default' } }],
+  });
+  assert.equal(removed.threads[0].thinkingOverride, undefined);
 });
 
 test('remote projection is an allowlist without host paths, inline bytes, raw tool data or URLs', (t) => {
@@ -451,6 +571,57 @@ test('a stale renderer checkpoint cannot erase a thread created by another clien
   assert.ok(conflicts.some((change) =>
     change.threadId === undefined && change.expectedRevision === rendererBase.revision
   ));
+});
+
+test('checkpoints distinguish transcript updates from chat renames, moves and removals', (t) => {
+  fixture(t);
+  const changes: conversations.ConversationChange[] = [];
+  t.after(conversations.subscribe((change) => changes.push(change)));
+  const thread = { id: 'chat', title: 'Draft', createdAt: 1, projectId: 'inbox', messages: [] };
+  let saved = conversations.save({ threads: [thread], activeThreadId: 'chat' });
+  assert.equal(changes.at(-1)?.chatCatalogChanged, true);
+
+  saved = conversations.save({
+    ...saved,
+    threads: [{ ...saved.threads[0], messages: [{ id: 'reply', role: 'assistant', content: 'Hello', meta: { createdAt: 2 } }] }],
+    drafts: { chat: { text: 'next prompt', attachments: [] } },
+  });
+  assert.equal(changes.at(-1)?.kind, 'replace');
+  assert.equal(changes.at(-1)?.chatCatalogChanged, undefined);
+  assert.equal(changes.at(-1)?.removedThreadIds, undefined);
+
+  saved = conversations.save({ ...saved, threads: [{ ...saved.threads[0], title: 'Renamed' }] });
+  assert.equal(changes.at(-1)?.chatCatalogChanged, true);
+  saved = conversations.save({ ...saved, threads: [{ ...saved.threads[0], directory: '/workspace/new' }] });
+  assert.equal(changes.at(-1)?.chatCatalogChanged, true);
+  conversations.save({ ...saved, threads: [] });
+  assert.equal(changes.at(-1)?.chatCatalogChanged, true);
+  assert.deepEqual(changes.at(-1)?.removedThreadIds, ['chat']);
+});
+
+test('checkpoint receipts preserve durability and conflict revisions without echoing transcript data', (t) => {
+  const path = fixture(t);
+  const directory = '/workspace/selected';
+  const thread = { id: 'chat', title: 'Draft', createdAt: 1, directory, messages: [
+    { id: 'reply', role: 'assistant', content: 'Synthetic transcript', meta: { createdAt: 2 } },
+  ] };
+  const first = conversations.checkpoint({
+    threads: [thread], activeThreadId: 'chat', drafts: { chat: { text: 'private draft', attachments: [] } },
+  });
+  assert.deepEqual(first, { revision: 1, threads: [{ id: 'chat', revision: 1, directory }] });
+  conversations.useStorePath(path);
+  assert.deepEqual(conversations.checkpointReceipt(), first);
+  const original = conversations.load();
+  const bound = conversations.bindWorkspace('chat', { path: directory, confirmed: true });
+  const current = conversations.checkpoint({ ...original, threads: [{ ...original.threads[0], title: 'Stale overwrite' }] });
+  assert.equal(current.revision, first.revision + 1);
+  assert.deepEqual(current.threads, [{ id: 'chat', revision: bound.revision, directory, workspaceBinding: { path: directory, confirmed: true } }]);
+  current.threads[0].workspaceBinding!.confirmed = false;
+  const restored = conversations.load();
+  assert.equal(restored.threads[0].title, 'Draft');
+  assert.deepEqual(restored.threads[0].workspaceBinding, { path: directory, confirmed: true });
+  assert.deepEqual(restored.threads[0].messages, thread.messages);
+  assert.equal(restored.drafts.chat.text, 'private draft');
 });
 
 test('voice input provenance and normalized bounded guidance survive durable renderer checkpoints', (t) => {

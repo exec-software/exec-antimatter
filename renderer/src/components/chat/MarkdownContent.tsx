@@ -1,16 +1,13 @@
 import { Children, isValidElement, memo, type ReactElement, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { prepareMarkdownFragment } from '../../lib/markdown';
 import { CodeBlock } from '../CodeBlock';
 import { useConversationUi } from './conversationUi';
 
 interface Props {
   content: string;
-  /** Offsets into the complete assistant response, used to preserve fenced-code state across actions. */
-  start?: number;
-  end?: number;
-  fullContent?: string;
+  /** Keep a long, growing fragment readable without repeatedly parsing it on the UI thread. */
+  plain?: boolean;
   /** Muted is for the working notes folded above an answer, which are read second if at all. */
   tone?: 'default' | 'muted';
 }
@@ -37,18 +34,16 @@ export function MarkdownContent(props: Props) {
 
 // Context changes can reach this child even when its message is memoized. Parse only new prose
 // or a changed import policy; the policy must still suppress images when viewing imported text.
-const MarkdownDocument = memo(function MarkdownDocument({ content, start = 0, end = content.length, fullContent = content, tone = 'default', importedHistory,
+const MarkdownDocument = memo(function MarkdownDocument({ content, plain = false, tone = 'default', importedHistory,
 }: Props & { importedHistory: boolean }) {
-  const markdown = prepareMarkdownFragment(fullContent, start, end);
-
   return (
     <div
       // `font-chat-surface` carries the configured reading face and size. The muted tone keeps
       // its own `text-sm`, which sits in Tailwind's utilities layer and so still wins over it:
       // a subagent's aside should stay smaller than the answer it belongs to.
-      className={`font-chat-surface min-w-0 break-words ${tone === 'muted' ? 'text-sm leading-6 text-ink-2' : 'leading-7 text-ink'}`}
+      className={`font-chat-surface min-w-0 break-words ${tone === 'muted' ? 'text-sm leading-6 text-ink-2' : 'leading-7 text-ink'}${plain ? ' whitespace-pre-wrap' : ''}`}
     >
-      <Markdown
+      {plain ? content : <Markdown
         remarkPlugins={[remarkGfm]}
         skipHtml
         components={{
@@ -116,8 +111,8 @@ const MarkdownDocument = memo(function MarkdownDocument({ content, start = 0, en
           ),
         }}
       >
-        {markdown}
-      </Markdown>
+        {content}
+      </Markdown>}
     </div>
   );
 });

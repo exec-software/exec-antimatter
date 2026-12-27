@@ -40,6 +40,7 @@ interface Props {
   isToolWindowOpen: (id: string) => boolean;
   /** Unsent text by conversation, so the list can show what was left mid-sentence. */
   drafts: Record<string, Draft>;
+  assistantName?: string;
   /**
    * The conversations answering right now. Several can be, and a turn keeps running while you
    * read something else, so without this the only chat that looks alive is the one you opened.

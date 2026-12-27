@@ -19,6 +19,15 @@ interface JournalEntry {
   bytes: number;
 }
 
+export interface CompletedReply {
+  threadId: string;
+  projectId: string;
+  requestId: string;
+  sequence: number;
+}
+
+const COMPLETED_REPLY_LIMIT = 32;
+
 export type CursorResetReason = 'missing_cursor' | 'epoch_changed' | 'cursor_expired' | 'cursor_ahead';
 
 export type JournalReplay =
@@ -69,6 +78,9 @@ export class EventJournal {
   private readonly maxReplayBytes: number;
   private readonly maxWaitMs: number;
   private readonly entries: JournalEntry[] = [];
+  // A bootstrap can pass over text deltas and invalidations. Keep sparse reply completions
+  // available even if the ordinary event log has rotated under sustained streaming.
+  private readonly completedReplies: CompletedReply[] = [];
   private readonly waiters = new Set<Waiter>();
   private sequence = 0;
   private bytes = 0;
@@ -102,6 +114,10 @@ export class EventJournal {
     return { epoch: this.epoch, sequence: this.sequence };
   }
 
+  recentCompletedReplies(): CompletedReply[] {
+    return this.completedReplies.map((reply) => ({ ...reply }));
+  }
+
   append(event: JsonValue): RemoteEventEnvelope {
     // Canonicalization validates JSON-compatibility before the stream position is consumed.
     canonicalJson(event);
@@ -128,6 +144,7 @@ export class EventJournal {
     }
     this.sequence += 1;
     this.entries.push({ envelope, bytes });
+    this.retainCompletedReply(envelope);
     this.bytes += bytes;
     while (this.entries.length > this.maxEvents || this.bytes > this.maxBytes) {
       const removed = this.entries.shift();
@@ -218,6 +235,16 @@ export class EventJournal {
   private minimumSequence(): number {
     // A cursor immediately before the oldest retained event is still replayable.
     return this.entries.length ? this.entries[0].envelope.cursor.sequence - 1 : this.sequence;
+  }
+
+  private retainCompletedReply({ event, cursor }: RemoteEventEnvelope): void {
+    if (!event || typeof event !== 'object' || Array.isArray(event) || event.kind !== 'turn.finished') return;
+    const { threadId, projectId, payload } = event;
+    if (typeof threadId !== 'string' || typeof projectId !== 'string' ||
+        !payload || typeof payload !== 'object' || Array.isArray(payload) ||
+        payload.finishReason !== 'finished' || typeof payload.requestId !== 'string') return;
+    this.completedReplies.push({ threadId, projectId, requestId: payload.requestId, sequence: cursor.sequence });
+    if (this.completedReplies.length > COMPLETED_REPLY_LIMIT) this.completedReplies.shift();
   }
 
   private flushWaiters(): void {

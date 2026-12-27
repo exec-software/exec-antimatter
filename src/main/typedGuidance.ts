@@ -7,20 +7,21 @@ export class TypedGuidanceQueue {
   private queued: TypedGuidance | null = null;
   private taken: TypedGuidance[] = [];
 
-  enqueue(text: string, contentOffset: number, accept?: (changes: TypedGuidance[]) => void): TypedGuidance[] {
+  enqueue(text: string, contentOffset: number, accept?: (changes: TypedGuidance[]) => void, clientId?: string): TypedGuidance[] {
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw new Error('Type a steering note before sending.');
     if (clean.length > MAX_TYPED_GUIDANCE_CHARACTERS) throw new Error('Steering notes must be no longer than 32,768 characters.');
     if (!Number.isSafeInteger(contentOffset) || contentOffset < 0) throw new Error('Invalid steering position.');
     // Clicking Steer now promotes the same accepted note; it does not create another receipt.
-    if (this.queued?.text === clean) {
+    if (this.queued?.text === clean && (!clientId || this.queued.id === clientId)) {
       const unchanged = [{ ...this.queued }]; accept?.(unchanged);
       return unchanged;
     }
     if (this.notes.length >= MAX_TYPED_GUIDANCE_NOTES) throw new Error('This response has reached its steering-note limit. Stop it and send a new message.');
+    if (clientId && this.notes.some(note => note.id === clientId)) throw new Error('That steering note has already been used.');
     const changes: TypedGuidance[] = [];
     if (this.queued) changes.push({ ...this.queued, status: 'replaced' });
-    const entry: TypedGuidance = { id: randomUUID(), text: clean, at: Date.now(), contentOffset, status: 'queued' };
+    const entry: TypedGuidance = { id: clientId ?? randomUUID(), text: clean, at: Date.now(), contentOffset, status: 'queued' };
     changes.push({ ...entry });
     // A rejected durable write must leave the old pending note intact and the new one unsent.
     accept?.(changes.map(change => ({ ...change })));
@@ -30,6 +31,8 @@ export class TypedGuidanceQueue {
   }
 
   pending(): boolean { return this.queued !== null; }
+
+  matches(id: string, text: string): boolean { return this.queued?.id === id && this.queued.text === text.trim(); }
 
   take(): string | null {
     const entry = this.queued;
@@ -44,8 +47,9 @@ export class TypedGuidanceQueue {
     return changes;
   }
 
-  cancel(): TypedGuidance[] {
-    if (!this.queued) return [];
+  cancel(expectedId?: string, accept?: (changes: TypedGuidance[]) => void): TypedGuidance[] {
+    if (!this.queued || (expectedId && this.queued.id !== expectedId)) return [];
+    accept?.([{ ...this.queued, status: 'cancelled' }]);
     const changes = [this.update(this.queued, 'cancelled')]; this.queued = null;
     return changes;
   }

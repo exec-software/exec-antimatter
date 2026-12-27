@@ -37,6 +37,14 @@ test('a command that replaces the whole surface names no subject', () => {
   }
 });
 
+test('Core Personalize is available without a card or selected region', () => {
+  const personalize = all().find((command) => command.id === 'shell.personalize');
+  assert.equal(personalize?.subject, 'core');
+  const bareCore = { ...context, selected: null, card: null };
+  assert.equal(personalize?.available(bareCore), true);
+  assert.deepEqual(personalize?.run(bareCore), { shell: 'personalize' });
+});
+
 test('deleting a division is one of the things a region offers', () => {
   const offered = all().filter((command) => command.subject === 'cell' && command.available(context));
   const close = offered.find((command) => command.id === 'lattice.close-cell');
@@ -65,4 +73,12 @@ test('the menu leaves the inside of a card alone', () => {
   const shell = read('lambda/ui/LambdaShell.tsx');
   assert.match(shell, /closest\('\.lam-hosted, input, textarea, \[contenteditable="true"\]'\)/,
     'a guest application, a text field and a selection each have their own menu to offer');
+});
+
+test('the card handle and resize grip select the card instead of the Core', () => {
+  const cells = read('lambda/ui/Cells.tsx');
+  const shell = read('lambda/ui/LambdaShell.tsx');
+  assert.match(cells, /data-lam-card-frame=\{molecule\.id\}/);
+  assert.match(shell, /closest<HTMLElement>\('\[data-lam-card\], \[data-lam-card-frame\]'\)/);
+  assert.match(shell, /cardTarget\?\.dataset\.lamCardFrame/);
 });

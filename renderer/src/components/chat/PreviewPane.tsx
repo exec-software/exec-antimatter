@@ -429,7 +429,7 @@ export function previewRectanglesOverlap(
 
 function isPageOccluded(element: HTMLElement, box: DOMRect): boolean {
   const ownFloat = element.closest('[data-floating-tool]');
-  return [...document.querySelectorAll<HTMLElement>('[data-floating-tool], [data-preview-occluder="true"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], dialog[open]')].some((surface) => {
+  return [...document.querySelectorAll<HTMLElement>('[data-floating-tool], [data-preview-occluder], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], dialog[open]')].some((surface) => {
     if (surface === ownFloat || surface.contains(element)) return false;
     const style = window.getComputedStyle(surface);
     if (surface.hidden || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
@@ -437,7 +437,21 @@ function isPageOccluded(element: HTMLElement, box: DOMRect): boolean {
     if (surface.getAttribute('aria-modal') === 'true') return true;
     if (ownFloat && surface.hasAttribute('data-floating-tool') &&
       Number(style.zIndex) < Number(window.getComputedStyle(ownFloat).zIndex)) return false;
-    return previewRectanglesOverlap(box, surface.getBoundingClientRect());
+    const rect = surface.getBoundingClientRect();
+    if (!previewRectanglesOverlap(box, rect)) return false;
+    if (surface.dataset.previewOccluder !== 'stacked') return true;
+
+    // Core cards can be nested under different stacking contexts. Hit-test the overlap to
+    // compare their actual paint order with the browser hole.
+    const left = Math.max(0, box.left, rect.left);
+    const right = Math.min(window.innerWidth, box.right, rect.right);
+    const top = Math.max(0, box.top, rect.top);
+    const bottom = Math.min(window.innerHeight, box.bottom, rect.bottom);
+    if (left >= right || top >= bottom) return false;
+    const stack = document.elementsFromPoint((left + right) / 2, (top + bottom) / 2);
+    const cover = stack.findIndex((candidate) => surface.contains(candidate));
+    const hole = stack.indexOf(element);
+    return cover !== -1 && (hole === -1 || cover < hole);
   });
 }
 

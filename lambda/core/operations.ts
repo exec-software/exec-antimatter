@@ -76,7 +76,7 @@ export type Operation =
    * on top" -- a standing claim about one card against everything, including what is full
    * screen. This is the ordinary one: you looked at this, so it is in front now.
    */
-  | { kind: 'bring-to-front'; molecule: string }
+  | { kind: 'bring-to-front'; molecule: string; reveal?: boolean }
   /**
    * Snap one card onto another: they become a cluster, which is simply a molecule with more atoms.
    * `before` puts the arriving atoms first, for a snap to the left or above.
@@ -266,9 +266,12 @@ function placesWithin(cell: Cell, rect: Rect): { molecule: Molecule; rect: Rect 
   return places;
 }
 
-function clampRect(rect: Rect): Rect {
-  const width = Math.min(Math.max(rect.width, 0.05), 1);
-  const height = Math.min(Math.max(rect.height, 0.05), 1);
+export const MIN_PLACEMENT_SIZE = 0.05;
+
+/** The paint preview and the saved placement agree on where the field ends. */
+export function clampRect(rect: Rect): Rect {
+  const width = Math.min(Math.max(rect.width, MIN_PLACEMENT_SIZE), 1);
+  const height = Math.min(Math.max(rect.height, MIN_PLACEMENT_SIZE), 1);
   return {
     width,
     height,
@@ -581,14 +584,18 @@ export function applyOperation(
         order is what matters, never the values, so the order is what gets stored: everything
         keeps its relative position and the named card goes last.
       */
-      const order = [...found.cell.placements].sort((a, b) => a.z - b.z);
-      const moved = [
-        ...order.filter((placement) => placement.molecule.id !== operation.molecule),
-        ...order.filter((placement) => placement.molecule.id === operation.molecule),
-      ];
+      const order = found.cell.placements
+        .filter((placement) => placement.molecule.id !== operation.molecule)
+        .sort((a, b) => a.z - b.z);
+      const depth = new Map(order.map((placement, index) => [placement.molecule.id, index + 1]));
+      // A press raises the card before its release. Keep the DOM order stable so the
+      // browser delivers the click and preserves focus on the control that was pressed.
       const root = replaceCell(lattice.root, found.cell.id, {
         ...found.cell,
-        placements: moved.map((placement, index) => ({ ...placement, z: index + 1 })),
+        placements: found.cell.placements.map((placement) => ({ ...placement,
+          z: depth.get(placement.molecule.id) ?? order.length + 1,
+          ...(operation.reveal && placement.molecule.id === operation.molecule ? { cleared: false } : {}),
+        })),
       });
       return settle(root);
     }

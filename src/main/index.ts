@@ -37,6 +37,8 @@ import { SetupStore } from './setup';
 import { renderAssistantIdentity } from '../api/setup';
 import { nextThemeBoundary, resolveTheme, type AppearanceSettings } from '../api/appearance';
 import { ChatImportService } from './chatImports/service';
+import { defaultChatLocations } from './chatImports/defaults';
+import { CHAT_IMPORT_EXTENSIONS, CHAT_IMPORT_LABELS, isChatImportSource } from '../api/chatImports';
 import { installSpellingMenu } from './spellingMenu';
 import { VoiceSession } from './voice/session';
 import { defaultVoiceSettings, VoiceSettingsStore, voiceSources } from './voice/settings';
@@ -100,7 +102,7 @@ import { registerBotChatIpc } from './botChatIpc';
 import { LiveAccess } from './liveAccess';
 import { AppEventBus } from './appEvents';
 import { RemoteLiveTranscript, flushSnapshotDeltas } from './remote/liveTranscript';
-import { relayDesktopStreamEvent, type DesktopStreamEventDependencies } from './remote/desktopStreamEvents';
+import { relayDesktopStreamEvent, relayDesktopTurnEnd, type DesktopStreamEventDependencies } from './remote/desktopStreamEvents';
 import * as beholdd from './beholdd';
 import * as llamaVulkan from './llamaVulkan';
 import { HagExperimental, HAG_SOURCE_ID, isOwnedHagSource } from './hagExperimental';
@@ -129,9 +131,10 @@ import { buildNilProject, createNilProject, describeNilProject, findNilProject, 
 import type { NilProjectLanguage, NilProjectTarget } from '../api/nilProject';
 import type { NyDocument, NyLocation, NyStatus } from '../api/ny';
 import * as editLock from './editLock';
-import { isAllowedExternalUrl } from './externalLinks';
+import { protectAppNavigation } from './externalLinks';
 import * as carbon from './carbon';
 import * as conversations from './conversations';
+import { startParticleHistory } from './particleHistory';
 import * as toolGrants from './toolGrants';
 import * as achievements from './achievements';
 import type { RecoveryTrigger } from './recovery/shell';
@@ -200,12 +203,14 @@ import { RemoteProtocolError, type JsonValue, type RemoteCommand, type RemoteCom
 import type { PublicDeviceRecord } from './remote/pairingStore';
 import type { RemoteDispatchContext, RemoteDispatchResult } from './remote/router';
 import { createRemoteSafeStorageProtector, secureRemoteStorageAvailable } from './remote/safeStorageProtector';
+import { RemoteSettingsStore } from './remote/settings';
+import { atomaHostRequested, atomaHostStartupProblem } from './atomaHost';
 import { describeRemoteTool } from './remote/toolDescription';
 import { RemoteDesktopTurns } from './remote/desktopTurns';
 import { RemoteInferenceState, projectInferenceProgress } from './remote/inferenceProgress';
 import { resolveConversationWorkspace, conversationWorkspaceProjectRoot, assertStreamConversation } from './conversationWorkspace';
 import { inspectRemoteTurnControl } from './remote/turnControl';
-import { runRemoteTurn as executeRemoteTurn, type RemoteTurnSink, type RemoteTurnDependencies } from './remote/runTurn';
+import { checkpointRemoteTurnGuidance, runRemoteTurn as executeRemoteTurn, type RemoteTurnSink, type RemoteTurnDependencies } from './remote/runTurn';
 import {
   expectedRemoteThreadRevision,
   inspectRemoteTurnStart,
@@ -290,6 +295,8 @@ import * as vitalsSources from './vitals/sources';
 // Before any store is told where it lives, and before the lock below: a named instance gets its
 // own profile, so a second Antimatter can run beside the one an agent is working in. See
 // `instance.ts` for why this does not weaken the lock.
+const ATOMA_HOST = atomaHostRequested(process.argv.slice(1));
+if (ATOMA_HOST && process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless');
 const INSTANCE = useInstanceProfile(app);
 if (INSTANCE) console.log(`Antimatter instance "${INSTANCE}" — profile at ${app.getPath('userData')}`);
 
@@ -302,7 +309,12 @@ if (!developerSettings.read().hardwareAcceleration.enabled) {
 // would therefore be a second authority over the same durable queues and repositories, so keep
 // one desktop instance and focus it when another launch is attempted.
 const primaryInstance = app.requestSingleInstanceLock();
-if (!primaryInstance) app.quit();
+if (!primaryInstance) {
+  if (ATOMA_HOST) {
+    console.error('[atoma-host] This Antimatter profile already has a running owner.');
+    app.exit(2);
+  } else app.quit();
+}
 
 /**
  * In development, end with the Vite process that launched this one.
@@ -339,7 +351,7 @@ const appearanceStore = new AppearanceSettingsStore(join(app.getPath('userData')
 const desktopPreferencesStore = new DesktopPreferencesStore(join(app.getPath('userData'), 'desktop.json'));
 const sidebarStore = new SidebarStore(join(app.getPath('userData'), 'sidebar.json'));
 const chatNotes = new ChatNotesStore({ directory: () => join(app.getPath('userData'), 'chat-notes'),
-  conversationExists: (id) => conversations.snapshot().threads.some((thread) => thread.id === id) });
+  conversationExists: conversations.hasThread });
 const notificationStore = new NotificationSettingsStore(join(app.getPath('userData'), 'notifications.json'));
 // Capture this before automatic source seeding or the renderer's first empty checkpoint.
 const existingConfiguration = existsSync(conversations.location()) ||
@@ -354,8 +366,10 @@ const skillInstructions = (workspace: string): string => extensions.promptMetada
 mcp.configureManagedServers(() => extensions.mcpServers());
 let tray: Tray | null = null;
 let quitting = false;
+let atomaHostExitCode = 0;
 let desktopReady = false;
 let remoteHost: RemoteWorkspaceHost | null = null;
+let particleHistory: Awaited<ReturnType<typeof startParticleHistory>> | null = null;
 let nodeAgent: NodeAgent | null = null;
 let nodePeers: NodePeerStore | null = null;
 let clusterService: ClusterService | null = null;
@@ -1167,6 +1181,7 @@ async function loadAppInto(window: BrowserWindow): Promise<void> {
  * only loaded once per engagement — later crashes just push the latest state into the page.
  */
 async function engageRecovery(trigger: RecoveryTrigger): Promise<void> {
+  if (ATOMA_HOST) return;
   recoveryShell.show(trigger);
   if (!mainWindow || mainWindow.isDestroyed()) {
     try {
@@ -1293,14 +1308,11 @@ async function createWindow() {
     }
   });
 
-  window.webContents.setWindowOpenHandler((details) => {
-    if (isAllowedExternalUrl(details.url)) {
-      void shell.openExternal(details.url).catch((error) =>
-        console.error(`[window] could not open external URL ${details.url}:`, error)
-      );
-    }
-    return { action: 'deny' };
-  });
+  const renderer = join(__dirname, '../renderer');
+  protectAppNavigation(window.webContents, (url) =>
+    isAppearancePage(url, 'index.html', renderer, process.env.VITE_DEV_SERVER_URL) ||
+    isAppearancePage(url, 'recovery.html', renderer, process.env.VITE_DEV_SERVER_URL),
+  (url) => shell.openExternal(url));
 
   // Closing a desktop chat window backgrounds the application. The tray's Quit action is the
   // explicit boundary that tears down agents, terminals, MCP servers and our Beholdd child.
@@ -1376,6 +1388,9 @@ function createAboutWindow() {
   });
   
   aboutWindow = window;
+  protectAppNavigation(window.webContents, (url) =>
+    isAppearancePage(url, 'about.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL),
+  (url) => shell.openExternal(url));
   window.once('ready-to-show', () => { window.center(); window.show(); });
   
   // Developer tools keyboard shortcuts
@@ -1409,7 +1424,7 @@ function createAboutWindow() {
 }
 
 function showMainWindow(): void {
-  if (!desktopReady) return;
+  if (!desktopReady || ATOMA_HOST) return;
   const window = mainWindow;
   if (!window || window.isDestroyed()) {
     void createWindow().catch((error) => console.error('[window] could not create the main window:', error));
@@ -2549,7 +2564,9 @@ function requireRuntimeProfiles(): ModelRuntimeProfileStore {
 const chatCoordination = (() => {
   try {
     return new ChatCoordinationStore(join(app.getPath('userData'), 'chat-coordination.json'), {
-      threads: () => conversations.snapshot().threads,
+      threads: conversations.chatMetadata,
+      messages: conversations.threadMessages,
+      searchMessages: conversations.recentChatSearchMessages,
       activeRun: (threadId) => activeThreads.runFor(threadId),
       onChanged: (threadIds) => send('chat-coordination:changed', { threadIds }),
     });
@@ -2688,9 +2705,9 @@ ipcMain.handle('chat:access', (_event, runId: string, mode: AccessMode) =>
 );
 
 function cancelTurn(runId: string): boolean {
-  const controller = runningTurns.get(runId);
-  const remote = remoteTurnSinks.get(runId);
-  if (controller && remote) remote.cancellationRequested = true;
+  // Phone turns own their cancellation controller as soon as the start is accepted,
+  // even if stream preflight is still waiting for other work to stop.
+  const controller = remoteTurnSinks.get(runId)?.cancellation ?? runningTurns.get(runId);
   controller?.abort();
   return !!controller;
 }
@@ -2698,32 +2715,35 @@ function cancelTurn(runId: string): boolean {
 ipcMain.handle('chat:cancel', (_event, runId: string) => cancelTurn(runId));
 
 /** Queue a note for the next boundary, or cut in immediately when `now` is set. */
-function steerTurn(runId: string, text: string, now: boolean): boolean {
+function steerTurn(runId: string, text: string, now: boolean, guidanceId?: string, clientNoteId?: string): boolean {
   const steer = steering.get(runId);
   if (!steer || typeof text !== 'string' || !text.trim()) return false;
 
-  const offset = runningTurnCarbons.get(runId)?.partial.length ?? 0;
-  steer.typed.enqueue(text, offset, (changes) => steer.publishTyped(changes, true));
+  if (guidanceId) {
+    if (!now || !steer.typed.matches(guidanceId, text)) return false;
+  } else {
+    const offset = runningTurnCarbons.get(runId)?.partial.length ?? 0;
+    steer.typed.enqueue(text, offset, (changes) => steer.publishTyped(changes, true), clientNoteId);
+  }
   steer.wantsNow = !!now;
   if (now) steer.interrupt.abort();
   return true;
 }
 
-ipcMain.handle('chat:steer', (_event, runId: string, text: string, now: boolean) =>
-  steerTurn(runId, text, now)
+ipcMain.handle('chat:steer', (_event, runId: string, text: string, now: boolean, guidanceId?: string) =>
+  steerTurn(runId, text, now, guidanceId)
 );
 
-function cancelSteer(runId: string): boolean {
+function cancelSteer(runId: string, guidanceId?: string): boolean {
   const steer = steering.get(runId);
   if (!steer) return false;
-  const changes = steer.typed.cancel();
+  const changes = steer.typed.cancel(guidanceId, pending => steer.publishTyped(pending, true));
   if (!changes.length) return false;
-  steer.publishTyped(changes);
   steer.wantsNow = false;
   return true;
 }
 
-ipcMain.handle('chat:steer-cancel', (_event, runId: string) => cancelSteer(runId));
+ipcMain.handle('chat:steer-cancel', (_event, runId: string, guidanceId?: string) => cancelSteer(runId, guidanceId));
 
 /** The facts a turn needs about its own surroundings, read fresh rather than trusted from the renderer. */
 const situation = (
@@ -2754,9 +2774,12 @@ interface StreamChatOptions {
   transientAvatar?: boolean;
   /** Ownership acquired by a remote command before it commits either transcript message. */
   reservedTurn?: RemoteTurnStartReservation['active'];
+  cancellation?: AbortController;
 }
 
 async function streamChat(request: ChatRequest, options: StreamChatOptions = {}): Promise<void> {
+  const controller = options.cancellation ?? new AbortController();
+  if (controller.signal.aborted) return;
   assertNotCommittingAutomaticRestart();
   preparingInteractiveTurns++;
   try {
@@ -2766,6 +2789,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   } finally {
     preparingInteractiveTurns--;
   }
+  if (controller.signal.aborted) return;
   assertNotCommittingAutomaticRestart();
   const provider = providerManager.getProvider(request.providerId);
   if (!provider) throw new Error(`Provider ${request.providerId} not found`);
@@ -2796,7 +2820,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   // Pick up where the last turn left off, tool results and all, when this is the same thread
   // carrying on. Otherwise the conversation is what the renderer sent.
   const savedMessages = request.threadId
-    ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : [];
+    ? conversations.threadMessages(request.threadId) : [];
   request = { ...request, messages: sanitizeConversationRequest(request.messages, savedMessages, { preserveVoiceGuidance: true, preserveTypedGuidance: true }) };
   const resumed = transcriptCache.resume(request.threadId, request.messages);
   // Host-owned diagnostic provenance is applied both before and after transcript recovery.
@@ -2806,7 +2830,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       new Map(savedMessages.map((message) => [message.id, message.meta?.typedGuidance ?? []]))),
     savedMessages, { trustedReasoningHistory: true }) });
   if (hagPreview) {
-    assertHagVisibleHistory(request.threadId ? conversations.snapshot().threads.find((thread) => thread.id === request.threadId)?.messages ?? [] : []);
+    assertHagVisibleHistory(savedMessages);
     request = prepareHagPreview(request, conversation);
   }
   const carbonKey = request.threadId ?? runId;
@@ -2846,19 +2870,22 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     });
   }
   // Floating helper chats are private, transient streams and never become remote conversations.
-  if (!options.reservedTurn && conversations.snapshot().threads.some((thread) => thread.id === carbonKey)) remoteLiveTranscript.begin(runId, carbonKey, {
+  if (!options.reservedTurn && conversations.hasThread(carbonKey)) remoteLiveTranscript.begin(runId, carbonKey, {
     id: responseAlias, createdAt: Date.now(), modelId: request.model, sourceName,
   });
   let turnFailed = false;
-  const controller = new AbortController();
   runningTurns.set(runId, controller);
   const steer: Steer = { typed: new TypedGuidanceQueue(), voice: new VoiceGuidanceQueue(),
     publishTyped: (guidance, strict = false) => {
       if (!guidance.length) return;
+      let updated: conversations.ConversationThread | undefined;
       try {
         // Acceptance must persist before the queued note is committed. Later receipt-write
         // failures must never prevent Stop from releasing tools, turn ownership and services.
-        if (!options.transientAvatar) conversations.recordTypedGuidance(carbonKey, responseAlias, guidance);
+        if (!options.transientAvatar) {
+          const sink = remoteTurnSinks.get(runId);
+          updated = sink ? checkpointRemoteTurnGuidance(sink, guidance) : conversations.recordTypedGuidance(carbonKey, responseAlias, guidance);
+        }
       } catch (error) {
         if (strict) throw error;
         console.error('[steering] could not persist guidance receipt:', error);
@@ -2866,6 +2893,12 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
           title: 'Could not save steering receipt', body: error instanceof Error ? error.message : String(error) });
       }
       send('chat:guidance', { threadId: carbonKey, runId, responseMessageId: responseAlias, guidance });
+      if (updated && remoteHost?.hasEventConsumers()) {
+        try {
+          const project = remoteProjectForThread(updated);
+          if (project) emitThreadChanged(updated, project.id);
+        } catch (error) { console.error('[remote] could not publish steering update:', error); }
+      }
     }, interrupt: new AbortController(), wantsNow: false };
   let takenTypedSteer: string | null = null;
   steering.set(runId, steer);
@@ -3101,7 +3134,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
   const initialSystemPrompt = systemPromptForMode(runAccess.get(runId) ?? mode);
   const { grounded, fit: initialFit, request: initialRequest } = hagPreview
     ? { grounded: request.messages, fit: fitHagPreview(request, request.messages), request }
-    : prepareInteractiveRequest(request, conversation, initialSystemPrompt, profile, budget);
+    : prepareInteractiveRequest(request, conversation, initialSystemPrompt, profile, budget, source);
   // What a warm after idle compaction has to reproduce exactly. Recorded here rather than
   // rebuilt there: this block comes from the assistant identity, standing project notes, skill
   // instructions, collaboration state and whether voice is live, so a reconstruction could
@@ -3499,6 +3532,13 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     // lease directly and end it here.
     if (!options.reservedTurn) {
       remoteLiveTranscript.finish(runId, turnFailed, Date.now());
+      if (!options.transientAvatar) {
+        try {
+          relayDesktopTurnEnd(runId, turnFailed ? 'failed' : controller.signal.aborted ? 'cancelled' : 'finished', desktopStreamEvents);
+        } catch (error) {
+          console.error('[remote] could not publish the desktop turn outcome:', error);
+        }
+      }
       activeThreads.finish(carbonKey, runId);
     }
     coordinationTurnChanged(carbonKey);
@@ -4631,21 +4671,9 @@ ipcMain.handle('nil-project:create', async (event, name: string, language: NilPr
 // but not sent. Saved here rather than in the renderer's storage so a conversation survives a
 // reload, a restart, and a look at the file.
 const chatImports = new ChatImportService({
-  origins: () => conversations.snapshot().threads.flatMap((thread) => thread.importedFrom ? [thread.importedFrom] : []),
+  origins: conversations.chatImportOrigins,
   import: (input) => conversations.importThreads(input),
 });
-function requireChatImportFrame(event: Electron.IpcMainInvokeEvent): void {
-  requireMainFrame(event);
-  if (!event.senderFrame || !isAppearancePage(event.senderFrame.url, 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
-    throw new Error('Chat imports are available only in the main Antimatter window.');
-  }
-}
-function requireChatCoordinationFrame(event: Electron.IpcMainInvokeEvent): void {
-  requireMainFrame(event);
-  if (!event.senderFrame || !isAppearancePage(event.senderFrame.url, 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
-    throw new Error('Chat connections are available only in the main Antimatter window.');
-  }
-}
 function requireRuntimeProfilesFrame(event: Electron.IpcMainInvokeEvent): void {
   requireMainFrame(event);
   if (!event.senderFrame || !isAppearancePage(event.senderFrame.url, 'index.html', join(__dirname, '../renderer'), process.env.VITE_DEV_SERVER_URL)) {
@@ -4684,70 +4712,114 @@ ipcMain.handle('model-runtime-profiles:apply', (event, sourceId: string, modelId
   return requireRuntimeProfiles().apply(sourceId, modelId, profileId);
 });
 ipcMain.handle('chat-coordination:state', (event, threadId: string) => {
-  requireChatCoordinationFrame(event);
+  requireTrustedMain(event);
   return requireChatCoordination().state(threadId);
 });
 ipcMain.handle('chat-coordination:connect', (event, threadId: string, peerId: string) => {
-  requireChatCoordinationFrame(event);
+  requireTrustedMain(event);
   const store = requireChatCoordination();
   store.connect(threadId, peerId);
   return store.state(threadId);
 });
 ipcMain.handle('chat-coordination:disconnect', (event, threadId: string, peerId: string) => {
-  requireChatCoordinationFrame(event);
+  requireTrustedMain(event);
   const store = requireChatCoordination();
   store.disconnect(threadId, peerId);
   return store.state(threadId);
 });
 ipcMain.handle('chat-coordination:dismiss', (event, threadId: string, messageId: string) => {
-  requireChatCoordinationFrame(event);
+  requireTrustedMain(event);
   const store = requireChatCoordination();
   store.dismiss(threadId, messageId);
   return store.state(threadId);
 });
 ipcMain.handle('chat-import:choose', async (event, value: unknown) => {
-  requireChatImportFrame(event);
+  requireTrustedMain(event);
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid import choice.');
   const { source, mode } = value as Record<string, unknown>;
-  if ((source !== 'claude' && source !== 'codex' && source !== 'opencode') || (mode !== 'files' && mode !== 'folder')) throw new Error('Invalid import choice.');
+  if (!isChatImportSource(source) || (mode !== 'files' && mode !== 'folder')) throw new Error('Invalid import choice.');
   const result = await dialog.showOpenDialog(mainWindow!, {
-    title: `Import ${{ claude: 'Claude', codex: 'Codex', opencode: 'OpenCode' }[source]} chats`,
+    title: `Import ${CHAT_IMPORT_LABELS[source]} chats`,
     defaultPath: source === 'codex' ? join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions')
       : source === 'claude' && mode === 'folder' ? join(homedir(), '.claude', 'projects') : app.getPath('downloads'),
     properties: mode === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
-    ...(mode === 'files' ? { filters: [{ name: 'Chat exports and sessions', extensions: source === 'opencode' ? ['json'] : ['json', 'jsonl'] }] } : {}),
+    ...(mode === 'files' ? { filters: [{ name: 'Chat exports and sessions', extensions: [...CHAT_IMPORT_EXTENSIONS[source]] }] } : {}),
   });
-  requireChatImportFrame(event);
+  requireTrustedMain(event);
   if (result.canceled || !result.filePaths.length) return null;
   return chatImports.prepare(event.sender.id, result.filePaths, source, mode);
 });
-ipcMain.handle('chat-import:commit', (event, value: unknown) => { requireChatImportFrame(event); return chatImports.commit(event.sender.id, value); });
+let defaultImportPending = false;
+ipcMain.handle('chat-import:defaults', async (event, value: unknown) => {
+  requireTrustedMain(event);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid import choice.');
+  const { source, projectId } = value as Record<string, unknown>;
+  if (!isChatImportSource(source)) throw new Error('Invalid import choice.');
+  if (typeof projectId !== 'string' || !projectId.trim() || projectId.length > 256 || /[\u0000-\u001f]/.test(projectId)) {
+    throw new Error('Choose a valid destination project.');
+  }
+  if (defaultImportPending) throw new Error('An import from default locations is already in progress.');
+  defaultImportPending = true;
+  const owner = event.sender.id;
+  let batchId: string | undefined;
+  try {
+    const locations = defaultChatLocations(source, homedir(), process.env);
+    const label = CHAT_IMPORT_LABELS[source];
+    const consent = await dialog.showMessageBox(mainWindow!, {
+      type: 'question', title: `Import ${label} chats`, message: `Allow Antimatter to read local ${label} chat history?`,
+      detail: `Antimatter will read chat history from the following locations and copy supported chats into the selected project.\n\n${locations.map(({ path }) => path.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '�')).join('\n')}`,
+      buttons: ['Cancel', 'Scan and import'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (consent.response !== 1) return null;
+    requireTrustedMain(event);
+    const preview = await chatImports.prepareDefaults(owner, source, locations);
+    batchId = preview.batchId;
+    requireTrustedMain(event);
+    assertNotCommittingAutomaticRestart();
+    const newest = preview.candidates.filter((item) => !item.alreadyImported).sort((a, b) => b.createdAt - a.createdAt);
+    const ids = newest.slice(0, conversations.chatImportSlots()).map((item) => item.id);
+    const warnings = [...preview.warnings];
+    if (ids.length < newest.length) warnings.push(`${newest.length - ids.length} chats could not be imported because conversation capacity was reached.`);
+    const result = ids.length ? chatImports.commit(owner, { batchId, ids, projectId }) : { importedThreadIds: [], skipped: 0 };
+    return { ...result, skipped: result.skipped + preview.candidates.length - newest.length, warnings };
+  } finally {
+    if (batchId) chatImports.discard(owner, batchId);
+    defaultImportPending = false;
+  }
+});
+ipcMain.handle('chat-import:commit', (event, value: unknown) => { requireTrustedMain(event); return chatImports.commit(event.sender.id, value); });
 ipcMain.handle('chat-import:discard', (event, batchId: unknown) => {
-  requireChatImportFrame(event);
+  requireTrustedMain(event);
   if (typeof batchId !== 'string' || batchId.length > 64) throw new Error('Invalid import preview.');
   chatImports.discard(event.sender.id, batchId);
 });
-/** Freeze inherited folders before another chat can change the global default. */
-function workspaceForConversation(threadId: string, persist = true) {
-  const thread = conversations.chatMetadata().find((candidate) => candidate.id === threadId);
-  if (!thread) return null;
+function inspectWorkspaceForConversation(thread: conversations.ChatMetadata) {
   const bound = thread.workspaceBinding;
-  const workspace = resolveConversationWorkspace(thread, {
+  return resolveConversationWorkspace(thread, {
     defaultWorkspace: bound?.path ?? mcpStore.workspace(),
     defaultConfirmed: bound?.confirmed ?? mcpStore.workspaceConfirmed(),
-    context: thread.workspaceBinding === undefined ? transcriptCache.context(threadId) : null,
+    context: thread.workspaceBinding === undefined ? transcriptCache.context(thread.id) : null,
   });
+}
+
+/** Freeze inherited folders before another chat can change the global default. */
+function workspaceForConversation(threadId: string, persist = true) {
+  const thread = conversations.chatMetadataForThread(threadId);
+  if (!thread) return null;
+  const workspace = inspectWorkspaceForConversation(thread);
   if (persist && workspace.needsBinding) conversations.bindWorkspace(threadId, workspace.binding);
   return workspace;
 }
 
-function bindConversationWorkspaces(): void {
+function bindConversationWorkspaces(): boolean {
+  let changed = false;
   for (const thread of conversations.chatMetadata()) {
     if (!thread.workspaceBinding) {
-      try { workspaceForConversation(thread.id); }
+      try { if (workspaceForConversation(thread.id)?.needsBinding) changed = true; }
       catch (error) { console.warn('[conversations] workspace could not be bound:', thread.id, error); }
     }
   }
+  return changed;
 }
 
 ipcMain.handle('conversations:load', () => {
@@ -4760,39 +4832,50 @@ ipcMain.handle('conversations:removeTranscript', (_event, threadId: string) => {
   }
   transcriptCache.remove(threadId);
 });
-ipcMain.handle('conversations:save', (_event, next: Parameters<typeof conversations.save>[0]) => {
-  const before = new Set(conversations.load().threads.map((thread) => thread.id));
-  const saved = conversations.save(next);
+function saveConversations<Result extends { threads: readonly { id: string }[] }>(
+  next: Parameters<typeof conversations.save>[0],
+  save: (next: Parameters<typeof conversations.save>[0]) => Result,
+  read: () => Result,
+): Result {
+  const before = conversations.threadIds();
+  const saved = save(next);
   const live = new Set(saved.threads.map((thread) => thread.id));
   for (const id of before) {
     if (!live.has(id) && !activeThreads.runFor(id)) transcriptCache.remove(id);
   }
-  bindConversationWorkspaces();
-  return conversations.load();
-});
+  return bindConversationWorkspaces() ? read() : saved;
+}
+
+ipcMain.handle('conversations:save', (_event, next: Parameters<typeof conversations.save>[0], response?: unknown) =>
+  response === 'receipt'
+    ? saveConversations(next, conversations.checkpoint, conversations.checkpointReceipt)
+    : saveConversations(next, conversations.save, conversations.load));
 ipcMain.handle('conversations:info', () => conversations.info());
 
 // Typed host-side mutations (including a phone-owned turn) are reflected into the desktop
 // renderer one conversation at a time. Renderer whole-file checkpoints remain a compatibility
 // path, so do not echo their own replace notification back into a save loop.
+let checkedOrphanedChatNotes = false;
 conversations.subscribe((change) => {
-  if (change.kind === 'replace' || change.kind === 'delete') {
+  if (!checkedOrphanedChatNotes || change.kind === 'delete' || change.removedThreadIds?.length) {
+    checkedOrphanedChatNotes = true;
     try { for (const threadId of chatNotes.pruneDeleted()) send(CHAT_NOTES_IPC.changed, { threadId, kind: 'deleted' }); }
     catch (error) { console.error('[chat-notes] could not remove deleted notes:', error); }
   }
   if (change.kind === 'replace' || change.kind === 'conflict' || change.kind === 'delete') {
-    const checkpoint = conversations.snapshot();
-    remoteLiveTranscript.retainThreads(new Set(checkpoint.threads.map((thread) => thread.id)));
-    for (const thread of checkpoint.threads) remoteLiveTranscript.checkpoint(thread.id,
-      thread.messages.map((message) => ({ id: message.id, content: message.content, finishedAt: message.meta.finishedAt })));
+    remoteLiveTranscript.retainThreads(new Set(conversations.threadIds()));
+    remoteLiveTranscript.checkpoint(conversations.messageCheckpoint);
   }
-  // Scope changes revoke links immediately, even if the chat later returns to its old folder.
-  try { chatCoordination?.reconcile(); }
-  catch (error) { console.error('[chat-coordination] could not reconcile connections:', error); }
-  try { botChat?.reconcile(); }
-  catch (error) { console.error('[bot-chat] could not reconcile participants:', error); }
-  send('chat-coordination:changed', { threadIds: conversations.threadIds() });
-  send('bot-chat:changed', { channelIds: [], threadIds: conversations.chatMetadata().map((thread) => thread.id), settingsChanged: false });
+  // Streaming and draft checkpoints do not change chat titles, participants, or folder scopes.
+  if (change.chatCatalogChanged || ['create', 'import', 'rename', 'workspace', 'delete'].includes(change.kind)) {
+    try { chatCoordination?.reconcile(); }
+    catch (error) { console.error('[chat-coordination] could not reconcile connections:', error); }
+    try { botChat?.reconcile(); }
+    catch (error) { console.error('[bot-chat] could not reconcile participants:', error); }
+    const threadIds = conversations.threadIds();
+    send('chat-coordination:changed', { threadIds });
+    send('bot-chat:changed', { channelIds: [], threadIds, settingsChanged: false });
+  }
   if (change.kind !== 'replace') {
     /**
      * Send the touched thread alone where that is all the renderer reads.
@@ -4816,7 +4899,7 @@ conversations.subscribe((change) => {
   // The compatibility renderer checkpoints whole state. A paired client treats that as an
   // invalidation and fetches one authoritative snapshot, which also discovers desktop-started
   // turns without exposing the renderer's broad save operation as a remote API.
-  if ((change.kind === 'replace' || change.kind === 'conflict' || change.kind === 'import' || change.kind === 'workspace') && remoteHost) {
+  if ((change.kind === 'replace' || change.kind === 'conflict' || change.kind === 'import' || change.kind === 'workspace' || change.kind === 'particle-turn') && remoteHost) {
     remoteHost.emitAll(remoteEvent('catalog.changed', { revision: String(change.revision) }));
   }
 });
@@ -4830,11 +4913,10 @@ function requireRemoteHost(): RemoteWorkspaceHost {
   return remoteHost;
 }
 
-function remoteProjectForThread(thread: Pick<conversations.ConversationThread, 'id' | 'directory'>): { id: string; name: string } | null {
+function remoteProjectForThread(thread: conversations.ChatMetadata): { id: string; name: string } | null {
   const host = requireRemoteHost();
   try {
-    const workspace = workspaceForConversation(thread.id, false);
-    const root = workspace ? conversationWorkspaceProjectRoot(workspace) : null;
+    const root = conversationWorkspaceProjectRoot(inspectWorkspaceForConversation(thread));
     if (!root) return null;
     return host.projectForRoot(root);
   } catch {
@@ -4937,7 +5019,7 @@ function remoteToolSnapshot(tool: conversations.RemoteToolProjection): JsonValue
 
 function remoteThreadSnapshot(threadId: string, projectId?: string): JsonValue | null {
   flushSnapshotDeltas(remoteTurnSinks.values(), flushRemoteDelta, threadId);
-  const stored = conversations.snapshot().threads.find((thread) => thread.id === threadId);
+  const stored = conversations.chatMetadataForThread(threadId);
   if (!stored) return null;
   const project = remoteProjectForThread(stored);
   if (!project || (projectId && project.id !== projectId)) return null;
@@ -4969,6 +5051,7 @@ function remoteThreadSnapshot(threadId: string, projectId?: string): JsonValue |
       failed: message.failed,
       attachments: message.attachments,
       tools: message.tools.map(remoteToolSnapshot),
+      ...(message.typedGuidance?.length ? { typedGuidance: message.typedGuidance } : {}),
     })),
   });
 }
@@ -4978,34 +5061,49 @@ function remoteBootstrap(context: RemoteBootstrapContext): JsonValue {
   bindConversationWorkspaces();
   flushSnapshotDeltas(remoteTurnSinks.values(), flushRemoteDelta);
   const snapshot = conversations.snapshot();
+  const currentProjects = new Map<string, string>();
   const summaries = snapshot.threads.flatMap((thread) => {
     const project = remoteProjectForThread(thread);
-    return project ? [remoteThreadSummary(thread, project.id)] : [];
+    if (!project) return [];
+    currentProjects.set(thread.id, project.id);
+    return [remoteThreadSummary(thread, project.id)];
   });
   const selectedId = context.selectedThreadId ?? snapshot.activeThreadId;
   const selectedThread = selectedId ? remoteThreadSnapshot(selectedId) : null;
   const active = activeThreads.list().flatMap((turn) => {
-    const thread = snapshot.threads.find((candidate) => candidate.id === turn.threadId);
-    const project = thread ? remoteProjectForThread(thread) : null;
-    if (!thread || !project) return [];
+    const projectId = currentProjects.get(turn.threadId);
+    if (!projectId) return [];
     const sink = remoteTurnSinks.get(turn.runId);
     return [jsonValue({
       threadId: turn.threadId,
       requestId: turn.runId,
       responseMessageId: turn.responseMessageId ?? turn.runId,
-      projectId: project.id,
+      projectId,
       startedAt: turn.startedAt,
       waiting: sink?.waiting ?? false,
-      cancellationRequested: sink?.cancellationRequested ?? false,
+      cancellationRequested: sink?.cancellation.signal.aborted ?? false,
       ...(remoteInference.get(turn.runId) ? { inference: remoteInference.get(turn.runId) } : {}),
     })];
   });
   const capabilities = context.device.capabilities;
+  const cursor = host.cursorFor(context.device.id);
+  const approvals = capabilities.includes('approvals') ? [...pendingApprovals].flatMap(([approvalId, pending]) => {
+    const turn = activeThreads.recordForRun(pending.runId);
+    const projectId = turn && currentProjects.get(turn.threadId);
+    if (!turn || !projectId || (turn.projectId !== undefined && turn.projectId !== projectId) ||
+        (turn.owner.kind === 'remote' && turn.owner.deviceId !== context.device.id)) return [];
+    return [{ threadId: turn.threadId, requestId: pending.runId, approvalId }];
+  }) : [];
+  const completedReplies = host.recentCompletedReplies(context.device.id)
+    .filter((reply) => currentProjects.get(reply.threadId) === reply.projectId)
+    .map(({ threadId, requestId, sequence }) => ({ threadId, requestId, sequence }));
   return jsonValue({
     protocolVersion: 1,
     hostVersion: host.appRelease(),
+    supportsSteeringControls: true,
     host: { ...context.workspace },
     workspace: { ...context.workspace },
+    assistant: { name: setupStore.get().assistant.name },
     capabilities,
     revision: String(snapshot.revision),
     projects: context.projects.map((project, index) => ({
@@ -5018,7 +5116,8 @@ function remoteBootstrap(context: RemoteBootstrapContext): JsonValue {
     conversations: summaries,
     ...(selectedThread ? { selectedThread } : {}),
     activeTurns: active,
-    cursor: context.cursor,
+    chatAlerts: { pendingApprovals: approvals, completedReplies },
+    cursor,
   });
 }
 
@@ -5229,11 +5328,11 @@ function validateRemoteCommand(device: PublicDeviceRecord, command: RemoteComman
     return;
   }
 
-  if (command.kind === 'turn.cancel' || command.kind === 'turn.steer' || command.kind === 'approval.resolve') {
+  if (command.kind === 'turn.cancel' || command.kind === 'turn.steer' || command.kind === 'turn.unsteer' || command.kind === 'approval.resolve') {
     if (!activeRemoteControl(device, command)) {
       throw new RemoteProtocolError('TURN_NOT_FOUND', 'That turn is no longer running in this project.', 404);
     }
-    if (command.kind === 'turn.steer' && !steering.has(command.payload.requestId)) {
+    if ((command.kind === 'turn.steer' || command.kind === 'turn.unsteer') && !steering.has(command.payload.requestId)) {
       throw new RemoteProtocolError('TURN_NOT_STEERABLE', 'That turn cannot accept a steering note.', 409, true);
     }
     if (
@@ -5276,12 +5375,13 @@ const remoteTurnDependencies: RemoteTurnDependencies = {
   activeTurns: activeThreads,
   desktopTurns: remoteDesktopTurns,
   sinks: remoteTurnSinks,
-  stream: (request, reservation) => streamChat(request, {
+  stream: (request, reservation, cancellation) => streamChat(request, {
     owner: reservation.active.owner,
     projectId: reservation.active.projectId,
     workspace: reservation.project.root,
     workspaceConfirmed: true,
     reservedTurn: reservation.active,
+    cancellation,
   }),
   flush: flushRemoteDelta,
   emit: emitRemoteTurn,
@@ -5321,7 +5421,7 @@ function reconcileRemoteTurnEffect(command: Extract<RemoteCommand, { kind: 'turn
 
 function activeRemoteControl(
   device: PublicDeviceRecord,
-  command: Extract<RemoteCommand, { kind: 'turn.cancel' | 'turn.steer' | 'approval.resolve' }>
+  command: Extract<RemoteCommand, { kind: 'turn.cancel' | 'turn.steer' | 'turn.unsteer' | 'approval.resolve' }>
 ): ActiveTurnRecord | null {
   return inspectRemoteTurnControl(device, command, {
     activeTurn: (requestId) => activeThreads.recordForRun(requestId),
@@ -5471,23 +5571,27 @@ async function dispatchRemoteCommand(
     }
     case 'turn.cancel': {
       if (!activeRemoteControl(device, command)) return 'already_finished';
-      const sink = remoteTurnSinks.get(command.payload.requestId);
-      if (sink) sink.cancellationRequested = true;
-      cancelTurn(command.payload.requestId);
-      return 'applied';
+      return cancelTurn(command.payload.requestId) ? 'applied' : 'already_finished';
     }
     case 'turn.steer': {
+      const { requestId, note, now, guidanceId, clientNoteId } = command.payload;
       const active = activeRemoteControl(device, command);
-      if (!active || !steering.has(command.payload.requestId)) {
-        return 'already_finished';
-      }
-      if (!steerTurn(command.payload.requestId, command.payload.note, command.payload.now)) {
-        return 'already_finished';
+      if (!active || !steering.has(requestId)) return 'already_finished';
+      if (!steerTurn(requestId, note, now, guidanceId, clientNoteId)) {
+        throw new RemoteProtocolError('STEER_CHANGED', 'That steering note is no longer queued.', 409);
       }
       requireRemoteHost().emitDevice(device.id, remoteEvent('steer.acknowledged', {
-        requestId: command.payload.requestId,
+        requestId,
         commandId: command.commandId,
       }, { projectId: command.projectId, threadId: active.threadId }));
+      return 'applied';
+    }
+    case 'turn.unsteer': {
+      const { requestId, guidanceId } = command.payload;
+      if (!activeRemoteControl(device, command) || !steering.has(requestId)) return 'already_finished';
+      if (!cancelSteer(requestId, guidanceId)) {
+        throw new RemoteProtocolError('STEER_CHANGED', 'That steering note is no longer queued.', 409);
+      }
       return 'applied';
     }
     case 'approval.resolve': {
@@ -5512,8 +5616,6 @@ async function dispatchRemoteCommand(
 function disconnectRemoteDevice(deviceId: string): void {
   for (const active of activeThreads.list()) {
     if (active.owner.kind !== 'remote' || active.owner.deviceId !== deviceId) continue;
-    const sink = remoteTurnSinks.get(active.runId);
-    if (sink) sink.cancellationRequested = true;
     // Resolve prompts before aborting so a tool loop cannot remain blocked on a device that no
     // longer has authority to answer. The stream abort remains the final stop signal.
     settleApprovalsForRun(active.runId);
@@ -5681,6 +5783,7 @@ function createRemoteWorkspaceHost(): RemoteWorkspaceHost {
       dispatch: dispatchRemoteCommand,
       onDeviceDisconnected: (deviceId) => disconnectRemoteDevice(deviceId),
       onPairingInvalidated: (pairingCode, offerId) => {
+        if (ATOMA_HOST) return;
         // The renderer gets only the public identifier so it can discard stale QR pixels. The
         // bearer remains confined to main and an exact-match clipboard cleanup.
         try {
@@ -5714,9 +5817,10 @@ function createRemoteWorkspaceHost(): RemoteWorkspaceHost {
 
 registerRemoteIpcHandlers(ipcMain, {
   host: requireRemoteHost,
-  isAllowedSender: (event) => Boolean(
-    mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents
-  ),
+  isAllowedSender: (event) => {
+    const authority = appearanceAuthority(event);
+    return authority.surface === 'main' && authority.mainFrame && authority.trustedPage;
+  },
   writeClipboard: (value) => clipboard.writeText(value),
 });
 
@@ -6327,7 +6431,7 @@ registerLambdaBackgroundIpc({ ipcMain, authorize: requireTrustedMain, dialog,
   channel. Same-instance delivery is not this: `BroadcastChannel` does that, and doing it here
   as well would deliver everything twice.
 */
-registerLambdaRelayIpc({
+if (!ATOMA_HOST) registerLambdaRelayIpc({
   ipcMain,
   authorize: requireTrustedMain,
   windows: () => BrowserWindow.getAllWindows(),
@@ -6826,11 +6930,28 @@ async function adoptNewModels(sources: InferenceSource[]): Promise<void> {
 }
 
 if (primaryInstance) {
+  if (ATOMA_HOST) {
+    process.once('SIGINT', quitApplication);
+    process.once('SIGTERM', quitApplication);
+  }
   app.on('second-instance', () => {
     showMainWindow();
   });
 
   app.whenReady().then(async () => {
+    if (ATOMA_HOST) {
+      const remote = new RemoteSettingsStore(join(app.getPath('userData'), 'remote', 'settings.json'));
+      const problem = atomaHostStartupProblem({
+        namedInstance: INSTANCE !== null,
+        remoteEnabled: remote.read().enabled,
+        secureKeyring: secureRemoteStorageAvailable(safeStorage),
+      });
+      if (problem) {
+        console.error('[atoma-host]', problem);
+        app.exit(2);
+        return;
+      }
+    }
     applyAppearance(appearanceStore.get());
     // Universe media. Registered here because `protocol.handle` needs a ready app; the scheme's
     // privileges were declared at load, which is the half that cannot wait.
@@ -6976,6 +7097,12 @@ if (primaryInstance) {
     } catch (error) {
       console.error('[remote] host initialization failed:', error);
     }
+    if (ATOMA_HOST && !remoteHost?.state().running) {
+      console.error('[atoma-host] The configured Remote Workspace listener could not start.', remoteHost?.state().error ?? '');
+      atomaHostExitCode = 2;
+      quitApplication();
+      return;
+    }
     try {
       const nodes = createNodeAgent();
       nodeAgent = nodes.agent;
@@ -6987,26 +7114,40 @@ if (primaryInstance) {
       console.error('[node-agent] initialization failed:', error);
     }
     desktopReady = true;
-    desktopAvatar = new DesktopAvatar({
-      dataDirectory: app.getPath('userData'), mainDirectory: __dirname,
-      isMainSender: (event) => event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame,
-      showMain: showMainWindow,
-      voice: () => voiceSession.snapshot(),
-      onVoiceCommand: (command) => {
-        if (command === 'open') showMainWindow();
-        if (command === 'stop') stopVoice();
-        else send('voice:command', command);
-      },
-      onVisibilityChange: (visible) => {
-        if (!visible && (!mainWindow?.isVisible() || mainWindow.isMinimized()) && voiceSession.snapshot().active) stopVoice();
-      },
-      activity: () => ({ running: activeThreads.list().length + taskQueue.list().filter((task) => task.state === 'running').length,
-        approvals: pendingApprovals.size }),
-    });
-    desktopAvatar.initialize();
-    detachedWindows.initialize();
-    createTray();
-    await createWindow();
+    if (!ATOMA_HOST) {
+      desktopAvatar = new DesktopAvatar({
+        dataDirectory: app.getPath('userData'), mainDirectory: __dirname,
+        isMainSender: (event) => event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame,
+        showMain: showMainWindow,
+        voice: () => voiceSession.snapshot(),
+        onVoiceCommand: (command) => {
+          if (command === 'open') showMainWindow();
+          if (command === 'stop') stopVoice();
+          else send('voice:command', command);
+        },
+        onVisibilityChange: (visible) => {
+          if (!visible && (!mainWindow?.isVisible() || mainWindow.isMinimized()) && voiceSession.snapshot().active) stopVoice();
+        },
+        activity: () => ({ running: activeThreads.list().length + taskQueue.list().filter((task) => task.state === 'running').length,
+          approvals: pendingApprovals.size }),
+      });
+      desktopAvatar.initialize();
+      detachedWindows.initialize();
+      createTray();
+      await createWindow();
+    }
+    if (!INSTANCE && !quitting) {
+      void startParticleHistory({
+        discoveryDirectory: process.env.ANTIMATTER_HOME || undefined,
+        defaultWorkspace: () => resolveConversationWorkspace({ directory: null }, {
+          defaultWorkspace: mcpStore.workspace(), defaultConfirmed: mcpStore.workspaceConfirmed(),
+        }).binding,
+        canWrite: (id) => !quitting && !automaticRestartCommitting && (!id || !activeThreads.runFor(id)),
+      }).then((history) => {
+        if (quitting) history.stop();
+        else particleHistory = history;
+      }).catch((error) => console.warn('[particle-history] could not start:', error));
+    }
     // Adopt whatever MCP servers are installed on first run, then bring the enabled ones up.
     watchWorkflow();
     await withMcpControl(() => mcp.connectEnabled()).catch((error) =>
@@ -7014,14 +7155,24 @@ if (primaryInstance) {
     );
     taskQueue.requeueRunning();
     agentRunner.tick();
-    updates.start();
+    if (!ATOMA_HOST) updates.start();
     idleCompaction.start();
     void features.initialize().catch((error) => console.error('[features] local SDK unavailable:', error));
+    if (ATOMA_HOST) console.info('[atoma-host] Ready for paired Remote Workspace clients.');
+  }).catch((error) => {
+    console.error('[startup]', error);
+    if (ATOMA_HOST) {
+      atomaHostExitCode = 1;
+      quitApplication();
+    }
   });
 }
 
 app.on('before-quit', () => {
   quitting = true;
+  flushSnapshotDeltas(remoteTurnSinks.values(), flushRemoteDelta);
+  particleHistory?.stop();
+  particleHistory = null;
   impulse?.stop();
   idleCompaction.dispose();
   connections.dispose(); security.dispose(); nativeProject?.dispose();
@@ -7057,6 +7208,10 @@ let waitForNativeHeld = false;
 let waitForVideoHeld = false;
 let videoQuitDrained = false;
 
+// A native quit can drain promise callbacks before Electron has reset its quit state.
+// Resume in a later event-loop task after the current will-quit event has returned.
+const continueQuit = () => { setImmediate(() => app.quit()); };
+
 app.on('will-quit', (event) => {
   // Closing a window keeps its renders alive in the tray. Explicit quit cancels only this
   // queue's active job and waits for its DELETE before shutting down our own server or exiting.
@@ -7069,30 +7224,35 @@ app.on('will-quit', (event) => {
         if (!drained) console.warn('[generators] quit continued after the video cancellation deadline.');
       }).catch((error) => console.error('[generators] shutdown failed:', error)).finally(() => {
         videoQuitDrained = true;
-        app.quit();
+        continueQuit();
       });
     }
     return;
   }
   if (!waitForNativeHeld) {
     event.preventDefault(); waitForNativeHeld = true;
-    void beholdd.stopOnQuit().then(() => app.quit()).catch((error) => {
-      waitForNativeHeld = false;
+    void beholdd.stopOnQuit().then(continueQuit).catch((error) => {
       console.error('[beholdd] shutdown failed:', error);
-      dialog.showErrorBox('Native engine could not stop', String(error));
+      if (ATOMA_HOST) {
+        atomaHostExitCode ||= 1;
+        continueQuit();
+      } else {
+        waitForNativeHeld = false;
+        dialog.showErrorBox('Native engine could not stop', String(error));
+      }
     });
     return;
   }
   if (!waitForHagHeld) {
     event.preventDefault(); waitForHagHeld = true;
-    void hag.stop(true).catch((error) => console.error('[hag] shutdown failed:', error)).finally(() => app.quit());
+    void hag.stop(true).catch((error) => console.error('[hag] shutdown failed:', error)).finally(continueQuit);
     return;
   }
   // One wait per quit: a second will-quit (app.quit() after the wait) proceeds straight through.
   if (editLock.busy() && !waitForWritesHeld) {
     event.preventDefault();
     waitForWritesHeld = true;
-    void editLock.waitIdle(RELOAD_WRITE_HOLD_MS).finally(() => app.quit());
+    void editLock.waitIdle(RELOAD_WRITE_HOLD_MS).finally(continueQuit);
     return;
   }
   // Remote lives with the tray rather than a particular window. Close its listener only for the
@@ -7100,7 +7260,7 @@ app.on('will-quit', (event) => {
   if (remoteHost?.state().running && !waitForRemoteHeld) {
     event.preventDefault();
     waitForRemoteHeld = true;
-    void remoteHost.stop().finally(() => app.quit());
+    void remoteHost.stop().finally(continueQuit);
     return;
   }
   // A detached router owns a process group containing any model worker it launched. Hold this one
@@ -7109,7 +7269,7 @@ app.on('will-quit', (event) => {
   if (llamaVulkan.status().ownership === 'app' && !waitForLlamaVulkanHeld) {
     event.preventDefault();
     waitForLlamaVulkanHeld = true;
-    void llamaVulkan.stopOnQuit().finally(() => app.quit());
+    void llamaVulkan.stopOnQuit().finally(continueQuit);
     return;
   }
   // The unit-backed loopback engines, for the same reason: a quit must not leave a 30B
@@ -7117,7 +7277,7 @@ app.on('will-quit', (event) => {
   if (localEngines.states().some((engine) => engine.ownership === 'app') && !waitForLocalEnginesHeld) {
     event.preventDefault();
     waitForLocalEnginesHeld = true;
-    void localEngines.stopOnQuit().finally(() => app.quit());
+    void localEngines.stopOnQuit().finally(continueQuit);
     return;
   }
   for (const [runId, { carbonKey, model, partial, flushedContentLength }] of runningTurnCarbons) {
@@ -7161,6 +7321,10 @@ app.on('will-quit', (event) => {
   nyBuildController?.abort(); nyLanguageService?.dispose(); disposeNilAnalysis();
   void envDebug.stop();
   void mcp.shutdown();
+  if (atomaHostExitCode) {
+    event.preventDefault();
+    setImmediate(() => app.exit(atomaHostExitCode));
+  }
 });
 
 app.on('activate', () => {

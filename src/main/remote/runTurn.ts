@@ -1,5 +1,6 @@
 import type { ChatRequest } from '../../api/types';
 import { visibleRequestMessages } from '../../api/requestMessages';
+import type { TypedGuidance } from '../../api/typedGuidance';
 import type { ActiveTurns } from '../activeTurns';
 import * as conversations from '../conversations';
 import type { RemoteDesktopTurns } from './desktopTurns';
@@ -14,7 +15,7 @@ export interface RemoteTurnSink {
   responseMessageId: string;
   revision: number;
   waiting: boolean;
-  cancellationRequested: boolean;
+  cancellation: AbortController;
   pendingDelta: string;
   flushTimer: ReturnType<typeof setTimeout> | null;
   persistenceError: Error | null;
@@ -24,10 +25,17 @@ export interface RemoteTurnDependencies {
   activeTurns: ActiveTurns;
   desktopTurns: RemoteDesktopTurns;
   sinks: Map<string, RemoteTurnSink>;
-  stream(request: ChatRequest, reservation: RemoteTurnStartReservation): Promise<void>;
+  stream(request: ChatRequest, reservation: RemoteTurnStartReservation, cancellation: AbortController): Promise<void>;
   flush(sink: RemoteTurnSink): void;
   emit(sink: RemoteTurnSink, kind: string, payload: unknown): void;
   threadChanged(thread: conversations.ConversationThread, projectId: string): void;
+}
+
+/** Guidance and streamed output share a single durable revision for a phone-owned response. */
+export function checkpointRemoteTurnGuidance(sink: RemoteTurnSink, changes: readonly TypedGuidance[]): conversations.ConversationThread {
+  const thread = conversations.recordTypedGuidance(sink.threadId, sink.responseMessageId, changes, sink.revision);
+  sink.revision = thread.revision;
+  return thread;
 }
 
 /** A phone turn retains host ownership through the last durable assistant checkpoint. */
@@ -63,7 +71,7 @@ export async function runRemoteTurn(
       responseMessageId: command.payload.responseMessageId,
       revision: thread.revision,
       waiting: false,
-      cancellationRequested: false,
+      cancellation: new AbortController(),
       pendingDelta: '',
       flushTimer: null,
       persistenceError: null,
@@ -88,7 +96,7 @@ export async function runRemoteTurn(
       responseMessageId: command.payload.responseMessageId,
       threadId: command.payload.threadId,
       accessMode: command.payload.accessMode,
-    }, reservation);
+    }, reservation, sink.cancellation);
     dependencies.flush(sink);
     if (sink.persistenceError) throw sink.persistenceError;
     const finished = conversations.finishAssistantMessage(sink.threadId, sink.responseMessageId, Date.now(), sink.revision);
@@ -96,7 +104,7 @@ export async function runRemoteTurn(
     dependencies.emit(sink, 'turn.finished', {
       requestId: sink.requestId,
       responseMessageId: sink.responseMessageId,
-      finishReason: sink.cancellationRequested ? 'cancelled' : 'finished',
+      finishReason: sink.cancellation.signal.aborted ? 'cancelled' : 'finished',
     });
     dependencies.threadChanged(finished, sink.projectId);
   } catch (error) {

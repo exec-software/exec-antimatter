@@ -27,6 +27,14 @@ export function chatNoteStatus(message: ChatCoordinationMessage): string {
 
 const readable = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '');
 const button = 'inline-flex items-center justify-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-ink-2 transition hover:border-primary hover:text-ink disabled:cursor-not-allowed disabled:opacity-40';
+const peerFilters = {
+  all: 'All statuses',
+  connected: 'Connected',
+  unconnected: 'Not connected',
+  working: 'Working',
+  idle: 'Idle',
+} as const;
+type PeerFilter = keyof typeof peerFilters;
 
 /** Collaboration is a host-owned mailbox, separate from human prompts and their draft/steer. */
 export function ChatCoordinationPanel(props: Props) {
@@ -36,6 +44,8 @@ export function ChatCoordinationPanel(props: Props) {
   const [loading, setLoading] = useState(false); const [error, setError] = useState('');
   const [busy, setBusy] = useState(''); const [mailbox, setMailbox] = useState<'received' | 'sent'>('received');
   const [noteLimit, setNoteLimit] = useState(30);
+  const [peerQuery, setPeerQuery] = useState('');
+  const [peerFilter, setPeerFilter] = useState<PeerFilter>('all');
   const callbacks = useRef(props); callbacks.current = props;
   const scope = `${threadId}\0${workspaceKey}`;
   const currentScope = useRef(scope); currentScope.current = scope;
@@ -65,6 +75,7 @@ export function ChatCoordinationPanel(props: Props) {
     mounted.current = true; setState(null); stateRef.current = null;
     wasOpen.current = callbacks.current.open;
     setBusy(''); setError(''); setMailbox('received'); setNoteLimit(30);
+    setPeerQuery(''); setPeerFilter('all');
     callbacks.current.onPendingChange(threadId, 0);
     void refresh(true);
     const unsubscribe = api?.onChanged(({ threadIds }) => {
@@ -112,6 +123,18 @@ export function ChatCoordinationPanel(props: Props) {
   if (!open) return null;
   const notes = (visible?.messages ?? []).filter((message) => mailbox === 'received' ? message.targetThreadId === threadId : message.sourceThreadId === threadId).slice().reverse();
   const pending = queuedChatNotes(visible);
+  const peers = visible?.peers ?? [];
+  const query = peerQuery.trim().toLocaleLowerCase();
+  const filteredPeers = peers.filter((peer) => {
+    if (query && !peer.title.toLocaleLowerCase().includes(query)) return false;
+    switch (peerFilter) {
+      case 'connected': return peer.connected;
+      case 'unconnected': return !peer.connected;
+      case 'working': return peer.running;
+      case 'idle': return !peer.running;
+      case 'all': return true;
+    }
+  });
   return <aside role="dialog" aria-label="Connected chats" className="absolute bottom-3 right-4 top-3 z-20 flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl shadow-black/20" style={{ width: 'min(520px, calc(100% - 32px))' }} onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); props.onClose(); } }}>
     <header className="flex shrink-0 items-center gap-2 border-b border-line bg-surface-2 px-3 py-2.5">
       <Link2 size={15} className="shrink-0 text-primary" />
@@ -128,7 +151,16 @@ export function ChatCoordinationPanel(props: Props) {
           {!loading && visible && !visible.workspace && <p className="mt-3 rounded-md border border-primary/30 bg-primary/5 p-2 text-xs text-ink-2">Choose a working folder for this chat in its permissions menu to connect it to another chat.</p>}
           {loading && !visible && <p role="status" className="mt-3 text-xs text-ink-3">Loading eligible chats…</p>}
           {visible?.workspace && !visible.peers.length && <p className="mt-3 text-xs text-ink-3">No other chats have this working folder. Choose it in another chat’s permissions menu to make that chat available here.</p>}
-          {!!visible?.peers.length && <ul className="mt-3 space-y-1.5" aria-label="Eligible chats">{visible.peers.map((peer) => <li key={peer.id} className="flex items-center gap-2 rounded-lg border border-line bg-surface-2 p-2">
+          {peers.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
+            <input type="search" aria-label="Search eligible chats" placeholder="Search eligible chats" value={peerQuery} onChange={(event) => setPeerQuery(event.target.value)}
+              className="min-w-0 flex-1 rounded-md border border-line bg-surface-2 px-2 py-1 text-xs text-ink outline-none focus:border-primary" />
+            <select aria-label="Filter eligible chats by status" value={peerFilter} onChange={(event) => setPeerFilter(event.target.value as PeerFilter)}
+              className="rounded-md border border-line bg-surface-2 px-2 py-1 text-xs text-ink outline-none focus:border-primary">
+              {Object.entries(peerFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>}
+          {peers.length > 0 && filteredPeers.length === 0 && <p className="mt-3 text-xs text-ink-3">No eligible chats match your filters.</p>}
+          {filteredPeers.length > 0 && <ul className="mt-3 space-y-1.5" aria-label="Eligible chats">{filteredPeers.map((peer) => <li key={peer.id} className="flex items-center gap-2 rounded-lg border border-line bg-surface-2 p-2">
             <div className="min-w-0 flex-1"><button type="button" className="block max-w-full truncate text-left text-xs font-medium text-ink hover:underline" onClick={() => props.onOpenThread(peer.id)} title={`Open ${peer.title}`}>{peer.title}</button><p className="mt-0.5 text-[10px] text-ink-3">{peer.connected ? 'Connected' : 'Not connected'} · {peer.running ? 'Working' : 'Idle'}</p></div>
             <button type="button" className={button} disabled={!!busy} aria-label={`${peer.connected ? 'Disconnect' : 'Connect'} ${peer.title}`} onClick={() => void mutate(peer.connected ? 'disconnect' : 'connect', peer.id)}>{peer.connected ? <Unlink size={11} /> : <Link2 size={11} />}{busy === `${peer.connected ? 'disconnect' : 'connect'}:${peer.id}` ? 'Saving…' : peer.connected ? 'Disconnect' : 'Connect'}</button>
           </li>)}</ul>}

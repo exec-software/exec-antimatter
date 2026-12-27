@@ -4,7 +4,7 @@ import { parseSegments } from '../../lib/markdown';
 import { beginDrag } from '../../plugins/drag';
 import { Reactor } from './Reactor';
 import { actions, useAvatar, type CoreTurn } from './store';
-import { NAME, statusLine, TAGLINE, GREETING } from './persona';
+import { statusLine, TAGLINE, GREETING } from './persona';
 
 /**
  * The floating core.
@@ -22,6 +22,7 @@ const MARGIN = 16;
 const PANEL_WIDTH = 340;
 
 interface Props {
+  assistantName: string;
   /** Which source answers, and under what permissions — the same ones chat is using. */
   source: { providerId: string; model: string; accessMode: string };
 }
@@ -97,7 +98,7 @@ function Turn({ turn }: { turn: CoreTurn }) {
   );
 }
 
-export function Avatar({ source }: Props) {
+export function Avatar({ assistantName, source }: Props) {
   const state = useAvatar();
   const [text, setText] = useState('');
   const [dragging, setDragging] = useState(false);
@@ -176,6 +177,8 @@ export function Avatar({ source }: Props) {
         {state.open && (
           <div
             className="absolute flex w-[340px] flex-col overflow-hidden rounded-lg border border-line bg-surface-2 shadow-2xl shadow-black/60"
+            role="complementary"
+            aria-label={`${assistantName} in the editor`}
             style={{
               // Beside the orb on whichever side has room, and aligned to the nearer edge.
               [openLeft ? 'right' : 'left']: ORB + 10,
@@ -185,8 +188,8 @@ export function Avatar({ source }: Props) {
             }}
           >
             <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2 py-1.5">
-              <span className="wordmark text-[11px] tracking-wider text-ink">{NAME}</span>
-              <span className="text-[10px] text-ink-3">{TAGLINE}</span>
+              <span className="wordmark max-w-36 truncate text-[11px] tracking-wider text-ink" title={assistantName}>{assistantName}</span>
+              <span className="shrink-0 text-[10px] text-ink-3">{TAGLINE}</span>
               <span
                 className={`ml-auto truncate text-[10px] ${
                   state.state === 'error'
@@ -222,7 +225,7 @@ export function Avatar({ source }: Props) {
 
             <div ref={transcript} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
               {state.turns.length === 0 ? (
-                <p className="text-[11px] leading-relaxed text-ink-3">{GREETING}</p>
+                <p className="text-[11px] leading-relaxed text-ink-3">{assistantName} online. {GREETING}</p>
               ) : (
                 state.turns.map((turn) => <Turn key={turn.id} turn={turn} />)
               )}
@@ -278,6 +281,7 @@ export function Avatar({ source }: Props) {
                     send();
                   }
                 }}
+                aria-label={`Ask ${assistantName} about this file`}
                 placeholder="Ask about this file, or say what to write"
                 className="w-full resize-none rounded border border-line bg-surface-3 px-2 py-1 text-[11px] text-ink placeholder:text-ink-3 focus:border-primary/60 focus:outline-none"
               />
@@ -313,7 +317,9 @@ export function Avatar({ source }: Props) {
         {/* The orb: drag it anywhere, click it to talk. */}
         <button
           type="button"
-          title={`${NAME} — ${status}`}
+          title={`${assistantName} — ${status}`}
+          aria-label={`${state.open ? 'Close' : 'Open'} ${assistantName} in the editor`}
+          aria-expanded={state.open}
           onPointerDown={(event) => {
             moved.current = false;
             const origin = { ...position };

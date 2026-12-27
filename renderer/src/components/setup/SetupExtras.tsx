@@ -103,7 +103,7 @@ export function SetupExtras({ onOpenRemoteSettings, disabled = false }: {
       </>}
       <p className="mt-3 text-xs text-ink-3">
         {PHONE_APP_URL
-          ? <a href={PHONE_APP_URL} className="text-accent hover:underline">Download the companion app</a>
+          ? <a href={PHONE_APP_URL} target="_blank" rel="noreferrer noopener" className="text-accent hover:underline">Download the companion app</a>
           : 'Companion app download: link to be added before release.'}
       </p>
     </section>
