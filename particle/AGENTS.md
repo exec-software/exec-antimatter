@@ -8,7 +8,7 @@ actually imposed on this code, and the rules about where new code goes.
 Particle is a program. Three kinds of thing do not belong in it:
 
 1. **Anything generic about terminals** goes to
-   [nil-shell](https://github.com/exec-software/exec-nil-framework-shell).
+   [nil-shell](https://github.com/exec-software/exec-nilf-shell).
    Frames, keys, measurement, drawing, motion. If a paragraph you are about to
    write here does not mention a model or a conversation, it is probably
    nil-shell's.

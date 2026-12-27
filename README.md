@@ -112,7 +112,7 @@ provider credentials stay on the [desktop host](docs/remote-workspaces.md).
 
 For terminal use, [Particle](particle/README.md) offers an interactive chat
 and a single-question command for a configured chat-completions server.
-It has its own Matrix build instructions.
+See [Particle’s Djinn guide](particle/docs/djinn.md) to build, test or package the terminal client.
 
 ## Build from source
 
