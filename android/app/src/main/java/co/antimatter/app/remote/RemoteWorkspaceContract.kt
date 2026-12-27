@@ -2,6 +2,7 @@ package co.antimatter.app.remote
 
 import co.antimatter.app.domain.AccessMode
 import co.antimatter.app.domain.ActiveTurn
+import co.antimatter.app.domain.ChatAlertSnapshot
 import co.antimatter.app.domain.Conversation
 import co.antimatter.app.domain.ConversationSummary
 import co.antimatter.app.domain.InferenceModel
@@ -90,6 +91,8 @@ data class WorkspaceSnapshot(
     val selectedThread: ThreadSnapshot?,
     val activeTurns: List<ActiveTurn>,
     val cursor: EventCursor,
+    /** Device-scoped notification identities from hosts that support alert recovery. */
+    val chatAlerts: ChatAlertSnapshot? = null,
 )
 
 data class ThreadSnapshot(
@@ -426,7 +429,18 @@ sealed interface WorkspaceCommand {
         val threadId: String,
         val requestId: String,
         val note: String,
-        val now: Boolean = true,
+        val now: Boolean = false,
+        val guidanceId: String? = null,
+        val clientNoteId: String? = null,
+    ) : WorkspaceCommand
+
+    data class UnsteerTurn(
+        override val hostId: String,
+        override val projectId: String,
+        override val commandId: String,
+        val threadId: String,
+        val requestId: String,
+        val guidanceId: String,
     ) : WorkspaceCommand
 
     data class ResolveApproval(

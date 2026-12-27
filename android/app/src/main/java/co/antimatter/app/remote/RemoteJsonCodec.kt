@@ -2,6 +2,9 @@ package co.antimatter.app.remote
 
 import co.antimatter.app.domain.AccessMode
 import co.antimatter.app.domain.ActiveTurn
+import co.antimatter.app.domain.ChatAlertCompletion
+import co.antimatter.app.domain.ChatAlertKey
+import co.antimatter.app.domain.ChatAlertSnapshot
 import co.antimatter.app.domain.ChatMessage
 import co.antimatter.app.domain.ConnectionPhase
 import co.antimatter.app.domain.Conversation
@@ -15,6 +18,9 @@ import co.antimatter.app.domain.ModelKey
 import co.antimatter.app.domain.PreviewKind
 import co.antimatter.app.domain.PreviewRef
 import co.antimatter.app.domain.RemoteHost
+import co.antimatter.app.domain.SteeringNote
+import co.antimatter.app.domain.SteeringStatus
+import co.antimatter.app.domain.ThreadKey
 import co.antimatter.app.domain.ToolActivity
 import co.antimatter.app.domain.ToolStatus
 import co.antimatter.app.domain.ToolTier
@@ -65,6 +71,7 @@ internal fun workspaceCommandKind(command: WorkspaceCommand): String = when (com
     is WorkspaceCommand.StartTurn -> "turn.start"
     is WorkspaceCommand.CancelTurn -> "turn.cancel"
     is WorkspaceCommand.SteerTurn -> "turn.steer"
+    is WorkspaceCommand.UnsteerTurn -> "turn.unsteer"
     is WorkspaceCommand.ResolveApproval -> "approval.resolve"
 }
 
@@ -77,6 +84,7 @@ internal fun workspaceCommandExpectedRevision(command: WorkspaceCommand): String
     is WorkspaceCommand.CreateThread,
     is WorkspaceCommand.CancelTurn,
     is WorkspaceCommand.SteerTurn,
+    is WorkspaceCommand.UnsteerTurn,
     is WorkspaceCommand.ResolveApproval -> null
 }
 
@@ -173,6 +181,11 @@ internal object RemoteJsonCodec {
             }
             is WorkspaceCommand.SteerTurn -> {
                 payload.put("requestId", command.requestId).put("note", command.note).put("now", command.now)
+                command.guidanceId?.let { payload.put("guidanceId", it) }
+                command.clientNoteId?.let { payload.put("clientNoteId", it) }
+            }
+            is WorkspaceCommand.UnsteerTurn -> {
+                payload.put("requestId", command.requestId).put("guidanceId", command.guidanceId)
             }
             is WorkspaceCommand.ResolveApproval -> {
                 payload.put("requestId", command.requestId)
@@ -203,6 +216,14 @@ internal object RemoteJsonCodec {
         )
     }
 
+    /** A 202 response can carry the result of a dispatch that already failed. */
+    fun commandRejection(body: String): Pair<Int, String>? {
+        val outcome = JSONObject(body).optJSONObject("outcome") ?: return null
+        if (outcome.optString("state") != "failed") return null
+        val failure = outcome.optJSONObject("failure") ?: return 500 to "{}"
+        return failure.optInt("status", 500) to failure.toString()
+    }
+
     fun snapshot(body: String, endpoint: WorkspaceEndpoint): WorkspaceSnapshot {
         val root = JSONObject(body)
         val protocolVersion = root.optInt("protocolVersion", root.optJSONObject("protocol")?.optInt("major", 0) ?: 0)
@@ -221,6 +242,7 @@ internal object RemoteJsonCodec {
                 phase = ConnectionPhase.ONLINE,
                 detail = "Connected",
                 capabilities = capabilities,
+                supportsSteeringControls = root.optBoolean("supportsSteeringControls"),
             ),
             workspaceId = workspaceId,
             protocolVersion = protocolVersion,
@@ -233,6 +255,35 @@ internal object RemoteJsonCodec {
             selectedThread = root.optJSONObject("selectedThread")?.let { parseThreadSnapshot(it, hostId) },
             activeTurns = root.optJSONArray("activeTurns").mapObjects { parseActiveTurn(it, hostId) },
             cursor = parseCursor(root.getJSONObject("cursor")),
+            chatAlerts = root.optJSONObject("chatAlerts")?.let { parseChatAlerts(it, hostId) },
+        )
+    }
+
+    private fun parseChatAlerts(root: JSONObject, hostId: String): ChatAlertSnapshot? {
+        val pending = root.optJSONArray("pendingApprovals") ?: return null
+        val completed = root.optJSONArray("completedReplies") ?: return null
+        // An unusable notification identity must never prevent the conversation from loading.
+        return ChatAlertSnapshot(
+            pendingApprovals = pending.mapObjects { approval ->
+                runCatching {
+                    ChatAlertKey(
+                        thread = ThreadKey(hostId, approval.requireId("threadId")),
+                        requestId = approval.requireId("requestId"),
+                        approvalId = approval.requireId("approvalId"),
+                    )
+                }.getOrNull()
+            }.filterNotNull().toSet(),
+            completedReplies = completed.mapObjects { completion ->
+                runCatching {
+                    ChatAlertCompletion(
+                        key = ChatAlertKey(
+                            thread = ThreadKey(hostId, completion.requireId("threadId")),
+                            requestId = completion.requireId("requestId"),
+                        ),
+                        sequence = requireNotNull(completion.nonnegativeCount("sequence")),
+                    )
+                }.getOrNull()
+            }.filterNotNull(),
         )
     }
 
@@ -460,6 +511,10 @@ internal object RemoteJsonCodec {
         sourceName = root.optionalString("sourceName"),
         tools = root.optJSONArray("tools").mapObjects { parseTool(it, hostId) },
         failed = root.optBoolean("failed", false),
+        steering = root.optJSONArray("typedGuidance").mapObjects { note ->
+            val status = SteeringStatus.entries.firstOrNull { it.name.equals(note.optString("status"), ignoreCase = true) }
+            status?.let { SteeringNote(note.requireId("id"), note.requireText("text"), it, note.optInt("contentOffset")) }
+        }.filterNotNull(),
     )
 
     private fun parseActiveTurn(root: JSONObject, hostId: String): ActiveTurn = ActiveTurn(

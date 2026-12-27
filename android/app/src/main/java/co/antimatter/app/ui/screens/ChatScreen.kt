@@ -1,5 +1,6 @@
 package co.antimatter.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,12 +9,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Dns
@@ -33,20 +43,37 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import co.antimatter.app.domain.AntimatterUiState
+import co.antimatter.app.domain.ChatSearchIndex
+import co.antimatter.app.domain.ChatSearchMatch
 import co.antimatter.app.domain.ConnectionPhase
+import co.antimatter.app.domain.MessageRole
 import co.antimatter.app.domain.PreviewRef
+import co.antimatter.app.domain.SteeringStatus
 import co.antimatter.app.domain.ToolActivity
 import co.antimatter.app.domain.ThreadKey
 import co.antimatter.app.domain.WorkspaceCapability
@@ -62,11 +89,17 @@ import co.antimatter.app.ui.theme.ClaySurfaceAlt
 import co.antimatter.app.ui.theme.ClayText
 import co.antimatter.app.ui.theme.ClayTextMuted
 import co.antimatter.app.ui.theme.ClayTextSubtle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
 
 @androidx.compose.material3.ExperimentalMaterial3Api
 @Composable
 fun ChatScreen(
     state: AntimatterUiState,
+    reopenChatRequest: Int,
     onOpenDrawer: () -> Unit,
     onDraftChange: (String) -> Unit,
     onAccess: () -> Unit,
@@ -74,12 +107,16 @@ fun ChatScreen(
     onAcceptSuggestion: (FollowUpSuggestion) -> Unit,
     onSend: () -> Unit,
     onSteer: () -> Unit,
+    onSteerNow: () -> Unit,
+    onEditSteering: () -> Unit,
+    onCancelSteering: () -> Unit,
     onStop: () -> Unit,
     onRename: (ThreadKey, String) -> Unit,
     onTogglePinned: (ThreadKey) -> Unit,
     onDelete: (ThreadKey) -> Unit,
     onResolveApproval: (ToolActivity, Boolean) -> Unit,
     onOpenPreview: (PreviewRef) -> Unit,
+    onCopyReply: (String) -> Unit,
     onWorkspaces: () -> Unit,
     onPair: () -> Unit,
     onReconnect: (String) -> Unit,
@@ -89,7 +126,49 @@ fun ChatScreen(
     val conversation = state.activeConversation
     val workspace = state.activeWorkspace
     val suggestion = state.followUpSuggestion()
+    val queuedNote = state.activeSteering?.takeIf { it.status == SteeringStatus.QUEUED }
+    var latestRequest by remember(conversation?.threadKey) { mutableIntStateOf(0) }
     var menuOpen by remember(conversation?.threadKey) { mutableStateOf(false) }
+    var searchOpen by remember(conversation?.threadKey, reopenChatRequest) { mutableStateOf(false) }
+    var query by remember(conversation?.threadKey, reopenChatRequest) { mutableStateOf("") }
+    val messages = conversation?.messages.orEmpty()
+    val latestMessages by rememberUpdatedState(messages)
+    var searchResults by remember(conversation?.threadKey, reopenChatRequest, searchOpen, query) {
+        mutableStateOf<List<ChatSearchMatch>?>(null, referentialEqualityPolicy())
+    }
+    val searchQuery = query
+    LaunchedEffect(conversation?.threadKey, reopenChatRequest, searchOpen, searchQuery) {
+        if (!searchOpen || searchQuery.isBlank()) return@LaunchedEffect
+        val index = ChatSearchIndex(searchQuery)
+        snapshotFlow { latestMessages }.conflate().collect { transcript ->
+            searchResults = withContext(Dispatchers.Default) {
+                val searchContext = coroutineContext
+                index.find(transcript) { searchContext.ensureActive() }
+            }
+            // Let new deltas coalesce while still showing results during a long stream.
+            delay(100)
+        }
+    }
+    val matches = searchResults.orEmpty()
+    var selectedMatch by remember(conversation?.threadKey, query) { mutableStateOf<ChatSearchMatch?>(null) }
+    val selectedIndex = selectedMatch?.let(matches::indexOf)?.takeIf { it >= 0 } ?: matches.lastIndex
+    val currentMatch = matches.getOrNull(selectedIndex)
+    val keyboard = LocalSoftwareKeyboardController.current
+    val closeSearch = {
+        keyboard?.hide()
+        searchOpen = false
+        query = ""
+    }
+
+    // Keep the selected occurrence when streamed text adds results to the same query.
+    LaunchedEffect(query, currentMatch) {
+        if (selectedMatch != currentMatch) selectedMatch = currentMatch
+    }
+    BackHandler(enabled = searchOpen, onBack = closeSearch)
+
+    val latestReply = if (menuOpen) {
+        conversation?.messages?.lastOrNull { it.role == MessageRole.ASSISTANT && it.content.isNotBlank() }
+    } else null
     var dialog by remember(conversation?.threadKey) { mutableStateOf<String?>(null) }
     var titleDraft by remember(conversation?.threadKey) { mutableStateOf("") }
     if (conversation != null && dialog != null) {
@@ -117,7 +196,21 @@ fun ChatScreen(
         )
     }
     Column(modifier = modifier.fillMaxSize()) {
-        TopAppBar(
+        if (searchOpen) {
+            ChatSearchBar(
+                query = query,
+                position = selectedIndex + 1,
+                count = matches.size,
+                finding = searchResults == null,
+                onQueryChange = { query = it },
+                onMove = { direction ->
+                    val next = (selectedIndex + direction + matches.size) % matches.size
+                    selectedMatch = matches[next]
+                    keyboard?.hide()
+                },
+                onClose = closeSearch,
+            )
+        } else TopAppBar(
             title = {
                 Column {
                     Text(
@@ -140,11 +233,29 @@ fun ChatScreen(
                 }
             },
             actions = {
+                if (conversation != null && workspace?.phase == ConnectionPhase.ONLINE &&
+                    WorkspaceCapability.CHAT in workspace.capabilities && state.canChatInActiveProject
+                ) {
+                    IconButton(onClick = onNewChat) {
+                        Icon(Icons.Outlined.Add, contentDescription = "New chat", tint = ClayTextMuted)
+                    }
+                }
                 Box {
                     IconButton(onClick = { menuOpen = true }, enabled = conversation != null) {
                         Icon(Icons.Outlined.MoreHoriz, contentDescription = "Conversation options", tint = ClayTextMuted)
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Find in chat") },
+                            enabled = messages.isNotEmpty(),
+                            onClick = { menuOpen = false; searchOpen = true },
+                        )
+                        latestReply?.let { reply ->
+                            DropdownMenuItem(
+                                text = { Text("Copy latest reply") },
+                                onClick = { menuOpen = false; onCopyReply(reply.content) },
+                            )
+                        }
                         if (!state.canManageActiveConversation) {
                             DropdownMenuItem(text = { Text(when {
                                 state.isStreaming -> "Stop the response to edit this chat"
@@ -205,32 +316,108 @@ fun ChatScreen(
             activeTurn = state.activeTurn,
             onResolveApproval = onResolveApproval,
             onOpenPreview = onOpenPreview,
-            modifier = Modifier.weight(1f),
+            latestRequest = latestRequest + reopenChatRequest,
+            searchOpen = searchOpen,
+            searchMatch = currentMatch,
+            modifier = Modifier.weight(1f).then(
+                if (searchOpen) Modifier.navigationBarsPadding().imePadding() else Modifier,
+            ),
         )
 
-        ChatComposer(
+        if (!searchOpen) ChatComposer(
             text = state.draft.text,
-            accessMode = conversation.accessMode,
+            accessMode = state.nextTurnAccessMode,
+            canChooseAccessMode = state.canChooseAccessMode,
             model = state.activeModel,
             workspace = state.activeWorkspace,
             isStreaming = state.isStreaming,
+            isStopping = state.activeTurn?.cancellationRequested == true,
             canSend = state.canSend,
             canSteer = state.canSteer,
+            queuedSteeringNote = queuedNote?.text,
+            canManageSteering = state.canControlSteering,
             suggestion = suggestion?.text,
             onTextChange = onDraftChange,
             onAccess = onAccess,
             onModel = onModel,
             onAcceptSuggestion = { suggestion?.let(onAcceptSuggestion) },
-            onSend = onSend,
+            onSend = { latestRequest += 1; onSend() },
             onSteer = onSteer,
+            onSteerNow = onSteerNow,
+            onEditSteering = onEditSteering,
+            onCancelSteering = onCancelSteering,
             onStop = onStop,
         )
-        if (workspace?.phase == ConnectionPhase.ONLINE && state.activeModel == null) {
-            TextButton(onClick = onModel, modifier = Modifier.fillMaxWidth()) {
-                Text("Choose a model to send messages", color = ClayPrimary)
-            }
-        }
     }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatSearchBar(
+    query: String,
+    position: Int,
+    count: Int,
+    finding: Boolean,
+    onQueryChange: (String) -> Unit,
+    onMove: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(focusRequester) {
+        focusRequester.requestFocus()
+    }
+    TopAppBar(
+        title = {
+            Column {
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = ClayText),
+                    cursorBrush = SolidColor(ClayPrimary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                        .semantics { contentDescription = "Find in chat" },
+                    decorationBox = { input ->
+                        Box {
+                            if (query.isEmpty()) {
+                                Text("Find in chat", color = ClayTextMuted, style = MaterialTheme.typography.bodyLarge)
+                            }
+                            input()
+                        }
+                    },
+                )
+                if (query.isNotBlank()) {
+                    Text(
+                        when {
+                            finding -> "Finding…"
+                            count == 0 -> "No matches"
+                            else -> "$position of $count"
+                        },
+                        color = ClayTextMuted,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(top = 3.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+        },
+        navigationIcon = {
+            IconButton(onClick = onClose) {
+                Icon(Icons.Outlined.Close, contentDescription = "Close find in chat", tint = ClayTextMuted)
+            }
+        },
+        actions = {
+            IconButton(onClick = { onMove(-1) }, enabled = count > 1) {
+                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous match")
+            }
+            IconButton(onClick = { onMove(1) }, enabled = count > 1) {
+                Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next match")
+            }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = ClaySurface),
+    )
 }
 
 @Composable
