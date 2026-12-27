@@ -20,7 +20,7 @@ Use --run explicitly to contact an EXISTING OpenAI-compatible server. No model l
   --endpoint URL                    API base URL, default http://127.0.0.1:8080/v1
   --model ID                        Required for --run
   --provider-kind llama-cpp|openai-compatible  Default llama-cpp
-  --thinking default|off|low|medium|high        Default default; production controls
+  --thinking default|off|low|medium|high|ultra  Default default; production controls
   --memory on|off                    Retrieval ablation only; compiler feedback stays on
   --task quote|stock|warehouse        Default quote; independent API tests for micro tasks
   --max-rounds N                    Default 12, hard maximum 256; auto-continue disabled
@@ -111,7 +111,7 @@ const config = {
   python: value('python', 'python', null), apiKeyEnv: value('api-key-env', 'apiKeyEnv', 'PENSIEVE_WORKLOAD_API_KEY'),
 };
 if (!['llama-cpp', 'openai-compatible'].includes(config.providerKind)) throw new Error('Invalid --provider-kind.');
-if (!['default', 'off', 'low', 'medium', 'high'].includes(config.thinkingLevel)) throw new Error('Invalid --thinking.');
+if (!['default', 'off', 'low', 'medium', 'high', 'ultra'].includes(config.thinkingLevel)) throw new Error('Invalid --thinking.');
 if (!['on', 'off'].includes(config.memory)) throw new Error('--memory must be on or off.');
 if (saved && task !== saved.task) throw new Error('Task is fixed per output directory.');
 if (saved && config.memory !== saved.memory) throw new Error('Memory mode is fixed per output directory. Use a separate directory for the comparison arm.');

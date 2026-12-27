@@ -100,7 +100,7 @@ export function FolderGrantMenu() {
         {unbounded
           ? <ShieldOff size={15} className="shrink-0 text-danger" />
           : <FolderPlus size={15} className={`shrink-0 ${count > 0 ? 'text-primary' : 'text-ink-3'}`} />}
-        <span className="truncate">{label}</span>
+        <span className="truncate [@container_composer-thinking-tools_(max-width:400px)]:sr-only">{label}</span>
       </button>
 
       {open && (

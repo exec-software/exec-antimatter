@@ -85,7 +85,7 @@ export function AccessMenu({ settings, onChange, workspace, confirmed, onConfirm
         ) : (
           <FolderLock size={15} className={`shrink-0 ${settings.mode === 'full' ? 'text-danger' : 'text-ink-3'}`} />
         )}
-        <span className="truncate">{label}</span>
+        <span className="truncate [@container_composer-thinking-tools_(max-width:400px)]:sr-only">{label}</span>
       </button>
 
       {open && (

@@ -30,7 +30,7 @@ import type { BackgroundChoice, LambdaBackgroundAPI } from '../../src/api/lambda
 import { NO_BACKGROUND } from '../../src/api/lambdaBackground';
 
 export const backgroundApi = () =>
-  (window.electronAPI as unknown as { lambdaBackground?: LambdaBackgroundAPI }).lambdaBackground;
+  (window.electronAPI as { lambdaBackground?: LambdaBackgroundAPI } | undefined)?.lambdaBackground;
 
 /** Changed in Settings, read here. One event rather than polling, because it changes rarely. */
 const CHANGED = 'lambda:background-changed';
@@ -42,10 +42,14 @@ export function useBackground(): BackgroundChoice {
 
   useEffect(() => {
     let alive = true;
+    let changed = false;
     // No API at all is the Anomalous case and every test fixture: no background, no error.
-    void backgroundApi()?.get().then((next) => { if (alive) setChoice(next); }).catch(() => {});
-    const onChanged = (event: Event) => setChoice((event as CustomEvent<BackgroundChoice>).detail);
+    const onChanged = (event: Event) => {
+      changed = true;
+      setChoice((event as CustomEvent<BackgroundChoice>).detail);
+    };
     window.addEventListener(CHANGED, onChanged);
+    void backgroundApi()?.get().then((next) => { if (alive && !changed) setChoice(next); }).catch(() => {});
     return () => { alive = false; window.removeEventListener(CHANGED, onChanged); };
   }, []);
 

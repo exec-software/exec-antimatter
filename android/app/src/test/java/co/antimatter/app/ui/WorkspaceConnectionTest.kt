@@ -12,6 +12,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.After
 import org.junit.Assert.*
@@ -70,6 +71,32 @@ class WorkspaceConnectionTest {
         runCurrent()
         assertEquals(ConnectionPhase.ONLINE, viewModel.state.value.activeWorkspace?.phase)
         assertEquals(2, gateway.connectCount)
+    }
+
+    @Test fun `the phone access choice survives refresh and cannot change a running turn`() = runTest(dispatcher) {
+        val gateway = FakeGateway()
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.showAccessPicker(true)
+        assertTrue(viewModel.state.value.accessPickerOpen)
+        viewModel.selectAccessMode(AccessMode.READ)
+
+        val remoteTurn = ActiveTurn("host", "thread", "run", "response", projectId = "project")
+        gateway.snapshotCursor = EventCursor("epoch", 1)
+        gateway.frames.send(turnEvent(remoteTurn, 1, WorkspaceEvent.CatalogChanged("2")))
+        runCurrent()
+        assertEquals(AccessMode.ASK, viewModel.state.value.activeConversation?.accessMode)
+        assertEquals(AccessMode.READ, viewModel.state.value.nextTurnAccessMode)
+
+        viewModel.updateDraft("Use read access.")
+        viewModel.send()
+        runCurrent()
+        assertEquals(AccessMode.READ, (gateway.lastCommand as WorkspaceCommand.StartTurn).accessMode)
+        assertFalse(viewModel.state.value.canChooseAccessMode)
+        viewModel.showAccessPicker(true)
+        viewModel.selectAccessMode(AccessMode.FULL)
+        assertFalse(viewModel.state.value.accessPickerOpen)
+        assertEquals(AccessMode.READ, viewModel.state.value.nextTurnAccessMode)
     }
 
     @Test fun `successful recovery clears its obsolete connection notice`() = runTest(dispatcher) {
@@ -538,6 +565,7 @@ class WorkspaceConnectionTest {
         viewModel.submitSteer()
         runCurrent()
         assertEquals(2, gateway.sendCount)
+        assertFalse((gateway.lastCommand as WorkspaceCommand.SteerTurn).now)
         viewModel.updateDraft("follow-up draft")
         runCurrent()
         gateway.commandWait!!.complete(Unit)
@@ -948,6 +976,67 @@ class WorkspaceConnectionTest {
         assertNull(viewModel.state.value.activeTurn)
     }
 
+    @Test fun `steering queues and restores unconfirmed guidance after an ended run without discarding newer typing`() = runTest(dispatcher) {
+        val run = ActiveTurn("host", "thread", "run", "response", projectId = "project")
+        val gateway = FakeGateway().apply {
+            supportsSteeringControls = true
+            snapshotTurns = listOf(run)
+        }
+        val drafts = MemoryDraftStore()
+        val viewModel = vm(MemoryStore(saved), gateway, drafts)
+        runCurrent()
+        viewModel.updateDraft("change direction")
+        viewModel.submitSteer()
+        runCurrent()
+        val command = gateway.lastCommand as WorkspaceCommand.SteerTurn
+        assertFalse(command.now)
+        assertEquals(command.commandId, command.clientNoteId)
+        assertEquals("", viewModel.state.value.draft.text)
+        val note = SteeringNote(command.commandId, command.note, SteeringStatus.QUEUED)
+        gateway.snapshotMessages = listOf(ChatMessage("response", MessageRole.ASSISTANT, "Partial",
+            1, steering = listOf(note)))
+        gateway.snapshotCursor = EventCursor("epoch", 1)
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.CatalogChanged("2")))
+        runCurrent()
+        assertEquals(note, viewModel.state.value.activeSteering)
+        assertTrue(viewModel.state.value.canControlSteering)
+        viewModel.steerNow()
+        runCurrent()
+        val promotion = gateway.lastCommand as WorkspaceCommand.SteerTurn
+        assertTrue(promotion.now)
+        assertEquals(note.id, promotion.guidanceId)
+        assertNull(promotion.clientNoteId)
+
+        viewModel.updateDraft("another thought")
+        // A restarted host can still have a queued receipt on disk while reporting no live turn.
+        gateway.snapshotTurns = emptyList()
+        gateway.snapshotCursor = EventCursor("epoch", 2)
+        gateway.frames.send(turnEvent(run, 2, WorkspaceEvent.CatalogChanged("3")))
+        runCurrent()
+        assertEquals("change direction\n\nanother thought", viewModel.state.value.draft.text)
+        assertEquals(viewModel.state.value.draft.text, drafts.values[ThreadKey("host", "thread")])
+        assertNull(viewModel.state.value.activeSteering)
+    }
+
+    @Test fun `editing cancels the exact queued note and preserves existing input`() = runTest(dispatcher) {
+        val run = ActiveTurn("host", "thread", "run", "response", projectId = "project")
+        val gateway = FakeGateway().apply {
+            supportsSteeringControls = true
+            snapshotTurns = listOf(run)
+            snapshotMessages = listOf(ChatMessage("response", MessageRole.ASSISTANT, "Partial", 1,
+                steering = listOf(SteeringNote("original-note", "edit me", SteeringStatus.QUEUED))))
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        runCurrent()
+        viewModel.updateDraft("the newer draft")
+        viewModel.cancelSteer(edit = true)
+        runCurrent()
+        val command = gateway.lastCommand as WorkspaceCommand.UnsteerTurn
+        assertEquals("original-note", command.guidanceId)
+        assertEquals(run.requestId, command.requestId)
+        assertEquals("edit me\n\nthe newer draft", viewModel.state.value.draft.text)
+    }
+
     @Test fun `already finished stop reconciles stale turn without changing draft`() = runTest(dispatcher) {
         val run = ActiveTurn("host", "thread", "old", "response", projectId = "project")
         val gateway = FakeGateway().apply { snapshotTurns = listOf(run) }
@@ -1027,6 +1116,132 @@ class WorkspaceConnectionTest {
     private fun turnEvent(run: ActiveTurn, sequence: Long, event: WorkspaceEvent) = WorkspaceStreamFrame.Event(WorkspaceEventEnvelope(
         1, run.workspaceId, run.projectId, run.threadId, EventCursor("epoch", sequence), "turn.event", event,
     ))
+
+    @Test fun `background alerts recover skipped completions without repeating old or live ones`() = runTest(dispatcher) {
+        val thread = ThreadKey("host", "thread")
+        val previous = ChatAlertKey(thread, "previous")
+        val completed = ChatAlertKey(thread, "completed")
+        val gateway = FakeGateway().apply {
+            snapshotCursor = EventCursor("epoch", 1)
+            snapshotAlerts = ChatAlertSnapshot(emptySet(), listOf(ChatAlertCompletion(previous, 1)))
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        val events = mutableListOf<ChatAlert>()
+        backgroundScope.launch { viewModel.chatAlerts.collect { events += it } }
+        runCurrent()
+        assertTrue(events.filterIsInstance<ChatAlert.Post>().isEmpty())
+
+        gateway.snapshotCursor = EventCursor("epoch", 3)
+        gateway.snapshotAlerts = ChatAlertSnapshot(emptySet(), listOf(
+            ChatAlertCompletion(previous, 1), ChatAlertCompletion(completed, 3),
+        ))
+        val run = ActiveTurn("host", "thread", completed.requestId, "response", projectId = "project")
+        gateway.frames.send(turnEvent(run, 2, WorkspaceEvent.CatalogChanged("1")))
+        runCurrent()
+        gateway.frames.send(turnEvent(run, 4, WorkspaceEvent.TurnFinished(run.requestId, run.responseMessageId, "finished")))
+        runCurrent()
+        assertEquals(listOf(ChatAlert.Post(completed)), events.filterIsInstance<ChatAlert.Post>())
+    }
+
+    @Test fun `only actionable approvals alert outside the visible conversation`() = runTest(dispatcher) {
+        val thread = ThreadKey("host", "thread")
+        val approval = ChatAlertKey(thread, "run", "approval")
+        val other = ChatAlertKey(ThreadKey("host", "other-chat"), "other", "other-approval")
+        val run = ActiveTurn("host", "thread", "run", "response", projectId = "project")
+        val gateway = FakeGateway().apply {
+            hostCapabilities += WorkspaceCapability.APPROVALS
+            snapshotTurns = listOf(run)
+            snapshotAlerts = ChatAlertSnapshot(setOf(approval, other), emptyList())
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        viewModel.setChatAlertForeground(true)
+        val events = mutableListOf<ChatAlert>()
+        backgroundScope.launch { viewModel.chatAlerts.collect { events += it } }
+        runCurrent()
+        assertTrue(events.filterIsInstance<ChatAlert.Post>().isEmpty())
+
+        viewModel.setChatAlertForeground(false)
+        runCurrent()
+        assertEquals(listOf(ChatAlert.Post(approval)), events.filterIsInstance<ChatAlert.Post>())
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.TurnFinished(run.requestId, run.responseMessageId, "cancelled")))
+        runCurrent()
+        assertTrue(ChatAlert.Clear(approval) in events)
+        assertEquals(listOf(ChatAlert.Post(approval)), events.filterIsInstance<ChatAlert.Post>())
+    }
+
+    @Test fun `older host snapshot clears approvals it cannot confirm`() = runTest(dispatcher) {
+        val thread = ThreadKey("host", "thread")
+        val approval = ChatAlertKey(thread, "run", "approval")
+        val run = ActiveTurn("host", "thread", approval.requestId, "response", projectId = "project")
+        val gateway = FakeGateway().apply {
+            hostCapabilities += WorkspaceCapability.APPROVALS
+            snapshotTurns = listOf(run)
+            snapshotAlerts = ChatAlertSnapshot(setOf(approval), emptyList())
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        val events = mutableListOf<ChatAlert>()
+        backgroundScope.launch { viewModel.chatAlerts.collect { events += it } }
+        runCurrent()
+        assertTrue(ChatAlert.Post(approval) in events)
+
+        gateway.snapshotAlerts = null
+        gateway.snapshotCursor = EventCursor("epoch", 1)
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.CatalogChanged("2")))
+        runCurrent()
+        assertEquals(ChatAlert.ReconcileApprovals("host", emptySet()), events.last())
+        viewModel.refreshChatAlerts()
+        runCurrent()
+        assertEquals(listOf(ChatAlert.Post(approval)), events.filterIsInstance<ChatAlert.Post>())
+    }
+
+    @Test fun `a cold alert opens only its authorized exact conversation`() = runTest(dispatcher) {
+        val target = ThreadKey("host", "target-chat")
+        val gateway = FakeGateway().apply {
+            additionalConversation = Conversation(target.threadId, "Notification chat", "Other project",
+                "host", model, AccessMode.ASK, false, 2, emptyList(), projectId = "other", revision = "1")
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        viewModel.openAlertConversation(target)
+        runCurrent()
+        assertEquals(target, viewModel.state.value.activeConversationKey)
+        assertEquals("other", viewModel.state.value.activeProjectId)
+        assertEquals(target.threadId, gateway.snapshotRequests.last())
+        assertEquals(1, viewModel.state.value.notificationOpenRequest)
+
+        viewModel.openAlertConversation(ThreadKey("host", "missing"))
+        runCurrent()
+        assertEquals("missing", gateway.snapshotRequests.last())
+        assertEquals(target, viewModel.state.value.activeConversationKey)
+        assertEquals(1, viewModel.state.value.notificationOpenRequest)
+        assertEquals("This conversation is no longer available on this phone.", viewModel.state.value.notice)
+    }
+
+    @Test fun `a desktop approval clears its alert when the running tool omits the approval ID`() = runTest(dispatcher) {
+        val thread = ThreadKey("host", "thread")
+        val approval = ChatAlertKey(thread, "run", "approval")
+        val run = ActiveTurn("host", "thread", "run", "response", projectId = "project")
+        val gateway = FakeGateway().apply {
+            hostCapabilities += WorkspaceCapability.APPROVALS
+            snapshotTurns = listOf(run)
+            snapshotAlerts = ChatAlertSnapshot(setOf(approval), emptyList())
+        }
+        val viewModel = vm(MemoryStore(saved), gateway)
+        val events = mutableListOf<ChatAlert>()
+        backgroundScope.launch { viewModel.chatAlerts.collect { events += it } }
+        runCurrent()
+        assertTrue(ChatAlert.Post(approval) in events)
+
+        gateway.snapshotCursor = EventCursor("epoch", 1)
+        gateway.snapshotAlerts = ChatAlertSnapshot(emptySet(), emptyList())
+        val tool = ToolActivity(
+            callId = "call", requestId = run.requestId, serverName = "tools", toolName = "action", tier = ToolTier.WRITE,
+            summary = "Run an action", argumentsPreview = "", status = ToolStatus.RUNNING,
+        )
+        gateway.frames.send(turnEvent(run, 1, WorkspaceEvent.ToolChanged(tool)))
+        runCurrent()
+        assertEquals(ChatAlert.ReconcileApprovals("host", emptySet()), events.last())
+        assertEquals(run.requestId, viewModel.state.value.activeTurn?.requestId)
+    }
 
     @Test fun `inference is scoped to its active request and survives ordinary context updates`() = runTest(dispatcher) {
         val initial = TurnInference(0, InferencePhase.PREFILL, 100.0, 10.0, PromptProgress(1000, 600, 700, 9.0), 1000, 600, 100)
@@ -1124,6 +1339,7 @@ class WorkspaceConnectionTest {
         var snapshotCursor = EventCursor("epoch", 0)
         var snapshotMessages = emptyList<ChatMessage>()
         var snapshotTurns = emptyList<ActiveTurn>()
+        var snapshotAlerts: ChatAlertSnapshot? = null
         val frames = Channel<WorkspaceStreamFrame>(Channel.UNLIMITED)
         val eventRequests = mutableListOf<EventCursor?>()
         var lastCommand: WorkspaceCommand? = null
@@ -1138,10 +1354,12 @@ class WorkspaceConnectionTest {
         var commandWait: CompletableDeferred<Unit>? = null
         var applyMetadataCommands = true
         var projectCapabilities = setOf(WorkspaceCapability.CHAT)
+        var hostCapabilities = setOf(WorkspaceCapability.CHAT)
+        var supportsSteeringControls = false
         var threadTitle = "Real chat"
         var threadPinned = false
         private fun host() = RemoteHost("host", "My workstation", endpoint.baseUrl, ConnectionPhase.ONLINE,
-            "Connected", setOf(WorkspaceCapability.CHAT))
+            "Connected", hostCapabilities, supportsSteeringControls = supportsSteeringControls)
         private fun conversation() = Conversation("thread", threadTitle, "Antimatter", "host", model,
             AccessMode.ASK, threadPinned, 1, snapshotMessages, projectId = createdProjectId, revision = "1")
         override suspend fun pair(offer: PairingOffer, request: PairingRequest): Result<PairingResult> {
@@ -1176,7 +1394,7 @@ class WorkspaceConnectionTest {
                     WorkspaceProject("other", "host", "Other project", revision = "1", capabilities = projectCapabilities)),
                 listOf(InferenceModel("host", model, "Coder", "Provider")), listOfNotNull(additionalSummary),
                 if (emptyProject) null else ThreadSnapshot("host", requireNotNull(selected.projectId), selected, "1"),
-                snapshotTurns, snapshotCursor))
+                snapshotTurns, snapshotCursor, snapshotAlerts))
         }
         override suspend fun thread(hostId: String, projectId: String, threadId: String) =
             Result.success(ThreadSnapshot(hostId, projectId, conversation(), "1"))

@@ -154,6 +154,17 @@ if (!process.versions.electron) {
       assert.equal(state.effects.filter((effect) => effect[0] === 'cancel-agent').length, 1);
       await call('focus', 'Back to the conversation panel'); await key('Return');
       assert.equal((await snap()).agentSheet, null); assert.equal((await snap()).mode, 'Flow');
+      await click('Transcript');
+      const history = "document.querySelector('[data-turn-id]').parentElement.parentElement";
+      const remaining = () => run(`(() => { const el = ${history}; return el.scrollHeight - el.scrollTop - el.clientHeight; })()`);
+      await call('append', '\n\nNew paragraph.'.repeat(70));
+      assert.ok(await remaining() < 4, 'follow new text when at the bottom');
+      await run(`(() => { const el = ${history}; el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); })()`);
+      await call('append', '\n\nMore live text.');
+      assert.equal(await run(`${history}.scrollTop`), 0, 'keep the reading position while more text arrives');
+      await click('Jump to latest conversation activity');
+      assert.ok(await remaining() < 4, 'return to following after jumping to the latest activity');
+      await click('Flow');
       await call('empty'); assert.match((await snap()).text, /A place to follow the work/);
       await click('Code'); assert.match((await snap()).text, /No code yet/);
       await click('Research'); assert.match((await snap()).text, /No turns to compare yet/);

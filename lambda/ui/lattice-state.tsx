@@ -126,12 +126,21 @@ function load(): Library {
 
 export function LatticeProvider({ children }: { children: ReactNode }) {
   const [library, setLibrary] = useState<Library>(load);
+  const liveLibrary = useRef(library);
   const [refusal, setRefusal] = useState<string | null>(null);
   const past = useRef<Lattice[]>([]);
   const future = useRef<Lattice[]>([]);
   const [depths, setDepths] = useState({ past: 0, future: 0 });
 
   const lattice = activeView(library)?.lattice ?? shippedLattice();
+
+  // Commands can run in one React batch. Read the previous command's result immediately and
+  // keep history changes out of React's updater, which can run more than once.
+  const updateLibrary = useCallback((change: (current: Library) => Library) => {
+    const next = change(liveLibrary.current);
+    liveLibrary.current = next;
+    setLibrary(next);
+  }, []);
 
   const noteDepths = useCallback(() => {
     setDepths({ past: past.current.length, future: future.current.length });
@@ -149,25 +158,22 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
    * card should not cost you the redo.
    */
   const commit = useCallback((change: (current: Lattice) => Lattice | string, quiet = false) => {
-    let outcome: string | null = null;
-    setLibrary((current) => {
-      const open = activeView(current);
-      if (!open) return current;
-      const next = change(open.lattice);
-      if (typeof next === 'string') {
-        outcome = next;
-        return current;
-      }
-      if (!quiet) {
-        past.current = [...past.current.slice(-(UNDO_DEPTH - 1)), open.lattice];
-        future.current = [];
-      }
-      return recordActive(current, next);
-    });
-    noteDepths();
-    setRefusal(outcome);
-    return outcome;
-  }, [noteDepths]);
+    const open = activeView(liveLibrary.current);
+    if (!open) return null;
+    const next = change(open.lattice);
+    if (typeof next === 'string') {
+      setRefusal(next);
+      return next;
+    }
+    if (!quiet) {
+      past.current = [...past.current.slice(-(UNDO_DEPTH - 1)), open.lattice];
+      future.current = [];
+      noteDepths();
+    }
+    updateLibrary((current) => recordActive(current, next));
+    setRefusal(null);
+    return null;
+  }, [noteDepths, updateLibrary]);
 
   const dispatch = useCallback((operation: Operation): string | null => commit((current) => {
     const result = applyOperation(current, operation, WITH_REGISTRY);
@@ -196,19 +202,16 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
   }, [commit]);
 
   const step = useCallback((from: 'past' | 'future') => {
-    setLibrary((current) => {
-      const open = activeView(current);
-      if (!open) return current;
-      const source = from === 'past' ? past : future;
-      const sink = from === 'past' ? future : past;
-      const next = source.current[source.current.length - 1];
-      if (!next) return current;
-      source.current = source.current.slice(0, -1);
-      sink.current = [...sink.current, open.lattice];
-      noteDepths();
-      return recordActive(current, next);
-    });
-  }, [noteDepths]);
+    const open = activeView(liveLibrary.current);
+    const source = from === 'past' ? past : future;
+    const sink = from === 'past' ? future : past;
+    const next = source.current.at(-1);
+    if (!open || !next) return;
+    source.current.pop();
+    sink.current.push(open.lattice);
+    updateLibrary((current) => recordActive(current, next));
+    noteDepths();
+  }, [noteDepths, updateLibrary]);
 
   const undo = useCallback(() => step('past'), [step]);
   const redo = useCallback(() => step('future'), [step]);
@@ -222,8 +225,8 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
 
   const open = useCallback((id: string) => {
     forgetHistory();
-    setLibrary((current) => openIn(current, id));
-  }, [forgetHistory]);
+    updateLibrary((current) => openIn(current, id));
+  }, [forgetHistory, updateLibrary]);
 
   /**
    * Put an arrangement on the shelf as its own, and open it.
@@ -246,44 +249,42 @@ export function LatticeProvider({ children }: { children: ReactNode }) {
       return reason;
     }
     forgetHistory();
-    setLibrary((current) => addView(current, name, lattice));
+    updateLibrary((current) => addView(current, name, lattice));
     setRefusal(null);
     return null;
-  }, [forgetHistory]);
+  }, [forgetHistory, updateLibrary]);
 
   /*
     One step along the shelf.
 
-    The destination is worked out *inside* the updater, where the library is whatever the last
-    press left behind. Computing it outside, from the `library` this render closed over, is the
-    bug that looks like the key having stopped working: hold the chord and all five repeats read
-    the same arrangement and all five land on its neighbour.
+    Work out the destination from the library the last command wrote. If repeats used the
+    last render's library, every press in that batch would land on the same neighbour.
   */
   const flick = useCallback((step: number) => {
     forgetHistory();
-    setLibrary((current) => openIn(current, neighbourView(current, step)));
-  }, [forgetHistory]);
+    updateLibrary((current) => openIn(current, neighbourView(current, step)));
+  }, [forgetHistory, updateLibrary]);
 
   const saveAs = useCallback((name: string) => {
     forgetHistory();
-    setLibrary((current) => {
-      const current_open = activeView(current);
-      return current_open ? addView(current, name, current_open.lattice) : current;
+    updateLibrary((current) => {
+      const open = activeView(current);
+      return open ? addView(current, name, open.lattice) : current;
     });
-  }, [forgetHistory]);
+  }, [forgetHistory, updateLibrary]);
 
   const rename = useCallback((id: string, name: string) => {
-    setLibrary((current) => renameIn(current, id, name));
-  }, []);
+    updateLibrary((current) => renameIn(current, id, name));
+  }, [updateLibrary]);
 
   const describe = useCallback((id: string, note: string) => {
-    setLibrary((current) => describeView(current, id, note));
-  }, []);
+    updateLibrary((current) => describeView(current, id, note));
+  }, [updateLibrary]);
 
   const remove = useCallback((id: string) => {
     forgetHistory();
-    setLibrary((current) => removeIn(current, id));
-  }, [forgetHistory]);
+    updateLibrary((current) => removeIn(current, id));
+  }, [forgetHistory, updateLibrary]);
 
   const search = useCallback((query: string) => searchViews(library, query), [library]);
 

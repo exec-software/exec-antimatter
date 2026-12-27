@@ -74,6 +74,7 @@ const READ_TOOLS = new Set([
   // permission to ask, which is one prompt to answer two questions.
   'ask_user',
   'list_connected_chats',
+  'search_chats',
   'read_chat',
   'list_bot_chat_channels',
   'list_bot_chat_participants',
@@ -244,7 +245,7 @@ const MEMORY_TOOLS = new Set(['remember', 'recall', 'forget', 'about_user']);
  * unknown implementation is a credential given away.
  */
 const VAULT_TOOLS = new Set(['vault_list', 'vault_use']);
-const CONVERSATION_TOOLS = new Set(['list_connected_chats', 'read_chat', 'send_chat_message']);
+const CONVERSATION_TOOLS = new Set(['list_connected_chats', 'search_chats', 'read_chat', 'send_chat_message']);
 const BOT_CHAT_TOOLS = new Set(['list_bot_chat_channels', 'list_bot_chat_participants', 'read_bot_chat', 'post_bot_chat_message']);
 // These operations read source and write only the review's local annotations. They cannot edit
 // project files, grant access, or make the human's final review decision.

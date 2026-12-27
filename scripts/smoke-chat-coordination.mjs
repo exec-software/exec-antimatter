@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Synthetic chat mailbox IPC in the real panel, header and composer. No real chats or providers. */
+/** Synthetic chat mailbox IPC in the real panel, Classic header, and shipped Lambda layout. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -22,7 +22,7 @@ if (!process.versions.electron) {
   const css = await postcss([tailwindcss(tailwindConfig)]).process(await fs.readFile(path.join(root, 'renderer/src/index.css'), 'utf8'), { from: path.join(root, 'renderer/src/index.css') });
   await fs.writeFile(path.join(output, 'chat-coordination.css'), css.css);
   await build({ entryPoints: [path.join(root, 'test/fixtures/chat-coordination-renderer.tsx')], outfile: path.join(output, 'fixture.js'), bundle: true, platform: 'browser', format: 'esm' });
-  const links = '<link rel="stylesheet" href="./chat-coordination.css">';
+  const links = '<link rel="stylesheet" href="./chat-coordination.css"><link rel="stylesheet" href="./fixture.css">';
   await fs.writeFile(path.join(output, 'index.html'), `<!doctype html><html><head><meta charset="UTF-8">${links}</head><body style="margin:0"><div id="root"></div><script type="module" src="./fixture.js"></script></body></html>`);
   console.log(`Chat coordination smoke output: ${output}`);
   const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', '--ozone-override-screen-size=1280,960', filename, '--fixture', output], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } });
@@ -41,6 +41,7 @@ if (!process.versions.electron) {
     const failures = []; window.webContents.on('console-message', (event) => { if (event.level === 'error') failures.push(event.message); });
     const run = (code) => window.webContents.executeJavaScript(code);
     const tick = () => run('new Promise(resolve => setTimeout(resolve, 150))');
+    const field = async (label, value) => { await run(`coordinationSmoke.field(${JSON.stringify(label)}, ${JSON.stringify(value)})`); await tick(); };
     try {
       await window.loadFile(path.join(output, 'index.html')); await tick();
       let snapshot = await run('coordinationSmoke.snapshot()');
@@ -101,8 +102,49 @@ if (!process.versions.electron) {
       assert.match((await run('coordinationSmoke.snapshot()')).text, /unavailable in this window/);
       await run('coordinationSmoke.failCheckpoint(true); coordinationSmoke.api(true)'); await tick();
       assert.match((await run('coordinationSmoke.snapshot()')).alert, /Could not save the working folder/);
+
+      await run('coordinationSmoke.appearance({theme:"dark"}); coordinationSmoke.failCheckpoint(false); coordinationSmoke.slowConnect(false); coordinationSmoke.thread("a"); coordinationSmoke.showLambda()');
+      await tick();
+      snapshot = await run('coordinationSmoke.snapshot()');
+      assert.ok(snapshot.lambda); assert.equal(snapshot.dialog, false); assert.equal(snapshot.badge, 'Connected chats');
+      const toggle = await run(`(() => {
+        const buttons = document.querySelectorAll('.lambda button[aria-haspopup="dialog"][aria-label="Connected chats"]');
+        if (buttons.length !== 1) throw Error('Expected one Connected chats action in the shipped layout.');
+        const button = buttons[0];
+        const { left, top, width, height } = button.getBoundingClientRect();
+        const x = Math.round(left + width / 2), y = Math.round(top + height / 2);
+        if (!button.contains(document.elementFromPoint(x, y))) throw Error('Connected chats is covered or invisible.');
+        return { x, y };
+      })()`);
+      window.webContents.focus();
+      window.webContents.sendInputEvent({ type: 'mouseMove', ...toggle });
+      for (const type of ['mouseDown', 'mouseUp']) window.webContents.sendInputEvent({ type, ...toggle, button: 'left', clickCount: 1 });
+      await tick();
+      snapshot = await run('coordinationSmoke.snapshot()');
+      assert.ok(snapshot.dialog); assert.deepEqual(snapshot.eligible, ['API review', 'Build checks']);
+      assert.ok(!snapshot.buttons.includes('Connect Other project'));
+      await run('coordinationSmoke.click("Disconnect API review")'); await tick();
+      const beforeSearchMutations = (await run('coordinationSmoke.snapshot()')).calls.filter(call => call.startsWith('connect:'));
+      await field('Search eligible chats', '  BUILD ');
+      assert.deepEqual((await run('coordinationSmoke.snapshot()')).eligible, ['Build checks']);
+      await field('Filter eligible chats by status', 'working');
+      snapshot = await run('coordinationSmoke.snapshot()');
+      assert.deepEqual(snapshot.eligible, []); assert.match(snapshot.text, /No eligible chats match your filters/);
+      await field('Search eligible chats', '');
+      snapshot = await run('coordinationSmoke.snapshot()');
+      assert.deepEqual(snapshot.eligible, ['API review']);
+      assert.deepEqual(snapshot.calls.filter(call => call.startsWith('connect:')), beforeSearchMutations);
+      assert.equal(snapshot.calls.includes('connect:a:d'), false);
+      await run('coordinationSmoke.click("Connect API review")'); await tick();
+      assert.ok((await run('coordinationSmoke.snapshot()')).buttons.includes('Disconnect API review'));
+      await field('Filter eligible chats by status', 'connected');
+      assert.deepEqual((await run('coordinationSmoke.snapshot()')).eligible, ['API review']);
+      await fs.writeFile(path.join(output, 'chat-coordination-lambda.png'), (await window.webContents.capturePage()).toPNG());
+      await run('coordinationSmoke.click("Close connected chats")'); await tick();
+      snapshot = await run('coordinationSmoke.snapshot()');
+      assert.equal(snapshot.dialog, false); assert.deepEqual(snapshot.draft, draft);
       assert.deepEqual(failures, []);
-      console.log('Chat coordination smoke passed: explicit connections/revocation, checkpoint order, attributed safe notes, delivery status, lifecycle badges, dismiss, source navigation, explicit continuation and real composer draft preservation, stale responses, missing API and errors.');
+      console.log('Chat coordination smoke passed: explicit connections and revocation, checkpoint order, attributed safe notes, delivery status, lifecycle badges, dismissal, source navigation, explicit continuation, composer draft preservation, stale responses, missing API, errors, and a visible action with title and status filtering in the shipped Lambda layout.');
       window.destroy(); app.exit(0);
     } catch (error) {
       console.error(error, failures);

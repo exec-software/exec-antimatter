@@ -17,10 +17,10 @@ const cells = read('lambda/ui/Cells.tsx');
 const css = read('lambda/ui/theme.css');
 
 test('a drag commits one operation, not one per pointer move', () => {
-  const begin = cells.slice(cells.indexOf('const begin = ('), cells.indexOf('const done = ()'));
-  assert.ok(!/const move = \(motion: PointerEvent\) => \{[\s\S]{0,300}dispatch\(/.test(begin),
+  const preview = cells.slice(cells.indexOf('const begin = ('), cells.indexOf('stopGesture.current = trackPointer'));
+  assert.ok(!/\bdispatch(?:All)?\(/.test(preview),
     'dispatching per move rebuilds the tree and writes storage at pointer rate, and fills undo');
-  assert.ok(begin.includes('requestAnimationFrame(paint)'),
+  assert.ok(preview.includes('requestAnimationFrame(paint)'),
     'the card is moved on the element, coalesced to frames');
 });
 

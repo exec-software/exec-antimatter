@@ -8,7 +8,6 @@ import { AtomIndicator } from '../status/AtomIndicator';
 import { CarbonBadge } from '../chat/CarbonBadge';
 import { ChatNotesPanel } from '../chat/ChatNotesPanel';
 import { ViewModeSwitch } from './ViewModeSwitch';
-import { ThinkingControl } from './ThinkingControl';
 import type { InferenceMetrics } from '../../../../src/api/types';
 import { InferencePromptStatus } from '../status/InferencePromptStatus';
 
@@ -24,8 +23,6 @@ interface Props {
   onRecover?: () => void;
   /** The source handling the current turn, used only for honest performance guidance. */
   source: ProviderConfig | null;
-  /** The model the next request will use, for the thinking control. */
-  modelId?: string;
   viewMode: ViewMode;
   onChangeViewMode: (mode: ViewMode) => void;
   assistantName?: string;
@@ -82,7 +79,7 @@ const toldBefore = (memory: ContextReport['memory']): string => {
   return parts.length ? `Given before it started: ${parts.join(', ')}. ` : '';
 };
 
-export function ChatHeader({ stats, inference, sessionStartedAt, error, context, thread, onRecover, source, modelId, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
+export function ChatHeader({ stats, inference, sessionStartedAt, error, context, thread, onRecover, source, viewMode, onChangeViewMode, panel, assistantName = 'Antimatter', debug, coordination }: Props) {
   const [notesThread, setNotesThread] = useState<{ id: string; title: string } | null>(null);
   const active = stats.phase === 'thinking' || stats.phase === 'streaming';
   const now = useNow(active ? 100 : 1000);
@@ -216,7 +213,6 @@ export function ChatHeader({ stats, inference, sessionStartedAt, error, context,
               )}
             </span>
           )}
-          <ThinkingControl source={source} modelId={modelId ?? context?.modelId ?? ''} />
           {thread && <CarbonBadge threadId={thread.id} title={thread.title} />}
         </div>
         <div className="flex shrink-0 items-center gap-2">

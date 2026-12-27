@@ -1,6 +1,6 @@
 import { mergeTypedGuidance, settleRestoredTypedGuidance } from '../../src/api/typedGuidance';
 import { DetachedShellBridge } from './plugins/detached/DetachedShellBridge';
-import { ChatSurfaceProvider, type ChatSurface, type HostPage, type PageControls } from './chatSurface';
+import { ChatSurfaceProvider, type ChatSurface, type HostNavigationRequest, type HostPage, type PageControls } from './chatSurface';
 import Sidebar from './components/Sidebar/Sidebar';
 import { loadSidebarVisibility, SIDEBAR_VISIBILITY_EVENT, SIDEBAR_VISIBILITY_KEY } from './lib/sidebarVisibility';
 import { CHAT_VIEW_MODES } from './components/layout/ViewModeSwitch';
@@ -60,7 +60,7 @@ import {
   offerProjectLearning,
 } from './projectLearning';
 import { loadDebugOverlay, saveDebugOverlay, useInferenceMetrics } from './lib/inferenceMetrics';
-import type { AssistantSettings } from '../../src/api/setup';
+import { DEFAULT_ASSISTANT, type AssistantSettings } from '../../src/api/setup';
 import type { RemoteDesktopTurnsSnapshot } from '../../src/api/remoteDesktopTurns';
 import { DeveloperPage } from './components/developer/DeveloperPage';
 import { ImportChatsPage } from './components/imports/ImportChatsPage';
@@ -93,6 +93,7 @@ import { createBoundedCheckpoint, type BoundedCheckpoint } from './lib/boundedCh
 import { UNTITLED_THREAD_TITLE, conversationPreviews, conversationSubagents, titleAfterSend, type ConversationPreview } from './lib/conversation';
 import { conversationRequestMessages } from './lib/requestMessages';
 import { adoptThreadRevisions, mergeHostThread } from './lib/conversationSync';
+import { appendThreadDeltas, createStreamDeltas } from './lib/streamDeltas';
 import {
   beginTurn,
   deliverSteer,
@@ -105,6 +106,7 @@ import {
   queueSteer,
   runningThreads,
   runOf,
+  threadOf,
   turnFor,
   updateStats,
   type LiveTurns,
@@ -116,6 +118,8 @@ import { pinThread, restorable, unpinThread } from './lib/pins';
 import { prepareRecoveryHistory } from './lib/recoveryHistory';
 import { restartSnapshotFingerprint, withLiveDraft } from './lib/restartSnapshot';
 import { resolveConversationModel } from './lib/modelSelection';
+import { thinkingSupport } from '../../src/api/thinking';
+import type { ConversationCheckpointReceipt, ThinkingLevel } from '../../src/api/types';
 import { followUpSuggestion } from './lib/followUpSuggestion';
 import { createVoiceAdapter } from './lib/voiceAdapter';
 import { mergeVoiceGuidance, settleRestoredVoiceGuidance } from './lib/conversationVoice';
@@ -251,7 +255,8 @@ const createNewThread = (projectId: string, providerId?: string, modelId?: strin
 installRendererErrorReporting();
 
 export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lambda' } = {}) {
-  const [assistant, setAssistant] = useState<AssistantSettings>({ name: 'Antimatter', personality: '' });
+  const lambdaSurface = surface === 'lambda';
+  const [assistant, setAssistant] = useState<AssistantSettings>(() => ({ ...DEFAULT_ASSISTANT }));
   const [showSetup, setShowSetup] = useState(false);
   const [setupResolved, setSetupResolved] = useState(!window.electronAPI.setup);
   const hagExperimental = useHagExperimental();
@@ -325,15 +330,21 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const [accessErrors, setAccessErrors] = useState<Record<string, string>>({});
   const [viewMode, setViewMode] = useState<ViewMode>(loadViewMode);
   const [page, setPage] = useState<AppPage>('chat');
+  const [surfaceNavigation, setSurfaceNavigation] = useState<HostNavigationRequest>();
+  const openSurfacePage = useCallback((next: AppPage) => {
+    if (lambdaSurface && next !== 'chat') setSurfaceNavigation({ kind: 'page', id: next });
+    else setPage(next);
+  }, [lambdaSurface]);
 
   /**
    * Navigation taps for the unlock grid. One effect rather than a call on every control that can
    * reach these pages: arriving is what counts, and however you got here is the same arrival.
    */
   useEffect(() => {
-    if (page === 'whiteboard') recordAchievement('whiteboard.opened');
-    if (page === 'hub') recordAchievement('library.opened');
-  }, [page]);
+    const openedPage = lambdaSurface ? surfaceNavigation?.kind === 'page' && surfaceNavigation.id : page;
+    if (openedPage === 'whiteboard') recordAchievement('whiteboard.opened');
+    if (openedPage === 'hub') recordAchievement('library.opened');
+  }, [lambdaSurface, page, surfaceNavigation]);
 
   /**
    * One line per unlock, and then it stops talking about it. The grid in the Desk is where the
@@ -359,13 +370,13 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const openSettings = useCallback((target?: SettingsTarget) => {
     if (target) setSettingsTarget(target);
     if (page !== 'settings') setSettingsReturnPage(page);
-    setPage('settings');
-  }, [page]);
+    openSurfacePage('settings');
+  }, [page, openSurfacePage]);
   /** When a tool window opens Models, the card choice returns to that tool instead of the chat. */
   const [modelSelection, setModelSelection] = useState<ModelSelectionRequest | null>(null);
   const modelSettingsReturn = useRef<SettingsTarget | null>(null);
-  const showModelLibrary = useCallback((request?: ModelSelectionRequest) => {
-    modelSettingsReturn.current = page === 'settings' ? settingsTarget : null;
+  const showModelLibrary = useCallback((request?: ModelSelectionRequest, fromSettings = false) => {
+    modelSettingsReturn.current = fromSettings || page === 'settings' ? settingsTarget : null;
     setModelSelection(request ?? null);
     openSettings({ section: 'models' });
   }, [page, settingsTarget, openSettings]);
@@ -375,8 +386,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     const settings = settingsForPage(target);
     if (target === 'settings') openSettings();
     else if (settings) openSettings(settings);
-    else setPage(target);
-  }, [openSettings]);
+    else openSurfacePage(target);
+  }, [openSettings, openSurfacePage]);
   /** The conversation the delete dialog is asking about; null when it is closed. */
   const [pendingDelete, setPendingDelete] = useState<Thread | null>(null);
   const [recovery, setRecovery] = useState<{ thread: Thread; runId: string | null; directory: string | null } | null>(null);
@@ -393,6 +404,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   workspaceThreadRef.current = activeThreadId;
   /** The panel beside the transcript: outputs, subagents and sources. A per-machine preference. */
   const [panelOpen, setPanelOpen] = useState(loadPanelOpen);
+  const [compactPanelOpen, setCompactPanelOpen] = useState(false);
   const [coordinationOpen, setCoordinationOpen] = useState(false);
   const [coordinationPending, setCoordinationPending] = useState({ threadId: '', count: 0 });
   const updateCoordinationPending = useCallback((threadId: string, count: number) => {
@@ -421,12 +433,17 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const [conversationArea, setConversationArea] = useState<HTMLDivElement | null>(null);
   const appRootRef = useRef<HTMLDivElement>(null);
 
-  const toolWindows = useToolWindowLayout();
+  const toggleSurfaceTool = useCallback((id: string) => setSurfaceNavigation({ kind: 'tool', id, toggle: true }), []);
+  const toolWindows = useToolWindowLayout(lambdaSurface ? toggleSurfaceTool : undefined);
   // Whether the prompt sits in the widget band or floats over the conversation.
   const promptDock = useSyncExternalStore(subscribeAppearance, getAppearance, getAppearance).promptDock;
   const toolWindowsRef = useRef(toolWindows);
   toolWindowsRef.current = toolWindows;
-  const revealPreview = useCallback(() => revealToolWindow(toolWindowsRef.current, 'preview.viewer'), []);
+  const showSurfaceTool = useCallback((id: string) => {
+    if (lambdaSurface) setSurfaceNavigation({ kind: 'tool', id });
+    else revealToolWindow(toolWindowsRef.current, id);
+  }, [lambdaSurface]);
+  const revealPreview = useCallback(() => showSurfaceTool('preview.viewer'), [showSurfaceTool]);
   /**
    * A command shows the console; it does not move it.
    *
@@ -434,7 +451,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
    * ran — see `revealToolWindow`. Whether it is docked, floating, or put away is the person's
    * arrangement, and it survives the turn now.
    */
-  const revealTerminal = useCallback(() => revealToolWindow(toolWindowsRef.current, 'terminal.shell'), []);
+  const revealTerminal = useCallback(() => showSurfaceTool('terminal.shell'), [showSurfaceTool]);
 
   useEffect(() => window.electronAPI.onTerminalCommand((session) => {
     // Select it either way, so the console already has the session when it is opened; only a
@@ -443,7 +460,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     void selectTerminal(session.id, { automatic: true }).catch((error) => console.error('Could not show command terminal:', error));
   }), [revealTerminal]);
 
-  const reasoningStream = useReasoningStream();
+  const { append: appendReasoning, read: readReasoning, take: takeReasoning } = useReasoningStream();
 
   const composerRef = useRef<ChatComposerHandle>(null);
   const [hagComposerHeight, setHagComposerHeight] = useState(112);
@@ -461,9 +478,10 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const pendingDispatchRef = useRef(new Map<string, { cancelled: boolean }>());
   const accessUpdateSequenceRef = useRef(new Map<string, number>());
   const conversationSnapshotRef = useRef({ revision: conversationRevision, threads, activeThreadId, pinned, drafts });
+  const projectedStreamThreads = useRef<{ base: Thread[]; threads: Thread[] } | null>(null);
   const hydratedRef = useRef(hydrated);
   const conversationCheckpointRef = useRef<BoundedCheckpoint | null>(null);
-  const lastConversationSaveRef = useRef<Promise<StoredConversations> | null>(null);
+  const lastConversationSaveRef = useRef<Promise<ConversationCheckpointReceipt | StoredConversations> | null>(null);
   const latestHostConversationsRef = useRef<StoredConversations | null>(null);
   const remoteTurnsRevisionRef = useRef(-1);
   conversationSnapshotRef.current = { revision: conversationRevision, threads, activeThreadId, pinned, drafts };
@@ -500,7 +518,48 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     turnsRef.current = updateTurns(change);
   }, []);
 
-  const restoreSteerDraft = useCallback((threadId: string, runId: string | null, text: string) => {
+  useEffect(() => {
+    if (projectedStreamThreads.current?.base !== threads) projectedStreamThreads.current = null;
+  }, [threads]);
+
+  const streamDeltas = useMemo(() => createStreamDeltas((deltas) => {
+    const base = conversationSnapshotRef.current.threads;
+    const projection = projectedStreamThreads.current;
+    const previous = projection?.base === base ? projection.threads : base;
+    const next = appendThreadDeltas(previous, deltas);
+    if (next !== previous) projectedStreamThreads.current = { base, threads: next };
+    setThreads((current) => current === previous ? next : appendThreadDeltas(current, deltas));
+    changeTurns((current) => {
+      for (const delta of deltas.values()) {
+        current = updateStats(current, delta.id, (stats) => ({
+          ...stats,
+          phase: 'streaming',
+          firstTokenAt: stats.firstTokenAt || delta.firstAt,
+          lastTokenAt: delta.lastAt,
+          chunks: stats.chunks + delta.chunks,
+          chars: stats.chars + delta.chars,
+          // Text arrived; the source is no longer loading.
+          aliveNote: undefined,
+        }));
+      }
+      return current;
+    });
+  }, {
+    set: (callback, delay) => window.setTimeout(callback, delay),
+    clear: (timer) => window.clearTimeout(timer),
+  }), [changeTurns]);
+
+  const liveConversationSnapshot = useCallback(() => {
+    const snapshot = conversationSnapshotRef.current;
+    // A checkpoint can run before a batch is published or before React commits it. For
+    // window close, preserve both the text React has been given and the buffer still waiting.
+    const projection = projectedStreamThreads.current;
+    const base = projection?.base === snapshot.threads ? projection.threads : snapshot.threads;
+    const threads = appendThreadDeltas(base, streamDeltas.read());
+    return threads === snapshot.threads ? snapshot : { ...snapshot, threads };
+  }, [streamDeltas]);
+
+  const restoreSteerDraft = useCallback((threadId: string, runId: string | null, text: string, announce = true) => {
     const snapshot = conversationSnapshotRef.current;
     if (!snapshot.threads.some((thread) => thread.id === threadId)) return;
     const steer = turnFor(turnsRef.current, threadId).steer;
@@ -517,7 +576,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     } else {
       setDrafts((previous) => ({ ...previous, [threadId]: prepend(previous[threadId]) }));
     }
-    showToast({ tone: 'warning', title: 'Steering was interrupted', body: 'Your note is back in the chat draft.',
+    if (announce) showToast({ tone: 'warning', title: 'Steering was interrupted', body: 'Your note is back in the chat draft.',
       key: `steer-draft:${runId ?? threadId}` });
   }, [changeTurns]);
 
@@ -527,14 +586,18 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     if (snapshot.revision < remoteTurnsRevisionRef.current) return;
     remoteTurnsRevisionRef.current = snapshot.revision;
     const before = turnsRef.current;
+    const incoming = new Set(snapshot.turns.map((turn) => turn.runId));
+    for (const turn of Object.values(before)) {
+      if (turn.remote && turn.runId && !incoming.has(turn.runId)) streamDeltas.flush(turn.runId);
+    }
     changeTurns((current) => reconcileRemoteTurns(current, snapshot, providers, Date.now()));
     for (const [threadId, turn] of Object.entries(before)) {
       if (!turn.remote || !turn.runId || Object.values(turnsRef.current).some((current) => current.runId === turn.runId)) continue;
       if (turn.steer && !turn.steer.delivered) restoreSteerDraft(threadId, turn.runId, turn.steer.note);
-      reasoningStream.take(turn.remote.responseMessageId);
+      takeReasoning(turn.remote.responseMessageId);
       stoppedRunsRef.current.delete(turn.runId);
     }
-  }, [changeTurns, providers, reasoningStream, restoreSteerDraft]);
+  }, [changeTurns, providers, restoreSteerDraft, streamDeltas, takeReasoning]);
   useEffect(() => subscribeRemoteTurns({
     snapshot: () => window.electronAPI.chat.remoteTurns(),
     subscribe: (listener) => window.electronAPI.onRemoteTurnsChanged(listener),
@@ -543,11 +606,11 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   if (!conversationCheckpointRef.current) {
     conversationCheckpointRef.current = createBoundedCheckpoint(
       () => {
-        const base = conversationSnapshotRef.current;
+        const base = liveConversationSnapshot();
         const snapshot = withLiveDraft(base, base.activeThreadId, composerRef.current?.currentDraft() ?? null);
         const sent = snapshot.threads;
-        const saving = window.electronAPI.conversations
-          .save(snapshot)
+        const conversations = window.electronAPI.conversations;
+        const saving = (conversations.checkpoint?.(snapshot) ?? conversations.save(snapshot))
           .then((saved) => {
             const savedRevision = saved.revision ?? 0;
             // Several bounded checkpoints can be in flight at once. Never let an older response
@@ -616,6 +679,19 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   );
   const resolvedProvider = conversationModel.provider;
   const selectedModel = conversationModel.model;
+  const thinking = resolvedProvider && resolvedProvider.id !== HAG_SOURCE_ID && selectedModel
+    ? thinkingSupport(resolvedProvider, selectedModel.id) : null;
+  const thinkingOverride = activeThread?.thinkingOverride;
+  const thinkingLevel = thinkingOverride && thinkingOverride.providerId === resolvedProvider?.id &&
+    thinkingOverride.modelId === selectedModel?.id && thinking?.levels.includes(thinkingOverride.level)
+    ? thinkingOverride.level : undefined;
+  const changeThinkingLevel = (level?: ThinkingLevel) => {
+    if (!resolvedProvider || !selectedModel || !thinking || (level !== undefined && !thinking.levels.includes(level))) return;
+    const override = level && level !== 'default'
+      ? { providerId: resolvedProvider.id, modelId: selectedModel.id, level } : undefined;
+    setThreads((current) => current.map((thread) => thread.id === activeThreadId
+      ? { ...thread, thinkingOverride: override } : thread));
+  };
   const modelUnavailableReason = conversationModel.unavailableReason;
   const hagHistoryBlockedReason = hagPreviewHistoryProblem(resolvedProvider?.id, activeThread?.messages ?? []);
   // Keep new requests out of a loading source without trapping Stop or model navigation.
@@ -631,6 +707,18 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   );
   /** The open conversation's turn — idle, running, or settled with its last result still on it. */
   const activeTurn = turnFor(turns, activeThreadId);
+  const activeResponseId = activeTurn.remote?.responseMessageId ?? activeTurn.runId;
+  const lastMessage = activeThread?.messages.at(-1);
+  const liveGuidance = activeTurn.runId && activeResponseId
+    ? (lastMessage?.id === activeResponseId
+      ? lastMessage : activeThread?.messages.find((message) => message.id === activeResponseId))?.meta?.typedGuidance
+    : undefined;
+  const latestGuidance = liveGuidance?.at(-1);
+  const queuedGuidance = latestGuidance?.status === 'queued' ? latestGuidance : undefined;
+  const localSteer = activeTurn.steer?.runId === activeTurn.runId ? activeTurn.steer : null;
+  const visibleSteer = queuedGuidance ? { note: queuedGuidance.text, delivered: false }
+    : localSteer && (localSteer.delivered || !liveGuidance?.some((entry) => entry.text === localSteer.note)) ? localSteer
+    : null;
   const activeThreadIsStreaming = activeTurn.runId !== null;
   useIdleCompaction(hydrated ? activeThreadId : null, activeThreadIsStreaming);
   const activeInferenceEvents = inferenceHistory[activeTurn.runId ?? activeTurn.remote?.runId ?? [...(activeThread?.messages ?? [])].reverse().find((message) => message.role === 'assistant')?.id ?? ''] ?? [];
@@ -741,8 +829,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     openSettings({ section: 'plugins', detail: `plugin-${id}` });
   }, [openSettings]);
   const pluginContext = useMemo<PluginActionContext>(() => ({
-    shell, page, openToolWindow: toolWindows.show, openPluginSettings,
-  }), [shell, page, toolWindows.show, openPluginSettings]);
+    shell, page, openToolWindow: lambdaSurface ? showSurfaceTool : toolWindows.show, openPluginSettings,
+  }), [shell, page, lambdaSurface, showSurfaceTool, toolWindows.show, openPluginSettings]);
 
   const refreshProviders = useCallback(() => {
     Promise.all([window.electronAPI.providers.list(), loadModelChoice()])
@@ -877,14 +965,14 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
 
         try {
           const capture = () => {
-            const base = conversationSnapshotRef.current;
+            const base = liveConversationSnapshot();
             const live = composerRef.current?.currentDraft();
             return withLiveDraft(base, base.activeThreadId, live ?? null);
           };
 
           // One extra pass absorbs a pending React draft update. With the window inert, a second
           // mismatch means non-input renderer state is still moving and main must wait/retry.
-          const base = conversationSnapshotRef.current;
+          const base = liveConversationSnapshot();
           const flushedDraft = (await composerRef.current?.flushDraft()) ?? null;
           let snapshot = withLiveDraft(base, base.activeThreadId, flushedDraft);
           let stable = false;
@@ -915,7 +1003,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       stopPreparing();
       appRootRef.current?.removeAttribute('inert');
     };
-  }, []);
+  }, [liveConversationSnapshot]);
 
   useEffect(() => {
     refreshProviders();
@@ -927,6 +1015,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   /** Tool calls report progress by call id; each update lands on the message that asked for it. */
   const mergeToolActivity = useCallback((activity: ToolActivity) => {
     if (remoteTurnForRun(turnsRef.current, activity.requestId)) return;
+    // Tool anchors are offsets into the answer as it stood when the tool event arrived.
+    streamDeltas.flush(activity.requestId);
     setThreads((prev) =>
       prev.map((thread) => {
         if (!thread.messages.some((message) => message.id === activity.requestId)) return thread;
@@ -947,7 +1037,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
         };
       })
     );
-  }, []);
+  }, [streamDeltas]);
 
   // Filed under the conversation whose run the report names, so reading another chat while a
   // turn finishes does not leave that turn's window report over the wrong transcript.
@@ -964,13 +1054,15 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   useEffect(refreshPerson, [refreshPerson]);
   useEffect(() => window.electronAPI.onMemoryChanged(refreshPerson), [refreshPerson]);
 
-  useEffect(() => window.electronAPI.onChatGuidance?.(({ threadId, responseMessageId, guidance }) => {
+  useEffect(() => window.electronAPI.onChatGuidance?.(({ threadId, runId, responseMessageId, guidance }) => {
     setThreads((current) => current.map((thread) => thread.id !== threadId ? thread : { ...thread,
       messages: thread.messages.map((message) => message.id !== responseMessageId ? message : { ...message,
         meta: { createdAt: message.meta?.createdAt ?? thread.createdAt, ...message.meta,
           typedGuidance: mergeTypedGuidance(message.meta?.typedGuidance ?? [], guidance) } }),
     }));
-  }), []);
+    changeTurns((current) => guidance.reduce((next, entry) => entry.status === 'replaced' || entry.status === 'cancelled'
+      ? dropSteer(next, runId, { note: entry.text, delivered: false }) : next, current));
+  }), [changeTurns]);
 
   // The model took the note up. Say so, then let the bubble go.
   useEffect(
@@ -1237,53 +1329,18 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   // must not reconnect the global MCP servers or retarget other chats, including phone turns.
 
   useEffect(() => {
-    return window.electronAPI.onStreamData((data) => {
-      const receivedAt = Date.now();
-      changeTurns((current) =>
-        updateStats(current, data.id, (stats) => ({
-          ...stats,
-          phase: 'streaming',
-          firstTokenAt: stats.firstTokenAt || receivedAt,
-          lastTokenAt: receivedAt,
-          chunks: stats.chunks + 1,
-          chars: stats.chars + data.content.length,
-          // Text is arriving: whatever the source was waiting on has finished.
-          aliveNote: undefined,
-        }))
-      );
-
+    const unsubscribe = window.electronAPI.onStreamData((data) => {
       // Main persists remote text and publishes authoritative snapshots. Appending its raw
       // delta here too would duplicate text when request and response identities happen to match.
-      if (remoteTurnForRun(turnsRef.current, data.id)) return;
-      // Route by the response id, not by whichever conversation happens to be open. A turn keeps
-      // running in the background when the user reads another chat, and its prose must stay with
-      // the same message as its independently delivered tool anchors.
-      setThreads((prev) =>
-        prev.map((thread) => {
-          const messages = thread.messages;
-          const targetIndex = messages.findIndex(
-            (message) => message.id === data.id && message.role === 'assistant'
-          );
-          if (targetIndex < 0) return thread;
-          const target = messages[targetIndex];
-          const updated = {
-            ...target,
-            content: `${target.content}${data.content}`,
-            meta: target.meta && {
-              ...target.meta,
-              firstTokenAt: target.meta.firstTokenAt ?? receivedAt,
-              chunks: (target.meta.chunks ?? 0) + 1,
-            },
-          };
-
-          return {
-            ...thread,
-            messages: messages.map((message, index) => (index === targetIndex ? updated : message)),
-          };
-        })
-      );
+      const current = turnsRef.current;
+      const threadId = threadOf(current, data.id);
+      // While ownership is loading, any stream we did not start may already be in an arriving
+      // host snapshot. Let that snapshot supply the text instead of buffering a second copy.
+      const authoritative = !!remoteTurnForRun(current, data.id) || (!hydratedRef.current && !threadId);
+      streamDeltas.append(data.id, data.content, Date.now(), threadId, authoritative);
     });
-  }, [changeTurns]);
+    return () => { unsubscribe(); streamDeltas.cancel(); };
+  }, [streamDeltas]);
 
   // Thinking, which is not the answer and so does not enter the thread. Liveness is already
   // covered: every frame of it is an SSE frame, and those drive onChatAlive above.
@@ -1291,9 +1348,9 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     () => window.electronAPI.onReasoning((data) => {
       const turn = remoteTurnForRun(turnsRef.current, data.id);
       if (turn && !turn.runId) return;
-      reasoningStream.append(turn?.remote?.responseMessageId ?? data.id, data.content);
+      appendReasoning(turn?.remote?.responseMessageId ?? data.id, data.content);
     }),
-    [reasoningStream]
+    [appendReasoning]
   );
 
   useEffect(() => {
@@ -1409,6 +1466,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       // model is not capped to a small one's ceiling.
       accessMode: access.mode,
       useTools: selectedProvider.id !== HAG_SOURCE_ID,
+      ...(thinkingLevel ? { thinkingLevel } : {}),
     };
 
     // Reserved before the await below, and the ref leads the state, so a second submit into this
@@ -1447,6 +1505,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
         }));
       } finally {
         pendingDispatchRef.current.delete(assistantMessageId);
+        streamDeltas.flush(assistantMessageId);
         const finishedAt = Date.now();
         const steer = turnFor(turnsRef.current, activeThreadId).steer;
         if (steer?.runId === assistantMessageId && !steer.delivered) {
@@ -1458,7 +1517,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
         // The thinking itself stays out of the thread; how much of it there was does not, or a
         // turn that spent twelve minutes deliberating reads afterwards as twelve minutes of
         // nothing. See MessageMeta.reasoningTokens.
-        const thought = estimateReasoningTokens(reasoningStream.take(assistantMessageId));
+        const thought = estimateReasoningTokens(takeReasoning(assistantMessageId));
         setThreads((prev) =>
           prev.map((thread) =>
             thread.messages.some((message) => message.id === assistantMessageId)
@@ -1619,25 +1678,31 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   };
 
   const handleSteerNow = () => {
-    const pending = activeTurn.steer;
-    const threadId = activeThreadId;
-    if (!pending || !threadId) return;
-    void window.electronAPI.chat.steer(pending.runId, pending.note, true)
-      .then((accepted) => { if (!accepted) restoreSteerDraft(threadId, pending.runId, pending.note); })
+    const runId = activeTurn.runId;
+    if (!runId || !queuedGuidance) return;
+    void window.electronAPI.chat.steer(runId, queuedGuidance.text, true, queuedGuidance.id)
+      .then((accepted) => {
+        if (!accepted) showToast({ tone: 'info', title: 'Steering note changed',
+          body: 'Review the current steering note and try again.', key: 'chat-steering' });
+      })
       .catch((error) => {
-        restoreSteerDraft(threadId, pending.runId, pending.note);
         showToast({ tone: 'danger', title: 'Could not interrupt for steering',
           body: error instanceof Error ? error.message : String(error), key: 'chat-steering' });
       });
   };
 
-  const handleCancelSteer = () => {
-    const pending = activeTurn.steer;
-    if (!pending) return;
-    void window.electronAPI.chat.unsteer(pending.runId).then((cancelled) => {
-      if (cancelled) changeTurns((current) => dropSteer(current, pending.runId, { note: pending.note, delivered: false }));
-      else showToast({ tone: 'info', title: 'Steering already handed to the agent',
-        body: 'Send another correction to change direction.', key: 'steer-cancel' });
+  const handleCancelSteer = (edit = false) => {
+    const runId = activeTurn.runId;
+    const threadId = activeThreadId;
+    if (!runId || !threadId || !queuedGuidance) return;
+    void window.electronAPI.chat.unsteer(runId, queuedGuidance.id).then((cancelled) => {
+      if (cancelled) {
+        changeTurns((current) => dropSteer(current, runId, { note: queuedGuidance.text, delivered: false }));
+        if (edit) restoreSteerDraft(threadId, runId, queuedGuidance.text, false);
+      } else {
+        showToast({ tone: 'info', title: 'Steering note changed',
+          body: 'Review the current steering note and try again.', key: 'steer-cancel' });
+      }
     }).catch((error) => showToast({ tone: 'danger', title: 'Could not cancel steering',
       body: error instanceof Error ? error.message : String(error), key: 'steer-cancel' }));
   };
@@ -1716,7 +1781,6 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     An action that is left out is skipped by the loop, and the press carries on to the surface.
     `newChat` stays in both, because a new conversation is the application's, not the shell's.
   */
-  const lambdaSurface = surface === 'lambda';
   useDesktopHotkeys({
     newChat: handleNewThread,
     searchChats: lambdaSurface ? undefined : () => {
@@ -1775,7 +1839,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
 
   const handleSelectThread = (threadId: string) => {
     const thread = threads.find((candidate) => candidate.id === threadId);
-    if (thread) setActiveProjectId((current) => current === ALL_CHATS_PROJECT || sidebarDescendants(sidebarWorkspace.state, current).has(sidebarProjectForThread(sidebarWorkspace.state, thread)) ? current : sidebarProjectForThread(sidebarWorkspace.state, thread));
+    if (!thread) return;
+    setActiveProjectId((current) => current === ALL_CHATS_PROJECT || sidebarDescendants(sidebarWorkspace.state, current).has(sidebarProjectForThread(sidebarWorkspace.state, thread)) ? current : sidebarProjectForThread(sidebarWorkspace.state, thread));
     setActiveThreadId(threadId);
     setOpenSubagentId(null);
     setPage('chat');
@@ -1885,25 +1950,26 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     setThreads((prev) => (pin ? pinThread(prev, threadId, Date.now()) : unpinThread(prev, threadId)));
   };
 
-  const handleTogglePin = (message: Message) => {
-    if (!activeThread) return;
-
-    const existing = pinned.find((entry) => entry.threadId === activeThread.id && entry.messageId === message.id);
+  const pinnableThreadId = activeThread?.id;
+  const pinSourceName = resolvedProvider?.name ?? 'Unknown source';
+  const handleTogglePin = useCallback((message: Message) => {
+    if (!pinnableThreadId) return;
+    const existing = pinned.find((entry) => entry.threadId === pinnableThreadId && entry.messageId === message.id);
     if (existing) {
-      handleUnpin(existing.id);
+      setPinned((previous) => previous.filter((entry) => entry.id !== existing.id));
       return;
     }
 
     const entry: PinnedConversation = {
       id: crypto.randomUUID(),
-      threadId: activeThread.id,
+      threadId: pinnableThreadId,
       messageId: message.id,
       snippet: (message.content || (message.attachments ?? []).map((file) => file.name).join(', ')).slice(0, 120),
-      sourceName: resolvedProvider?.name ?? 'Unknown source',
+      sourceName: pinSourceName,
       createdAt: Date.now(),
     };
     setPinned((prev) => [entry, ...prev]);
-  };
+  }, [pinnableThreadId, pinned, pinSourceName]);
 
   const handleOpenPinned = (entry: PinnedConversation) => {
     const thread = threads.find((candidate) => candidate.id === entry.threadId);
@@ -2003,13 +2069,16 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
 
   const emptyState = !activeThread || activeThread.messages.length === 0;
   const panelFits = conversationWidth >= PANEL_MIN_AREA;
-  const panelShown = viewMode === 'transcript' && !emptyState && panelOpen && panelFits;
-  const panelWidth = conversationWidth >= 1000 ? 280 : 256;
+  const compactPanel = lambdaSurface && !panelFits;
+  const panelAvailable = viewMode === 'transcript' && !emptyState;
+  const panelShown = panelAvailable && (compactPanel ? compactPanelOpen : panelOpen && panelFits);
+  const panelWidth = compactPanel ? Math.min(256, Math.max(0, conversationWidth - PANEL_GUTTER))
+    : conversationWidth >= 1000 ? 280 : 256;
   const sheetWidth = conversationWidth >= 1100 ? 420 : 360;
   const sheetBeside = conversationWidth - sheetWidth - PANEL_GUTTER >= MIN_COLUMN_BESIDE_RUN;
   // The transcript makes room for whatever floats beside it, unless that would crush it; then a
   // run someone opened lies over the transcript until it is closed.
-  const insetRight = !panelShown
+  const insetRight = !panelShown || compactPanel
     ? 0
     : openSubagentId && sheetBeside
       ? sheetWidth + PANEL_GUTTER
@@ -2060,33 +2129,38 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       setImageEditorOpen,
       waitingOnAgents,
       activeWorkspace: workspace,
-      reasoning: reasoningStream.read,
+      reasoning: readReasoning,
       importedHistory: !!activeThread?.importedFrom,
     }),
     [assistant.name, showPreview, showSubagent, addImageDraft, resolvedProvider?.id, waitingOnAgents,
-      activeThread?.importedFrom, workspace, reasoningStream.read]
+      activeThread?.importedFrom, workspace, readReasoning]
   );
 
-  const renderConversation = (thread: Thread) => {
-    const messages = thread.messages.map(separateOperationalError).filter((message) =>
-      !isOperationalPlaceholder(message) || !!message.meta?.tools?.length || !!message.attachments?.length || !!message.meta?.voiceGuidance?.length || !!message.meta?.typedGuidance?.length);
-    const shared = { messages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
+  const visibleMessages = useMemo(
+    () => (activeThread?.messages ?? []).map(separateOperationalError).filter((message) =>
+      !isOperationalPlaceholder(message) || !!message.meta?.tools?.length || !!message.attachments?.length
+      || !!message.meta?.voiceGuidance?.length || !!message.meta?.typedGuidance?.length),
+    [activeThread?.messages],
+  );
+  const editMessage = useCallback((message: Message) => composerRef.current?.setText(message.content), []);
+  const renderConversation = (threadId: string) => {
+    const shared = { messages: visibleMessages, isStreaming: activeThreadIsStreaming, pinnedMessageIds };
     switch (viewMode) {
       case 'atlas':
-        return <AtlasView key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
+        return <AtlasView key={threadId} {...shared} onTogglePin={handleTogglePin} />;
       case 'research':
-        return <ResearchView key={thread.id} {...shared} />;
+        return <ResearchView key={threadId} {...shared} />;
       case 'code':
-        return <CodeView key={thread.id} messages={messages} />;
+        return <CodeView key={threadId} messages={visibleMessages} />;
       case 'flow':
-        return <FlowView key={thread.id} {...shared} onTogglePin={handleTogglePin} />;
+        return <FlowView key={threadId} {...shared} onTogglePin={handleTogglePin} />;
       default:
         return (
           <ChatHistory
-            key={thread.id}
+            key={threadId}
             {...shared}
             onTogglePin={handleTogglePin}
-            onEditMessage={(message) => composerRef.current?.setText(message.content)}
+            onEditMessage={editMessage}
             insetRight={insetRight}
           />
         );
@@ -2105,21 +2179,17 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     turn in flight nor speak -- two controls that exist, are reachable by keyboard, and had
     nowhere to appear.
   */
-  const steerElement = activeTurn.steer && activeTurn.steer.runId === activeTurn.runId ? (
+  const steerElement = visibleSteer ? (
     <div className="px-4">
-      <div className="mx-auto w-full max-w-3xl">
+      <fieldset className="mx-auto min-w-0 w-full max-w-3xl disabled:opacity-60" disabled={!queuedGuidance && !visibleSteer.delivered}>
         <PendingSteer
-          note={activeTurn.steer.note}
-          delivered={activeTurn.steer.delivered}
-          onEdit={() => {
-            const note = activeTurn.steer?.note ?? '';
-            handleCancelSteer();
-            composerRef.current?.setText(note);
-          }}
-          onCancel={handleCancelSteer}
+          note={visibleSteer.note}
+          delivered={visibleSteer.delivered}
+          onEdit={() => handleCancelSteer(true)}
+          onCancel={() => handleCancelSteer()}
           onSteerNow={handleSteerNow}
         />
-      </div>
+      </fieldset>
     </div>
   ) : null;
 
@@ -2180,6 +2250,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       />
       <div className="min-h-0 flex-1 overflow-auto">
         <Sidebar
+          assistantName={assistant.name}
           visibility={sidebarSections}
           threads={threads}
           projects={sidebarWorkspace.state.projects}
@@ -2242,6 +2313,9 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     providers={providers}
     providerId={resolvedProvider?.id ?? ''}
     modelId={selectedModel?.id ?? ''}
+    thinking={thinking && thinking.levels.length > 1
+      ? { levels: thinking.levels, description: thinking.description, value: thinkingLevel, onChange: changeThinkingLevel }
+      : undefined}
     onOpenModels={() => {
       setModelSelection(null);
       showModelLibrary();
@@ -2273,7 +2347,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
         });
     }}
     onSteer={handleSteer}
-    pendingSteer={!!activeTurn.steer && !activeTurn.steer.delivered}
+    pendingSteer={!!visibleSteer && !visibleSteer.delivered}
   />
   );
 
@@ -2310,7 +2384,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
             else leave();
           }}
           onOpenMemory={() => openSettings({ section: 'memory' })}
-          onOpenModels={() => showModelLibrary()}
+          onOpenModels={() => showModelLibrary(undefined, true)}
           workspacePath={workspace}
           botChatEnabled={!!publicBotChat?.enabled}
           onUseSkill={(name) => composeNewDraft(`$${name} `)}
@@ -2461,7 +2535,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     {
       id: 'universe',
       title: 'Universe',
-      says: 'The workbench this install is wearing, with Atoma alongside it.',
+      says: `Use the workbench with ${assistant.name} alongside it.`,
       /*
        * Atoma is passed as a callback rather than mounted inside the page: the conversation is
        * application state and where the panel sits is part of a universe's layout, so each side
@@ -2471,6 +2545,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       render: ({ leave, open }) => (
         <UniversePage
           onLeave={leave}
+          assistantName={assistant.name}
           // Code is a universe served by a page it already had. The switcher goes there rather
           // than assembling a worse copy of the Code tab out of generic panels.
           onOpenPage={(target) => open(target)}
@@ -2534,6 +2609,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
             one, and the gate is the page's own presence rather than a route.
           */}
           <Avatar
+            assistantName={assistant.name}
             source={{
               providerId: resolvedProvider?.id ?? '',
               model: selectedModel?.id ?? '',
@@ -2612,6 +2688,11 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     What the host hands Lambda. Built here, beside the legacy render, so the two interfaces
     cannot drift: there is one composer and one transcript, and both shells show that one.
   */
+  const coordinationControl = activeThread && window.electronAPI.chatCoordination ? {
+    open: coordinationOpen,
+    pending: coordinationPending.threadId === activeThread.id ? coordinationPending.count : 0,
+    onToggle: () => setCoordinationOpen((current) => !current),
+  } : undefined;
   const chatSurface: ChatSurface = {
     /*
       The conversation area, not only the messages.
@@ -2655,7 +2736,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
               workspace={access.directory}
               name={person?.name || null}
             />
-          ) : renderConversation(activeThread!)}
+          ) : renderConversation(activeThreadId)}
 
           {activeThread && !coordinationOpen && !emptyState && (
             <ConversationOverlay panelShown={panelShown} panelWidth={panelWidth} sheetWidth={sheetWidth}
@@ -2692,16 +2773,6 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     status: (
       <ChatHeader
         assistantName={assistant.name}
-        /*
-          The toggle for connected chats, which is only honest now that the panel it opens
-          renders in both shells. A button that opens nothing is worse than an absent one, so
-          while the panel was legacy-only this was deliberately left off.
-        */
-        coordination={activeThread && window.electronAPI.chatCoordination ? {
-          open: coordinationOpen,
-          pending: coordinationPending.threadId === activeThread.id ? coordinationPending.count : 0,
-          onToggle: () => setCoordinationOpen((current) => !current),
-        } : undefined}
         debug={{ open: debugOverlay, onToggle: toggleDebugOverlay }}
         stats={activeTurn.stats}
         inference={activeInferenceEvents[activeInferenceEvents.length - 1]?.metrics}
@@ -2711,7 +2782,6 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
         thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
         onRecover={activeThread?.messages.length ? openRecovery : undefined}
         source={activeTurn.runId ? activeTurn.source : resolvedProvider ?? null}
-        modelId={selectedModel?.id ?? ''}
         viewMode={viewMode}
         onChangeViewMode={handleChangeViewMode}
       />
@@ -2735,6 +2805,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       group: projectNames.get(thread.projectId),
     })),
     active: activeThreadId,
+    ready: hydrated,
     select: handleSelectThread,
     create: handleNewThread,
     rename: handleRenameThread,
@@ -2744,12 +2815,28 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     pin: handlePinThread,
     streaming: activeThreadIsStreaming,
     title: activeThread?.title || 'New conversation',
+    coordination: coordinationControl,
+    activityPanel: panelAvailable ? {
+      open: panelShown && !coordinationOpen,
+      toggle: () => {
+        if (coordinationOpen) {
+          setCoordinationOpen(false);
+          if (panelShown) return;
+        }
+        if (compactPanel) {
+          setCompactPanelOpen((open) => !open);
+          setOpenSubagentId(null);
+        } else handleTogglePanel();
+      },
+    } : undefined,
     view: {
       mode: viewMode,
       modes: CHAT_VIEW_MODES.map(({ id, label, description }) => ({ id, label, description })),
       set: (mode) => handleChangeViewMode(mode as ViewMode),
     },
     pages: hostPages,
+    navigation: surfaceNavigation,
+    openPage: (id) => navigatePage(id as AppPage),
   };
 
   if (surface === 'lambda') {
@@ -2800,6 +2887,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
         </aside>}
         <div className={sidebarOpen ? 'flex shrink-0' : 'hidden'}>
         <LeftRail
+          assistantName={assistant.name}
           onCollapse={() => setSidebarOpen(false)}
           threads={threads}
           workspace={sidebarWorkspace}
@@ -2843,11 +2931,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
                 <>
                   <ChatHeader
                     assistantName={assistant.name}
-                    coordination={activeThread && window.electronAPI.chatCoordination ? {
-                      open: coordinationOpen,
-                      pending: coordinationPending.threadId === activeThread.id ? coordinationPending.count : 0,
-                      onToggle: () => setCoordinationOpen((current) => !current),
-                    } : undefined}
+                    coordination={coordinationControl}
                     debug={{ open: debugOverlay, onToggle: toggleDebugOverlay }}
                     stats={activeTurn.stats}
                     inference={activeInferenceEvents[activeInferenceEvents.length - 1]?.metrics}
@@ -2857,7 +2941,6 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
                     thread={activeThread ? { id: activeThread.id, title: activeThread.title } : null}
                     onRecover={activeThread?.messages.length ? openRecovery : undefined}
                     source={activeTurn.runId ? activeTurn.source : resolvedProvider ?? null}
-                    modelId={selectedModel?.id ?? ''}
                     viewMode={viewMode}
                     onChangeViewMode={handleChangeViewMode}
                     panel={

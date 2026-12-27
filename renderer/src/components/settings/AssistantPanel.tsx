@@ -13,7 +13,7 @@ export function AssistantFields({ value, onChange, disabled = false }: {
     <label className="block">
       <span className="mb-1 block text-xs font-medium text-ink">Assistant name</span>
       <input className={field} value={value.name} maxLength={ASSISTANT_NAME_LIMIT} disabled={disabled}
-        onChange={(event) => onChange({ ...value, name: event.target.value })} placeholder="Antimatter" />
+        onChange={(event) => onChange({ ...value, name: event.target.value })} placeholder={DEFAULT_ASSISTANT.name} />
     </label>
     <label className="block">
       <span className="mb-1 block text-xs font-medium text-ink">Personality and working style</span>
@@ -25,7 +25,7 @@ export function AssistantFields({ value, onChange, disabled = false }: {
   </div>;
 }
 
-export function AssistantPanel({ onOpenSetup }: { onOpenSetup?: () => void }) {
+export function AssistantPanel({ onOpenSetup, onOpenRemoteSettings }: { onOpenSetup?: () => void; onOpenRemoteSettings?: () => void }) {
   const [saved, setSaved] = useState<AssistantSettings | null>(null);
   const [draft, setDraft] = useState<AssistantSettings>({ ...DEFAULT_ASSISTANT });
   const [busy, setBusy] = useState(false);
@@ -74,5 +74,12 @@ export function AssistantPanel({ onOpenSetup }: { onOpenSetup?: () => void }) {
       {changed && <button type="button" disabled={busy} onClick={() => setDraft(saved!)} className="rounded-md border border-line px-3 py-1.5 text-xs text-ink-2">Undo</button>}
       <button type="button" disabled={!changed || busy || !draft.name.trim()} onClick={() => void save()} className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-on-primary disabled:opacity-50">{busy ? 'Saving…' : 'Save assistant'}</button>
     </div>
+    {onOpenRemoteSettings && <section aria-labelledby="atoma-host-title" className="mt-5 flex flex-wrap items-start justify-between gap-2 border-t border-line pt-4">
+      <div className="min-w-48 flex-1">
+        <h4 id="atoma-host-title" className="text-xs font-medium text-ink">Atoma Host</h4>
+        <p className="mt-1 text-xs leading-relaxed text-ink-3">Configure Remote connections and pair a device before running this installation as a Linux service.</p>
+      </div>
+      <button type="button" onClick={onOpenRemoteSettings} className="rounded-md border border-line px-3 py-1.5 text-xs text-ink-2 hover:bg-surface-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60">Open Remote settings</button>
+    </section>}
   </div>;
 }

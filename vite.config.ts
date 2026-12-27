@@ -49,7 +49,8 @@ export default defineConfig({
               // bufferutil and utf-8-validate are ws's optional native speedups. ws requires
               // them inside a try/catch and falls back to its JavaScript path, so leaving them
               // unresolved is correct — bundling refuses outright if they are not listed here.
-              external: ['electron', 'node-pty', 'bufferutil', 'utf-8-validate'],
+              // OpenCode imports use the built-in SQLite module from Electron's Node runtime.
+              external: ['electron', 'node:sqlite', 'node-pty', 'bufferutil', 'utf-8-validate'],
             },
           },
         },

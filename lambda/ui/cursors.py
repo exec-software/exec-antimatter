@@ -30,7 +30,7 @@ CROSS = ('M12 4 v16 M4 12 h16 M9.5 6.5 L12 4 L14.5 6.5 M9.5 17.5 L12 20 L14.5 17
          'M6.5 9.5 L4 12 L6.5 14.5 M17.5 9.5 L20 12 L17.5 14.5')
 COL = 'M12 3 v10 M8.5 5 L6 8 L8.5 11 M15.5 5 L18 8 L15.5 11'
 ROW = 'M3 12 h10 M5 8.5 L8 6 L11 8.5 M5 15.5 L8 18 L11 15.5'
-SE = 'M5.5 5.5 L14.5 14.5 M5.5 10.5 v-5 h5 M14.5 9.5 v5 h-5'
+SW = 'M14.5 5.5 L5.5 14.5 M14.5 10.5 v-5 h-5 M5.5 9.5 v5 h5'
 
 def build(field, ink, accent, accent_ink):
     arrow_default = (f"<path d='{ARROW}' fill='{field}' stroke='{ink}' stroke-width='1.3' "
@@ -49,13 +49,13 @@ def build(field, ink, accent, accent_ink):
         'held': (svg(24, 24, held), 12, 12),
         'col': (svg(24, 16, stroked(COL, field, ink)), 12, 8),
         'row': (svg(16, 24, stroked(ROW, field, ink)), 8, 12),
-        'se': (svg(20, 20, stroked(SE, field, ink)), 10, 10),
+        'sw': (svg(20, 20, stroked(SW, field, ink)), 10, 10),
     }
 
 NAMES = {'default': ('--lam-cursor', 'default'), 'pointer': ('--lam-cursor-live', 'pointer'),
          'text': ('--lam-cursor-text', 'text'), 'move': ('--lam-cursor-move', 'move'),
          'held': ('--lam-cursor-held', 'grabbing'), 'col': ('--lam-cursor-col', 'col-resize'),
-         'row': ('--lam-cursor-row', 'row-resize'), 'se': ('--lam-cursor-se', 'se-resize')}
+         'row': ('--lam-cursor-row', 'row-resize'), 'sw': ('--lam-cursor-sw', 'sw-resize')}
 
 def block(theme):
     out = []

@@ -1,14 +1,17 @@
 # Connected chats
 
-Open **Connected chats** in a chat header to connect it to another chat using the same selected project folder. Each connection grants both sessions access to the other's visible user and assistant messages and permission to send attributed notes. The connection persists until you disconnect the pair. Sidebar groups do not establish a shared project; both chats must have explicitly selected the same folder.
+Open **Connected chats** from the Lambda transcript controls or the classic chat header. Search the eligible titles to find a chat using the same selected project folder, then choose **Connect**. Each connection grants both sessions access to the other's visible user and assistant messages and permission to send attributed notes. The connection lasts until you disconnect the pair. Eligibility comes from each chat's explicitly selected working folder.
 
 After connecting, ask an agent to coordinate relevant project work with the other chat. Its tools are:
 
-- `list_connected_chats`: discover connected sessions and whether they are running.
-- `read_chat`: read a bounded page of visible conversation text.
-- `send_chat_message`: send a note under Ask first or Full access. Read only can read connected history but cannot send.
+- `search_chats` finds matching titles and recent message excerpts in the current chat and directly connected chats. Results include chat IDs and, for excerpts, message IDs.
+- `list_connected_chats` shows connected peers and whether they're working.
+- `read_chat` reads a page of visible conversation text, including older messages beyond the search window.
+- `send_chat_message` queues an attributed note under Ask first or Full access. Read only permits searching and reading.
 
-The connection is the standing permission, so individual reads and messages do not prompt again. Agents cannot create connections. Delegated subagents, scheduled work, orchestration jobs, and remote clients do not inherit a desktop chat's connection.
+For example, ask “Search our connected chats for the importer failure, find who is working on it, and send the relevant chat my latest reproduction.” Use the Connections panel to add a missing peer. Search matches literal text without regard to case and returns up to 32 results. It checks the most recent 64 visible messages in each searched chat, up to 256 messages total. Search a specific connected chat to narrow the scope, or use `read_chat` to page through its older messages.
+
+The connection is the standing permission, so individual searches, reads, and messages use that grant. Only a person can create a link in the desktop panel. Delegated subagents, scheduled work, orchestration jobs, and phone-controlled turns stay outside these grants.
 
 An active recipient receives notes between steps, without interrupting a tool or replacing human steering. An idle chat keeps its notes queued. Open its connections panel and choose **Continue with notes**, or send an ordinary message, to resume it. Continuing with notes preserves an unsent composer draft. Sending a note never starts an idle model or waits indefinitely for a reply.
 

@@ -73,6 +73,7 @@ export function Stage() {
       className="absolute inset-0"
       style={{ zIndex: 50, background: 'rgb(var(--lam-field))' }}
       data-lam-stage={stage.mode}
+      data-preview-occluder="stacked"
     >
       {found.map((molecule, index) => (
         <Staged

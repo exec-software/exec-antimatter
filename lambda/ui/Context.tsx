@@ -13,7 +13,7 @@
  * selected it, which is why a division you had made was so hard to get rid of again.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type CommandContext, commands } from '../core/commands';
+import { type Command, type CommandContext, commands } from '../core/commands';
 
 /** Where the menu was asked for, and what it is about. */
 export interface ContextTarget {
@@ -48,14 +48,10 @@ export function ContextMenu({ at, context, onCommand, onClose, onMore }: Props) 
   const [place, setPlace] = useState({ left: at.x, top: at.y });
   const [cursor, setCursor] = useState(0);
 
-  const about = commands().filter((command) => command.subject && command.available(context));
-  /* What you clicked first. A card sits inside a region, so both can apply at once and the
-     closer of the two is the one you meant. */
-  const shown = [
-    ...about.filter((command) => command.subject === 'card'),
-    ...about.filter((command) => command.subject === 'cell'),
-  ];
-  if (!at.card) shown.splice(0, shown.length, ...about.filter((command) => command.subject === 'cell'));
+  const subjects: Command['subject'][] = [at.card ? 'card' : 'core'];
+  if (at.cell) subjects.push('cell');
+  const available = commands().filter((command) => command.available(context));
+  const shown = subjects.flatMap((subject) => available.filter((command) => command.subject === subject));
 
   /*
     Kept on screen. A menu opened near the right edge would otherwise run off it, and the one
@@ -87,9 +83,13 @@ export function ContextMenu({ at, context, onCommand, onClose, onMore }: Props) 
 
   const onKey = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
-    if (event.key === 'ArrowDown') { event.preventDefault(); setCursor((n) => Math.min(n + 1, shown.length - 1)); }
-    if (event.key === 'ArrowUp') { event.preventDefault(); setCursor((n) => Math.max(n - 1, 0)); }
-    if (event.key === 'Enter' && shown[cursor]) {
+    const move = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (move) {
+      event.preventDefault();
+      box.current?.focus();
+      setCursor((n) => Math.max(0, Math.min(n + move, shown.length - 1)));
+    }
+    if (event.key === 'Enter' && event.target === event.currentTarget && shown[cursor]) {
       event.preventDefault();
       onCommand(shown[cursor].id);
       onClose();
@@ -99,19 +99,20 @@ export function ContextMenu({ at, context, onCommand, onClose, onMore }: Props) 
   return (
     /* The catcher, so a click anywhere else dismisses without needing a listener on the world. */
     <div
-      className="absolute inset-0 z-[70]"
+      className="absolute inset-0 z-[120]"
       onMouseDown={onClose}
-      onContextMenu={(event) => { event.preventDefault(); onClose(); }}
+      onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); onClose(); }}
     >
       <div
         ref={box}
         className="absolute flex w-[232px] flex-col py-1"
+        data-preview-occluder="true"
         tabIndex={-1}
         onKeyDown={onKey}
         /* A menu that outlives what it is about is a menu that acts on the wrong thing. */
         onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) onClose(); }}
         onMouseDown={(event) => event.stopPropagation()}
-        onContextMenu={(event) => event.preventDefault()}
+        onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
         style={{
           left: place.left, top: place.top,
           background: 'rgb(var(--lam-field))',
@@ -131,6 +132,7 @@ export function ContextMenu({ at, context, onCommand, onClose, onMore }: Props) 
             className="block w-full px-3 py-1.5 text-left"
             style={index === cursor ? { background: 'rgb(var(--lam-line) / 0.16)' } : undefined}
             onMouseEnter={() => setCursor(index)}
+            onFocus={() => setCursor(index)}
             onClick={() => { onCommand(command.id); onClose(); }}
           >
             <span className="text-[12px] lam-ink">{command.title}</span>

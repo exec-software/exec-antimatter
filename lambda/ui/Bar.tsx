@@ -31,7 +31,7 @@ import { shellControls, shellRevision, subscribeShell } from './shell';
 import { attentionRevision, currentNotices, subscribeAttention } from './attention';
 import { APP_MIME } from './apps';
 import { carry } from './ghost';
-import { WindowKeys, dragRegion, noDragRegion, useWindowFrame } from './WindowFrame';
+import { WindowGrip, WindowKeys, noDragRegion, useWindowFrame } from './WindowFrame';
 import {
   ArrangementsIcon, BellIcon, CloseRegionIcon, CommandsIcon, HomeIcon, InstrumentsIcon,
   ReactorIcon, RedoIcon, SettingsIcon, SnapIcon, SplitAcrossIcon, SplitDownIcon, UndoIcon,
@@ -63,7 +63,7 @@ function Key({ onClick, title, active, disabled, app, children }: {
         carry(event, title.replace(/ \(.*$/, ''));
       } : undefined}
       onClick={onClick}
-      className="flex h-6 w-6 items-center justify-center disabled:opacity-25"
+      className="flex h-6 w-6 shrink-0 items-center justify-center disabled:opacity-25"
       style={{
         color: active ? 'rgb(var(--lam-accent))' : 'rgb(var(--lam-ink-dim))',
         background: active ? 'rgb(var(--lam-accent) / 0.1)' : 'transparent',
@@ -76,11 +76,11 @@ function Key({ onClick, title, active, disabled, app, children }: {
 }
 
 const Rule = () => (
-  <span className="mx-1 h-4 w-px shrink-0" style={{ background: 'rgb(var(--lam-line) / 0.3)' }} />
+  <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 self-center" style={{ background: 'rgb(var(--lam-line) / 0.3)' }} />
 );
 
 /**
- * The window's own buttons, when no chrome bar is carrying them.
+ * The window's drag handle and buttons, when no chrome bar is carrying them.
  *
  * Window controls belong to the window, not to any card. Putting them on a bar card would make
  * the card that closes the application something you could drag anywhere, roll up, or delete --
@@ -96,9 +96,9 @@ export function WindowCorner() {
   if (!frame.custom || !frame.state) return null;
   return (
     <div
-      className="absolute right-0 top-0 z-[60] flex items-center gap-0.5 px-1 py-0.5"
-      style={{ ...noDragRegion, background: 'rgb(var(--lam-field) / 0.7)' }}
+      className="lam-window-corner lam-window-drag absolute right-0 top-0 z-[60] flex items-stretch gap-0.5 px-1 py-0.5"
     >
+      <WindowGrip />
       <WindowKeys state={frame.state} action={(name) => void frame.action(name)} Key={Key} />
     </div>
   );
@@ -129,22 +129,16 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
   const notices = currentNotices();
   const standing = notices.length;
   const loudest = notices.some((notice) => notice.level === 'alert') ? 'alert' : 'notice';
+  const windowState = chrome && frame.custom ? frame.state : null;
+  const title = (
+    <span className="lam-dim mr-2 max-w-[14ch] shrink-0 truncate tracking-[0.16em]">
+      {lattice.name.toUpperCase()}
+    </span>
+  );
 
-  return (
-    <header
-      className="relative z-40 flex shrink-0 items-center gap-0.5 overflow-x-auto px-2 py-1 text-[11px]"
-      style={{
-        ...(chrome ? { borderBottom: '1px solid rgb(var(--lam-line) / 0.2)', ...dragRegion } : {}),
-      }}
-      onDoubleClick={(event) => {
-        if (chrome && frame.custom && !(event.target as HTMLElement).closest('button,select')) {
-          void frame.action('toggle-maximize');
-        }
-      }}
-    >
-      <span className="lam-dim mr-2 max-w-[14ch] truncate" style={{ letterSpacing: '0.16em' }}>
-        {lattice.name.toUpperCase()}
-      </span>
+  const controls = (
+    <>
+      {!windowState && title}
 
       {/*
         Home. Leftmost of the controls because it is the broadest of them: everything else in the
@@ -232,6 +226,7 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
           {cell?.kind === 'tile' && (
             <select
               className="bg-transparent text-[11px] lam-dim outline-none"
+              style={noDragRegion}
               title="An order this region keeps, rather than one you keep restoring"
               value={cell.rule?.heading ? `${cell.rule.sort}:headed` : cell.rule?.sort ?? 'placed'}
               onChange={(event) => {
@@ -252,13 +247,13 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
         </>
       )}
 
-      <span className="ml-auto" />
+      <span aria-hidden="true" className={windowState ? 'lam-window-drag flex-1 self-stretch' : 'ml-auto'} />
       {/*
         The layer selector. Named rather than iconic, because switching into wiring is the one
         control here that changes what the surface *is for*, and an unlabelled glyph would make
         that a thing you discover by accident.
       */}
-      <div className="mr-1 flex items-center gap-px" role="group" aria-label="Layer">
+      <div className="mr-1 flex shrink-0 items-center gap-px" style={noDragRegion} role="group" aria-label="Layer">
         {LAYERS.map((option) => (
           <button
             key={option}
@@ -323,10 +318,21 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
       <Key onClick={() => summon('settings')} app="settings" title="Settings" active={settingsOpen}>
         <SettingsIcon />
       </Key>
-      {chrome && frame.custom && frame.state && (
+    </>
+  );
+
+  return (
+    <header
+      className={`relative z-40 flex min-w-0 shrink-0 items-stretch gap-0.5 px-2 py-1 text-[11px]${windowState ? ' lam-window-drag' : ''}`}
+      style={chrome ? { borderBottom: '1px solid rgb(var(--lam-line) / 0.2)' } : undefined}
+    >
+      {windowState && <WindowGrip>{title}</WindowGrip>}
+      {/* Preserve the scroll area at narrow widths. The spacer supplies its own drag region. */}
+      <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" style={noDragRegion}>{controls}</div>
+      {windowState && (
         <>
           <Rule />
-          <WindowKeys state={frame.state} action={(name) => void frame.action(name)} Key={Key} />
+          <WindowKeys state={windowState} action={(name) => void frame.action(name)} Key={Key} />
         </>
       )}
 
@@ -338,7 +344,7 @@ export function Bar({ chrome = false }: { chrome?: boolean }) {
         <div
           role="alert"
           className="absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 px-2 py-1 text-[10px] lam-accent"
-          style={{ background: 'rgb(var(--lam-field))', border: '1px solid rgb(var(--lam-accent) / 0.5)' }}
+          style={{ ...noDragRegion, background: 'rgb(var(--lam-field))', border: '1px solid rgb(var(--lam-accent) / 0.5)' }}
           onClick={clearRefusal}
         >
           {refusal}

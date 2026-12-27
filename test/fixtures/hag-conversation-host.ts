@@ -77,7 +77,7 @@ export function createProviderHost(
       expected.messages.find((message) => message.role === 'assistant')!.content = partial + '\n\n' + suffix;
     }
     const body = JSON.parse(String(init?.body));
-    assert.deepEqual(body, { ...expected, stream: true });
+    assert.deepEqual(body, { ...expected, stream: true, return_progress: true });
     active.wire = body;
     const record = active, turn = active.turn;
     assert.ok(init?.signal && !init.signal.aborted, 'the loop must pass a live abort signal to fetch');

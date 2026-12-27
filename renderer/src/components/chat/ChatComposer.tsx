@@ -22,6 +22,7 @@ import { AccessMenu } from './AccessMenu';
 import { AttachmentChip } from './AttachmentChip';
 import { clipboardImageFiles, readAttachmentFiles, skippedAttachmentNote } from '../../lib/attachments';
 import { ModelPicker } from './ModelPicker';
+import { ThinkingControl, type ThinkingControlProps } from '../layout/ThinkingControl';
 
 interface Props {
   /** Returns true only after the turn has been accepted into the conversation. */
@@ -46,6 +47,8 @@ interface Props {
   modelId: string;
   /** Opens the central Model Library, where selection and configuration live together. */
   onOpenModels: () => void;
+  /** A thinking override for the chat's next turn. Omit it when the selected model has no control. */
+  thinking?: Omit<ThinkingControlProps, 'disabled'>;
   access: AccessSettings;
   accessError?: string;
   onChangeAccess: (settings: AccessSettings) => void;
@@ -118,6 +121,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
     providerId,
     modelId,
     onOpenModels,
+    thinking,
     access,
     accessError,
     onChangeAccess,
@@ -252,6 +256,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
   );
 
   useEffect(() => {
+    // Older browsers use the legacy measurement. Electron can size the field during normal layout.
+    if (globalThis.CSS?.supports('field-sizing', 'content')) return;
     const textarea = textareaRef.current;
     if (!textarea) return;
     textarea.style.height = 'auto';
@@ -413,10 +419,12 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
             placeholder={steering ? pendingSteer ? 'Replace the queued steering note…' : 'Steer the model — sent at its next step' : placeholder}
             rows={1}
             disabled={disabled && !steering}
+            style={{ fieldSizing: 'content', minHeight: 'calc(1lh + 1rem)', maxHeight: MAX_TEXTAREA_HEIGHT }}
             className="block w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-sm text-ink placeholder:text-ink-3 focus:outline-none disabled:opacity-60"
           />
 
-          <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
+          <div className={`flex min-w-0 items-center gap-1 px-2 pb-2 ${thinking?.levels.some((level) => level !== 'default')
+            ? '[container:composer-thinking-tools/inline-size]' : ''}`}>
             <input ref={fileInputRef} type="file" multiple hidden onChange={handleFiles} />
             <button
               type="button"
@@ -447,6 +455,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(function ChatC
                 disabled={streaming}
                 onOpen={onOpenModels}
               />
+              {thinking && <ThinkingControl {...thinking} disabled={streaming} />}
               {onVoice && <button type="button" onClick={onVoice} aria-label={voiceActive ? 'Open active voice controls' : 'Open live voice'}
                 aria-pressed={voiceActive} title={voiceActive ? 'Voice active' : 'Live voice'}
                 className={`${iconButtonClass} ${voiceActive ? 'bg-primary/15 text-primary' : ''}`}><Mic size={17} /></button>}

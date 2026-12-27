@@ -56,6 +56,7 @@ import co.antimatter.app.domain.AppDestination
 import co.antimatter.app.domain.ConnectionPhase
 import co.antimatter.app.domain.Conversation
 import co.antimatter.app.domain.ThreadKey
+import co.antimatter.app.domain.WorkspaceCapability
 import co.antimatter.app.ui.theme.ClayAccent
 import co.antimatter.app.ui.theme.ClayBorder
 import co.antimatter.app.ui.theme.ClayPrimary
@@ -165,6 +166,15 @@ fun AppDrawer(
             }
             val pinned = matches.filter { it.pinned }
             val projects = state.projects.filter { query.isEmpty() || it.name.contains(query, ignoreCase = true) }
+            val onlineChatHosts = remember(state.workspaces) {
+                state.workspaces.filter {
+                    it.phase == ConnectionPhase.ONLINE && !it.isPreview && !it.requiresPairing &&
+                        WorkspaceCapability.CHAT in it.capabilities
+                }.mapTo(hashSetOf()) { it.id }
+            }
+            val workingThreads = state.activeTurns.keys.filterTo(hashSetOf()) {
+                it.hostId != null && it.hostId in onlineChatHosts
+            }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -173,7 +183,8 @@ fun AppDrawer(
                 if (pinned.isNotEmpty()) {
                     item { DrawerSectionLabel("Pinned") }
                     items(pinned, key = { "pinned:${it.threadKey.hostId}:${it.threadKey.threadId}" }) { conversation ->
-                        ConversationRow(conversation, conversation.threadKey == state.activeConversationKey, onSelectConversation)
+                        val key = conversation.threadKey
+                        ConversationRow(conversation, key == state.activeConversationKey, key in workingThreads, onSelectConversation)
                     }
                 }
 
@@ -231,7 +242,8 @@ fun AppDrawer(
                     matches.filterNot { it.pinned }.sortedByDescending { it.updatedAtMillis },
                     key = { "recent:${it.threadKey.hostId}:${it.threadKey.threadId}" },
                 ) { conversation ->
-                    ConversationRow(conversation, conversation.threadKey == state.activeConversationKey, onSelectConversation)
+                    val key = conversation.threadKey
+                    ConversationRow(conversation, key == state.activeConversationKey, key in workingThreads, onSelectConversation)
                 }
             }
 
@@ -298,17 +310,25 @@ private fun DrawerSectionLabel(label: String) {
 private fun ConversationRow(
     conversation: Conversation,
     selected: Boolean,
+    working: Boolean,
     onSelect: (ThreadKey) -> Unit,
 ) {
     NavigationDrawerItem(
         label = {
             Column {
-                Text(
-                    conversation.title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        conversation.title,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (working) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(color = ClayAccent, shape = CircleShape, modifier = Modifier.size(7.dp)) {}
+                    }
+                }
                 Text(
                     conversation.project,
                     maxLines = 1,
@@ -326,6 +346,8 @@ private fun ConversationRow(
             unselectedContainerColor = Color.Transparent,
             unselectedTextColor = ClayTextMuted,
         ),
-        modifier = Modifier.padding(horizontal = 8.dp),
+        modifier = Modifier.padding(horizontal = 8.dp).semantics {
+            if (working) stateDescription = "Working"
+        },
     )
 }

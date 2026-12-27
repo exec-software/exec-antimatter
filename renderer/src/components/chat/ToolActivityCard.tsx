@@ -1,9 +1,9 @@
-import { useId, useRef, useState } from 'react';
+import { memo, useId, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, CircleSlash, ShieldAlert, TriangleAlert, X } from 'lucide-react';
 import { toolActivitySummary } from '../../lib/transcript';
 import type { ToolActivity } from '../../types';
 import { AtomIndicator } from '../status/AtomIndicator';
-import { useConversationUi } from './conversationUi';
+import { useConversationUi, type ConversationUi } from './conversationUi';
 import { InlineImage } from './InlineImage';
 import { useToolApproval } from './toolApproval';
 
@@ -38,8 +38,14 @@ const compactPreview = (result?: string): string => {
   return singleLine.length > 180 ? `${singleLine.slice(0, 179)}\u2026` : singleLine;
 };
 
-export function ToolActivityCard({ activity, isActive }: Props) {
+export function ToolActivityCard(props: Props) {
   const { openPreview } = useConversationUi();
+  return <ToolActivityCardContent {...props} openPreview={openPreview} />;
+}
+
+const ToolActivityCardContent = memo(function ToolActivityCardContent({ activity, isActive, openPreview }: Props & {
+  openPreview: ConversationUi['openPreview'];
+}) {
   const [open, setOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const approval = useToolApproval(activity, isActive, () =>
@@ -230,4 +236,4 @@ export function ToolActivityCard({ activity, isActive }: Props) {
       )}
     </div>
   );
-}
+});

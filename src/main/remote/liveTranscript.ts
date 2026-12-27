@@ -77,10 +77,10 @@ export class RemoteLiveTranscript {
     for (const [runId, reply] of this.replies) if (!ids.has(reply.threadId)) this.replies.delete(runId);
   }
 
-  checkpoint(threadId: string, messages: readonly Pick<RemoteMessageProjection, 'id' | 'content' | 'finishedAt'>[]): void {
+  checkpoint(lookup: (threadId: string, messageId: string) => Pick<RemoteMessageProjection, 'content' | 'finishedAt'> | undefined): void {
     for (const [runId, reply] of this.replies) {
-      if (reply.threadId !== threadId || !reply.finished) continue;
-      const stored = messages.find((message) => message.id === reply.message.id);
+      if (!reply.finished) continue;
+      const stored = lookup(reply.threadId, reply.message.id);
       if (stored?.finishedAt !== undefined && stored.content.startsWith(reply.message.content)) this.replies.delete(runId);
     }
   }

@@ -58,6 +58,38 @@ export interface ChatTranscriptPage {
   truncated: boolean;
 }
 
+export const MAX_CHAT_SEARCH_QUERY_LENGTH = 128;
+export const MAX_CHAT_SEARCH_RESULTS = 32;
+
+export interface SearchableChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: number;
+}
+
+export interface ChatSearchOptions {
+  chatId?: string;
+  limit?: number;
+  expectedLinkId?: string;
+}
+
+export interface ChatSearchMatch {
+  threadId: string;
+  title: string;
+  running: boolean;
+  messageId?: string;
+  role?: SearchableChatMessage['role'];
+  createdAt?: number;
+  excerpt?: string;
+}
+
+export interface ChatSearchResult {
+  matches: ChatSearchMatch[];
+  /** The result limit or a bounded transcript scan left some history unexamined. */
+  truncated: boolean;
+}
+
 export interface ChatCoordinationClaimOptions {
   limit?: number;
   maxChars?: number;

@@ -7,14 +7,12 @@
  * Two full shells must never be alive at once — both would subscribe to the same stores and both
  * would think they owned the window.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { storedUnderEitherName } from './renamed';
 // Importing the plugin barrel is what puts the builtin plugins in the registry; the legacy shell
 // does the same. Without it Lambda adopts an empty list and the Reactor holds only native atoms.
 import '../../renderer/src/plugins';
-import { PluginHostProvider, usePluginHost, usePluginRegistry } from '../../renderer/src/plugins/host';
-import type { AppPage } from '../../renderer/src/types';
-import type { PluginActionContext } from '../../renderer/src/plugins/types';
+import { usePluginHost, usePluginRegistry } from '../../renderer/src/plugins/host';
 import { Album } from './Album';
 import { ContextMenu, type ContextTarget } from './Context';
 import { APP_MIME, type BarApp, appFor } from './apps';
@@ -55,7 +53,7 @@ function pageOf(lattice: Lattice, card: string | null): readonly string[] {
   if (!found || !isField(found.cell)) return [];
   return found.cell.placements.map((placement) => placement.molecule.id);
 }
-import { atomSpec } from './registry';
+import { atomSpec, catalogue, subscribeCatalogue } from './registry';
 import { actionFor } from '../core/keys';
 import { Bar, WindowCorner } from './Bar';
 import { publishShell } from './shell';
@@ -71,6 +69,7 @@ import { Views } from './Views';
 import { registerNativeAtoms } from './atoms';
 import { adoptPluginToolWindows } from './registry';
 import { adoptHostPages } from './host-pages';
+import { atomForHostNavigation, planHostNavigation, type NavigationRequest } from './host-navigation';
 import { adoptPluginActions } from './plugin-commands';
 import { useChatSurface } from '../../renderer/src/chatSurface';
 import { installPluginPackages } from './plugin-packages';
@@ -78,6 +77,7 @@ import './theme.css';
 
 const THEME_KEY = 'antimatter.lambda.theme';
 const SNAP_KEY = 'antimatter.lambda.snap';
+type CoreOverlay = 'palette' | 'launcher' | 'arrangements' | 'settings' | 'personalize';
 
 function useTheme() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
@@ -133,19 +133,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   useEffect(installShipped, []);
   const [instruments, setInstruments] = useState(false);
 
-  const [settings, setSettings] = useState(false);
-
-  /*
-    One inlay at a time.
-    Settings and Arrangements both lay themselves into the desktop at the same depth, so two open
-    at once read as one page ghosting through another -- which is not a stacking bug to be fixed
-    with a z-index, it is two things claiming the same surface. The desktop shows one set of its
-    own controls at a time.
-  */
-  const showSettings = (open: boolean) => { setSettings(open); if (open) setViews(false); };
-  const showViews = (open: boolean) => { setViews(open); if (open) setSettings(false); };
+  const [overlay, setOverlay] = useState<CoreOverlay | null>(null);
   const store = useLatticeStore();
-  const { lattice, dispatch, dispatchQuietly, undo, redo, canUndo, canRedo, replace, flick, views: shelf } = store;
+  const { lattice, dispatch, dispatchAll, dispatchQuietly, undo, redo, canUndo, canRedo, replace, flick, views: shelf } = store;
 
   /*
     How many presses of the album chord there have been.
@@ -208,26 +198,46 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   const [selected, setSelected] = useState<string | null>(null);
   /** The card the properties pane is about: the last one touched. See LAM-0005. */
   const [card, setCard] = useState<string | null>(null);
-  const [reactor, setReactor] = useState(false);
-  const [palette, setPalette] = useState(false);
   /** Where a right-click landed, and on what. Null when no menu is open. */
   const [menu, setMenu] = useState<ContextTarget | null>(null);
+  const toggleOverlay = useCallback((next: CoreOverlay) => {
+    setMenu(null);
+    setOverlay((open) => open === next ? null : next);
+  }, []);
   /** The entry showing in the side pane, when that is how this person wants them. */
   const [pane, setPane] = useState<BarApp | null>(null);
+  const [panes, setPanes] = useState(storedPanes);
   // Read once: changing how long the window waits should not depend on a live settings channel
   // that does not exist yet, and a reload is already how Lambda picks up its other choices.
-  const [views, setViews] = useState(false);
   const [idleAfter] = useState(idleSeconds);
   const idle = useIdle(idleAfter);
 
+  const navigate = useCallback((request: NavigationRequest, specs: ReturnType<typeof catalogue>) => {
+    const spec = atomForHostNavigation(request, specs);
+    if (!spec) return false;
+    const { operations, card } = planHostNavigation(latestLattice.current, request, spec, crypto.randomUUID());
+    const error = operations.length ? dispatchAll(operations) : null;
+    if (!error) {
+      setCard(card);
+      setOverlay(null);
+      setMenu(null);
+      setPane(null);
+    }
+    return true;
+  }, [dispatchAll]);
+
+  const navigation = useChatSurface()?.navigation;
+  const handledNavigation = useRef<typeof navigation>();
+  const specs = useSyncExternalStore(subscribeCatalogue, catalogue, catalogue);
+  useEffect(() => {
+    if (navigation && handledNavigation.current !== navigation && navigate(navigation, specs)) {
+      handledNavigation.current = navigation;
+    }
+  }, [navigation, navigate, specs]);
+
   const place = useCallback((atom: string) => {
-    if (!selected) return;
-    const stamp = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
-    dispatch({
-      kind: 'place-molecule', cell: selected,
-      molecule: { id: `m-${stamp}`, atoms: [{ id: `a-${stamp}`, atom, props: {} }] },
-    });
-  }, [selected, dispatch]);
+    navigate({ kind: 'atom', id: atom, cell: selected ?? undefined }, catalogue());
+  }, [navigate, selected]);
 
   /*
     Pinning: the summoned screen becomes a card, and stops being summoned.
@@ -258,7 +268,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
    * three loose cards would be the kit argument misapplied.
    */
   const summon = useCallback((app: BarApp, at?: { x: number; y: number }) => {
-    if (storedPanes() && !at) { setPane(app); return; }
+    setOverlay(null);
+    setMenu(null);
+    if (panes && !at) { setPane((open) => open?.id === app.id ? null : app); return; }
     const field = firstFieldOf(lattice);
     if (!field) return;
     const first = atomSpec(app.atoms[0]);
@@ -287,7 +299,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     // In free mode the page is the work, so the card lands into it rather than fading up.
     if (!staged && !at) markEmplaced(id);
     setPane(null);
-  }, [lattice, dispatch]);
+  }, [lattice, dispatch, panes]);
 
   const pinToDesktop = useCallback((atom: string) => {
     const field = firstFieldOf(lattice);
@@ -309,10 +321,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         height,
       },
     });
-    setPalette(false);
-    showViews(false);
-    showSettings(false);
-    setReactor(false);
+    setOverlay(null);
   }, [lattice, dispatch]);
 
   /**
@@ -368,18 +377,20 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     The strip, the edges and the page are Lambda's; the inside of a card is not.
   */
   const openMenu = useCallback((event: React.MouseEvent) => {
+    if (event.defaultPrevented || overlay || idle) return;
     const target = event.target as HTMLElement | null;
     if (!target) return;
     if (target.closest('.lam-hosted, input, textarea, [contenteditable="true"]')) return;
 
     const host = event.currentTarget.getBoundingClientRect();
     const cell = target.closest('[data-lam-cell]')?.getAttribute('data-lam-cell') ?? null;
-    const held = target.closest('[data-lam-card]')?.getAttribute('data-lam-card') ?? null;
+    const cardTarget = target.closest<HTMLElement>('[data-lam-card], [data-lam-card-frame]');
+    const held = cardTarget?.dataset.lamCard ?? cardTarget?.dataset.lamCardFrame ?? null;
     event.preventDefault();
     if (cell) setSelected(cell);
     if (held) setCard(held);
     setMenu({ x: event.clientX - host.left, y: event.clientY - host.top, cell, card: held });
-  }, [setSelected, setCard]);
+  }, [overlay, idle]);
 
   const runCommand = useCallback((id: string) => {
     const command = commands().find((entry) => entry.id === id);
@@ -390,11 +401,12 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     switch (effect.shell) {
       case 'undo': undo(); break;
       case 'redo': redo(); break;
-      case 'reactor': setReactor(true); break;
+      case 'reactor': setOverlay('launcher'); break;
       /* Toggled against what is actually on the surface, not against a remembered flag: a flag
          and the page disagree the moment anything else places a card. */
       case 'clear-surface': dispatch({ kind: 'clear-surface', cleared: !anyCleared(lattice) }); break;
-      case 'views': showViews(true); break;
+      case 'views': setOverlay('arrangements'); break;
+      case 'personalize': setOverlay('personalize'); break;
       case 'next-arrangement': flickTo(1); break;
       case 'previous-arrangement': flickTo(-1); break;
       case 'theme': onTheme(); break;
@@ -439,7 +451,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!shouldHandle(event)) return;
+      if (event.defaultPrevented || idle || !shouldHandle(event)) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       const action = actionFor(event, keymap);
       if (!action) return;
       /*
@@ -451,8 +464,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
       */
       event.preventDefault();
       switch (action) {
-        case 'palette': setPalette((open) => !open); break;
-        case 'arrangements': showViews(!views); break;
+        case 'palette': toggleOverlay('palette'); break;
+        case 'arrangements': toggleOverlay('arrangements'); break;
         /*
           One step along the shelf, with the switcher to say where that was. The overview is for
           choosing; this is for going back to the one you were in a minute ago, which is most of
@@ -460,8 +473,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         */
         case 'forward': flickTo(1); break;
         case 'back': flickTo(-1); break;
-        case 'launcher': setReactor((open) => !open); break;
-        case 'settings': showSettings(!settings); break;
+        case 'launcher': toggleOverlay('launcher'); break;
+        case 'settings': toggleOverlay('settings'); break;
         case 'instruments': if (developer) setInstruments((open) => !open); break;
         case 'wiring': {
           const next = layer === 'wiring' ? 'desktop' : 'wiring';
@@ -482,12 +495,10 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         case 'leave':
           /* The menu sits over everything, so it is the first thing leaving should leave. */
           if (menu) setMenu(null);
-          else if (palette) setPalette(false);
-          else if (reactor) setReactor(false);
-          else if (views) showViews(false);
           else if (instruments) setInstruments(false);
-          else if (settings) setSettings(false);
-          else dispatch({ kind: 'unstage-molecule', molecule: null });
+          else if (overlay) setOverlay(null);
+          else if (pane) setPane(null);
+          else if (lattice.stage) dispatch({ kind: 'unstage-molecule', molecule: null });
           break;
         case 'stage': if (selected) dispatch({ kind: 'stage-molecule', molecule: selected }); break;
         case 'home': goHome(); break;
@@ -498,8 +509,8 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch, keymap, views, settings, developer, layer, selected, lattice, undo, redo, flickTo,
-      palette, reactor, instruments, menu, goHome]);
+  }, [dispatch, keymap, overlay, developer, layer, selected, lattice, undo, redo, flickTo,
+      instruments, menu, pane, idle, goHome, toggleOverlay]);
 
 
   /*
@@ -582,16 +593,15 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
   );
 
   /*
-    What the bar can do, published for whichever bar is drawing -- the chrome one, or a card on
-    the desktop. During render rather than in an effect: a bar card mounting in the same commit
-    would otherwise draw one frame with no controls behind it.
+    Publish the committed controls before paint. Subscribers may render in response, so publishing
+    during render lets one component update another before the Core has committed.
   */
-  publishShell({
-    openPalette: () => setPalette(true),
-    openViews: () => showViews(true),
-    openLauncher: () => setReactor((open) => !open),
-    openSettings: () => showSettings(!settings),
-    settingsOpen: settings,
+  useLayoutEffect(() => publishShell({
+    openPalette: () => setOverlay('palette'),
+    openViews: () => setOverlay('arrangements'),
+    openLauncher: () => toggleOverlay('launcher'),
+    openSettings: () => toggleOverlay('settings'),
+    settingsOpen: overlay === 'settings',
     toggleInstruments: () => setInstruments((open) => !open),
     instrumentsOpen: instruments,
     developer,
@@ -617,12 +627,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
     pin: pinToDesktop,
     pinned: (atom) => visibleAtom(lattice, atom),
     summon: (id, at) => { const app = appFor(id); if (app) summon(app, at); },
-    panes: storedPanes(),
-    /* Stored rather than held in state: it is a habit, not part of any arrangement. The
-       re-render that makes the toggle show its new value comes from the pane closing or from
-       the next shell render, which is every render. */
-    setPanes: (next) => { storePanes(next); if (!next) setPane(null); setPane((open) => open); },
-  });
+    panes,
+    setPanes: (next) => { storePanes(next); setPanes(next); if (!next) setPane(null); },
+  }));
 
   /*
     Is there a bar I can *see*? If so the chrome one stands down.
@@ -685,7 +692,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         <Background />
         <CellView cell={lattice.root} />
         {layer === 'wiring' && <Wiring lattice={lattice} />}
-        <Launcher open={reactor} onClose={() => setReactor(false)} target={selected} focused={card} />
+        <Launcher open={overlay === 'launcher'} onClose={() => setOverlay(null)} onPlaceAtom={place} focused={card} />
         {developer && instruments && harness && (
           <Instruments harness={harness} onClose={() => setInstruments(false)} />
         )}
@@ -696,8 +703,9 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
         */}
         <Notices present={present} />
         <Settings
-          open={settings}
-          onClose={() => showSettings(false)}
+          open={overlay === 'settings' || overlay === 'personalize'}
+          view={overlay === 'personalize' ? 'personalize' : 'settings'}
+          onClose={() => setOverlay(null)}
           theme={theme}
           onTheme={onTheme}
           motion={motion}
@@ -710,18 +718,13 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
           onKeymap={(next) => { setKeymap(next); storeKeymap(next); }}
           onLegacy={() => { void returnToLegacy(); }}
         />
-        <Views open={views} onClose={() => showViews(false)} />
+        <Views open={overlay === 'arrangements'} onClose={() => setOverlay(null)} />
         {/* A report on the flick, not a control: it takes no clicks and fades on its own. */}
         <Album at={flicked} />
-        {idle && (
-          <Screensaver>
-            <CellView cell={lattice.root} />
-            <Stage />
-          </Screensaver>
-        )}
+        {idle && <Screensaver />}
         <Palette
-          open={palette}
-          onClose={() => setPalette(false)}
+          open={overlay === 'palette'}
+          onClose={() => setOverlay(null)}
           context={context}
           onCommand={runCommand}
           onPlaceAtom={place}
@@ -733,7 +736,7 @@ function Surface({ theme, onTheme, motion, onMotion, snapMode, onSnapMode }: {
             context={context}
             onCommand={runCommand}
             onClose={() => setMenu(null)}
-            onMore={() => setPalette(true)}
+            onMore={() => setOverlay('palette')}
           />
         )}
       </main>
@@ -746,7 +749,7 @@ export function LambdaShell() {
   const [motion, setMotion] = useState<MotionMode>(() => storedMotion());
   const chooseMotion = (next: MotionMode) => { setMotion(next); storeMotion(next); };
   const [snapMode, chooseSnapMode] = useSnapMode();
-  const { plugins } = usePluginRegistry();
+  const registry = usePluginRegistry();
 
   /*
     Native atoms first, then the panels, then a package for each plugin that brought any. A
@@ -760,7 +763,7 @@ export function LambdaShell() {
     registerNativeAtoms();
     adoptPluginToolWindows();
     installPluginPackages();
-  }, [plugins]);
+  }, [registry.plugins]);
 
   /*
     The application's own screens, adopted the same way its panels are.
@@ -786,34 +789,10 @@ export function LambdaShell() {
     whenever the plugin registry changes, which is when plugins are installed, enabled or
     switched off -- the commands go with them.
   */
-  const pluginRegistry = usePluginRegistry();
   const pluginHost = usePluginHost();
   useEffect(() => {
-    adoptPluginActions(pluginRegistry, pluginHost);
-  }, [pluginRegistry, pluginHost]);
-
-  /**
-   * A partial shell context, honestly partial.
-   *
-   * The legacy shell builds this from state Lambda does not have yet — the open conversation, the
-   * chosen workspace, the configured sources. Adapted panels therefore mount against empty values
-   * and most will show their own empty state, which is the correct thing for them to do. Wiring
-   * this up properly is what turns chat into atoms, and that is the next piece of work, not
-   * something to fake here.
-   */
-  const context = useMemo<PluginActionContext>(() => ({
-    shell: {
-      workspace: null,
-      conversation: null,
-      sources: { providers: [], activeProviderId: '', activeModelId: '' },
-      selectProvider: () => {},
-      openPage: () => {},
-      openModelLibrary: () => {},
-    },
-    page: 'chat' as AppPage,
-    openToolWindow: () => {},
-    openPluginSettings: () => {},
-  }), []);
+    adoptPluginActions(registry, pluginHost);
+  }, [registry, pluginHost]);
 
   return (
     <div
@@ -821,18 +800,16 @@ export function LambdaShell() {
       data-lambda-theme={theme}
       data-lambda-motion={motion}
     >
-      <PluginHostProvider context={context}>
-        <LatticeProvider>
-          <Surface
-            theme={theme}
-            onTheme={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}
-            motion={motion}
-            onMotion={chooseMotion}
-            snapMode={snapMode}
-            onSnapMode={chooseSnapMode}
-          />
-        </LatticeProvider>
-      </PluginHostProvider>
+      <LatticeProvider>
+        <Surface
+          theme={theme}
+          onTheme={() => chooseTheme(theme === 'dark' ? 'light' : 'dark')}
+          motion={motion}
+          onMotion={chooseMotion}
+          snapMode={snapMode}
+          onSnapMode={chooseSnapMode}
+        />
+      </LatticeProvider>
     </div>
   );
 }

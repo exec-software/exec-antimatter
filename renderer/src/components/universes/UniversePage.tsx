@@ -39,6 +39,7 @@ import {
 } from '../../../../src/api/universes';
 import { isOpen } from '../../../../src/api/universeLicences';
 import { DEFAULT_UNIVERSE_ID } from '../../../../src/api/universeCatalog';
+import { DEFAULT_ASSISTANT } from '../../../../src/api/setup';
 import { MoviePanel, Pane } from './MoviePanels';
 import { useProduction, useProductions, useRenderQueue, useUniverses } from './useUniverses';
 import { beginDrag } from '../../plugins/drag';
@@ -80,6 +81,7 @@ interface Props {
    */
   onOpenPage: (page: string) => void;
   onManageConnections?: () => void;
+  assistantName?: string;
   /**
    * The floating assistant, supplied as a render callback rather than an element.
    *
@@ -261,7 +263,7 @@ function GeneratorPanel({ generators, onChanged, providers, connectionError, onM
   </div></Pane>;
 }
 
-export function UniversePage({ onLeave, onOpenPage, onManageConnections, atoma }: Props) {
+export function UniversePage({ onLeave, onOpenPage, onManageConnections, assistantName = DEFAULT_ASSISTANT.name, atoma }: Props) {
   const { universes, ready, error, patchLayout, refresh } = useUniverses();
   const [activeId, setActiveId] = useState<string>(DEFAULT_UNIVERSE_ID);
   const [imageContext, setImageContext] = useState('Image workbench');
@@ -652,13 +654,14 @@ export function UniversePage({ onLeave, onOpenPage, onManageConnections, atoma }
               <button
                 type="button"
                 onClick={() => toggleAtoma(!atomaOpen)}
+                aria-pressed={atomaOpen}
                 title="The conversation you had open, over this workbench"
-                className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] transition ${
+                className={`flex max-w-36 items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] transition ${
                   atomaOpen ? 'bg-primary/10 text-primary' : 'text-ink-2 hover:bg-surface-3 hover:text-ink'
                 }`}
               >
-                <Atom size={13} />
-                Atoma
+                <Atom size={13} className="shrink-0" />
+                <span className="truncate">{assistantName}</span>
               </button>
             )}
             <button

@@ -26,15 +26,21 @@ read particle.types
 !!! Antimatter's.
 
 !!! The settings file, under the home directory.
-public settings-path returns text begin paragraph
+public particle-state-home returns text begin paragraph
     consider nil.std.system::get_environment_variable with name being "ANTIMATTER_HOME"
-        when Option.Some holding stated then give stated plus "/particle.nildata"
+        when Option.Some holding stated then begin block
+            when stated does not equal "" then give stated end when
+        end block
         otherwise evaluate 0
     end consider
     consider nil.std.system::get_environment_variable with name being "HOME"
-        when Option.Some holding home then give home plus "/.antimatter/particle.nildata"
-        otherwise give ".antimatter/particle.nildata"
+        when Option.Some holding home then give home plus "/.antimatter"
+        otherwise give ".antimatter"
     end consider
+end paragraph
+
+public settings-path returns text begin paragraph
+    give (particle-state-home with nothing) plus "/particle.nildata"
 end paragraph
 
 !!! The profile Particle uses when there is no settings file.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareMarkdownFragment } from '../renderer/src/lib/markdown';
+import { prepareMarkdownFragment, prepareMarkdownFragments } from '../renderer/src/lib/markdown';
 import {
   buildTranscriptParts,
   mergeToolActivity,
@@ -276,6 +276,22 @@ test('keeps both sides of a tool boundary inside their fenced code language', ()
 test('does not add synthetic fences to ordinary prose slices', () => {
   const content = 'Before.\n\n- one\n- two\n\nAfter.';
   assert.equal(prepareMarkdownFragment(content, 8, content.length), content.slice(8));
+});
+
+test('preserves CRLF fences while scanning several tool boundaries in one pass', () => {
+  const content = ['Before.', '~~~~ts', 'const first = 1;', 'const second = 2;', '~~~~', 'Done.'].join('\r\n');
+  const first = content.indexOf('const first');
+  const second = content.indexOf('const second');
+  const end = content.indexOf('Done.');
+  assert.deepEqual(prepareMarkdownFragments(content, [
+    { start: 0, end: first }, { start: first, end: second },
+    { start: second, end }, { start: end, end: content.length },
+  ]), [
+    'Before.\r\n~~~~ts\r\n~~~~',
+    '~~~~ts\nconst first = 1;\r\n~~~~',
+    '~~~~ts\nconst second = 2;\r\n~~~~\r\n',
+    'Done.',
+  ]);
 });
 
 test('anchors past the end of the text stay a sequence instead of piling up at the end', () => {

@@ -95,13 +95,19 @@ must never start a second inference run or repeat a tool side effect:
 
 - start a turn;
 - cancel a turn;
-- steer a live turn;
+- queue steering for a live turn, promote a queued note, or cancel it;
 - resolve one approval.
 
 The host owns active-turn identity for both desktop and phone submissions. A paired device may
 control a desktop-owned turn in the permitted project; a phone-owned turn remains restricted to
 its originating device. Project membership comes from the current conversation, including for
 desktop submissions that do not carry a remote project ID.
+
+Steering queues at the agent's next step by default. Hosts advertising
+`supportsSteeringControls` expose steering receipts on the assistant message. **Steer now** and
+**Cancel steering** target the queued note's ID. A control for a note that has already changed
+leaves the current queue intact and prompts the phone to refresh. If a mobile note was accepted
+but the turn ended before delivery, the phone restores it to the draft and keeps any newer text.
 
 Each conversation keeps a host-owned, canonical workspace binding. Selecting a different chat
 does not change that binding or its confirmation. Existing chats recover the exact workspace from
@@ -173,6 +179,12 @@ new session's state or cursor.
 Host snapshots include text and tool activity already emitted at their cursor, even before a
 desktop renderer checkpoint. Mobile-owned text batches are flushed before projection; failed
 persistence returns a retryable error instead of a snapshot that silently skips text.
+
+Bootstrap also includes `chatAlerts`. The pending approval list contains only actions this
+paired device can resolve. Recent successful reply receipts carry a sequence in the snapshot's
+event epoch so Android can recover an alert skipped during resynchronization. These entries
+carry conversation and request identities without prompt text or tool details. Android alerts
+are opt-in and use the same paired connection while background monitoring is active.
 
 Optional `context.updated.inference` and `activeTurns[].inference` carry the current request round,
 phase, elapsed time, and reported token counters. Prompt progress includes the cached prefix in

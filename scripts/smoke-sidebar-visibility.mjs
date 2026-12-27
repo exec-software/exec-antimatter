@@ -65,8 +65,10 @@ if (!process.versions.electron) {
       let snapshot = await snap();
       for (const label of ['Agents', 'Memory', 'Tools', 'Skills', 'Plugins', 'Models', 'Orchestrator', "What's New", 'Customize sidebar']) assert.ok(!snapshot.buttons.includes(label), `${label} moved to Settings`);
       assert.deepEqual(snapshot.sectionRows.Recent, ['native', 'second', 'third']);
+      assert.match(snapshot.text, /Atoma: Local reply/);
       assert.deepEqual(snapshot.sectionRows['Codex chats'], []);
       await click('Toggle Codex chats'); assert.deepEqual((await snap()).sectionRows['Codex chats'], ['codex']);
+      assert.match((await snap()).text, /Assistant: Imported reply/);
       const originalImports = snapshot.threads.filter(thread => thread.importedFrom);
 
       // All sections support pointer reordering; context-menu Move up is the keyboard alternative.

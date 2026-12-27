@@ -5,17 +5,17 @@
 <h2>Commands</h2>
 <table>
   <tr><th>Command</th><th>What it does</th></tr>
-  <% for command in commands %>
+<% for command in commands %>
   <tr><td><code><%= command.spelling %></code></td><td><%= command.purpose %></td></tr>
-  <% end %>
+<% end %>
 </table>
 
 <h2>Inside a conversation</h2>
 <table>
   <tr><th>Typed</th><th>What it does</th></tr>
-  <% for slash in slashes %>
+<% for slash in slashes %>
   <tr><td><code><%= slash.spelling %></code></td><td><%= slash.purpose %></td></tr>
-  <% end %>
+<% end %>
 </table>
 
 <h2>Keys</h2>
@@ -25,6 +25,17 @@
   <tr><td><code><%= key.spelling %></code></td><td><%= key.purpose %></td></tr>
   <% end %>
 </table>
+
+<h2>Shared chats</h2>
+<p>
+  Keep Antimatter desktop running under the same user account and profile as Particle. Run
+  <code>particle chats</code> to find a chat ID, then <code>particle resume &lt;id&gt;</code> to open
+  it. Inside Particle, use <code>/chats</code> to list chats and <code>/open &lt;id&gt;</code> to
+  switch. Without an ID, <code>particle resume</code> and <code>/open</code> pick the most recently
+  updated chat if its reply was interrupted. Otherwise, they pick the active desktop chat or fall
+  back to the most recently updated chat. Particle uses its configured model while continuing the
+  shared transcript. Saved turns are available on desktop and on phones paired to that desktop.
+</p>
 
 <h2>Settings</h2>
 <p>

@@ -14,9 +14,7 @@ import type { HostPage } from '../../renderer/src/chatSurface';
 import { packages, install, uninstall, type Package } from '../core/packages';
 import { HostPageCard } from './atoms/pages';
 import { registerAtom } from './registry';
-
-/** One id scheme, in one place, because the card and the registration must agree. */
-export const atomIdForPage = (page: string): string => `antimatter.page.${page}`;
+import { atomIdForPage } from './host-navigation';
 
 const PACKAGE_ID = 'antimatter.screens';
 

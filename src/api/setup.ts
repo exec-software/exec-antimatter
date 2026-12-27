@@ -4,7 +4,13 @@ export interface AssistantSettings {
   personality: string;
 }
 
-export const DEFAULT_ASSISTANT: Readonly<AssistantSettings> = Object.freeze({ name: 'Antimatter', personality: '' });
+/** Fallback for existing installations and fields omitted from older setup records. */
+export const LEGACY_ASSISTANT: Readonly<AssistantSettings> = Object.freeze({ name: 'Antimatter', personality: '' });
+export const DEFAULT_ASSISTANT: Readonly<AssistantSettings> = Object.freeze({
+  name: 'Atoma',
+  personality: 'Work alongside the user as an energetic, practical engineering colleague. Turn requests into concrete next steps, follow through, and verify the result. ' +
+    'Share meaningful progress and call out blockers early. State assumptions that affect the work, and respect the active permissions and required approvals.',
+});
 export const ASSISTANT_NAME_LIMIT = 60;
 export const ASSISTANT_PERSONALITY_LIMIT = 4000;
 
@@ -46,8 +52,11 @@ export function validateAssistantPatch(value: unknown): Partial<AssistantSetting
 
 /** A separate block keeps personal style distinct from tool policy and model capabilities. */
 export function renderAssistantIdentity(settings: AssistantSettings): string {
-  if (settings.name === DEFAULT_ASSISTANT.name && !settings.personality) return '';
+  if (settings.name === LEGACY_ASSISTANT.name && !settings.personality) return '';
+  const introduction = settings.name === DEFAULT_ASSISTANT.name && settings.personality === DEFAULT_ASSISTANT.personality
+    ? 'Use this default working style.'
+    : 'The user has chosen this personality and working style for you:';
   return `Your name is ${JSON.stringify(settings.name)}. You are the user's main assistant in Antimatter.` +
-    (settings.personality ? `\nThe user has chosen this personality and working style for you:\n${settings.personality}` : '') +
+    (settings.personality ? `\n${introduction}\n${settings.personality}` : '') +
     '\nThis identity does not change your available tools, permissions, or the role assigned to a specialist agent.';
 }

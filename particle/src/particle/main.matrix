@@ -9,9 +9,11 @@ read nil.std.system.environment
 read nil.std.system.std_sys
 read particle.types
 read particle.settings
+read particle.history
 read particle.provider
 read particle.commands
 read particle.chat
+read particle.presentation
 
 !!! Antimatter: Particle -- the command line.
 !!!
@@ -34,6 +36,10 @@ VERSION returns text begin paragraph
     give "0.1.0"
 end paragraph
 
+print-chat-text receives printed as text returns nothing begin paragraph
+    evaluate nil.std.io::writeln with s being (particle::presented-chat-text with content being printed, multiline being true)
+end paragraph
+
 !!! What `particle help` prints.
 usage returns text begin paragraph
     give begin text
@@ -41,6 +47,8 @@ usage returns text begin paragraph
 
           particle                    talk to the model, on a surface
           particle ask <question>     one answer, as plain text
+          particle chats              list chats from the running Antimatter app
+          particle resume [id]        open a shared chat or resume an interrupted one
           particle models             what the server is holding
           particle doctor             check the settings and the server
           particle settings           where the settings live, and write them if absent
@@ -59,8 +67,9 @@ open-session returns Result of Session, text begin paragraph
         when Result.Error holding why then give Result.Error holding why
         when Result.Ok holding chosen then
             give Result.Ok holding (build particle.Session with
-                turns being [], profile being chosen, started-at being 0,
-                tokens-sent being 0, last-error being "")
+                turns being [], transcript-generation being 0, profile being chosen, started-at being 0,
+                tokens-sent being 0, last-error being "",
+                history being (particle::empty-shared-history with nothing))
         otherwise give Result.Error holding "the settings neither loaded nor failed"
     end consider
 end paragraph
@@ -94,11 +103,11 @@ run-ask receives talk as Session, asked as text returns number begin paragraph
     evaluate particle::add-turn with talk being talk, role being "user", content being asked, pending being false
     consider particle::ask with talk being talk
         when Result.Error holding why then begin block
-            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            evaluate print-chat-text with printed being ("particle: " plus why)
             give 1
         end block
         when Result.Ok holding answered then begin block
-            evaluate nil.std.io::writeln with s being answered
+            evaluate print-chat-text with printed being answered
             give 0
         end block
         otherwise give 1
@@ -109,7 +118,7 @@ end paragraph
 run-models receives talk as Session returns number begin paragraph
     consider particle::list-models with chosen being (talk.profile)
         when Result.Error holding why then begin block
-            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            evaluate print-chat-text with printed being ("particle: " plus why)
             give 1
         end block
         when Result.Ok holding cards then begin block
@@ -118,7 +127,8 @@ run-models receives talk as Session returns number begin paragraph
             repeat while scan is less than count
                 value card as ModelCard is cards at scan
                 value here is when (card.id) equals (talk.profile.model) give "* " otherwise give "  " end when
-                evaluate nil.std.io::writeln with s being (here plus (card.id))
+                evaluate nil.std.io::writeln with s being
+                    (here plus (particle::presented-chat-text with content being (card.id), multiline being false))
                 set scan to scan plus 1
             end repeat
             give 0
@@ -134,19 +144,19 @@ end paragraph
 !!! read back. A doctor that prints the settings it loaded has not checked
 !!! anything.
 run-doctor receives talk as Session returns number begin paragraph
-    evaluate nil.std.io::writeln with s being ("settings file  " plus (particle::settings-path with nothing))
-    evaluate nil.std.io::writeln with s being ("server         " plus (talk.profile.host) plus ":" plus (formatted "{talk.profile.port}"))
+    evaluate print-chat-text with printed being ("settings file  " plus (particle::settings-path with nothing))
+    evaluate print-chat-text with printed being ("server         " plus (talk.profile.host) plus ":" plus (formatted "{talk.profile.port}"))
 
     variable named as text is talk.profile.model
     when (nil.std.text::length with s being named) equals 0 then
         set named to "(none chosen)"
     end when
-    evaluate nil.std.io::writeln with s being ("model          " plus named)
+    evaluate print-chat-text with printed being ("model          " plus named)
 
     evaluate nil.std.io::writeln with s being ""
     consider particle::list-models with chosen being (talk.profile)
         when Result.Error holding why then begin block
-            evaluate nil.std.io::writeln with s being ("the server did not answer: " plus why)
+            evaluate print-chat-text with printed being ("the server did not answer: " plus why)
             evaluate nil.std.io::writeln with s being "Particle cannot do anything without it. Check that it is running and that the host and port above are right."
             give 1
         end block
@@ -167,7 +177,7 @@ run-doctor receives talk as Session returns number begin paragraph
                 give 1
             end when
             when found equals false then
-                evaluate nil.std.io::writeln with s being ("the chosen model is not one of them: " plus (talk.profile.model))
+                evaluate print-chat-text with printed being ("the chosen model is not one of them: " plus (talk.profile.model))
                 give 1
             end when
             evaluate nil.std.io::writeln with s being "the chosen model is one of them"
@@ -183,15 +193,15 @@ end paragraph
 run-settings returns number begin paragraph
     consider particle::write-settings-if-absent with nothing
         when Result.Error holding why then begin block
-            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            evaluate print-chat-text with printed being ("particle: " plus why)
             give 1
         end block
         when Result.Ok holding written then begin block
             when (nil.std.text::length with s being written) is greater than 0 then
-                evaluate nil.std.io::writeln with s being ("written  " plus written)
+                evaluate print-chat-text with printed being ("written  " plus written)
             end when
             when (nil.std.text::length with s being written) equals 0 then
-                evaluate nil.std.io::writeln with s being ("already there  " plus (particle::settings-path with nothing))
+                evaluate print-chat-text with printed being ("already there  " plus (particle::settings-path with nothing))
             end when
             give 0
         end block
@@ -203,7 +213,7 @@ end paragraph
 run-surface receives talk as Session returns number begin paragraph
     consider particle::run-chat with talk being talk
         when Result.Error holding why then begin block
-            evaluate nil.std.io::writeln with s being ("particle: " plus why)
+            evaluate print-chat-text with printed being ("particle: " plus why)
             !!! The common one, said plainly: a surface in a pipe is not a
             !!! thing, and `ask` is what the person wanted.
             consider nil.std.io::is_output_terminal with nothing
@@ -220,6 +230,38 @@ run-surface receives talk as Session returns number begin paragraph
         end block
         otherwise give 0
     end consider
+end paragraph
+
+run-history-command receives talk as Session, word as text, wanted as text returns number begin paragraph
+    value problem is particle::connect-shared-history with talk being talk
+    when problem does not equal "" then
+        evaluate print-chat-text with printed being ("particle: " plus problem)
+        give 1
+    end when
+    when word equals "chats" then
+        consider particle::list-shared-chats with talk being talk
+            when Result.Error holding why then begin block
+                evaluate print-chat-text with printed being ("particle: " plus why)
+                give 1
+            end block
+            when Result.Ok holding chats then begin block
+                evaluate print-chat-text with printed being chats
+                give 0
+            end block
+            otherwise give 1
+        end consider
+    end when
+    when word equals "resume" then
+        consider particle::open-shared-chat with talk being talk, wanted being wanted
+            when Result.Error holding why then begin block
+                evaluate print-chat-text with printed being ("particle: " plus why)
+                give 1
+            end block
+            when Result.Ok then evaluate 0
+            otherwise give 1
+        end consider
+    end when
+    give run-surface with talk being talk
 end paragraph
 
 main returns number begin paragraph
@@ -246,7 +288,7 @@ main returns number begin paragraph
 
     consider open-session with nothing
         when Result.Error holding why then begin block
-            evaluate nil.std.io::writeln with s being why
+            evaluate print-chat-text with printed being why
             give 2
         end block
         when Result.Ok holding talk then begin block
@@ -267,11 +309,12 @@ main returns number begin paragraph
                 give run-doctor with talk being talk
             end when
 
-            when (nil.std.text::length with s being word) equals 0 then
-                give run-surface with talk being talk
+            when word equals "" or word equals "chats" or word equals "resume" then
+                give run-history-command with talk being talk, word being word,
+                    wanted being (rest-of-line with after being 1)
             end when
 
-            evaluate nil.std.io::writeln with s being ("particle: no such command: " plus word)
+            evaluate print-chat-text with printed being ("particle: no such command: " plus word)
             evaluate nil.std.io::writeln with s being (usage with nothing)
             give 2
         end block

@@ -164,6 +164,19 @@ test('desktop remote host binds pinned HTTPS, pairs once, authenticates, and rej
   assert.equal(bootstrap.status, 200);
   assert.equal((bootstrap.body.workspace as { id: string }).id, host.workspace().id);
 
+  const originalCursor = host.cursorFor(pairedDevice.id);
+  const awake = await host.configure({ keepAwake: true });
+  assert.equal(awake.keepAwake, true);
+  assert.equal(awake.running, true);
+  assert.deepEqual(host.cursorFor(pairedDevice.id), originalCursor, 'power policy keeps the live event stream');
+
+  const ambiguousThread = await httpsJson({
+    port,
+    path: '/v1/bootstrap?threadId=first&threadId=second',
+    authorization: `Bearer ${credential.token}`,
+  });
+  assert.equal(ambiguousThread.status, 400);
+
   const replay = await httpsJson({
     port,
     path: '/v1/pair',

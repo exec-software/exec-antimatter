@@ -27,6 +27,11 @@ The Android companion provides the mobile application shell and its remote-host 
 
 - conversation drawer with Pinned, Projects, and Recent sections;
 - chronological transcript with tool activity anchored beside the assistant text that caused it;
+- chats open at the newest message. Scrolling up pauses live following until you return to the
+  bottom or tap **Jump to latest message**;
+- **Find in chat** searches messages and typed steering notes in the open conversation and jumps
+  to individual matches, including inside a long reply;
+- quick access to a new chat in the title bar and **Copy latest reply** in the conversation menu;
 - explicit allow-once/decline controls for approval-gated tool activity;
 - one unified composer with access and model controls;
 - local suggested follow-ups that insert editable text only, never send automatically or replace
@@ -42,18 +47,20 @@ The Android companion provides the mobile application shell and its remote-host 
   cursor-based event replay;
 - remote host/project/model/conversation bootstrap plus host-issued create, select, model-change,
   rename, pin, and confirmed delete operations, with revision checks and authoritative updates;
-- live remote turns with text, liveness, tools, approvals, stop, and steering/follow-up;
+- live remote turns with text, liveness, tools, approvals, stop, and steering. Steering queues at
+  the agent's next step. Supported hosts also let you steer now, edit, or cancel a queued note and
+  show whether the note reached the agent;
 - reported prefill progress, cached tokens, and newly processed tokens, retained across reconnects;
 - serialized snapshot recovery after event gaps, retryable network failures, and foreground
   return; cancelling a connection closes its socket and reconnecting never resends a chat command;
+- opt-in approval and reply notifications that reopen the exact conversation using the paired connection;
 - disconnected onboarding in both debug and release builds. Preview data is an explicit test/UI
   fixture, never an automatically selected temporary workspace in the installed app.
 
 It does **not** expose Electron IPC, host filesystem paths, provider credentials, or direct model
 endpoints to the phone. The current transport connects to one explicitly enabled LAN or VPN
 interface; it does not yet have an account-backed Internet relay or wake-on-demand service.
-Attachment/preview asset transfer, direct terminal/orchestrator control, and durable notifications
-after Android kills the application process also remain disabled. The host advertises only the
+Attachment/preview asset transfer and direct terminal/orchestrator control also remain disabled. The host advertises only the
 capabilities that are complete. The cross-platform boundary and reconnect rules are documented in
 [`docs/remote-workspaces.md`](../docs/remote-workspaces.md).
 
@@ -68,9 +75,10 @@ host assets need a future advertised preview transport, not the phone's own loca
 Before publishing a signed APK, verify on a physical device: fresh QR pairing; reconnection after
 Wi-Fi loss; host revocation and re-pairing; selecting each real project; a streamed turn and approval;
 rename/pin/delete synchronization; a suggested follow-up remaining a draft; and draft recovery after
-closing the process. Keystore-backed encryption is device-tested separately from JVM cipher and
-lifecycle tests. Notifications while the app is closed are not supported yet. The build gate does
-not replace these network, camera, lifecycle, and signing checks.
+closing the process. Verify notification permission, an approval and a completed reply while the
+phone is on its home screen, and that both alerts open the intended chat. Keystore-backed encryption
+is device-tested separately from JVM cipher and lifecycle tests. The build gate does not replace
+these network, camera, lifecycle, and signing checks.
 
 For turn synchronization, exercise both directions in the same conversation: finish a desktop
 turn, send a phone follow-up, steer and stop it from desktop, then send another desktop turn and
@@ -105,6 +113,18 @@ Saved computers stay visible when offline. **Retry connection** reuses the encry
 changed. If pairing succeeds but loading projects fails, retry the connection rather than reusing
 the now-consumed code. **Forget computer** removes local connection data and tries to revoke the
 device remotely; when the computer is unreachable, revoke the device in desktop Settings too.
+
+## Chat notifications
+
+Open **Settings → Chat notifications** and enable **Approvals needed**, **Replies finished**, or
+both. Grant Android notification permission when prompted. While monitoring is active, an ongoing
+Android notification shows the connection and offers **Stop monitoring**. The paired computer must
+be reachable over the LAN or VPN. A phone force-stop, reboot, or system termination ends monitoring
+until Antimatter is opened again.
+
+Alerts use generic text and take you to the conversation. Opening an approval alert leaves the
+decision to you in the chat. Use the updated desktop host for scoped approvals and notifications for
+replies started on desktop.
 
 ## Build
 
