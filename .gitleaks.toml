@@ -5,11 +5,11 @@ useDefault = true
 
 # Exact public model filenames, not a wildcard exclusion of catalog keys.
 [[allowlists]]
-description = "Public Qwen3 Omni GGUF filenames"
+description = "Public GGUF artifact filenames"
 targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(^|/)src/main/workloads\.ts$''']
-regexes = ['''^(mmproj-)?Qwen3-Omni-30B-A3B-Thinking-Q8_0\.gguf$''']
+regexes = ['''^(mmproj-)?Qwen3-Omni-30B-A3B-Thinking-Q8_0\.gguf$''', '''^mmproj-F16\.gguf$''']
 
 [[allowlists]]
 description = "Intentional dummy input to credential rejection test"
