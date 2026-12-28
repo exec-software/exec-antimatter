@@ -257,7 +257,7 @@ run-history-command receives talk as Session, word as text, wanted as text retur
                 evaluate print-chat-text with printed being ("particle: " plus why)
                 give 1
             end block
-            when Result.Ok then evaluate 0
+            when Result.Ok holding title then evaluate 0
             otherwise give 1
         end consider
     end when

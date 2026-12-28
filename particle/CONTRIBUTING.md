@@ -7,9 +7,9 @@ you a build.
 ## Building and checking
 
 ```sh
-NIL_FRAMEWORK=../../exec-nil-framework \
-NIL_SHELL=../../exec-nil-framework-shell \
-NIL_WEB=../../exec-nil-framework-web \
+NIL_FRAMEWORK=../../exec-nilf \
+NIL_SHELL=../../exec-nilf-shell \
+NIL_WEB=../../exec-nilf-web \
   ./scripts/build.sh
 ```
 

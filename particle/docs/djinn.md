@@ -35,10 +35,10 @@ printf '%s\n' "$first" | sha256sum --check -
 
 ## Build and test the terminal client
 
-Install Bash and Python 3.10 or later for the included test harness. Set
-`NIL_FRAMEWORK` to a built NIL checkout with `build/bin/nilcompiler` and
-`nilstd/src`, and `NIL_SHELL` to a checkout containing `src/nilshell`.
-Use absolute paths. The [dependency list](../README.md#what-it-is-built-on)
+Install Bash and Python 3.10 or later for the included test harness. Initialize
+the framework's pinned source units before building it. Set `NIL_FRAMEWORK`
+to the build checkout or its flat SDK, and `NIL_SHELL` to a checkout containing
+`src/nilshell`. Use absolute paths for overrides. The [dependency list](../README.md#what-it-is-built-on)
 links to the upstream projects.
 
 ```sh

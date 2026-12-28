@@ -12,19 +12,50 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$here"
 
-nil_framework="${NIL_FRAMEWORK:-$here/../../exec-nil-framework}"
-nil_shell="${NIL_SHELL:-$here/../../exec-nil-framework-shell}"
-nil_web="${NIL_WEB:-$here/../../exec-nil-framework-web}"
+find_framework() {
+  local root="$1" directory
+  if [[ -d "$root/nilstd/src" ]]; then
+    for directory in "$root/build/bin" "$root/build/cmake/bin"; do
+      [[ -x "$directory/nilcompiler" ]] || continue
+      compiler="$directory/nilcompiler"
+      nilstd="$root/nilstd/src"
+      return 0
+    done
+  fi
+  for directory in "$root/sdk" "$root"; do
+    if [[ -x "$directory/nilcompiler" && -d "$directory/nilstd/core" ]]; then
+      compiler="$directory/nilcompiler"
+      nilstd="$directory/nilstd"
+      return 0
+    fi
+  done
+  return 1
+}
 
-compiler="$nil_framework/build/bin/nilcompiler"
-if [[ ! -x "$compiler" ]]; then
-  echo "no compiler at $compiler" >&2
-  echo "Set NIL_FRAMEWORK to a checkout of exec-nil-framework that has been built." >&2
+sibling_with_sources() {
+  local previous="$here/../../$1" canonical="$here/../../$2"
+  if [[ -d "$previous/src/$3" ]]; then
+    printf '%s\n' "$previous"
+  else
+    printf '%s\n' "$canonical"
+  fi
+}
+
+if [[ -n "${NIL_FRAMEWORK:-}" ]]; then
+  if ! find_framework "$NIL_FRAMEWORK"; then
+    printf 'No NIL compiler and standard library found at %s.\n' "$NIL_FRAMEWORK" >&2
+    exit 1
+  fi
+elif ! find_framework "$here/../../exec-nil-framework" && ! find_framework "$here/../../exec-nilf"; then
+  echo "Set NIL_FRAMEWORK to a built exec-nilf checkout or its installed SDK." >&2
   exit 1
 fi
+
+nil_shell="${NIL_SHELL:-$(sibling_with_sources exec-nil-framework-shell exec-nilf-shell nilshell)}"
+nil_web="${NIL_WEB:-$(sibling_with_sources exec-nil-framework-web exec-nilf-web nilweb)}"
 if [[ ! -d "$nil_shell/src/nilshell" ]]; then
   echo "no nil-shell at $nil_shell" >&2
-  echo "Set NIL_SHELL to a checkout of exec-nil-framework-shell." >&2
+  echo "Set NIL_SHELL to a checkout of exec-nilf-shell." >&2
   exit 1
 fi
 
@@ -32,7 +63,7 @@ mkdir -p build
 
 echo "building particle"
 "$compiler" \
-  -I "$nil_framework/nilstd/src" \
+  -I "$nilstd" \
   -I "$nil_shell/src" \
   -I src \
   -o build/particle \
@@ -46,7 +77,7 @@ fi
 echo "checking"
 python3 -I tests/run_tests.py \
   --compiler "$compiler" \
-  --nilstd "$nil_framework/nilstd/src" \
+  --nilstd "$nilstd" \
   --nilshell "$nil_shell/src"
 
 # The manual needs nil-web's template engine, which nothing else here needs.
@@ -55,7 +86,7 @@ python3 -I tests/run_tests.py \
 if [[ -d "$nil_web/src/nilweb" ]]; then
   echo "generating the manual"
   "$compiler" \
-    -I "$nil_framework/nilstd/src" \
+    -I "$nilstd" \
     -I "$nil_shell/src" \
     -I "$nil_web/src" \
     -I src \

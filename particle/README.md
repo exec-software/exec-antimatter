@@ -52,14 +52,16 @@ the answer starts arriving. Each is a fact a person can act on.
 or use its build and test actions with your NIL checkouts. To run the
 existing build script directly, follow the steps below.
 
-Particle needs a built NIL framework and nil-shell. Add nil-web to regenerate
-the manual. If your local directories have different names, adjust the paths
-in this example. Run it from `particle/`.
+Particle needs a built NIL Framework checkout or its installed SDK, plus
+nil-shell. Initialize the framework's pinned source units before building it.
+Add nil-web to regenerate the manual. The script finds sibling checkouts
+under the current and previous repository names. Set the following paths for
+a specific SDK or a different workspace layout. Run it from `particle/`.
 
 ```sh
-NIL_FRAMEWORK=../../exec-nil-framework \
-NIL_SHELL=../../exec-nil-framework-shell \
-NIL_WEB=../../exec-nil-framework-web \
+NIL_FRAMEWORK=../../exec-nilf \
+NIL_SHELL=../../exec-nilf-shell \
+NIL_WEB=../../exec-nilf-web \
   ./scripts/build.sh
 ```
 
