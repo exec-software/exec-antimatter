@@ -24,6 +24,7 @@ export interface NyToolchain {
 const names: Record<NyTool, string> = { compiler: 'nilcompiler', interpreter: 'nilinterpreter', lsp: 'nillsp', debugger: 'nildebugger', builder: 'nilbuild' };
 const legacyNames = { compiler: 'nycompiler', interpreter: 'nyinterpreter', lsp: 'nylsp', debugger: 'nydebugger' };
 const toolNames = Object.keys(names) as NyTool[];
+export const NIL_FRAMEWORK_CHECKOUT_NAMES = ['exec-nil-framework', 'exec-nilf'] as const;
 
 function executable(path: string): boolean {
   try {
@@ -70,8 +71,10 @@ export function resolveNyToolchain(root: string, options: NyToolchainOptions = {
     candidates.push(...pathValue.split(delimiter).filter(Boolean).map((directory) => ({ directory: resolve(directory), source: 'path' })));
     const bases = new Set([...ancestors(root), ...ancestors(options.appDirectory ?? process.cwd())]);
     for (const base of bases) {
-      for (const checkout of [join(base, 'exec-nil-framework'), join(base, 'Projects', 'exec-nil-framework'), join(base, 'exec-lang-ny'), join(base, 'Projects', 'exec-lang-ny')]) {
-        candidates.push(...layouts(checkout).map((directory) => ({ directory, source: 'sibling' })));
+      for (const name of [...NIL_FRAMEWORK_CHECKOUT_NAMES, 'exec-lang-ny']) {
+        for (const checkout of [join(base, name), join(base, 'Projects', name)]) {
+          candidates.push(...layouts(checkout).map((directory) => ({ directory, source: 'sibling' })));
+        }
       }
     }
   }

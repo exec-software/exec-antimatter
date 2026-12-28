@@ -1,6 +1,9 @@
 import { strict as assert } from 'node:assert';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseDiagnostics } from '../src/main/matrix';
+import { forgetMatrixToolchain, matrixToolchain, parseDiagnostics } from '../src/main/matrix';
 
 /**
  * The compiler's diagnostics are the part an agent acts on, so they are parsed rather than shown
@@ -49,4 +52,33 @@ test('warnings are told apart from errors', () => {
 test('output with no diagnostics yields none, rather than a fabricated one', () => {
   assert.deepEqual(parseDiagnostics('Compiled files to ... in topological order:\n'), []);
   assert.deepEqual(parseDiagnostics(''), []);
+});
+
+test('Matrix locates a renamed SDK checkout and keeps explicit and existing SDK precedence', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'antimatter-matrix-sdk-'));
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ANTIMATTER_NIL_SDK: process.env.ANTIMATTER_NIL_SDK };
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    forgetMatrixToolchain();
+    rmSync(home, { recursive: true, force: true });
+  });
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  delete process.env.ANTIMATTER_NIL_SDK;
+
+  const fresh = join(home, 'Desktop', 'exec-nilf', 'sdk');
+  const existing = join(home, 'exec-nil-framework', 'sdk');
+  for (const root of [fresh, existing]) {
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, 'nilcompiler'), '', { mode: 0o755 });
+    forgetMatrixToolchain();
+    assert.equal((await matrixToolchain()).root, root);
+  }
+
+  process.env.ANTIMATTER_NIL_SDK = fresh;
+  forgetMatrixToolchain();
+  assert.equal((await matrixToolchain()).root, fresh);
 });

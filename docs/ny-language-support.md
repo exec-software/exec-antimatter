@@ -42,6 +42,11 @@ an explicit SDK selection takes precedence. Tools from different installations
 or tool families are not combined. Manifest SDK paths configure imports, not
 executable tool selection.
 
+For a fresh [NIL Framework checkout](https://github.com/exec-software/exec-nilf),
+initialize its pinned source units before building the SDK. Antimatter finds the
+flat `sdk/` directory under both `exec-nilf` and existing `exec-nil-framework`
+checkouts.
+
 ## Edit and navigate
 
 Both languages have highlighting, indentation, folding, comments, completion,

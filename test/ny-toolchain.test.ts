@@ -81,6 +81,20 @@ test('NIL Framework discovery prefers the current sibling checkout and does not 
   assert.match(partial.error!, /missing/);
 });
 
+test('NIL Framework discovers a freshly cloned exec-nilf checkout and keeps existing SDK precedence', t => {
+  const root = fixture(t);
+  const app = join(root, 'exec-antimatter');
+  const fresh = join(root, 'Projects', 'exec-nilf', 'sdk');
+  const existing = join(root, 'exec-nil-framework', 'sdk');
+  const commands = ['nilcompiler', 'nilinterpreter', 'nillsp', 'nildebugger', 'nilbuild'];
+  const options = { appDirectory: app, environment: {} };
+  sdk(fresh, commands);
+  assert.equal(resolveNyToolchain(join(root, 'workspace'), options).sdkPath, fresh);
+  sdk(existing, commands);
+  assert.equal(resolveNyToolchain(join(root, 'workspace'), options).sdkPath, existing);
+  assert.equal(resolveNyToolchain(root, { ...options, sdkPath: fresh }).sdkPath, fresh);
+});
+
 test('project debug compilation keeps import roots literal and emits source metadata', () => {
   const args = nyCompileArgs('/project/main.matrix', '/private/program.nil', { debugInfo: true, includePaths: ['/project/imports with spaces', '/other/$(literal)'] });
   assert.deepEqual(args, ['--no-bundle', '--quiet', '--debug-info', '-I', '/project/imports with spaces', '-I', '/other/$(literal)', '--output', '/private/program.nil', '/project/main.matrix']);

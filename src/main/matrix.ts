@@ -19,6 +19,7 @@ import {
   MATRIX_MAX_OUTPUT, MATRIX_MAX_SOURCE, MATRIX_TIMEOUT_MS,
   type MatrixDiagnostic, type MatrixRun, type MatrixToolchain,
 } from '../api/matrix';
+import { NIL_FRAMEWORK_CHECKOUT_NAMES } from './environment/ny';
 
 /**
  * Where to look for the SDK.
@@ -30,10 +31,10 @@ import {
  */
 function sdkRoots(): string[] {
   const configured = process.env.ANTIMATTER_NIL_SDK;
+  const home = homedir();
   return [
     ...(configured ? [configured] : []),
-    join(homedir(), 'Desktop', 'exec-nil-framework', 'sdk'),
-    join(homedir(), 'exec-nil-framework', 'sdk'),
+    ...NIL_FRAMEWORK_CHECKOUT_NAMES.flatMap(name => [join(home, 'Desktop', name, 'sdk'), join(home, name, 'sdk')]),
   ];
 }
 
