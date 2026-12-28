@@ -44,8 +44,30 @@ if (!process.versions.electron) {
   const click = async (label, modifier = '') => { await run(`(() => { const b=[...document.querySelectorAll('button')].find(e=>e.getAttribute('aria-label')===${JSON.stringify(label)}||e.textContent.trim()===${JSON.stringify(label)}); if(!b||b.disabled) throw Error('Missing button: '+${JSON.stringify(label)}); b.dispatchEvent(new MouseEvent('click',{bubbles:true,${modifier ? `${modifier}:true,` : ''}})); })()`); await tick(); };
   const type = async (text) => { await run(`(() => {const t=document.querySelector('textarea[aria-label="Message"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(t,${JSON.stringify(text)});t.dispatchEvent(new Event('input',{bubbles:true}));})()`); await tick(); };
   const key = async (selector, key, options = {}) => { await run(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:${JSON.stringify(key)},...${JSON.stringify(options)}}))`); await tick(); };
+  const chooseThinking = async (value) => { await run(`(() => {
+    const select = document.querySelector('select[aria-label="Thinking level"]');
+    select.value = ${JSON.stringify(value)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`); await tick(); };
   try {
     await window.loadFile(path.join(output, 'index.html')); await tick();
+    const thinking = 'select[aria-label="Thinking level"]';
+    assert.equal(await run(`document.querySelector('${thinking}') === null`), true);
+    await click('Switch model capability');
+    assert.deepEqual(await run(`Array.from(document.querySelector('${thinking}').options, option => option.textContent)`),
+      ['Model default', 'Off', 'Low', 'High', 'Ultra']);
+    assert.equal(await run(`document.querySelector('${thinking}').value`), 'default');
+    await type('guarded draft');
+    await chooseThinking('ultra');
+    assert.equal(await run(`document.querySelector('${thinking}').value`), 'ultra');
+    await click('Toggle running');
+    assert.equal(await run(`document.querySelector('${thinking}').disabled`), true);
+    await click('Toggle running');
+    await chooseThinking('default');
+    assert.deepEqual(await run('desktopSmoke.metrics.thinking'), ['ultra', null]);
+    assert.equal(await run('document.querySelector("textarea").value'), 'guarded draft');
+    await click('Switch model capability');
+    assert.equal(await run(`document.querySelector('${thinking}') === null`), true);
     await type('guarded draft'); await click('Send message');
     assert.deepEqual(await run('desktopSmoke.metrics.sends'), []);
     assert.equal(await run('document.querySelector("textarea").value'), 'guarded draft');
@@ -83,7 +105,7 @@ if (!process.versions.electron) {
     await click('Send','ctrlKey'); assert.equal(await run('desktopSmoke.metrics.sends.length'),3,'existing draft is preserved');
     await click('Delete Continue'); assert.equal(await run('desktopSmoke.preferences().replyMacros.length'),0);
     assert.deepEqual(errors, []);
-    console.log('Desktop preferences smoke passed: send guard, IME/repeat, remapping, steering, stop, rail visibility, window controls, themes.');
+    console.log('Desktop preferences smoke passed: thinking capability and reset, send guard, IME/repeat, remapping, steering, stop, rail visibility, window controls, themes.');
   } catch (error) { console.error(error); console.error(errors); process.exitCode = 1; }
   finally { window.destroy(); app.exit(process.exitCode ?? 0); }
   }).catch((error) => { console.error(error); app.exit(1); });

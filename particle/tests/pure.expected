@@ -4,6 +4,7 @@ newline [a\nb]
 tab [a\tb]
 control [\u0001]
 utf8 [caf日]
+plain display preserves text and line breaks [true]
 body parses as JSON
 body says stream false [true]
 command [true]
@@ -23,4 +24,9 @@ rows 7
 4|0|  a reply long enough to need two rows
 5|0|  at this width, which is the case worth
 6|0|  checking
+stream kept past [  short] and redrew latest [  checking streamed]
+settled reply [  checking streamed]
+replacement [  other] [  done]
+resized past rows 6
+renamed speaker [◆ new]
 the settings template parses

@@ -37,6 +37,20 @@ test('receipt delivery cannot consume a newer queued note, and cancellation cann
   assert.deepEqual(queue.finish(), [{ ...unconfirmed, status: 'undelivered' }]);
 });
 
+test('identical mobile notes keep distinct receipts and guard stale queue controls', () => {
+  const queue = new TypedGuidanceQueue();
+  const [first] = queue.enqueue('Same correction', 2);
+  const [replaced, current] = queue.enqueue('Same correction', 6, undefined, 'mobile-command');
+  assert.deepEqual(replaced, { ...first, status: 'replaced' });
+  assert.equal(current.id, 'mobile-command');
+  assert.equal(queue.matches(first.id, first.text), false);
+  assert.deepEqual(queue.cancel(first.id), []);
+  assert.equal(queue.matches(current.id, current.text), true);
+  assert.throws(() => queue.cancel(current.id, () => { throw new Error('Disk full'); }), /Disk full/);
+  assert.equal(queue.matches(current.id, current.text), true);
+  assert.deepEqual(queue.cancel(current.id), [{ ...current, status: 'cancelled' }]);
+});
+
 test('oversized or exhausted queues fail without dropping an already accepted note', () => {
   const queue = new TypedGuidanceQueue(); queue.enqueue('Keep this', 0);
   assert.throws(() => queue.enqueue('x'.repeat(32_769), 0), /32,768/);

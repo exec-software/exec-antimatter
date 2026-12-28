@@ -1,0 +1,13 @@
+[Unit]
+Description=Antimatter Atoma Host
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/antimatter --ozone-platform=headless --atoma-host
+Restart=on-failure
+RestartSec=20s
+KillMode=mixed
+TimeoutStopSec=45s
+
+[Install]
+WantedBy=default.target

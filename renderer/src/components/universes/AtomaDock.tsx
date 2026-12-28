@@ -149,12 +149,13 @@ export function AtomaDock({
       <button
         type="button"
         onClick={() => setMinimized(false)}
+        aria-label={`Show ${assistantName}`}
         style={{ left: position.x, top: position.y }}
-        className="fixed z-40 flex items-center gap-1.5 rounded-full border border-line bg-surface-2 px-3 py-2 text-xs text-ink shadow-lg transition hover:border-primary/60"
+        className="fixed z-40 flex max-w-52 items-center gap-1.5 rounded-full border border-line bg-surface-2 px-3 py-2 text-xs text-ink shadow-lg transition hover:border-primary/60"
       >
-        <Atom size={14} className="text-primary" />
-        Atoma
-        {streaming && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />}
+        <Atom size={14} className="shrink-0 text-primary" />
+        <span className="truncate">{assistantName}</span>
+        {streaming && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary" />}
       </button>
     );
   }
@@ -164,16 +165,17 @@ export function AtomaDock({
       style={{ left: position.x, top: position.y, width: size.width, height: size.height }}
       className="fixed z-40 flex flex-col overflow-hidden rounded-lg border border-line bg-surface-2 shadow-2xl"
       role="complementary"
-      aria-label="Atoma, the conversation for this workbench"
+      aria-label={`${assistantName} for this workbench`}
     >
       <header
         onPointerDown={onDragHeader}
         className="flex shrink-0 cursor-grab items-center gap-1.5 border-b border-line px-2.5 py-1.5"
       >
         <Atom size={13} className="shrink-0 text-primary" />
-        <span className="min-w-0 flex-1 truncate text-[11px] text-ink" title={threadTitle}>
-          {threadTitle}
-        </span>
+        <div className="min-w-0 flex-1">
+          <span className="block truncate text-[11px] font-medium text-ink" title={assistantName}>{assistantName}</span>
+          {threadTitle !== assistantName && <span className="block truncate text-[10px] text-ink-3" title={threadTitle}>{threadTitle}</span>}
+        </div>
         {streaming && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-primary" />}
         <button
           type="button"
@@ -198,8 +200,7 @@ export function AtomaDock({
       <div ref={scroller} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
         {!recent.length ? (
           <p className="text-[11px] leading-relaxed text-ink-3">
-            This is the conversation from the chat view, not a new one. Ask about what is on the workbench — the shot
-            you have selected, the shape of the cut, what is still a slug.
+            Ask {assistantName} about what is on the workbench. Your current chat continues here.
           </p>
         ) : (
           recent.map((message) => (
@@ -265,7 +266,7 @@ export function AtomaDock({
       <div
         onPointerDown={onDragCorner}
         role="separator"
-        aria-label="Resize Atoma"
+        aria-label={`Resize ${assistantName} panel`}
         className="absolute bottom-0 right-0 cursor-nwse-resize p-1 text-ink-3"
       >
         <GripHorizontal size={10} />

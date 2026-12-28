@@ -19,7 +19,8 @@
  * component and something else cannot be hot replaced, and chat is the last thing on this
  * surface that should need a reload to restyle.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link2, PanelRight } from 'lucide-react';
 import { useChatSurface, type ChatEntry } from '../../../renderer/src/chatSurface';
 import { clearNotice, raiseNotice } from '../attention';
 import { findAtom } from '../../core/lattice';
@@ -55,8 +56,13 @@ export function Transcript({ instance }: { instance: { id: string } }) {
     to show.
   */
   const asked = useInput<string>(instance.id, 'conversation');
+  const handledSelection = useRef<string>();
   useEffect(() => {
-    if (asked && chat && asked !== chat.active) chat.select(asked);
+    if (!chat || chat.ready === false || asked === handledSelection.current) return;
+    handledSelection.current = asked;
+    // A held value is a request when it arrives. Replaying it on every host render can switch
+    // back to the previous chat while the rail is still publishing the new selection.
+    if (asked && asked !== chat.active && chat.conversations.some((entry) => entry.id === asked)) chat.select(asked);
   }, [asked, chat]);
   /*
     A failed turn, on the card it failed in.
@@ -85,6 +91,9 @@ export function Transcript({ instance }: { instance: { id: string } }) {
 
   if (!chat) return <Unhosted what="The transcript" />;
   const view = chat.view;
+  const activity = chat.activityPanel;
+  const coordination = chat.coordination;
+  const activityLabel = `${activity?.open ? 'Hide' : 'Show'} outputs, subagents and sources`;
   return (
     <div className="flex h-full min-h-0 flex-col">
       {/*
@@ -96,9 +105,9 @@ export function Transcript({ instance }: { instance: { id: string } }) {
         A strip rather than the menu the old header uses. There are five, they are one word
         each, and a card wide enough to read a conversation in is wide enough to show them.
       */}
-      {view && view.modes.length > 1 && (
+      {(coordination || activity || (view && view.modes.length > 1)) && (
         <div className="flex shrink-0 flex-wrap items-baseline gap-2 px-2 py-1">
-          {view.modes.map((mode) => (
+          {view && view.modes.length > 1 && view.modes.map((mode) => (
             <button
               key={mode.id}
               type="button"
@@ -112,6 +121,25 @@ export function Transcript({ instance }: { instance: { id: string } }) {
               {mode.label}
             </button>
           ))}
+          {(coordination || activity) && <div className="ml-auto flex items-center gap-2 self-center">
+            {coordination && <button
+              type="button"
+              aria-label={`Connected chats${coordination.pending ? `, ${coordination.pending} queued ${coordination.pending === 1 ? 'note' : 'notes'}` : ''}`}
+              aria-expanded={coordination.open}
+              aria-haspopup="dialog"
+              onClick={coordination.onToggle}
+              className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] focus-visible:outline ${coordination.open ? 'lam-accent' : 'lam-dim hover:text-[rgb(var(--lam-accent))]'}`}
+            >
+              <Link2 size={14} aria-hidden="true" />
+              Connected chats
+              {coordination.pending > 0 && <span aria-hidden="true" className="rounded border px-1 text-[10px] lam-accent">{coordination.pending > 99 ? '99+' : coordination.pending}</span>}
+            </button>}
+            {activity && <button type="button" title={activityLabel} aria-label={activityLabel}
+              aria-pressed={activity.open} onClick={activity.toggle}
+              className={`p-0.5 ${activity.open ? 'lam-accent' : 'lam-dim hover:text-[rgb(var(--lam-accent))]'}`}>
+              <PanelRight size={14} />
+            </button>}
+          </div>}
         </div>
       )}
       {/*
@@ -247,10 +275,12 @@ export function Conversations({ instance }: { instance: { id: string } }) {
   const chat = useChatSurface();
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<string | null>(null);
+  const active = chat?.active;
+  const ready = chat?.ready !== false;
   /* Which one is being shown, so anything else can follow along. */
   useEffect(() => {
-    if (chat?.active) publish(instance.id, 'chosen', chat.active);
-  }, [chat?.active, instance.id, chat]);
+    if (ready && active) publish(instance.id, 'chosen', active);
+  }, [active, instance.id, ready]);
 
   /*
     Searching, pinning and filing, which the rail in the current interface has always had and

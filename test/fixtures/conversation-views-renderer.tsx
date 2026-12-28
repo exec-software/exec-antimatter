@@ -5,6 +5,7 @@ import { ResearchView } from '../../renderer/src/components/views/ResearchView';
 import { CodeView } from '../../renderer/src/components/views/CodeView';
 import { FlowView } from '../../renderer/src/components/views/FlowView';
 import { AtlasView } from '../../renderer/src/components/views/AtlasView';
+import { ChatHistory } from '../../renderer/src/components/chat/ChatHistory';
 import { ConversationOverlay } from '../../renderer/src/components/chat/ConversationOverlay';
 import { conversationSubagents } from '../../renderer/src/lib/conversation';
 import { ViewModeSwitch } from '../../renderer/src/components/layout/ViewModeSwitch';
@@ -69,7 +70,7 @@ function Fixture() {
           : mode === 'code' ? <CodeView messages={messages} />
           : mode === 'flow' ? <FlowView messages={messages} isStreaming={streaming} pinnedMessageIds={pinned} onTogglePin={(message) => effects.push(['pin', message.id])} />
           : mode === 'atlas' ? <AtlasView messages={messages} isStreaming={streaming} pinnedMessageIds={pinned} onTogglePin={(message) => effects.push(['pin', message.id])} />
-          : <p className="p-6 text-sm text-ink-3">Transcript is unchanged.</p>}
+          : <ChatHistory messages={messages} isStreaming={streaming} pinnedMessageIds={pinned} onTogglePin={(message) => effects.push(['pin', message.id])} />}
         <ConversationOverlay panelShown={mode === 'transcript'} panelWidth={280} sheetWidth={420} messages={messages} isActive={streaming}
           taskId={taskId} subagent={conversationSubagents(messages).find((entry) => entry.taskId === taskId) ?? null}
           onOpenSubagent={openSubagent} onCloseSubagent={() => setTaskId(null)} onAttach={() => effects.push(['attach'])} />

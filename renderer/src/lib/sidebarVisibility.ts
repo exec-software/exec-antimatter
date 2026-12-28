@@ -1,3 +1,5 @@
+import { CHAT_IMPORT_LABELS, CHAT_IMPORT_SOURCES } from '../../../src/api/chatImports';
+
 /** Visual preferences only: hiding a section never changes its chats or feature settings. */
 export const SIDEBAR_VISIBILITY_KEY = 'antimatter.sidebar.visibility';
 export const SIDEBAR_VISIBILITY_EVENT = 'antimatter:sidebar-visibility';
@@ -19,9 +21,7 @@ export const SIDEBAR_SECTION_GROUPS = [
   { label: 'Conversations', sections: [
     { id: 'pinned', label: 'Pinned' },
     { id: 'projects', label: 'Projects' },
-    { id: 'imported-claude', label: 'Claude chats' },
-    { id: 'imported-codex', label: 'Codex chats' },
-    { id: 'imported-opencode', label: 'OpenCode chats' },
+    ...CHAT_IMPORT_SOURCES.map((source) => ({ id: `imported-${source}` as const, label: `${CHAT_IMPORT_LABELS[source]} chats` })),
     { id: 'recent', label: 'Recent' },
   ] },
   { label: 'More', sections: [

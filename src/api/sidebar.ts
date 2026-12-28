@@ -1,3 +1,5 @@
+import type { ChatImportSource } from './chatImports';
+
 /** Personal navigation metadata. These groups never grant workspace or sharing access. */
 export const ALL_CHATS_PROJECT = '@all';
 export const UNGROUPED_PROJECT = '@ungrouped';
@@ -15,7 +17,7 @@ export const DEFAULT_SIDEBAR_PROJECTS: readonly SidebarProject[] = [
   { id: 'research', name: 'Research', description: '', parentId: null },
 ];
 
-export type ChatSection = 'recent' | 'pinned' | 'imported-claude' | 'imported-codex' | 'imported-opencode';
+export type ChatSection = 'recent' | 'pinned' | `imported-${ChatImportSource}`;
 
 export interface SidebarState {
   version: 1;

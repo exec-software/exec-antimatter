@@ -7,19 +7,23 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 
 const filename = fileURLToPath(import.meta.url);
+const setupOnly = process.argv.includes('--setup-only');
 if (!process.versions.electron) {
   const { build } = await import('esbuild');
   const { default: electron } = await import('electron');
-  const assets = path.resolve(process.argv[2] || 'dist-electron/renderer/assets');
-  const css = (await fs.readdir(assets)).find((name) => /^main-.*\.css$/.test(name));
-  assert.ok(css, 'Pass a production renderer assets directory with main CSS.');
+  const assets = path.resolve(process.argv.slice(2).find((arg) => !arg.startsWith('--')) ?? 'dist-electron/renderer/assets');
+  const files = await fs.readdir(assets);
+  const css = files.filter((name) => /^(chrome|main)-.*\.css$/.test(name)).sort();
+  assert.ok(css.some((name) => name.startsWith('main-')), 'Pass a production renderer assets directory with main CSS.');
   const output = await fs.mkdtemp('/var/tmp/antimatter-setup-models-smoke-');
   await build({ entryPoints: [path.resolve(path.dirname(filename), '../test/fixtures/setup-models-renderer.tsx')], outfile: path.join(output, 'fixture.js'), bundle: true, platform: 'browser', format: 'esm', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.js': 'jsx' } });
-  await fs.copyFile(path.join(assets, css), path.join(output, 'fixture.css'));
-  for (const name of await fs.readdir(assets)) if (/\.(woff2?|ttf)$/.test(name)) await fs.copyFile(path.join(assets, name), path.join(output, name));
+  const styles = await Promise.all(css.map((name) => fs.readFile(path.join(assets, name), 'utf8')));
+  await fs.writeFile(path.join(output, 'fixture.css'), styles.join('\n'));
+  for (const name of files) if (/\.(woff2?|ttf)$/.test(name)) await fs.copyFile(path.join(assets, name), path.join(output, name));
   await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; font-src \'self\'; img-src \'self\' data:; connect-src \'none\'; media-src \'none\'"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
   console.log(`Setup/models smoke output: ${output}`);
-  const child = spawn(electron, ['--ozone-platform=headless', '--ozone-override-screen-size=1440,1200', filename, '--fixture', output], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } });
+  const child = spawn(electron, ['--ozone-platform=headless', '--ozone-override-screen-size=1440,1200', filename, '--fixture', output,
+    ...(setupOnly ? ['--setup-only'] : [])], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } });
   const deadline = setTimeout(() => { console.error('Setup/models fixture timed out; stopping only the isolated fixture.'); child.kill(); process.exitCode = 1; }, 45_000);
   child.on('error', (error) => { console.error(error); process.exitCode = 1; });
   child.on('exit', (code) => { clearTimeout(deadline); process.exitCode = code ?? 1; });
@@ -47,6 +51,7 @@ if (!process.versions.electron) {
     const profiles = () => run(`[...document.querySelectorAll('[data-profile]')].map(e => e.dataset.profile).sort()`);
     const metric = label => run(`(() => { const dt = [...document.querySelectorAll('dt')].find(e => e.textContent === ${JSON.stringify(label)}); return dt?.nextElementSibling?.textContent; })()`);
     const screenshot = async (name) => fs.writeFile(path.join(output, name), (await window.webContents.capturePage()).toPNG());
+    const assistantName = '[role="dialog"] input[placeholder="Atoma"]';
     try {
       await window.loadFile(path.join(output, 'index.html')); await tick();
       assert.equal(await value('input[placeholder="What should I call you?"]'), 'Sam');
@@ -60,13 +65,15 @@ if (!process.versions.electron) {
       assert.match(await run('document.querySelector("[role=alert]").textContent'), /Synthetic user write failure/);
       await click('Save and continue');
       assert.equal(await run('setupSmoke.state().person.name'), 'Alex');
-      await input('input[placeholder="Antimatter"]', 'Nova');
+      assert.equal(await value(assistantName), 'Atoma');
+      assert.match(await value('textarea'), /engineering colleague.*required approvals/);
+      await input(assistantName, 'Nova');
       await input('textarea', 'Warm, direct, and curious. Explain tradeoffs and keep answers concise.');
       await screenshot('setup-assistant.png');
       await click('Back');
       assert.equal(await value('input[placeholder="What should I call you?"]'), 'Alex');
       await click('Save and continue');
-      assert.equal(await value('input[placeholder="Antimatter"]'), 'Nova', 'assistant draft survives Back');
+      assert.equal(await value(assistantName), 'Nova', 'assistant draft survives Back');
       await run('setupSmoke.fail("assistant")'); await click('Save and continue');
       assert.match(await run('document.querySelector("[role=alert]").textContent'), /Synthetic assistant write failure/);
       await click('Save and continue');
@@ -80,6 +87,7 @@ if (!process.versions.electron) {
       assert.ok(await run('document.documentElement.scrollWidth <= window.innerWidth'));
       await screenshot('setup-workloads-narrow.png');
       window.setSize(1160, 960); await tick();
+      await click('Save and continue');
       await run('setupSmoke.fail("complete")'); await click('Finish setup');
       assert.match(await run('document.querySelector("[role=alert]").textContent'), /Synthetic complete write failure/);
       assert.equal(await run('setupSmoke.state().setup.completedAt'), null);
@@ -91,8 +99,16 @@ if (!process.versions.electron) {
       window.reload(); await reloaded; await tick();
       assert.equal(await value('input[placeholder="What should I call you?"]'), 'Alex', 'saved user survives reload');
       await click('Save and continue');
-      assert.equal(await value('input[placeholder="Antimatter"]'), 'Nova', 'saved assistant survives reload');
+      assert.equal(await value(assistantName), 'Nova', 'saved assistant survives reload');
+      assert.match(await value('textarea'), /Warm, direct/, 'saved personality survives reload');
       await click('Skip setup');
+      if (setupOnly) {
+        assert.deepEqual(await run('setupSmoke.actions'), []);
+        assert.deepEqual(failures, []);
+        console.log('Setup renderer smoke passed, including the fresh Atoma default and saved profile reload.');
+        window.destroy(); app.exit(0);
+        return;
+      }
       assert.deepEqual(await models(), ['local:qwen3-32b', 'local:qwen3-coder-30b']);
       assert.deepEqual(await profiles(), ['profile-local']);
       await screenshot('models-local.png');

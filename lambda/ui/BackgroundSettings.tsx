@@ -1,9 +1,5 @@
 /**
- * Choosing a background.
- *
- * Scope: application, in placement only -- it sits in the bar's settings menu because that is
- * where settings are today. LAM-0005 says this belongs in a docked pane that the focused card
- * can take over, and when that exists this moves there unchanged.
+ * The Core's backdrop and display effects, shared by Settings and Personalize.
  */
 import { useState } from 'react';
 import {
@@ -17,6 +13,7 @@ function Row({ active, onClick, title, hint }: {
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       className="block w-full py-1 text-left hover:text-[rgb(var(--lam-accent))]"
       style={{ color: active ? 'rgb(var(--lam-accent))' : undefined }}
@@ -53,7 +50,7 @@ export function BackgroundSettings() {
     <div>
       <Row
         active={choice.source === 'none'}
-        title="None"
+        title="No backdrop"
         onClick={() => void apply(() => api.clear())}
       />
       <Row
@@ -81,9 +78,9 @@ export function BackgroundSettings() {
       ))}
 
       <p className="mb-1 mt-3 text-[9px] uppercase lam-dim" style={{ letterSpacing: '0.16em' }}>
-        Display
+        Display effects
       </p>
-      <Row active={choice.treatment === 'none'} title="Flat" onClick={() => treatment('none')} />
+      <Row active={choice.treatment === 'none'} title="No effect" onClick={() => treatment('none')} />
       <Row
         active={choice.treatment === 'crt'}
         title="Vintage CRT"
@@ -93,7 +90,7 @@ export function BackgroundSettings() {
 
       {choice.source !== 'none' && (
         <label className="mt-2 flex items-center gap-2 text-[10px] lam-dim">
-          held back
+          Backdrop dimming
           <input
             type="range"
             min={0}

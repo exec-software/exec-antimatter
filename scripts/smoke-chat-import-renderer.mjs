@@ -73,16 +73,17 @@ if (!process.versions.electron) {
       assert.equal(await run('document.querySelector("[data-thread-row=imported]")'), null);
       await click('Import 1 selected');
       assert.match(await run('document.querySelector("section[aria-label=\\"Import result\\"]").textContent'), /Imported 1 chat/);
-      assert.equal(await run('document.querySelectorAll("[data-thread-row=imported]").length'), 1, 'imported row is not duplicated in Recent');
+      assert.equal(await run('document.querySelector("[data-thread-row=imported]")'), null, 'folded sections do not mount their rows');
       assert.equal(await run('document.querySelector("[data-thread-row=native]").textContent.includes("Unsaved work")'), true);
       await click('Toggle Codex chats');
+      assert.equal(await run('document.querySelectorAll("[data-thread-row=imported]").length'), 1, 'imported row is not duplicated in Recent');
       assert.equal(await run('document.querySelector("[data-thread-row=imported]").checkVisibility()'), true);
       await click('Toggle Codex chats');
       await search('library');
       assert.equal(await run('document.querySelector("[data-thread-row=imported]").checkVisibility()'), true);
-      assert.equal(await run('document.querySelector("[aria-label=\\"Toggle Codex chats\\"]").disabled'), true);
+      assert.equal(await run('document.querySelector("[aria-label=\\"Toggle Codex chats\\"]").getAttribute("aria-expanded")'), 'true');
       await search('');
-      assert.equal(await run('document.querySelector("[data-thread-row=imported]").checkVisibility()'), false, 'search did not overwrite saved collapse choice');
+      assert.equal(await run('document.querySelector("[data-thread-row=imported]")'), null, 'search did not overwrite saved collapse choice');
       await click('Toggle Codex chats');
       await click('Open first imported chat');
       assert.deepEqual(await run('importSmoke.actions.at(-1)'), ['open', 'imported']);
@@ -99,21 +100,65 @@ if (!process.versions.electron) {
       assert.equal(await run('importSmoke.actions.filter(a => a[0] === "choose").length'), 3, 'opening OpenCode import must not read data');
       await click('Choose export folder');
       assert.deepEqual(await run('importSmoke.actions.at(-1)'), ['choose', 'opencode', 'folder']);
-      assert.match(await run('document.querySelector("main").textContent'), /OpenCode export/);
+      assert.match(await run('document.querySelector("main").textContent'), /OpenCode session/);
       assert.match(await run('document.querySelector("main").textContent'), /Date unavailable/);
       await click('Select available (1)');
       await screenshot('chat-import-opencode-review.png');
       await click('Import 1 selected');
-      assert.equal(await run('document.querySelectorAll("[data-thread-row=imported-opencode]").length'), 1);
       await click('Toggle OpenCode chats');
+      assert.equal(await run('document.querySelectorAll("[data-thread-row=imported-opencode]").length'), 1);
       assert.equal(await run('document.querySelector("[data-thread-row=imported-opencode]").checkVisibility()'), true);
       await click('Open first imported chat');
       assert.deepEqual(await run('importSmoke.actions.at(-1)'), ['open', 'imported-opencode']);
+
+      const actionsBeforeNewSources = await run('importSmoke.actions.length');
+      await click('Import Cursor chats');
+      assert.match(await run('document.querySelector("main").textContent'), /Markdown chat export/);
+      await click('Import Antigravity chats');
+      assert.match(await run('document.querySelector("main").textContent'), /transcript\.jsonl/);
+      await click('Import Gemini CLI chats');
+      assert.equal(await run('document.querySelector("h1").textContent'), 'Import Gemini CLI chats');
+      assert.equal(await run('importSmoke.actions.length'), actionsBeforeNewSources, 'opening import pages does not start a read');
+
+      await click('Choose files');
+      assert.match(await run('document.querySelector("#import-review").textContent'), /Review 2 conversations/);
+      const defaultRequest = ['importDefaults', { source: 'gemini', projectId: 'inbox' }];
+      await click('Import from default locations');
+      const [discarded, requested] = await run('importSmoke.actions.slice(-2)');
+      assert.equal(discarded[0], 'discard', 'a default import releases any staged file preview');
+      assert.deepEqual(requested, defaultRequest);
+      assert.equal(await run('document.querySelector("#import-review")'), null);
+      assert.match(await run('document.querySelector("main [role=status]").textContent'), /Waiting for permission/);
+      assert.equal(await run('document.querySelector("select[aria-label=\\"Import into project\\"]").disabled'), true);
+      await run('importSmoke.respondToDefaultImport(false)'); await tick();
+      assert.equal(await run('document.querySelector("main [role=status]")'), null);
+      assert.equal(await run('document.querySelector("[data-thread-row=imported-gemini]")'), null);
+      assert.equal(await run('document.querySelector("section[aria-label=\\"Import result\\"]")'), null);
+
+      await click('Import from default locations');
+      assert.deepEqual(await run('importSmoke.actions.at(-1)'), defaultRequest);
+      await run('importSmoke.respondToDefaultImport(true)'); await tick();
+      assert.match(await run('document.querySelector("main [role=status]").textContent'), /Imported 1 chat/);
+      assert.match(await run('document.querySelector("main").textContent'), /One fixture attachment was omitted/);
+      await click('Toggle Gemini CLI chats');
+      assert.equal(await run('document.querySelectorAll("[data-thread-row=imported-gemini]").length'), 1);
+      assert.equal(await run('document.querySelector("[data-thread-row=imported-gemini]").checkVisibility()'), true);
+      await click('Open first imported chat');
+      assert.deepEqual(await run('importSmoke.actions.at(-1)'), ['open', 'imported-gemini']);
+      await click('Import from default locations');
+      await run('importSmoke.respondToDefaultImport(true)'); await tick();
+      assert.match(await run('document.querySelector("main [role=status]").textContent'), /1 already imported; skipped/);
+      assert.equal(await run('document.querySelectorAll("[data-thread-row=imported-gemini]").length'), 1);
+
       window.setSize(700, 900); await tick();
       assert.equal(await run('document.documentElement.scrollWidth <= window.innerWidth'), true);
       assert.deepEqual(errors, []);
-      console.log('Import/developer UI smoke passed: exact prompt copy/manual fallback, inert opening, picker cancel, preview selection/duplicates, failed-save retry, Claude/Codex/OpenCode sidebar grouping, search, draft retention, preview cleanup, dark/light/responsive layouts.');
+      console.log('Import/developer UI smoke passed: exact prompt copy and fallback, six inert provider pages, picker cancellation, preview selection and deduplication, failed-save retry, sidebar grouping and search, draft retention, preview cleanup, default-import cancellation and approval, and dark/light/responsive layouts.');
       window.destroy(); app.exit(0);
-    } catch (error) { console.error(error); await screenshot('failure.png'); window.destroy(); app.exit(1); }
+    } catch (error) {
+      console.error(error);
+      if (errors.length) console.error('Renderer console errors:', errors);
+      await screenshot('failure.png'); window.destroy(); app.exit(1);
+    }
   }).catch((error) => { console.error(error); app.exit(1); });
 }

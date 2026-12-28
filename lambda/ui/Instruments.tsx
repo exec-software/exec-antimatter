@@ -371,7 +371,8 @@ export function Instruments({ harness, onClose }: { harness: Harness; onClose():
   return (
     <section
       aria-label="Instruments"
-      className="absolute inset-x-0 bottom-0 z-[82] flex h-[45%] min-h-0 flex-col"
+      className="absolute inset-x-0 bottom-0 z-[115] flex h-[45%] min-h-0 flex-col"
+      data-preview-occluder="true"
       style={{
         background: 'rgb(var(--lam-field) / 0.96)',
         backdropFilter: 'blur(3px)',

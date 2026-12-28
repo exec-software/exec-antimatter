@@ -16,50 +16,35 @@ copy the full prompt into a new conversation. Copying does not create a chat, ru
 start inference. If clipboard permission is unavailable, **Select text** provides manual copying.
 Compare the actual artifacts, tests, and tool use rather than response length.
 
-## Import Claude, Codex, or OpenCode conversations
+## Import chats
 
-The sidebar has foldable **Claude chats**, **Codex chats**, and **OpenCode chats** sections. The import icon beside
-each heading opens a source-specific import page. Expansion state is remembered; a search
-temporarily expands matching results. Imported chats can be renamed, deleted, or pinned like
-other conversations. Pinned imports move to Pinned rather than duplicating the source list.
+Each source has a collapsible sidebar section with an import button. Choose a destination project
+on the import page. **Import from default locations** shows the paths in a permission dialog.
+Choose **Scan and import** to copy the supported sessions it finds. To review sessions individually,
+use **Choose files** or the folder picker, select conversations in the preview, and click **Import selected**.
 
-1. Choose files, or choose a folder containing the selected source's session transcripts or JSON exports.
-2. Review the conversation list and import notes. No conversation is selected automatically.
-3. Select conversations and a destination project, then click **Import selected**.
+| Source | Default scan | Manual selection |
+| --- | --- | --- |
+| Claude | Claude Code JSONL sessions in `~/.claude/projects`, respecting `CLAUDE_CONFIG_DIR` | Claude Code JSONL or an extracted [Claude data export](https://support.claude.com/en/articles/9450526-export-your-claude-data) |
+| Codex | Rollout JSONL in `~/.codex/sessions` and `~/.codex/archived_sessions`, respecting `CODEX_HOME` | Rollout JSONL files or a session folder |
+| OpenCode | Read-only session history from `~/.local/share/opencode/opencode.db`, respecting `XDG_DATA_HOME` | [OpenCode JSON session exports](https://opencode.ai/docs/cli/#export) |
+| Cursor | JSONL agent transcripts under `~/.cursor/projects` | JSONL agent transcripts or [Markdown chat exports](https://cursor.com/changelog/0-50) |
+| Antigravity | [Local transcript logs](https://antigravity.google/docs/hooks/) under `~/.gemini/antigravity*/brain` | A session's `transcript.jsonl` |
+| Gemini CLI | [Saved sessions](https://geminicli.com/docs/cli/session-management/) under `~/.gemini/tmp`, respecting `GEMINI_CLI_HOME` | Session JSON or JSONL |
 
-Supported inputs:
-
-| Source | Input |
-| --- | --- |
-| Claude web/desktop | Extracted `conversations.json`, including a single conversation or a conversations array. Request the export in **Settings → Privacy → Export data**. |
-| Claude Code | Local JSONL transcripts, usually under `~/.claude/projects`. Choose one project folder for a smaller batch. |
-| Codex app/CLI | Local rollout JSONL transcripts from `~/.codex/sessions`, or `~/.codex/archived_sessions`. A configured `CODEX_HOME` is respected by the file picker. |
-| OpenCode | Official session JSON exports, selected individually or as a folder containing exported JSON files. Live SQLite databases, internal storage directories, and share URLs are not supported. |
-
-Claude's export process is documented in [Export your Claude data](https://support.claude.com/en/articles/9450526-export-your-claude-data).
-Codex documents its persisted JSONL history and read-only thread operations in
-[Codex App Server](https://learn.chatgpt.com/docs/app-server). The importer reads selected files
-directly; it does not start an app server or connect to the source application or any provider.
-
-To export an OpenCode session, run its documented CLI command yourself in your OpenCode environment,
-replacing `SESSION_ID` with the session you want to copy:
+To export one OpenCode conversation for manual import, replace `SESSION_ID` with its session ID.
 
 ```sh
 opencode export SESSION_ID > session.json
 ```
 
-Then select `session.json` under **OpenCode chats**, or put several exports in a separate folder
-and choose that folder. The current [OpenCode export documentation](https://opencode.ai/docs/cli/#export)
-also describes interactive session selection when the ID is omitted and an optional `--sanitize`
-flag. Check your installed CLI's help if its command layout differs. Antimatter consumes the
-exported JSON; it does not run OpenCode, query its database, automatically discover its internal
-storage, or fetch shared-session URLs. Internal storage files are not session exports; choose a
-separate export folder. Redacted or omitted source content cannot be recovered by importing it.
+Automatic OpenCode imports query the local session tables and support recognized v1 and v2 database
+layouts. The Antigravity importer requires locally recorded text transcripts. Extract ZIP archives
+before using the picker. Cloud-only chats, prompt-only Codex history, ChatGPT account exports, and
+encrypted Antigravity stores are outside the supported formats.
 
-ZIP archives must be extracted first. Codex `history.jsonl` is prompt history, not a complete
-conversation. Cloud-only chats, ChatGPT account exports, and encrypted reasoning are not
-supported by this importer. Local transcript formats can change; unknown records produce
-notes, and malformed or ambiguous inputs are refused rather than presented as complete history.
+You can rename, delete, and pin imported chats like other conversations. Search also finds imports
+in folded groups and sidebar sections you have hidden.
 
 ### Preservation and limits
 
@@ -79,9 +64,9 @@ notes, and malformed or ambiguous inputs are refused rather than presented as co
   Codex rollback logs that cannot be reconstructed safely are refused.
 - Imports are local, but the text itself may contain private data. Continuing a conversation
   sends its history to the model/provider you choose; review it first.
-- Limits: 32 MiB per file, 64 MiB per batch, 200 selected session files, and up to 1,000 preview
-  candidates. Preview batches expire after 15 minutes. The existing store holds 200 conversations;
-  imports that would exceed that limit are refused without deleting older chats.
+- The picker accepts up to 200 files and 1,000 preview candidates, with limits of 32 MiB per file
+  and 64 MiB per batch. Previews expire after 15 minutes. Automatic imports use available slots in
+  the 200-conversation store, starting with newer conversations.
 
 ## Verification
 

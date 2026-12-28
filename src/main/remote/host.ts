@@ -111,15 +111,13 @@ const JSON_HEADERS = {
 const publicError = (message: string): string =>
   message.replace(/\s+/g, ' ').trim().slice(0, 500) || 'Remote connections could not start.';
 
-const queryObject = (url: URL): Record<string, string | undefined> => {
-  const result: Record<string, string | undefined> = {};
+const queryObject = (url: URL): Record<string, string> => {
+  const result: Record<string, string> = Object.create(null);
   for (const [key, value] of url.searchParams) {
     if (Object.prototype.hasOwnProperty.call(result, key)) {
-      // The protocol never permits ambiguous duplicate query parameters.
-      result[key] = undefined;
-    } else {
-      result[key] = value;
+      throw new HttpAdapterError(400, 'Query parameters must appear only once.');
     }
+    result[key] = value;
   }
   return result;
 };
@@ -252,6 +250,10 @@ export class RemoteWorkspaceHost {
     return this.eventsFor(deviceId).cursor();
   }
 
+  recentCompletedReplies(deviceId: string) {
+    return this.eventsFor(deviceId).recentCompletedReplies();
+  }
+
   /** Paired devices need replay even while disconnected; an unpaired/stopped host does not. */
   hasEventConsumers(): boolean {
     return this.server?.listening === true && this.pairing.listDevices(false).length > 0;
@@ -292,6 +294,13 @@ export class RemoteWorkspaceHost {
   async configure(patch: Partial<RemoteSettings>): Promise<RemoteHostState> {
     await this.enqueue(async () => {
       const next = this.settings.write(patch);
+      const bound = this.server?.listening ? this.server.address() : null;
+      if (next.enabled && bound && typeof bound !== 'string' &&
+          bound.address === next.address && bound.port === next.port) {
+        // Power policy changes must not close live polls or discard their replay cursor.
+        this.callbacks.onState?.(this.state());
+        return;
+      }
       await this.stopInternal({ disconnectReason: next.enabled ? null : 'disabled' });
       if (next.enabled) await this.start(next);
       else this.failure = null;

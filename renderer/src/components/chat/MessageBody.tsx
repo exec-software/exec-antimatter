@@ -1,10 +1,12 @@
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { AGENT_REPORT, splitWork, startsAgent, unfinishedSubagents } from '../../lib/conversation';
 import { voiceGuidanceStatusLabel } from '../../lib/conversationVoice';
 import { buildGuidanceTranscriptParts, type GuidanceTranscriptPart } from '../../lib/conversationGuidance';
 import { typedGuidanceStatusLabel } from '../../../../src/api/typedGuidance';
-import { buildTranscriptParts } from '../../lib/transcript';
-import type { Message } from '../../types';
+import { CHAT_IMPORT_LABELS, CHAT_IMPORT_SOURCES } from '../../../../src/api/chatImports';
+import { prepareMarkdownFragments } from '../../lib/markdown';
+import { buildTranscriptParts, type TranscriptTextPart } from '../../lib/transcript';
+import type { Message, ToolActivity } from '../../types';
 import { AttachmentChip } from './AttachmentChip';
 import { InlineImageAttachment } from './InlineImage';
 import { useConversationUi } from './conversationUi';
@@ -22,6 +24,10 @@ interface Props {
   /** Views that already display the actions can reuse prose without duplicating approvals. */
   showActions?: boolean;
 }
+
+const NO_TOOLS: readonly ToolActivity[] = [];
+// Parsing a large growing Markdown tree on each update can preempt typing on the same thread.
+const LIVE_MARKDOWN_LIMIT = 8 * 1024;
 
 /**
  * A message's prose and actions in the order they occurred during the turn.
@@ -44,20 +50,30 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
 }: Props & { waitingOnAgents: boolean; thinking: string; importedHistory: boolean }) {
   const [chosenOpen, setChosenOpen] = useState<boolean | null>(null);
   const attachments = message.attachments ?? [];
-  const tools = message.meta?.tools ?? [];
-  const visibleTools = showActions ? tools : [];
-  const parts = message.role === 'assistant' ? buildTranscriptParts(message.content, visibleTools) : [];
-  const guidanceParts = message.role === 'assistant' && (message.meta?.voiceGuidance?.length || message.meta?.typedGuidance?.length)
-    ? buildGuidanceTranscriptParts(message.content, visibleTools, message.meta.voiceGuidance, message.meta.typedGuidance) : [];
+  const tools = message.meta?.tools ?? NO_TOOLS;
+  const visibleTools = showActions ? tools : NO_TOOLS;
+  const { content, role } = message;
+  const voiceGuidance = message.meta?.voiceGuidance;
+  const typedGuidance = message.meta?.typedGuidance;
+  const guidanceParts = useMemo(() => role === 'assistant' && (voiceGuidance?.length || typedGuidance?.length)
+    ? buildGuidanceTranscriptParts(content, visibleTools, voiceGuidance, typedGuidance)
+    : [], [role, content, visibleTools, voiceGuidance, typedGuidance]);
   const hasGuidance = guidanceParts.some((part) => part.kind === 'voice' || part.kind === 'typed');
-  const { work, answer } = splitWork(parts);
+  const parts = useMemo(() => role === 'assistant' && !hasGuidance ? buildTranscriptParts(content, visibleTools) : [],
+    [role, content, visibleTools, hasGuidance]);
+  const { work, answer } = useMemo(() => splitWork(parts), [parts]);
+  const markdownByPart = useMemo(() => {
+    const sequence = hasGuidance ? guidanceParts : parts;
+    const text = sequence.filter((part): part is TranscriptTextPart =>
+      part.kind === 'text' && (!isActive || part !== sequence.at(-1) || part.text.length <= LIVE_MARKDOWN_LIMIT));
+    const markdown = prepareMarkdownFragments(content, text);
+    return new Map(text.map((part, index) => [part.key, markdown[index]]));
+  }, [content, hasGuidance, guidanceParts, parts, isActive]);
   const hasActiveTool = tools.some(
     (activity) => activity.awaitingApproval || activity.status === 'pending' || activity.status === 'running'
   );
-  const historical = Boolean(importedHistory && (
-    message.meta?.sourceName === 'Imported Claude history' || message.meta?.sourceName === 'Imported Codex history'
-    || message.meta?.sourceName === 'Imported OpenCode history'
-  ));
+  const historical = importedHistory && CHAT_IMPORT_SOURCES.some((source) =>
+    message.meta?.sourceName === `Imported ${CHAT_IMPORT_LABELS[source]} history`);
   const thoughtTokens = message.meta?.reasoningTokens;
   const waitingFor = isActive && waitingOnAgents ? unfinishedSubagents(tools) : [];
   const waitingOnPerson = isActive && tools.some((activity) => activity.awaitingApproval);
@@ -78,13 +94,12 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
       );
     }
     if (part.kind === 'text') {
+      const markdown = markdownByPart.get(part.key);
       return (
         <MarkdownContent
           key={part.key}
-          content={part.text}
-          fullContent={message.content}
-          start={part.start}
-          end={part.end}
+          content={markdown ?? part.text}
+          plain={markdown === undefined}
           tone={tone}
         />
       );

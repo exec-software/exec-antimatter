@@ -68,6 +68,11 @@ export interface HostPage {
   render(controls: PageControls): ReactNode;
 }
 
+/** A host control requested a screen or tool on the current surface. */
+export type HostNavigationRequest =
+  | { kind: 'page'; id: string }
+  | { kind: 'tool'; id: string; toggle?: boolean };
+
 export interface ChatSurface {
   /**
    * The conversation area for the active conversation, in whichever view mode is selected.
@@ -111,6 +116,8 @@ export interface ChatSurface {
    */
   conversations: readonly ChatEntry[];
   active: string;
+  /** The host has restored saved conversations and can accept a selection from a wire. */
+  ready?: boolean;
   select(id: string): void;
   create(): void;
   /**
@@ -131,6 +138,10 @@ export interface ChatSurface {
   streaming: boolean;
   /** The active conversation's title, for a card that wants to name itself. */
   title: string;
+  /** Show or hide the transcript's outputs, subagents and sources. */
+  activityPanel?: { open: boolean; toggle(): void };
+  /** Open the active conversation's connections and show its queued agent notes. */
+  coordination?: { open: boolean; pending: number; onToggle(): void };
   /**
    * How the transcript is being read, and the other ways it could be.
    *
@@ -156,6 +167,9 @@ export interface ChatSurface {
    * list like that is wrong the first time the application grows a screen.
    */
   pages?: readonly HostPage[];
+  navigation?: HostNavigationRequest;
+  /** Enter a host route through its normal settings and navigation handling. */
+  openPage?(id: string): void;
 }
 
 const ChatSurfaceContext = createContext<ChatSurface | null>(null);

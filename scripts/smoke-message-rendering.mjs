@@ -85,8 +85,35 @@ if (!process.versions.electron) {
     await call('imported', false); assert.equal((await snapshot()).imageCount, 1);
     await call('imported', true); assert.equal((await snapshot()).imageCount, 0);
     assert.equal((await snapshot()).importedImage, true);
+
+    await call('active', true);
+    await call('toolHeavyReply');
+    const before = await snapshot();
+    const sample = await run(`(() => {
+      const start = performance.now();
+      for (let step = 0; step < 12; step++) messageSmoke.append(' Next sentence.');
+      return { ms: Math.round(performance.now() - start), parses: messageSmoke.snapshot().parses };
+    })()`);
+    console.log(`Tool-heavy turn: 12 updates in ${sample.ms}ms, ${sample.parses.fragment - before.parses.fragment} previous fragments reparsed.`);
+    assert.equal(sample.parses.fragment, before.parses.fragment, 'a new text chunk must not reparse prose preceding earlier tools');
+    assert.equal(sample.parses.Live, before.parses.Live + 12);
+    await call('largeReply');
+    const longSample = await run(`(() => {
+      const start = performance.now();
+      for (let step = 0; step < 12; step++) messageSmoke.append(' Next sentence.');
+      return { ms: Math.round(performance.now() - start), snapshot: messageSmoke.snapshot() };
+    })()`);
+    console.log(`14KB live reply: 12 updates in ${longSample.ms}ms, ${longSample.snapshot.parses.Live - sample.parses.Live} Markdown parses.`);
+    state = await snapshot();
+    assert.equal(state.parses.Live, sample.parses.Live, 'a long live tail must not synchronously reparse its full Markdown');
+    assert.match(state.live, /End of long reply\./);
+    await call('active', false);
+    state = await snapshot();
+    assert.equal(state.liveHeading, 'Live');
+    assert.equal(state.liveTables, 250);
+    assert.equal(state.parses.Live, sample.parses.Live + 1, 'the complete answer renders as Markdown when the turn settles');
     assert.deepEqual(errors, []);
-    console.log('Message rendering smoke passed: 40 settled Markdown messages parsed once across 20 immediate text chunks, reasoning/context updates and cloned checkpoints; history edits, thinking, approvals and imported-image policy remain live.');
+    console.log('Message rendering smoke passed: settled messages and finished tool fragments parse once; long live text preserves its content and renders as Markdown on completion. History edits, thinking, approvals and imported-image policy remain live.');
     window.destroy(); app.exit(0);
   } catch (error) {
     console.error(error, errors); console.error(await snapshot()); window.destroy(); app.exit(1);

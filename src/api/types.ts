@@ -1,3 +1,5 @@
+import type { ConversationWorkspaceBinding } from './conversationWorkspace';
+
 export type Role = 'user' | 'assistant' | 'system' | 'tool';
 
 /** What a tool is allowed to do, which is what the permission modes gate on. */
@@ -5,7 +7,7 @@ export type ToolTier = 'read' | 'write' | 'danger';
 
 export type AccessMode = 'read' | 'ask' | 'full';
 
-export type ThinkingLevel = 'default' | 'off' | 'low' | 'medium' | 'high';
+export type ThinkingLevel = 'default' | 'off' | 'low' | 'medium' | 'high' | 'ultra';
 
 export interface ToolCall {
   id: string;
@@ -55,7 +57,7 @@ export interface ChatRequest {
   threadId?: string;
   temperature?: number;
   maxTokens?: number;
-  /** Per-model preference; adapters only send controls supported by this source and model. */
+  /** Optional turn override. The host uses the model profile when no override is supplied. */
   thinkingLevel?: ThinkingLevel;
   tools?: ToolDefinition[];
   /** Defaults to 'ask' when the renderer doesn't say. */
@@ -70,6 +72,24 @@ export interface ChatRequest {
    * arrived the provider cancels the body, which closes the connection and stops the engine.
    */
   maxToolCalls?: number;
+}
+
+/** A chat's choice follows its exact source and model. */
+export interface ChatThinkingOverride {
+  providerId: string;
+  modelId: string;
+  level: Exclude<ThinkingLevel, 'default'>;
+}
+
+/** Revision and host-owned state acknowledged by a durable desktop checkpoint. */
+export interface ConversationCheckpointReceipt {
+  revision: number;
+  threads: Array<{
+    id: string;
+    revision: number;
+    directory?: string | null;
+    workspaceBinding?: ConversationWorkspaceBinding | null;
+  }>;
 }
 
 export interface InferenceRequestDiagnostics {

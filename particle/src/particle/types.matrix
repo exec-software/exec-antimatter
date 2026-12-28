@@ -41,9 +41,23 @@ end record
 !!! a CLI that silently forgets the middle of a conversation is a CLI whose
 !!! answers change for reasons the person cannot see. When the window is too
 !!! small for the history, the honest answer is to say so.
+public SharedHistory begin record
+    field port as number
+    field token as text
+    field chat-id as text
+    field revision as number
+    field interrupted as boolean
+    field unsaved as boolean
+    field unsaved-question as text
+    field unsaved-answer as text
+end record
+
 public Session begin record
     field turns as array of Turn
+    !!! Increment when replacing turns. Appending to the conversation is tracked by its length.
+    field transcript-generation as number
     field profile as Profile
+    field history as SharedHistory
     field started-at as number
     field tokens-sent as number
     field last-error as text
@@ -65,12 +79,28 @@ public Composing begin record
     field leaving as boolean
 end record
 
+!!! The stream's own completion marker is independent of the socket ending.
+public StreamProgress begin record
+    field completed as boolean
+end record
+
 !!! A transcript laid out as rows, each with the role it is drawn in.
 !!!
 !!! Two arrays rather than an array of pairs, because a Matrix array holds one
-!!! type and a row is a text and a number. They are the same length, always,
-!!! and only `transcript-rows` builds them.
+!!! type and a row is a text and a number. They are always the same length.
 public Rendered begin record
     field lines as array of text
     field roles as array of number
+end record
+
+!!! Earlier turns are immutable until the conversation is replaced. Keep the
+!!! last turn separate while tokens are arriving in it.
+public TranscriptLayout begin record
+    field width as number
+    field model as text
+    field generation as number
+    field settled-count as number
+    field settled as Rendered
+    field latest as Rendered
+    field latest-size as number
 end record

@@ -140,6 +140,7 @@ function same(a: ShellControls, b: ShellControls): boolean {
     && a.layer === b.layer
     && a.snapMode === b.snapMode
     && a.selected === b.selected
+    && a.card === b.card
     && a.theme === b.theme
     && a.motion === b.motion
     && a.panes === b.panes

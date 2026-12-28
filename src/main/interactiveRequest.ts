@@ -1,4 +1,5 @@
-import type { ChatRequest, Message } from '../api/types';
+import { thinkingSupport } from '../api/thinking';
+import type { ChatRequest, Message, ProviderConfig } from '../api/types';
 import { fitToBudget } from './context';
 import type { ModelProfile } from './modelProfiles';
 
@@ -8,13 +9,17 @@ export function prepareInteractiveRequest(
   conversation: Message[],
   systemPrompt: string,
   profile: ModelProfile,
-  budget: number
+  budget: number,
+  source?: Pick<ProviderConfig, 'kind' | 'protocol' | 'nativeBeholdd'>,
 ) {
   const grounded: Message[] = [
     { id: 'system', role: 'system', content: systemPrompt },
     ...conversation.filter((message) => message.role !== 'system'),
   ];
   const fit = fitToBudget(grounded, budget);
+  const override = request.thinkingLevel;
+  const thinkingLevel = source && override && override !== 'default' &&
+    thinkingSupport(source, request.model).levels.includes(override) ? override : profile.thinkingLevel;
   return {
     grounded,
     fit,
@@ -23,7 +28,7 @@ export function prepareInteractiveRequest(
       messages: fit.messages,
       maxTokens: profile.maxOutputTokens,
       maxToolCalls: profile.maxToolCallsPerMessage,
-      thinkingLevel: profile.thinkingLevel,
+      thinkingLevel,
     },
   };
 }

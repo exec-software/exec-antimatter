@@ -74,7 +74,13 @@ export class RemoteSettingsStore {
   }
 
   private validate(input: RemoteSettings): RemoteSettings {
-    const port = Number(input.port);
+    if (typeof input.enabled !== 'boolean' || typeof input.keepAwake !== 'boolean') {
+      throw new Error('Remote connection switches must be true or false.');
+    }
+    if (input.address !== null && typeof input.address !== 'string') {
+      throw new Error('Choose a valid network address for Remote.');
+    }
+    const port = input.port;
     if (!Number.isInteger(port) || port < 1_024 || port > 65_535) {
       throw new Error('Remote port must be between 1024 and 65535.');
     }
@@ -84,10 +90,10 @@ export class RemoteSettingsStore {
       throw new Error('That network address is not assigned to this computer.');
     }
     return {
-      enabled: !!input.enabled,
+      enabled: input.enabled,
       address,
       port,
-      keepAwake: !!input.keepAwake,
+      keepAwake: input.keepAwake,
     };
   }
 }

@@ -11,6 +11,8 @@ import { once } from 'node:events';
 
 const filename = fileURLToPath(import.meta.url);
 const root = path.resolve(path.dirname(filename), '..');
+const lambda = process.argv.includes('--lambda');
+const streamStress = process.argv.includes('--stream-stress');
 const reloadBetweenTurns = process.argv.includes('--reload-between-turns');
 const restartBetweenTurns = process.argv.includes('--restart-between-turns');
 const providerSse = process.argv.includes('--provider-sse');
@@ -32,6 +34,9 @@ if (liveArgs.length) {
 assert.ok(!prepareLive || liveBaseUrl, 'prepare-live requires live-base-url');
 const interruptionArgs = process.argv.filter((arg) => arg.startsWith('--interrupt-first='));
 const interruptFirst = interruptionArgs[0]?.slice('--interrupt-first='.length) ?? null;
+assert.ok(!streamStress || (!liveBaseUrl && !lambda && !remoteTurns && !providerSse &&
+  !reloadBetweenTurns && !restartBetweenTurns && !liveStopReuse && !prepareLive),
+'--stream-stress exercises the original UI with one synthetic turn');
 assert.ok(interruptionArgs.length <= 1 && (!interruptionArgs.length || ['cancel', 'error'].includes(interruptFirst)), 'interrupt-first must be cancel or error');
 assert.ok(!interruptFirst || providerSse, 'interrupt-first requires provider-sse');
 assert.ok(!(reloadBetweenTurns && restartBetweenTurns), 'choose reload or restart, not both');
@@ -45,6 +50,7 @@ if (!process.versions.electron) {
   console.log(`HAG conversation UI smoke output: ${output}`);
   const replyFixture = liveStopReuse ? 'test/fixtures/hag-stop-reuse.json' : 'test/fixtures/hag-generated-history.json';
   const inputs = new Set(['scripts/smoke-hag-conversation.mjs', replyFixture,
+    ...(streamStress ? ['test/fixtures/classic-stream-stress.mjs'] : []),
     ...(remoteTurns ? ['test/fixtures/remote-turns-ui.mjs'] : []),
     ...(liveBaseUrl ? ['package.json', 'package-lock.json'] : [])]);
   for (const [entry, outfile, platform] of [
@@ -60,11 +66,22 @@ if (!process.versions.electron) {
     for (const input of Object.keys(result.metafile.inputs)) if (liveBaseUrl || !input.startsWith('node_modules/')) inputs.add(input);
     if (liveBaseUrl) await fs.writeFile(path.join(output, `${outfile}.meta.json`), JSON.stringify(result.metafile, null, 2) + '\n');
   }
+  if (lambda || streamStress) {
+    const [{ default: postcss }, { default: tailwindcss }, { default: config }] = await Promise.all([
+      import('postcss'), import('tailwindcss'), import('../tailwind.config.js'),
+    ]);
+    const from = path.join(root, 'renderer/src/index.css');
+    const css = await postcss([tailwindcss(config)]).process(await fs.readFile(from, 'utf8'), { from });
+    const fixtureCss = path.join(output, 'fixture.css');
+    const bundledCss = await fs.readFile(fixtureCss, 'utf8');
+    await fs.writeFile(fixtureCss, `${css.css}\n${bundledCss}`);
+    await fs.cp(path.join(root, 'renderer/src/assets/fonts'), path.join(output, 'assets/fonts'), { recursive: true });
+  }
   const sources = {};
   for (const input of [...inputs].sort()) sources[input] = createHash('sha256').update(await fs.readFile(path.resolve(root, input))).digest('hex');
   await fs.writeFile(path.join(output, 'source-hashes.json'), JSON.stringify(sources, null, 2) + '\n');
   await fs.copyFile(path.join(root, replyFixture), path.join(output, 'replies.json'));
-  await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; img-src data:"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
+  await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; font-src \'self\'; img-src data:"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
   for (const name of ['config', 'cache', 'state', 'data', 'runtime', 'tmp']) await fs.mkdir(path.join(output, name), { mode: 0o700 });
   const environment = { ELECTRON_RUN_AS_NODE: '',
     XDG_CONFIG_HOME: path.join(output, 'config'), XDG_CACHE_HOME: path.join(output, 'cache'),
@@ -91,7 +108,9 @@ if (!process.versions.electron) {
   const launch = async (phase) => {
     assert.ok(Date.now() < endBy, `HAG UI smoke exceeded ${processSeconds} seconds`);
     const startedAt = Date.now();
-    const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', launcher, '--fixture', output,
+    const child = spawn(electron, ['--no-sandbox', '--ozone-platform=headless', '--ozone-override-screen-size=1440,1000', launcher, '--fixture', output,
+      ...(lambda ? ['--lambda'] : []),
+      ...(streamStress ? ['--stream-stress'] : []),
       ...(reloadBetweenTurns ? ['--reload-between-turns'] : []),
       ...(providerSse ? ['--provider-sse'] : []),
       ...(remoteTurns ? ['--remote-turns'] : []),
@@ -163,6 +182,8 @@ if (!process.versions.electron) {
   const provider = { id: 'hag-ui-fixture', name: 'HAG fixture', kind: 'beholdd', protocol: 'openai-chat',
     baseUrl: liveBaseUrl ?? 'http://hag-ui.invalid/v1', credentialConfigured: false, supportsStreaming: true,
     models: [{ id: model, name: model }] };
+  const stress = streamStress ? await import('../test/fixtures/classic-stream-stress.mjs') : null;
+  stress?.seedClassicStreamStress(store, provider.id, model);
   const expectedProviderError = `${provider.name} stream failed: fixture stream failure (fixture_error)`;
   const replyText = (turn) => {
     const raw = liveStopReuse && turn === 0 ? providerHost.records[0]?.contentChunks.join('') ?? ''
@@ -178,6 +199,7 @@ if (!process.versions.electron) {
   const appearance = { theme: 'dark', promptDock: false };
   const person = { name: 'Fixture', pronouns: '', about: '', updatedAt: 1 };
   const requests = [], pending = [], errors = [], channels = [], checkpoints = [], loads = [], rendererCheckpoints = [];
+  let checkpointReceipts = 0;
   const consoleErrors = [], providerErrors = [], cancellations = [];
   const remoteControls = [];
   let hydrationDelay = null;
@@ -209,6 +231,7 @@ if (!process.versions.electron) {
     authorize(event); channels.push(channel); return answer(...args);
   });
   ipcMain.on('appearance:initial', (event) => { authorize(event); event.returnValue = appearance; });
+  ipcMain.on('desktop:initial', (event) => { authorize(event); event.returnValue = null; });
   const responses = {
     'appearance:get': appearance,
     'detached:list': [],
@@ -225,6 +248,21 @@ if (!process.versions.electron) {
     'agents:list': [], 'agents:tasks': [],
     'agents:activity': { active: [], counts: { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 }, busy: false },
     'snitch:config': { root: null }, 'snitch:projects': [], 'snitch:pipeline': [],
+    'desktop:window-state': { customChrome: false, maximized: false, alwaysOnTop: false },
+    'lambda-background:get': { source: 'none', url: '', name: '', treatment: 'none', dim: 0.45, fit: 'cover' },
+    'hag:state': { enabled: false, showWelcome: false },
+    'idle-compaction:activity': null, 'achievements:record': null, 'impulse:publish': null,
+    'tool-grants:state': [],
+    'sidebar:load': { version: 1, revision: 0, projects: [], threadProjects: {}, projectRedirects: {}, importedInRecent: [], orders: {}, collapsed: {} },
+    'universes:generators': [], 'image-generation:state': null, 'audio-generation:state': null,
+    'orchestration:list': { profiles: [], selectedId: null }, 'residency:list': [],
+    'library:order-get': { order: [] }, 'providers:storeInfo': { path: '', encrypted: false },
+    'hub:search': { models: [], nextCursor: null },
+    'hub:state': {
+      token: { configured: false, encrypted: false, importable: null, importPath: '' },
+      root: { path: '', isDefault: true, defaultPath: '', freeBytes: null },
+      endpoint: 'http://hub.invalid',
+    },
   };
   for (const [channel, value] of Object.entries(responses)) handle(channel, () =>
     channel === 'chat:remote-turns-get' ? delayHydration('ownership', structuredClone(value)) : structuredClone(value));
@@ -233,12 +271,22 @@ if (!process.versions.electron) {
   handle('conversations:load', () => {
     // Reset at the read boundary: a beforeunload save could repopulate an earlier-cleared cache.
     store.useStorePath(store.location());
-    const loaded = store.load(); loads.push(structuredClone(loaded)); return delayHydration('conversations', loaded);
+    const loaded = store.load();
+    if (!stress) loads.push(structuredClone(loaded));
+    return delayHydration('conversations', loaded);
   });
-  handle('conversations:save', (next) => {
+  handle('conversations:save', (next, responseFormat) => {
     // A conflict can preserve the host's good copy even when a renderer sends broken history.
-    rendererCheckpoints.push(structuredClone(next));
-    const saved = store.save(next); checkpoints.push(structuredClone(saved)); return saved;
+    if (!stress) rendererCheckpoints.push(structuredClone(next));
+    if (responseFormat === 'receipt') {
+      const receipt = store.checkpoint(next);
+      checkpointReceipts++;
+      if (!stress) checkpoints.push(store.load());
+      return receipt;
+    }
+    const saved = store.save(next);
+    if (!stress) checkpoints.push(structuredClone(saved));
+    return saved;
   });
   handle('chat:stream', (request) => {
     assert.ok(requests.length < (phase ? 1 : 2), 'unexpected extra fixture request');
@@ -288,7 +336,7 @@ if (!process.versions.electron) {
       }
       throw new Error(`Timed out: ${description}`);
     };
-    const storedMessages = (threadId) => store.load().threads.find((thread) => thread.id === threadId)?.messages ?? [];
+    const storedMessages = (threadId) => store.loadThread(threadId).threads[0]?.messages ?? [];
     const fillComposer = (text) =>
       run(`(() => { const input = document.querySelector('textarea[aria-label="Message"]');
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, ${JSON.stringify(text)});
@@ -297,6 +345,69 @@ if (!process.versions.electron) {
       await fillComposer(text);
       await waitFor('enabled composer send button', () => run('Boolean(document.querySelector(\'[aria-label="Send message"]\') && !document.querySelector(\'[aria-label="Send message"]\').disabled)'));
       await run('document.querySelector(\'[aria-label="Send message"]\').click()');
+    };
+    const verifyLambda = async () => {
+      const modelButton = 'button[title$="Open Model Library"]';
+      const modelTabs = '[aria-label="Model Library sections"]';
+      const palette = '[role="dialog"][aria-label="Commands"]';
+      const paletteInput = `${palette} input`;
+      const playground = 'form[aria-label="Inference Playground"]';
+      const stage = '[data-lam-stage]';
+      const click = (selector) => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      const exists = (selector) => run(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+      const key = (key, ctrlKey = false, selector) => run(`(document.querySelector(${JSON.stringify(selector ?? 'body')})
+        ?? document.activeElement).dispatchEvent(new KeyboardEvent('keydown', {
+        key: ${JSON.stringify(key)}, ctrlKey: ${ctrlKey}, bubbles: true, cancelable: true
+      }))`);
+      const closeCard = (selector) => run(`document.querySelector(${JSON.stringify(selector)})
+        .closest('.lam-cell.group').querySelector('[title="Remove this card"]').click()`);
+
+      await run(`document.querySelector(${JSON.stringify(modelButton)})
+        .closest('.lam-cell.group').querySelector('[aria-label="Full screen"]').click()`);
+      await waitFor('staged composer', () => exists(`${stage} ${modelButton}`));
+      await click(`${stage} ${modelButton}`);
+      await waitFor('Model Library above staged composer', () => run(`(() => {
+        const tabs = document.querySelector(${JSON.stringify(modelTabs)});
+        if (!tabs) return false;
+        const { x, y, width, height } = tabs.getBoundingClientRect();
+        return tabs.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      })()`));
+      await click(`${stage} ${modelButton}`);
+      assert.equal(await run(`document.querySelectorAll(${JSON.stringify(modelTabs)}).length`), 1);
+      await closeCard(modelTabs);
+
+      await key('k', true);
+      await waitFor('Lambda command palette', () => exists(paletteInput));
+      await run(`(() => {
+        const input = document.querySelector(${JSON.stringify(paletteInput)});
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Inference Playground');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      const findAction = `Array.from(document.querySelectorAll(${JSON.stringify(`${palette} button`)}))
+        .find(button => button.firstElementChild?.firstElementChild?.textContent === 'Inference Playground')`;
+      await waitFor('plugin command in palette', () => run(`Boolean(${findAction})`));
+      await run(`(${findAction}).click()`);
+      await waitFor('plugin card over staged composer', () => exists(playground));
+      await closeCard(playground);
+
+      await key('k', true);
+      await waitFor('reopened command palette', () => exists(paletteInput));
+      assert.ok(await exists(stage), 'leaving the plugin must keep the staged composer');
+      await key('Escape', false, paletteInput);
+      await waitFor('palette dismissed', async () => !await exists(paletteInput));
+      assert.ok(await exists(stage), 'Escape from the palette must keep the staged composer');
+      await key('Escape');
+      await waitFor('composer restored to Core', async () => !await exists(stage) && await exists(modelButton));
+
+      await run(`document.querySelector('.lambda main').dispatchEvent(new MouseEvent('contextmenu', {
+        button: 2, bubbles: true, cancelable: true, clientX: 30, clientY: 120
+      }))`);
+      const personalize = "Array.from(document.querySelectorAll('.lambda button')).find(button => button.textContent.trim() === 'Personalize')";
+      await waitFor('Core Personalize menu action', () => run(`Boolean(${personalize})`));
+      await run(`(${personalize}).click()`);
+      await waitFor('Core Personalize theme controls', () => exists('[aria-label="Personalize"] [aria-label="Core theme"]'));
+      await key('Escape');
+      await waitFor('Personalize dismissed', async () => !await exists('[aria-label="Personalize"]'));
     };
     const verifyRestoration = async (saved, beforeLoads, beforeCheckpoints, expectedRequests) => {
       await waitFor('fresh disk hydration', () => loads.length > beforeLoads);
@@ -327,8 +438,27 @@ if (!process.versions.electron) {
         restoredMessages: restored.messages, draft, incomingCheckpointVerified: true };
     };
     try {
-      await window.loadFile(path.join(output, 'index.html'));
-      await waitFor('hydrated editor', async () => checkpoints.length > 0 && await run('Boolean(document.querySelector(\'textarea[aria-label="Message"]\'))'));
+      await window.loadFile(path.join(output, 'index.html'), lambda ? { query: { surface: 'lambda' } } : undefined);
+      await waitFor('hydrated editor', async () => (stress || checkpoints.length > 0) &&
+        await run('Boolean(document.querySelector(\'textarea[aria-label="Message"]\'))'));
+      if (stress) {
+        await waitFor('restored synthetic transcript', () => run('document.querySelectorAll("article").length >= 100'));
+        await fillComposer('A line in the composer\n'.repeat(30));
+        await waitFor('composer grows and scrolls at its height limit', () => run(`(() => {
+          const field = document.querySelector('textarea[aria-label="Message"]');
+          return field.offsetHeight >= 180 && field.offsetHeight <= 201 && field.scrollHeight > field.clientHeight;
+        })()`));
+        await fillComposer('');
+        await waitFor('composer shrinks after clearing the draft', () =>
+          run('document.querySelector(\'textarea[aria-label="Message"]\').offsetHeight < 100'));
+        const measured = await stress.verifyClassicStreamStress({ window, run, waitFor, submit, requests, pending, channels, storedMessages });
+        if (!process.env.ANTIMATTER_STREAM_STRESS_BASELINE) {
+          assert.ok(checkpointReceipts > 0, 'the original UI should request compact save receipts');
+        }
+        await fs.writeFile(path.join(output, 'stress.json'), JSON.stringify({ ...measured, checkpointReceipts }, null, 2) + '\n');
+        window.destroy(); app.exit(0); return;
+      }
+      if (lambda) await verifyLambda();
       if (prior) {
         assert.equal(prior.passed, true); assert.equal(prior.requests.length, 1);
         const saved = prior.persisted.threads.find((thread) => thread.id === prior.requests[0].threadId);
@@ -345,7 +475,11 @@ if (!process.versions.electron) {
         assert.equal(request.responseMessageId, request.requestId);
         assert.equal(request.maxTokens, undefined); assert.equal(request.useTools, true);
         assert.deepEqual(request.messages.map(({ role, content }) => ({ role, content })), expectedMessages(turn));
-        assert.ok(request.messages.every((message) => Object.keys(message).sort().join(',') === 'content,id,role'));
+        for (const message of request.messages) {
+          assert.deepEqual(Object.keys(message).sort(), message.role === 'user'
+            ? ['content', 'id', 'role', 'userOrigin'] : ['content', 'id', 'role']);
+          if (message.role === 'user') assert.equal(message.userOrigin, 'human');
+        }
         if (turn && !liveStopReuse) {
           const firstRequest = prior ? prior.requests[0] : requests[0];
           assert.equal(request.threadId, firstRequest.threadId);
@@ -404,6 +538,16 @@ if (!process.versions.electron) {
             const replies = [...document.querySelectorAll('article[aria-label$=" response"]')];
             return replies.length === ${turn + 1} && replies.at(-1).textContent.includes(${JSON.stringify(interruptFirst && turn === 0 ? 'ready' : 'ready.')});
           })()`));
+          if (lambda && turn === firstTurn) {
+            const activity = '[aria-label="This conversation"]';
+            const toggleActivity = (open) => run(`document.querySelector('[aria-label="${open ? 'Show' : 'Hide'} outputs, subagents and sources"]').click()`);
+            const panelOpen = () => run(`Boolean(document.querySelector(${JSON.stringify(activity)}))`);
+            const wasOpen = await panelOpen();
+            await toggleActivity(!wasOpen);
+            await waitFor('Lambda conversation activity panel toggled', async () => await panelOpen() !== wasOpen);
+            await toggleActivity(wasOpen);
+            await waitFor('Lambda conversation activity panel restored', async () => await panelOpen() === wasOpen);
+          }
           assert.deepEqual(storedMessages(request.threadId).map((message) => message.id), [...request.messages.map((message) => message.id), request.requestId]);
           const streaming = storedMessages(request.threadId).at(-1);
           assert.equal(streaming.id, request.requestId); assert.equal(streaming.meta.chunks, chunks.length);

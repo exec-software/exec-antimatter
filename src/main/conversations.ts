@@ -4,12 +4,16 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { migratePrivateDirectory, migratePrivateFile, writePrivateFileAtomic } from './privateState';
 import * as toolText from './toolActivityText';
-import type { ImportedChatOrigin } from '../api/chatImports';
+import { CHAT_IMPORT_FORMATS, isChatImportSource, type ChatImportFormat, type ImportedChatOrigin } from '../api/chatImports';
 import { isChatImageAssetId } from '../api/chatAttachments';
+import type { SearchableChatMessage } from '../api/chatCoordination';
 import type { ConversationWorkspaceBinding } from '../api/conversationWorkspace';
 import { inspectConversationWorkspace, normalizeWorkspaceBinding, resolveConversationWorkspace } from './conversationWorkspace';
 import { normalizeOperationalError, operationalError, separateOperationalError, type OperationalError } from '../api/operationalErrors';
 import { mergeTypedGuidance, normalizeTypedGuidance, type TypedGuidance } from '../api/typedGuidance';
+import { isThinkingLevel } from '../api/thinking';
+import type { ChatThinkingOverride, ConversationCheckpointReceipt } from '../api/types';
+import { UNGROUPED_PROJECT } from '../api/sidebar';
 
 /**
  * The compatibility shape spoken by the current renderer. New host-side callers should use
@@ -107,6 +111,7 @@ export interface ConversationMessageMeta {
   finishedAt?: number;
   chunks?: number;
   failed?: boolean;
+  interrupted?: true;
   tools?: ConversationToolActivity[];
 }
 
@@ -128,6 +133,7 @@ export interface ConversationThread {
   messages: ConversationMessage[];
   providerId?: string;
   modelId?: string;
+  thinkingOverride?: ChatThinkingOverride;
   pinnedAt?: number;
   /** Host-private project path. A remote projection never includes it. */
   directory?: string | null;
@@ -215,6 +221,7 @@ export interface RemoteMessageProjection {
   failed: boolean;
   attachments: RemoteAttachmentProjection[];
   tools: RemoteToolProjection[];
+  typedGuidance?: TypedGuidance[];
 }
 
 export interface RemoteThreadProjection {
@@ -248,6 +255,7 @@ export type ConversationChangeKind =
   | 'model'
   | 'workspace'
   | 'append-user'
+  | 'particle-turn'
   | 'begin-turn'
   | 'begin-assistant'
   | 'append-delta'
@@ -262,6 +270,9 @@ export interface ConversationChange {
   revision: number;
   threadId?: string;
   threadRevision?: number;
+  /** A whole-file checkpoint can remove chats or change the information shown in collaboration. */
+  removedThreadIds?: string[];
+  chatCatalogChanged?: boolean;
   /** Present on a compatibility-save conflict: the stale base supplied by the renderer. */
   expectedRevision?: number;
 }
@@ -287,6 +298,8 @@ export class ConversationNotFoundError extends Error {
     this.name = 'ConversationNotFoundError';
   }
 }
+
+export class ParticleConversationCapacityError extends Error {}
 
 const EMPTY_V2: ConversationsSnapshot = {
   version: 2,
@@ -451,6 +464,7 @@ function normalizeMeta(value: unknown, fallbackCreatedAt: number): ConversationM
     if (value !== undefined) meta[key] = value;
   }
   if (typeof item.failed === 'boolean') meta.failed = item.failed;
+  if (item.interrupted === true) meta.interrupted = true;
   const failure = normalizeOperationalError(item.operationalError);
   if (failure) meta.operationalError = failure;
   if (item.inputSource === 'voice') meta.inputSource = 'voice';
@@ -493,12 +507,11 @@ function normalizeAccess(value: unknown): ConversationAccessMode | undefined {
 
 function normalizeImportedOrigin(value: unknown): ImportedChatOrigin | undefined {
   const item = record(value);
-  if (!item || !((item.source === 'claude' && (item.format === 'claude-export' || item.format === 'claude-code')) ||
-    (item.source === 'codex' && item.format === 'codex-rollout') ||
-    (item.source === 'opencode' && item.format === 'opencode-export')) ||
+  if (!item || !isChatImportSource(item.source) || typeof item.format !== 'string' ||
+    !Object.hasOwn(CHAT_IMPORT_FORMATS, item.format) || CHAT_IMPORT_FORMATS[item.format as ChatImportFormat].source !== item.source ||
     typeof item.importedAt !== 'number' || !Number.isFinite(item.importedAt) || item.importedAt < 0) return undefined;
   try {
-    return { source: item.source as ImportedChatOrigin['source'], format: item.format as ImportedChatOrigin['format'],
+    return { source: item.source, format: item.format as ChatImportFormat,
       externalId: cleanId(item.externalId, 'Imported conversation id'), importedAt: item.importedAt };
   } catch { return undefined; }
 }
@@ -524,6 +537,12 @@ function normalizeThread(value: unknown, revision = 1): ConversationThread | nul
     for (const key of ['providerId', 'modelId'] as const) {
       const field = optionalString(item[key]);
       if (field) thread[key] = field;
+    }
+    const thinking = record(item.thinkingOverride);
+    const thinkingProviderId = optionalString(thinking?.providerId);
+    const thinkingModelId = optionalString(thinking?.modelId);
+    if (thinkingProviderId && thinkingModelId && isThinkingLevel(thinking?.level) && thinking.level !== 'default') {
+      thread.thinkingOverride = { providerId: thinkingProviderId, modelId: thinkingModelId, level: thinking.level };
     }
     const pinnedAt = optionalFinite(item.pinnedAt);
     if (pinnedAt !== undefined) thread.pinnedAt = pinnedAt;
@@ -710,35 +729,47 @@ function migrateV1(value: unknown): ConversationsSnapshot | null {
   };
 }
 
+const MAX_ENCODED_THREAD_CACHE_BYTES = 32 * 1024 * 1024;
+const THREAD_SEPARATOR = Buffer.from(',');
+const CHECKPOINT_END = Buffer.from(']}\n');
+let encodedThreads = new Map<ConversationThread, Buffer>();
+
 /**
- * Replace the stored snapshot.
- *
- * Synchronous on purpose. Deferring this write was tried and reverted: `storePath` is module
- * state, so a write that lands later lands at whatever path is current then, not the one it was
- * asked for. A test redirects the path, mutates, and restores the path in teardown — and the
- * deferred snapshot then overwrote the real store in the user's home directory with fixture data.
- * A store whose writes outlive the path they were requested for is not safe at any speed.
- *
- * It is also not worth it. The cost here was never the file write: it was `same()` stringifying
- * whole threads to detect change, and the size of the snapshot. With those fixed the write is
- * about 1.5 ms, against the 86 ms the comparison used to take.
+ * Commit the existing single-file snapshot before notifying clients. Synchronous writes also
+ * keep a commit bound to the store path it was requested for, including during profile changes.
  */
 function write(next: ConversationsSnapshot): void {
   // What goes to disk is the conversation without its tool text; what stays in memory is the
   // whole thing. Nothing else in this process has to know: `cache` is what every reader gets,
   // and `readV2` puts the text back when a later run reads the file.
-  const stored: ConversationsSnapshot = { ...next, threads: next.threads.map((thread) => {
-    const { thread: stripped, entries } = toolText.split(thread);
+  const { threads, ...metadata } = next;
+  const metadataJson = JSON.stringify(metadata);
+  const chunks: Uint8Array[] = [Buffer.from(`${metadataJson.slice(0, -1)},"threads":[`)];
+  const retained = new Map<ConversationThread, Buffer>();
+  let retainedBytes = 0;
+  for (const [index, thread] of threads.entries()) {
     const previous = toolTextOnDisk.get(thread.id);
-    // Written only when it changed. A streaming turn rewrites the conversation constantly and
-    // adds a tool record occasionally, so most checkpoints touch no sidecar at all.
-    if (!previous || !same(previous, entries)) {
-      toolText.write(thread.id, entries);
-      toolTextOnDisk.set(thread.id, entries);
+    let stripped = previous?.source === thread ? previous.stripped : undefined;
+    if (!stripped) {
+      const split = toolText.split(thread);
+      stripped = split.thread;
+      if (!previous || !same(previous.entries, split.entries)) toolText.write(thread.id, split.entries);
+      toolTextOnDisk.set(thread.id, { entries: split.entries, source: thread, stripped });
     }
-    return stripped;
-  }) };
-  writePrivateFileAtomic(storePath, `${JSON.stringify(stored)}\n`);
+
+    // A delta replaces one immutable thread. All other serialized threads can be written
+    // directly from their cached UTF-8 bytes, without building a store-sized JSON string.
+    const encoded = encodedThreads.get(stripped) ?? Buffer.from(JSON.stringify(stripped));
+    if (retainedBytes + encoded.byteLength <= MAX_ENCODED_THREAD_CACHE_BYTES) {
+      retained.set(stripped, encoded);
+      retainedBytes += encoded.byteLength;
+    }
+    if (index) chunks.push(THREAD_SEPARATOR);
+    chunks.push(encoded);
+  }
+  chunks.push(CHECKPOINT_END);
+  writePrivateFileAtomic(storePath, chunks);
+  encodedThreads = retained;
   // A deleted conversation takes its tool text with it rather than leaving a file nothing names.
   const live = new Set(next.threads.map((thread) => thread.id));
   for (const id of [...toolTextOnDisk.keys()]) if (!live.has(id)) toolTextOnDisk.delete(id);
@@ -752,13 +783,17 @@ function write(next: ConversationsSnapshot): void {
  * Keyed by thread id and seeded on read. It mirrors the files rather than the conversation, which
  * is why a path change clears it along with `cache`.
  */
-const toolTextOnDisk = new Map<string, toolText.ThreadToolText>();
+const toolTextOnDisk = new Map<string, {
+  entries: toolText.ThreadToolText;
+  source?: ConversationThread;
+  stripped?: ConversationThread;
+}>();
 
 /** Put every thread's tool text back on a snapshot that came from disk. */
 function withToolText(state: ConversationsSnapshot): ConversationsSnapshot {
   return { ...state, threads: state.threads.map((thread) => {
     const entries = toolText.read(thread.id);
-    toolTextOnDisk.set(thread.id, entries);
+    toolTextOnDisk.set(thread.id, { entries });
     return toolText.merge(thread, entries);
   }) };
 }
@@ -805,6 +840,7 @@ function legacyThread(thread: ConversationThread): StoredThread {
     messages: clone(thread.messages),
     ...(thread.providerId ? { providerId: thread.providerId } : {}),
     ...(thread.modelId ? { modelId: thread.modelId } : {}),
+    ...(thread.thinkingOverride ? { thinkingOverride: { ...thread.thinkingOverride } } : {}),
     ...(thread.pinnedAt !== undefined ? { pinnedAt: thread.pinnedAt } : {}),
     ...(thread.directory !== undefined ? { directory: thread.directory } : {}),
     ...(thread.workspaceBinding !== undefined ? { workspaceBinding: clone(thread.workspaceBinding) } : {}),
@@ -871,11 +907,13 @@ function assertStoreRevision(state: ConversationsSnapshot, expected: number): vo
   if (state.revision !== expected) throw new RevisionConflictError('store', expected, state.revision);
 }
 
-function threadAt(state: ConversationsSnapshot, threadId: string, expectedRevision: number): { thread: ConversationThread; index: number } {
+function threadAt(state: ConversationsSnapshot, threadId: string, expectedRevision: number | undefined): { thread: ConversationThread; index: number } {
   const index = state.threads.findIndex((thread) => thread.id === threadId);
   if (index < 0) throw new ConversationNotFoundError(threadId);
   const thread = state.threads[index];
-  if (thread.revision !== expectedRevision) throw new RevisionConflictError('thread', expectedRevision, thread.revision);
+  if (expectedRevision !== undefined && thread.revision !== expectedRevision) {
+    throw new RevisionConflictError('thread', expectedRevision, thread.revision);
+  }
   return { thread, index };
 }
 
@@ -915,6 +953,7 @@ function commitThread(
 export const useStorePath = (path: string): void => {
   storePath = path;
   cache = null;
+  encodedThreads.clear();
   // Beside the store it belongs to, so redirecting one redirects both. A test that pointed only
   // the conversation store at a temporary directory would otherwise still write tool text home.
   toolText.useRoot(join(dirname(path), 'tool-activity'));
@@ -958,6 +997,31 @@ export function threadIds(): string[] {
   return readV2().threads.map((thread) => thread.id);
 }
 
+export function hasThread(threadId: string): boolean {
+  return readV2().threads.some((thread) => thread.id === threadId);
+}
+
+export function threadMessages(threadId: string): ConversationMessage[] {
+  return clone(readV2().threads.find((thread) => thread.id === threadId)?.messages ?? []);
+}
+
+/** Search gets visible prose and stable IDs without cloning tools, attachments, and guidance. */
+export function recentChatSearchMessages(threadId: string, limit: number): SearchableChatMessage[] {
+  const messages = readV2().threads.find((thread) => thread.id === threadId)?.messages ?? [];
+  const visible: SearchableChatMessage[] = [];
+  for (let index = messages.length - 1; index >= 0 && visible.length < limit; index--) {
+    const { id, role, content, meta } = messages[index];
+    if (role === 'user' || role === 'assistant') visible.push({ id, role, content, createdAt: meta.createdAt });
+  }
+  return visible.reverse();
+}
+
+/** Minimal stored data needed to retire a completed reply from the remote live cache. */
+export function messageCheckpoint(threadId: string, messageId: string): Pick<RemoteMessageProjection, 'content' | 'finishedAt'> | undefined {
+  const message = readV2().threads.find((thread) => thread.id === threadId)?.messages.find((entry) => entry.id === messageId);
+  if (message) return { content: message.content, finishedAt: message.meta.finishedAt };
+}
+
 /** Authoritative snapshot for typed local and remote adapters. */
 export function snapshot(): ConversationsSnapshot {
   return clone(readV2());
@@ -979,10 +1043,56 @@ export function boundWorkspaces(): string[] {
   return [...new Set(paths)];
 }
 
+export type ChatMetadata = Pick<ConversationThread, 'id' | 'title' | 'directory' | 'workspaceBinding'>;
+
+function projectChatMetadata({ id, title, directory, workspaceBinding }: ConversationThread): ChatMetadata {
+  return { id, title, directory, ...(workspaceBinding !== undefined ? { workspaceBinding: clone(workspaceBinding) } : {}) };
+}
+
 /** Public-channel identity needs no access to a chat's transcript, tools, or drafts. */
-export function chatMetadata(): Pick<ConversationThread, 'id' | 'title' | 'directory' | 'workspaceBinding'>[] {
-  return readV2().threads.map(({ id, title, directory, workspaceBinding }) =>
-    ({ id, title, directory, ...(workspaceBinding !== undefined ? { workspaceBinding: clone(workspaceBinding) } : {}) }));
+export function chatMetadata(): ChatMetadata[] {
+  return readV2().threads.map(projectChatMetadata);
+}
+
+export function chatMetadataForThread(threadId: string): ChatMetadata | undefined {
+  const thread = readV2().threads.find((candidate) => candidate.id === threadId);
+  return thread && projectChatMetadata(thread);
+}
+
+interface ParticleChatSummary {
+  id: string;
+  title: string;
+  revision: number;
+  updatedAt: number;
+  interrupted: boolean;
+}
+
+function particleSummary(thread: ConversationThread): ParticleChatSummary {
+  const last = thread.messages.at(-1);
+  return {
+    id: thread.id,
+    title: thread.title,
+    revision: thread.revision,
+    updatedAt: thread.updatedAt,
+    interrupted: last?.role === 'assistant' && last.meta.interrupted === true,
+  };
+}
+
+export function particleChats(): { activeThreadId: string | null; chats: ParticleChatSummary[] } {
+  const state = readV2();
+  return {
+    activeThreadId: state.activeThreadId,
+    chats: state.threads.map(particleSummary).sort((a, b) => b.updatedAt - a.updatedAt),
+  };
+}
+
+/** Particle can continue visible dialogue. The projection omits tools, attachments, and drafts. */
+export function particleChat(threadId: string): ParticleChatSummary & { messages: Array<{ role: 'user' | 'assistant'; content: string }> } {
+  const thread = readV2().threads.find((candidate) => candidate.id === threadId);
+  if (!thread) throw new ConversationNotFoundError(threadId);
+  const messages = thread.messages.flatMap(({ role, content }) =>
+    (role === 'user' || role === 'assistant') && content ? [{ role, content }] : []);
+  return { ...particleSummary(thread), messages };
 }
 
 /** Freeze a host-resolved workspace once. Renderer saves cannot replace or grant this binding. */
@@ -1049,11 +1159,8 @@ export function remoteEffect(
   return clone({ id: effect.id, ...existing });
 }
 
-/**
- * Compatibility whole-file save. It remains while the desktop renderer migrates, but normalizes
- * every field, preserves revisions for unchanged threads, and advances them for changed ones.
- */
-export function save(next: Partial<ConversationsFile>): ConversationsFile {
+/** Apply a whole-file desktop save with the same validation and conflict rules for both IPC paths. */
+function saveState(next: Partial<ConversationsFile>): ConversationsSnapshot {
   const current = readV2();
   const suppliedStoreRevision = typeof next.revision === 'number' && Number.isSafeInteger(next.revision)
     ? next.revision
@@ -1069,6 +1176,7 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
   const conflicts: Array<{ threadId: string; expected: number; current: number }> = [];
   let revised = incomingThreads.map((thread) => {
     const previous = byId.get(thread.id);
+    if (thread === previous) return previous;
     if (!previous) {
       // New renderer-created threads also receive their effective folder only from the host.
       delete thread.workspaceBinding;
@@ -1090,10 +1198,7 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
     if ((thread.directory || null) !== (previous.directory || null)) thread.workspaceBinding = null;
     else if (previous.workspaceBinding !== undefined) thread.workspaceBinding = clone(previous.workspaceBinding);
     else delete thread.workspaceBinding;
-    return {
-      ...thread,
-      revision: same(comparableThread(previous), comparableThread(thread)) ? previous.revision : previous.revision + 1,
-    };
+    return same(comparableThread(previous), comparableThread(thread)) ? previous : { ...thread, revision: previous.revision + 1 };
   });
   // A stale whole-file renderer cannot express whether a missing thread is an intentional delete
   // or a thread created by another authority after its snapshot. Preserve those host threads and
@@ -1139,11 +1244,19 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
         expectedRevision: conflict.expected,
       });
     }
-    return compatibility(current);
+    return current;
   }
   candidate.revision = current.revision + 1;
   write(candidate);
-  notify({ kind: 'replace', revision: candidate.revision });
+  const removedThreadIds = current.threads.filter((thread) => !live.has(thread.id)).map((thread) => thread.id);
+  const chatCatalogChanged = removedThreadIds.length > 0 || revised.some((thread) => {
+    const previous = byId.get(thread.id);
+    return !previous || thread.title !== previous.title || thread.directory !== previous.directory;
+  });
+  notify({ kind: 'replace', revision: candidate.revision,
+    ...(removedThreadIds.length ? { removedThreadIds } : {}),
+    ...(chatCatalogChanged ? { chatCatalogChanged } : {}),
+  });
   if (staleStore && conflicts.length === 0) {
     notify({
       kind: 'conflict',
@@ -1160,7 +1273,31 @@ export function save(next: Partial<ConversationsFile>): ConversationsFile {
       expectedRevision: conflict.expected,
     });
   }
-  return compatibility(candidate);
+  return candidate;
+}
+
+export function save(next: Partial<ConversationsFile>): ConversationsFile {
+  return compatibility(saveState(next));
+}
+
+function receipt(state: ConversationsSnapshot): ConversationCheckpointReceipt {
+  return {
+    revision: state.revision,
+    threads: state.threads.map(({ id, revision, directory, workspaceBinding }) => ({
+      id,
+      revision,
+      ...(directory !== undefined ? { directory } : {}),
+      ...(workspaceBinding !== undefined ? { workspaceBinding: clone(workspaceBinding) } : {}),
+    })),
+  };
+}
+
+export function checkpoint(next: Partial<ConversationsFile>): ConversationCheckpointReceipt {
+  return receipt(saveState(next));
+}
+
+export function checkpointReceipt(): ConversationCheckpointReceipt {
+  return receipt(readV2());
 }
 
 export function subscribe(listener: (change: ConversationChange) => void): () => void {
@@ -1205,6 +1342,14 @@ function readForImport(): ConversationsSnapshot {
   const state = cache ?? disk;
   if (!state) throw new Error('Cannot import into an invalid conversation store.');
   return state;
+}
+
+export function chatImportSlots(): number {
+  return Math.max(0, MAX_THREADS - readV2().threads.length);
+}
+
+export function chatImportOrigins(): ImportedChatOrigin[] {
+  return readV2().threads.flatMap(({ importedFrom }) => importedFrom ? [{ ...importedFrom }] : []);
 }
 
 /** Append validated historical transcripts in one durable transaction; no tools are replayed. */
@@ -1354,6 +1499,66 @@ export function createThread(
   write(next);
   notify({ kind: 'create', revision: next.revision, threadId: thread.id, threadRevision: thread.revision });
   return clone(thread);
+}
+
+export interface ParticleTurn {
+  user: string;
+  assistant: string;
+  interrupted?: boolean;
+  model?: string;
+}
+
+function particleMessages(input: ParticleTurn, at: number): ConversationMessage[] {
+  return [{
+    id: randomUUID(),
+    role: 'user',
+    content: cleanContent(input.user),
+    meta: { createdAt: at },
+  }, {
+    id: randomUUID(),
+    role: 'assistant',
+    content: cleanContent(input.assistant),
+    meta: {
+      createdAt: at,
+      finishedAt: at,
+      sourceName: 'Particle',
+      ...(input.model ? { modelId: cleanModelId(input.model) } : {}),
+      ...(input.interrupted ? { interrupted: true } : {}),
+    },
+  }];
+}
+
+/** One commit for a new chat and its first exchange. Session creation never evicts another chat. */
+export function createParticleChat(title: string, turn: ParticleTurn, workspaceBinding: ConversationWorkspaceBinding): ParticleChatSummary {
+  const state = readV2();
+  if (state.threads.length >= MAX_THREADS) throw new ParticleConversationCapacityError('Conversation capacity is full.');
+  const at = Date.now();
+  const thread: ConversationThread = {
+    id: randomUUID(),
+    title: cleanTitle(title),
+    projectId: UNGROUPED_PROJECT,
+    createdAt: at,
+    updatedAt: at,
+    revision: 1,
+    directory: null,
+    workspaceBinding,
+    messages: particleMessages(turn, at),
+  };
+  const next = { ...state, threads: [thread, ...state.threads], revision: state.revision + 1 };
+  write(next);
+  notify({ kind: 'particle-turn', revision: next.revision, threadId: thread.id, threadRevision: thread.revision, chatCatalogChanged: true });
+  return particleSummary(thread);
+}
+
+export function appendParticleTurn(threadId: string, expectedRevision: number, turn: ParticleTurn): ParticleChatSummary {
+  const state = readV2();
+  const { thread, index } = threadAt(state, threadId, expectedRevision);
+  const at = Date.now();
+  return particleSummary(commitThread('particle-turn', state, index, thread, {
+    ...thread,
+    updatedAt: Math.max(thread.updatedAt, at),
+    messages: [...thread.messages, ...particleMessages(turn, at)],
+  }));
 }
 
 export function renameThread(
@@ -1594,11 +1799,11 @@ export function upsertToolActivity(
 }
 
 /** Host receipts survive a renderer reload without becoming assistant prose. */
-export function recordTypedGuidance(threadId: string, messageId: string, changes: readonly TypedGuidance[]): ConversationThread {
+export function recordTypedGuidance(
+  threadId: string, messageId: string, changes: readonly TypedGuidance[], expectedRevision?: number,
+): ConversationThread {
   const state = readV2();
-  const index = state.threads.findIndex(thread => thread.id === threadId);
-  if (index < 0) throw new ConversationNotFoundError(threadId);
-  const thread = state.threads[index];
+  const { index, thread } = threadAt(state, threadId, expectedRevision);
   const target = assistantAt(thread, messageId);
   const typedGuidance = mergeTypedGuidance(target.message.meta.typedGuidance ?? [], changes);
   const at = typedGuidance.reduce((latest, entry) => Math.max(latest, entry.at), thread.updatedAt);
@@ -1713,7 +1918,7 @@ function remoteThread(thread: ConversationThread): RemoteThreadProjection {
     ...(thread.modelId ? { modelId: thread.modelId } : {}),
     ...(thread.pinnedAt !== undefined ? { pinnedAt: thread.pinnedAt } : {}),
     accessMode: thread.accessMode ?? 'ask',
-    messages: thread.messages.map((message) => ({
+    messages: thread.messages.filter((message) => !message.meta.interrupted || message.content).map((message) => ({
       id: message.id,
       role: message.role,
       content: message.content,
@@ -1730,6 +1935,11 @@ function remoteThread(thread: ConversationThread): RemoteThreadProjection {
         ...(attachment.assetId ? { assetId: attachment.assetId } : {}),
       })),
       tools: (message.meta.tools ?? []).map(remoteTool),
+      ...(message.meta.typedGuidance?.length ? {
+        typedGuidance: message.meta.typedGuidance.map(({ id, text, at, contentOffset, status }) => (
+          { id, text, at, contentOffset, status }
+        )),
+      } : {}),
     })),
   };
 }

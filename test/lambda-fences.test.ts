@@ -146,6 +146,10 @@ test('bringing a card to the front keeps everything else in order', () => {
   assert.ok(result.ok);
   if (!result.ok) return;
   assert.deepEqual(order(result.lattice), ['b', 'c', 'a']);
+  assert.equal(result.lattice.root.kind, 'field');
+  if (result.lattice.root.kind === 'field') {
+    assert.deepEqual(result.lattice.root.placements.map((placement) => placement.molecule.id), ['a', 'b', 'c']);
+  }
 });
 
 test('a card brought to the front twice is not moved the second time', () => {

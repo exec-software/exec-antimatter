@@ -140,6 +140,7 @@ export interface MessageMeta {
   finishedAt?: number;
   chunks?: number;
   failed?: boolean;
+  interrupted?: true;
   operationalError?: import('../../../src/api/operationalErrors').OperationalError;
   tools?: ToolActivity[];
   /**
@@ -1379,6 +1380,7 @@ export interface Thread {
   importedFrom?: import('../../../src/api/chatImports').ImportedChatOrigin;
   providerId?: string;
   modelId?: string;
+  thinkingOverride?: import('../../../src/api/types').ChatThinkingOverride;
   /** When the whole conversation was pinned; absent when it is not. See lib/pins.ts. */
   pinnedAt?: number;
   /** The working directory for tools in this conversation. */
@@ -1726,8 +1728,8 @@ declare global {
         startAvatarStream(request: import('../../../src/api/types').ChatRequest): Promise<void>;
         remoteTurns(): Promise<RemoteDesktopTurnsSnapshot>;
         cancel(runId: string): Promise<boolean>;
-        steer(runId: string, text: string, now?: boolean): Promise<boolean>;
-        unsteer(runId: string): Promise<boolean>;
+        steer(runId: string, text: string, now?: boolean, guidanceId?: string): Promise<boolean>;
+        unsteer(runId: string, guidanceId: string): Promise<boolean>;
         /** Applies a permission change to a turn already running. False once it has ended. */
         setAccess(runId: string, mode: 'read' | 'ask' | 'full'): Promise<boolean>;
       };
@@ -1931,6 +1933,7 @@ declare global {
         load(): Promise<StoredConversations>;
         removeTranscript(threadId: string): Promise<void>;
         save(next: Partial<StoredConversations>): Promise<StoredConversations>;
+        checkpoint?(next: Partial<StoredConversations>): Promise<import('../../../src/api/types').ConversationCheckpointReceipt>;
         info(): Promise<{ path: string; bytes: number; threads: number }>;
       };
       remote: {

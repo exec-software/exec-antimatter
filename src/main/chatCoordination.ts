@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import type {
-  ChatConnection, ChatCoordinationClaimOptions, ChatCoordinationMessage, ChatCoordinationPeer,
-  ChatCoordinationSendOptions, ChatCoordinationState, ChatTranscriptPage, ChatTranscriptReadOptions,
+import {
+  MAX_CHAT_SEARCH_QUERY_LENGTH, MAX_CHAT_SEARCH_RESULTS,
+  type ChatConnection, type ChatCoordinationClaimOptions, type ChatCoordinationMessage, type ChatCoordinationPeer,
+  type ChatCoordinationSendOptions, type ChatCoordinationState, type ChatSearchMatch, type ChatSearchOptions,
+  type ChatSearchResult, type ChatTranscriptPage, type ChatTranscriptReadOptions, type SearchableChatMessage,
 } from '../api/chatCoordination';
-import type { ConversationThread } from './conversations';
+import type { ConversationMessage, ConversationThread } from './conversations';
 import { migratePrivateFile, writePrivateFileAtomic } from './privateState';
 
 export const MAX_CHAT_NOTE_BYTES = 8 * 1024;
@@ -16,6 +18,10 @@ const MAX_STORE_BYTES = 16 * 1024 * 1024;
 const MAX_READ_MESSAGES = 32;
 const MAX_READ_CHARS = 32 * 1024;
 const MAX_MESSAGE_CHARS = 8 * 1024;
+const MAX_SEARCH_CHATS = 32;
+const MAX_SEARCH_MESSAGES_PER_CHAT = 64;
+const MAX_SEARCH_MESSAGES = 256;
+const MAX_SEARCH_EXCERPT_CHARS = 240;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
 
 interface StoredMessage extends ChatCoordinationMessage {
@@ -24,12 +30,16 @@ interface StoredMessage extends ChatCoordinationMessage {
   leaseRunId?: string;
 }
 interface StoredState { version: 1; links: ChatConnection[]; messages: StoredMessage[] }
+type ChatMetadata = Pick<ConversationThread, 'id' | 'title' | 'directory' | 'workspaceBinding'> & Partial<Pick<ConversationThread, 'messages'>>;
 export interface ChatCoordinationDependencies {
-  threads(): ConversationThread[];
+  threads(): ChatMetadata[];
+  messages?(threadId: string): readonly ConversationMessage[];
+  /** Newest visible user and assistant messages, in chronological order. */
+  searchMessages?(threadId: string, limit: number): readonly SearchableChatMessage[];
   activeRun(threadId: string): string | null;
   onChanged?(threadIds: string[]): void;
 }
-interface Scope { threads: Map<string, ConversationThread>; workspaces: Map<string, string | null> }
+interface Scope { threads: Map<string, ChatMetadata>; workspaces: Map<string, string | null> }
 
 const clone = <T>(value: T): T => structuredClone(value);
 const text = (value: string): string => value.replace(CONTROL, '');
@@ -49,6 +59,15 @@ const crop = (value: string, maximum: number): string => {
   const end = maximum > 0 && /[\uD800-\uDBFF]/.test(value[maximum - 1] ?? '') ? maximum - 1 : maximum;
   return value.slice(0, end);
 };
+
+function excerpt(visible: string, match: RegExpExecArray, clipped: boolean): string {
+  const width = MAX_SEARCH_EXCERPT_CHARS - 2;
+  let start = Math.max(0, match.index - Math.floor((width - match[0].length) / 2));
+  if (/[\uDC00-\uDFFF]/.test(visible[start] ?? '')) start = Math.max(0, start - 1);
+  const body = crop(visible.slice(start, start + width), width);
+  return `${start > 0 ? '…' : ''}${body}${start + body.length < visible.length || clipped ? '…' : ''}`;
+}
+
 export function canonicalChatWorkspace(directory: string | null | undefined): string | null {
   if (!directory || !isAbsolute(directory)) return null;
   try {
@@ -155,7 +174,9 @@ export class ChatCoordinationStore {
     for (const thread of threads.values()) {
       const raw = thread.directory ?? '';
       if (!paths.has(raw)) paths.set(raw, canonicalChatWorkspace(raw));
-      workspaces.set(thread.id, paths.get(raw)!);
+      const canonical = paths.get(raw) ?? null;
+      const binding = thread.workspaceBinding;
+      workspaces.set(thread.id, !binding || (binding.confirmed && binding.path === canonical) ? canonical : null);
     }
     const links = this.stored.links.filter((link) => link.threadIds.every((threadId) => workspaces.get(threadId) === link.workspace));
     const live = new Set(links.map((link) => link.id));
@@ -182,17 +203,18 @@ export class ChatCoordinationStore {
 
   reconcile(): void { this.scope(); }
 
-  private thread(scope: Scope, threadId: string): ConversationThread {
+  private thread(scope: Scope, threadId: string): ChatMetadata {
     const thread = scope.threads.get(id(threadId));
     if (!thread) throw new Error('That chat is no longer available.');
     return thread;
   }
 
   private connection(scope: Scope, source: string, target: string, expectedLinkId?: string): ChatConnection {
-    this.thread(scope, source); this.thread(scope, target);
+    this.thread(scope, source);
+    id(target);
     if (source === target) throw new Error('Choose another chat to connect.');
-    const shared = scope.workspaces.get(source);
-    if (!shared || shared !== scope.workspaces.get(target)) throw new Error('Both chats must have the same selected project folder.');
+    // scope() already removed grants with missing chats or changed workspaces. Only a
+    // live grant lets the model distinguish an existing peer from an unknown target.
     const link = this.stored.links.find((candidate) => candidate.threadIds.includes(source) && candidate.threadIds.includes(target));
     if (!link || (expectedLinkId !== undefined && link.id !== expectedLinkId)) throw new Error('These chats are not connected. Connect them in the chat connections panel first.');
     return link;
@@ -265,7 +287,8 @@ export class ChatCoordinationStore {
     const thread = this.thread(scope, target);
     const limit = bounded(options.limit, 16, MAX_READ_MESSAGES);
     const maxChars = bounded(options.maxChars, MAX_READ_CHARS, MAX_READ_CHARS);
-    const visible = thread.messages.filter((message) => message.role === 'user' || message.role === 'assistant');
+    const visible = (this.dependencies.messages?.(thread.id) ?? thread.messages ?? [])
+      .filter((message) => message.role === 'user' || message.role === 'assistant');
     const end = options.before === undefined ? visible.length : visible.findIndex((message) => message.id === id(options.before, 'Transcript cursor'));
     if (end < 0) throw new Error('That transcript page is no longer available. Refresh the chat and try again.');
     const messages: ChatTranscriptPage['messages'] = [];
@@ -283,6 +306,72 @@ export class ChatCoordinationStore {
     return { threadId: target, title: title(thread.title), messages,
       nextBefore: index >= 0 && messages.length ? messages[0].id : null,
       truncated: index >= 0 || messages.some((message) => message.truncated) };
+  }
+
+  /** Search the source and its direct grants. The renderer's unlinked peer list stays private. */
+  search(source: string, query: string, options: ChatSearchOptions = {}): ChatSearchResult {
+    if (typeof query !== 'string' || !query.trim() || query.length > MAX_CHAT_SEARCH_QUERY_LENGTH || text(query) !== query) {
+      throw new Error(`Search text must contain between 1 and ${MAX_CHAT_SEARCH_QUERY_LENGTH} characters.`);
+    }
+    const pattern = new RegExp(query.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
+    const limit = bounded(options.limit, 16, MAX_CHAT_SEARCH_RESULTS);
+    const scope = this.scope();
+    this.thread(scope, source);
+
+    const peerIds = this.stored.links.flatMap(({ threadIds }) => threadIds.includes(source)
+      ? [threadIds[0] === source ? threadIds[1] : threadIds[0]] : []);
+    if (options.chatId !== undefined && options.chatId !== source) {
+      this.connection(scope, source, options.chatId, options.expectedLinkId);
+    }
+    const candidates = options.chatId === undefined ? [source, ...peerIds] : [options.chatId];
+    const selected = candidates.slice(0, MAX_SEARCH_CHATS).map((threadId) => ({
+      threadId, title: title(this.thread(scope, threadId).title), running: this.dependencies.activeRun(threadId) !== null,
+    }));
+    const matches: ChatSearchMatch[] = [];
+    let truncated = candidates.length > selected.length;
+    for (const chat of selected) {
+      if (!pattern.test(chat.title)) continue;
+      if (matches.length === limit) return { matches, truncated: true };
+      matches.push(chat);
+    }
+
+    let remaining = MAX_SEARCH_MESSAGES;
+    for (const chat of selected) {
+      if (remaining === 0 || matches.length === limit) return { matches, truncated: true };
+      const count = Math.min(MAX_SEARCH_MESSAGES_PER_CHAT, remaining);
+      const window = this.recentSearchMessages(this.thread(scope, chat.threadId), count);
+      const { messages } = window;
+      truncated ||= window.truncated;
+      remaining -= window.examined;
+      for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index];
+        if (message.role !== 'user' && message.role !== 'assistant') continue;
+        const clipped = message.content.length > MAX_MESSAGE_CHARS;
+        truncated ||= clipped;
+        const visible = text(crop(message.content, MAX_MESSAGE_CHARS));
+        const match = pattern.exec(visible);
+        if (!match) continue;
+        if (matches.length === limit) return { matches, truncated: true };
+        matches.push({ ...chat, messageId: message.id, role: message.role, createdAt: message.createdAt,
+          excerpt: excerpt(visible, match, clipped) });
+      }
+    }
+    return { matches, truncated };
+  }
+
+  private recentSearchMessages(thread: ChatMetadata, limit: number): {
+    messages: readonly SearchableChatMessage[]; examined: number; truncated: boolean;
+  } {
+    const view = this.dependencies.searchMessages?.(thread.id, limit + 1);
+    if (view) return { messages: view.slice(-limit), examined: Math.min(view.length, limit), truncated: view.length > limit };
+    const history = this.dependencies.messages?.(thread.id) ?? thread.messages ?? [];
+    const recent = history.slice(-limit);
+    return {
+      messages: recent.flatMap(({ id, role, content, meta }) => role === 'user' || role === 'assistant'
+        ? [{ id, role, content, createdAt: meta.createdAt }] : []),
+      examined: recent.length,
+      truncated: history.length > recent.length,
+    };
   }
 
   private active(threadId: string, runId: string): void {

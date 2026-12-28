@@ -54,8 +54,9 @@ export function Views({ open, onClose, home = 'overlay' }: {
         this first; this is the same lesson, applied where it was missed.
       */
       className={overlay
-        ? 'absolute inset-0 z-[80] flex flex-col overflow-auto'
+        ? 'absolute inset-0 z-[110] flex flex-col overflow-auto'
         : 'flex h-full min-h-0 w-full flex-col overflow-auto'}
+      data-preview-occluder={overlay ? 'true' : undefined}
       style={overlay
         ? { background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }
         : undefined}
@@ -70,7 +71,6 @@ export function Views({ open, onClose, home = 'overlay' }: {
           className="ml-2 w-[260px] bg-transparent pb-1 text-[12px] outline-none lam-ink"
           style={{ borderBottom: '1px solid rgb(var(--lam-line) / 0.4)' }}
           onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => { if (overlay && event.key === 'Escape') onClose(); }}
         />
         <button
           type="button"

@@ -552,9 +552,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** Stops a turn in flight. Returns false when it had already finished. */
     cancel: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:cancel', runId),
     /** Queues a note for the running turn. `now` cuts the current generation short. */
-    steer: (runId: string, text: string, now = false): Promise<boolean> =>
-      ipcRenderer.invoke('chat:steer', runId, text, now),
-    unsteer: (runId: string): Promise<boolean> => ipcRenderer.invoke('chat:steer-cancel', runId),
+    steer: (runId: string, text: string, now = false, guidanceId?: string): Promise<boolean> =>
+      ipcRenderer.invoke('chat:steer', runId, text, now, guidanceId),
+    unsteer: (runId: string, guidanceId: string): Promise<boolean> =>
+      ipcRenderer.invoke('chat:steer-cancel', runId, guidanceId),
     /**
      * Changes the permissions of a turn already in flight, so the next tool call it makes is
      * gated on the new mode. Returns false when the turn had already finished.
@@ -662,6 +663,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Conversations, kept between runs: threads, selection, pins and unsent drafts
   chatImports: {
     choose: (options: Parameters<import('../api/chatImports').ChatImportsAPI['choose']>[0]) => ipcRenderer.invoke('chat-import:choose', options),
+    importDefaults: (options: Parameters<import('../api/chatImports').ChatImportsAPI['importDefaults']>[0]) => ipcRenderer.invoke('chat-import:defaults', options),
     commit: (options: Parameters<import('../api/chatImports').ChatImportsAPI['commit']>[0]) => ipcRenderer.invoke('chat-import:commit', options),
     discard: (batchId: string) => ipcRenderer.invoke('chat-import:discard', batchId),
   },
@@ -669,6 +671,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     load: () => ipcRenderer.invoke('conversations:load'),
     removeTranscript: (threadId: string) => ipcRenderer.invoke('conversations:removeTranscript', threadId),
     save: (next: unknown) => ipcRenderer.invoke('conversations:save', next),
+    checkpoint: (next: unknown): Promise<import('../api/types').ConversationCheckpointReceipt> =>
+      ipcRenderer.invoke('conversations:save', next, 'receipt'),
     info: () => ipcRenderer.invoke('conversations:info'),
   },
   chatCoordination: {

@@ -55,7 +55,7 @@ test('the surface, not a cell, catches a drag from the bar', () => {
 test('a drag places where you let go; a click lets the surface decide', () => {
   const shell = read('lambda/ui/LambdaShell.tsx');
   const summon = shell.slice(shell.indexOf('const summon = useCallback'));
-  assert.ok(/storedPanes\(\) && !at/.test(summon),
+  assert.ok(/panes && !at/.test(summon),
     'a drag is a statement about placement, so it is never answered with a pane');
   assert.ok(/if \(staged\) dispatch\(\{ kind: 'raise-card'[^}]*above: true/.test(summon),
     'a card placed while something is full screen is behind it, which looks like nothing happened');

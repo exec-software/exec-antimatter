@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import * as conversations from '../src/main/conversations';
-import { relayDesktopStreamEvent, type DesktopStreamEventDependencies } from '../src/main/remote/desktopStreamEvents';
+import { relayDesktopStreamEvent, relayDesktopTurnEnd, type DesktopStreamEventDependencies } from '../src/main/remote/desktopStreamEvents';
 import { EventJournal } from '../src/main/remote/eventJournal';
 import { RemoteLiveTranscript } from '../src/main/remote/liveTranscript';
 import { RemoteProjectCatalog } from '../src/main/remote/projects';
@@ -38,7 +38,7 @@ function fixture(t: TestContext) {
   const send = (channel: string, data: Record<string, unknown>) => relayDesktopStreamEvent(channel, data, 'run', deps);
   const snapshot = () => live.project({ id: 'chat', title: 'Chat', projectId: registered.id, createdAt: 1,
     updatedAt: 10, revision: 1, accessMode: 'ask', messages: [] });
-  return { root, project, registered, catalog, live, journal, seen, state, send, snapshot };
+  return { root, project, registered, catalog, live, journal, seen, state, deps, send, snapshot };
 }
 
 test('text and liveness route using metadata without cloning any conversation snapshot', (t) => {
@@ -55,6 +55,20 @@ test('text and liveness route using metadata without cloning any conversation sn
   assert.equal(f.snapshot().messages[0].content, 'ha'.repeat(100));
   assert.deepEqual(f.seen[1], { kind: 'text.delta', body: { requestId: 'run', responseMessageId: 'reply', content: 'ha' },
     scope: { projectId: f.registered.id, threadId: 'chat' } });
+});
+
+test('desktop routing projects only the active conversation workspace binding', (t) => {
+  const f = fixture(t);
+  conversations.bindWorkspace('chat', { path: f.project, confirmed: true });
+  conversations.createThread({ id: 'other', directory: f.project, projectId: 'inbox', createdAt: 2 }, conversations.snapshot().revision);
+  conversations.bindWorkspace('other', { path: f.project, confirmed: true });
+  f.state.consumers = true;
+
+  const clone = t.mock.method(globalThis, 'structuredClone');
+  f.send('chat:stream-data', { content: 'answer' });
+  assert.equal(clone.mock.callCount(), 1);
+  clone.mock.restore();
+  assert.equal(f.seen[0]?.scope.threadId, 'chat');
 });
 
 test('disabled/unpaired delivery keeps live text and safe tool state for later enable and reconnect', (t) => {
@@ -92,6 +106,41 @@ test('reasoning and unsupported events never query audience, conversations or pr
   assert.equal(f.state.routes, 0);
   assert.equal(f.seen.length, 0);
   assert.equal(f.snapshot().messages[0].content, '');
+});
+
+test('desktop turn outcomes distinguish finished, cancelled, and failed replies', (t) => {
+  const f = fixture(t);
+  relayDesktopTurnEnd('run', 'finished', f.deps);
+  assert.equal(f.seen.length, 0);
+  f.state.consumers = true;
+  for (const outcome of ['finished', 'cancelled', 'failed'] as const) relayDesktopTurnEnd('run', outcome, f.deps);
+  const scope = { projectId: f.registered.id, threadId: 'chat' };
+  assert.deepEqual(f.seen.map((event) => event.scope), [scope, scope, scope]);
+  const identity = { requestId: 'run', responseMessageId: 'reply' };
+  assert.deepEqual(f.seen.map(({ kind, body }) => [kind, body]), [
+    ['turn.finished', { ...identity, finishReason: 'finished' }],
+    ['turn.finished', { ...identity, finishReason: 'cancelled' }],
+    ['turn.failed', { ...identity, code: 'internal', userMessage: 'The host could not finish this turn.', retryable: true }],
+  ]);
+  f.state.active = false;
+  relayDesktopTurnEnd('run', 'finished', f.deps);
+  assert.equal(f.seen.length, 3);
+});
+
+test('reply completion receipts survive ordinary event rotation and contain only scoped identity', () => {
+  const journal = new EventJournal({ workspaceId: 'host', epoch: 'test', maxEvents: 1 });
+  const terminal = (finishReason: string, requestId: string) => ({
+    kind: 'turn.finished', projectId: 'project', threadId: 'thread',
+    payload: { finishReason, requestId, responseMessageId: 'reply', content: 'private content' },
+  });
+  journal.append(terminal('finished', 'first'));
+  journal.append(terminal('cancelled', 'cancelled'));
+  journal.append({ ...terminal('finished', 'failed'), kind: 'turn.failed' });
+  journal.append({ kind: 'catalog.changed' });
+  assert.equal(journal.replay({ epoch: 'test', sequence: 0 }).kind, 'reset');
+  assert.deepEqual(journal.recentCompletedReplies(), [
+    { projectId: 'project', threadId: 'thread', requestId: 'first', sequence: 1 },
+  ]);
 });
 
 test('desktop-originated prefill metrics reach the phone without request fingerprints or prompt data', (t) => {

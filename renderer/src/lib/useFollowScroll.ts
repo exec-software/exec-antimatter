@@ -25,6 +25,7 @@ export function useFollowScroll(itemCount: number, content: unknown, options: Fo
   const followRef = useRef(true);
   const initializedRef = useRef(false);
   const countRef = useRef(itemCount);
+  const frameRef = useRef(0);
   const [hasNewActivity, setHasNewActivity] = useState(false);
 
   const scrollToLatest = useCallback(() => {
@@ -32,6 +33,21 @@ export function useFollowScroll(itemCount: number, content: unknown, options: Fo
     if (!container) return;
     container.scrollTop = container.scrollHeight;
   }, []);
+
+  const queueFollow = useCallback(() => {
+    if (frameRef.current) return;
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = 0;
+      const container = scrollRef.current;
+      if (!container) return;
+      if (followRef.current) {
+        scrollToLatest();
+      } else if (isNearLatest(container)) {
+        followRef.current = true;
+        setHasNewActivity(false);
+      }
+    });
+  }, [scrollToLatest]);
 
   useLayoutEffect(() => {
     const container = scrollRef.current;
@@ -48,12 +64,14 @@ export function useFollowScroll(itemCount: number, content: unknown, options: Fo
 
     if (followRef.current || (added && !preservePosition)) {
       followRef.current = true;
-      scrollToLatest();
+      // Streaming and the observer frequently notice the same height change. Measure and
+      // scroll once before paint rather than forcing layout during every React commit.
+      queueFollow();
       setHasNewActivity(false);
     } else if (preservePosition) {
       setHasNewActivity(true);
     }
-  }, [itemCount, content, preservePosition, scrollToLatest]);
+  }, [itemCount, content, preservePosition, scrollToLatest, queueFollow]);
 
   // Streaming text, expanded action details, fonts, and viewport changes can all alter the
   // transcript without adding an item. Keep the latest edge pinned only while the reader has not
@@ -61,28 +79,18 @@ export function useFollowScroll(itemCount: number, content: unknown, options: Fo
   useLayoutEffect(() => {
     const container = scrollRef.current;
     const transcript = contentRef.current;
-    if (!container || !transcript || typeof ResizeObserver === 'undefined') return;
-
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(() => {
-        if (followRef.current) {
-          scrollToLatest();
-        } else if (isNearLatest(container)) {
-          followRef.current = true;
-          setHasNewActivity(false);
-        }
-      });
-    });
-
-    observer.observe(container);
-    observer.observe(transcript);
+    const observer = container && transcript && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(queueFollow) : undefined;
+    if (observer && container && transcript) {
+      observer.observe(container);
+      observer.observe(transcript);
+    }
     return () => {
-      observer.disconnect();
-      window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.cancelAnimationFrame(frameRef.current);
+      frameRef.current = 0;
     };
-  }, [scrollToLatest]);
+  }, [queueFollow]);
 
   const onScroll = useCallback(() => {
     const container = scrollRef.current;

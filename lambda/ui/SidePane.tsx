@@ -10,24 +10,15 @@
  *
  * It renders the same atom the card does. There is no second Settings.
  */
-import { useEffect, useRef } from 'react';
 import type { BarApp } from './apps';
 import { renderAtom } from './registry';
 import { CornerMarks } from './frame';
 
 export function SidePane({ app, onClose }: { app: BarApp; onClose(): void }) {
-  const box = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [onClose]);
-
   return (
     <aside
-      ref={box}
-      className="lam-pane absolute right-0 top-0 z-[55] flex h-full w-[360px] flex-col"
+      className="lam-pane absolute right-0 top-0 z-[100] flex h-full w-[360px] flex-col"
+      data-preview-occluder="true"
       style={{ background: 'rgb(var(--lam-field) / 0.97)', backdropFilter: 'blur(6px)' }}
       aria-label={app.title}
     >

@@ -26,6 +26,19 @@ function Fixture() {
   const [tick, setTick] = useState(0);
   Object.assign(window, { messageSmoke: {
     append: (text: string) => flushSync(() => setMessages((current) => current.map((message) => message.id === 'live' ? { ...message, content: message.content + text } : message))),
+    toolHeavyReply: () => flushSync(() => setMessages((current) => {
+      const tools: ToolActivity[] = [];
+      let content = '';
+      for (let i = 0; i < 16; i++) {
+        content += `## Work step ${i}\n\n${'| Input | Result |\n| --- | --- |\n| Windows | Ready |\n\n'.repeat(5)}`;
+        tools.push({ ...approval, activityId: `step-${i}`, callId: `call-${i}`, status: 'done', awaitingApproval: false, contentOffset: content.length });
+      }
+      content += '# Live\n\nWriting the final answer.';
+      return current.map((message) => message.id === 'live' ? { ...message, content, meta: { ...message.meta, tools } } : message);
+    })),
+    largeReply: () => flushSync(() => setMessages((current) => current.map((message) => message.id === 'live'
+      ? { ...message, content: `# Live\n\n${'| Input | Result |\n| --- | --- |\n| **Windows** | Ready |\n\n'.repeat(250)}End of long reply.`, meta: { ...message.meta, tools: [] } }
+      : message))),
     think: (text: string) => flushSync(() => setThought(text)),
     parent: () => flushSync(() => setTick((current) => current + 1)),
     cloneHistory: () => flushSync(() => setMessages((current) => current.map((message) => ({ ...message })))),
@@ -48,6 +61,8 @@ function Fixture() {
     snapshot: () => ({
       parses: { ...(window as unknown as { markdownParses: Record<string, number> }).markdownParses },
       live: document.querySelector('[data-message="live"]')?.textContent,
+      liveHeading: document.querySelector('[data-message="live"] h1')?.textContent,
+      liveTables: document.querySelectorAll('[data-message="live"] table').length,
       edited: document.querySelector('[data-message="history-3"]')?.textContent,
       imageCount: document.querySelectorAll('[data-message="image"] img').length,
       importedImage: document.querySelector('[data-message="image"]')?.textContent?.includes('not loaded'),

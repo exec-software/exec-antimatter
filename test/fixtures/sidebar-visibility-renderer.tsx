@@ -16,10 +16,19 @@ const actions: unknown[] = [];
 const subscribe = () => () => {};
 window.electronAPI = { onHubDownloads: subscribe, hub: { downloads: async () => [] }, onUpdateState: subscribe,
   onEnvironmentExit: subscribe, onDebugState: subscribe, environment: { open: async () => ({ root: '', entries: [] }), breakpoints: async () => [] },
+  developer: { get: async () => ({ whiteboard: { enabled: false } }) },
   updates: { state: async () => ({ install: { kind: 'development' } }) } } as unknown as typeof window.electronAPI;
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, title: `Find ${id}`, projectId: 'inbox', createdAt: 1, messages: [], ...patch });
-const initialThreads: Thread[] = [thread('native'), thread('second'), thread('third'), thread('pinned', { pinnedAt: 1 }),
-  ...(['claude', 'codex', 'opencode'] as const).map((source) => thread(source, { importedFrom: { source, format: source === 'claude' ? 'claude-export' : source === 'codex' ? 'codex-rollout' : 'opencode-export', externalId: source, importedAt: 1 } }))];
+const initialThreads: Thread[] = [
+  thread('native'),
+  thread('second', { messages: [{ id: 'reply', role: 'assistant', content: 'Local reply' }] }),
+  thread('third'),
+  thread('pinned', { pinnedAt: 1 }),
+  ...(['claude', 'codex', 'opencode'] as const).map((source) => thread(source, {
+    importedFrom: { source, format: source === 'claude' ? 'claude-export' : source === 'codex' ? 'codex-rollout' : 'opencode-export', externalId: source, importedAt: 1 },
+    messages: [{ id: 'imported-reply', role: 'assistant', content: 'Imported reply' }],
+  })),
+];
 let setBotEnabled: (value: boolean) => void;
 let setSearch: (value: string) => void;
 let currentThreads: Thread[] = [];
@@ -33,7 +42,7 @@ function Fixture() {
   const [search, updateSearch] = useState(''); setSearch = updateSearch;
   const [botChatEnabled, updateBotEnabled] = useState(false); setBotEnabled = updateBotEnabled;
   return <div className="flex h-screen bg-surface text-ink">
-    <LeftRail workspace={workspace} page={page} botChatEnabled={botChatEnabled} threads={threads} projects={[{ id: 'inbox', name: 'Inbox', description: 'All conversations' }]} pinned={[]}
+    <LeftRail workspace={workspace} page={page} botChatEnabled={botChatEnabled} assistantName="Atoma" threads={threads} projects={[{ id: 'inbox', name: 'Inbox', description: 'All conversations' }]} pinned={[]}
       activeProjectId={activeProject} activeThreadId="native" search={search} onSearchChange={updateSearch}
       onSelectThread={(id) => actions.push(['open', id])} onSelectProject={(id) => { actions.push(['project', id]); setActiveProject(id); }}
       onOpenPinned={() => {}} onUnpin={(id) => actions.push(['unpin', id])} onDeleteThread={(id) => actions.push(['delete', id])}

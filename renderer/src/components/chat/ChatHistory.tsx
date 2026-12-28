@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { ArrowDown, Check, Copy, Pencil } from 'lucide-react';
 import { sittingLabel, startsSitting } from '../../lib/conversation';
 import { isActiveReply } from '../../lib/telemetry';
@@ -60,7 +60,7 @@ function MessageActions({ message, onEdit, persistent }: { message: Message; onE
  * A tick for each thing you asked, down the left edge. The one in view is lit, and each is a way
  * back to where that part of the conversation began.
  */
-function TurnRail({
+const TurnRail = memo(function TurnRail({
   turns,
   current,
   onJump,
@@ -97,7 +97,38 @@ function TurnRail({
       })}
     </nav>
   );
-}
+}, (previous, next) => previous.current === next.current && previous.onJump === next.onJump &&
+  previous.turns.length === next.turns.length && previous.turns.every((turn, index) => turn === next.turns[index]));
+
+const TranscriptRow = memo(function TranscriptRow({ message, previous, first, isActive, isPinned, persistent, onTogglePin, onEditMessage }: {
+  message: Message;
+  previous: Message | undefined;
+  first: boolean;
+  isActive: boolean;
+  isPinned: boolean;
+  persistent: boolean;
+  onTogglePin: Props['onTogglePin'];
+  onEditMessage?: Props['onEditMessage'];
+}) {
+  const isUser = message.role === 'user';
+  const sitting = isUser && startsSitting(previous?.meta?.createdAt, message.meta?.createdAt);
+  const spacing = first ? '' : message.role === 'assistant' && previous?.role === 'user' ? 'mt-3' : 'mt-8';
+  return (
+    <div
+      className={`group/turn ${spacing}`}
+      data-turn-id={isUser ? message.id : undefined}
+      style={isUser ? { scrollMarginTop: 16 } : undefined}
+    >
+      {sitting && message.meta?.createdAt && (
+        <p className={`mb-6 text-center text-xs text-ink-3 ${first ? '' : 'mt-2'}`}>
+          {sittingLabel(message.meta.createdAt)}
+        </p>
+      )}
+      <ChatMessageBubble message={message} isActive={isActive} isPinned={isPinned} onTogglePin={() => onTogglePin(message)} />
+      {isUser && <MessageActions message={message} persistent={persistent} onEdit={onEditMessage && (() => onEditMessage(message))} />}
+    </div>
+  );
+});
 
 /**
  * Transcript: the conversation, read as a conversation.
@@ -106,7 +137,11 @@ function TurnRail({
  * with the turns spaced far enough apart to be separate thoughts. Atlas is the view for density;
  * this one is for following what was said.
  */
-export function ChatHistory({ messages, isStreaming, pinnedMessageIds, onTogglePin, onEditMessage, insetRight = 0 }: Props) {
+export const ChatHistory = memo(function ChatHistory({ messages: currentMessages, isStreaming, pinnedMessageIds, onTogglePin, onEditMessage, insetRight = 0 }: Props) {
+  // Defer only the live display so the composer can handle input ahead of transcript rendering.
+  // The underlying turn, saved checkpoints, and settled display always use the latest messages.
+  const deferredMessages = useDeferredValue(currentMessages);
+  const messages = isStreaming ? deferredMessages : currentMessages;
   const { scrollRef, contentRef, onScroll, hasNewActivity, jumpToLatest } = useFollowScroll(
     messages.length,
     messages,
@@ -127,17 +162,21 @@ export function ChatHistory({ messages, isStreaming, pinnedMessageIds, onToggleP
       return;
     }
     const line = container.getBoundingClientRect().top + container.clientHeight / 3;
-    let found: string | null = null;
-    for (const element of container.querySelectorAll<HTMLElement>('[data-turn-id]')) {
-      if (element.getBoundingClientRect().top <= line) found = element.dataset.turnId ?? found;
-      else break;
+    const rows = container.querySelectorAll<HTMLElement>('[data-turn-id]');
+    let first = 0;
+    let last = rows.length;
+    while (first < last) {
+      const middle = Math.floor((first + last) / 2);
+      if (rows[middle].getBoundingClientRect().top <= line) first = middle + 1;
+      else last = middle;
     }
-    setCurrentTurn(found ?? lastTurnId);
+    setCurrentTurn(rows[first - 1]?.dataset.turnId ?? lastTurnId);
   }, [scrollRef, lastTurnId]);
 
   useEffect(() => {
     locate();
   }, [locate, messages.length]);
+  useEffect(() => () => window.cancelAnimationFrame(frame.current), []);
 
   const handleScroll = () => {
     onScroll();
@@ -145,10 +184,10 @@ export function ChatHistory({ messages, isStreaming, pinnedMessageIds, onToggleP
     frame.current = window.requestAnimationFrame(locate);
   };
 
-  const jumpTo = (id: string) => {
+  const jumpTo = useCallback((id: string) => {
     const target = scrollRef.current?.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
     target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  };
+  }, [scrollRef]);
 
   return (
     <div className="absolute inset-0">
@@ -159,40 +198,19 @@ export function ChatHistory({ messages, isStreaming, pinnedMessageIds, onToggleP
         style={insetRight ? { paddingRight: insetRight } : undefined}
       >
         <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col">
-          {messages.map((message, index) => {
-            const previous = messages[index - 1];
-            const isUser = message.role === 'user';
-            const sitting = isUser && startsSitting(previous?.meta?.createdAt, message.meta?.createdAt);
-            const spacing =
-              index === 0 ? '' : message.role === 'assistant' && previous?.role === 'user' ? 'mt-3' : 'mt-8';
-            return (
-              <div
-                key={message.id}
-                className={`group/turn ${spacing}`}
-                data-turn-id={isUser ? message.id : undefined}
-                style={isUser ? { scrollMarginTop: 16 } : undefined}
-              >
-                {sitting && message.meta?.createdAt && (
-                  <p className={`mb-6 text-center text-xs text-ink-3 ${index === 0 ? '' : 'mt-2'}`}>
-                    {sittingLabel(message.meta.createdAt)}
-                  </p>
-                )}
-                <ChatMessageBubble
-                  message={message}
-                  isActive={isActiveReply(message, index === messages.length - 1, isStreaming)}
-                  isPinned={pinnedMessageIds.has(message.id)}
-                  onTogglePin={() => onTogglePin(message)}
-                />
-                {isUser && (
-                  <MessageActions
-                    message={message}
-                    persistent={message.id === lastTurnId}
-                    onEdit={onEditMessage && !isStreaming ? () => onEditMessage(message) : undefined}
-                  />
-                )}
-              </div>
-            );
-          })}
+          {messages.map((message, index) => (
+            <TranscriptRow
+              key={message.id}
+              message={message}
+              previous={messages[index - 1]}
+              first={index === 0}
+              isActive={isActiveReply(message, index === messages.length - 1, isStreaming)}
+              isPinned={pinnedMessageIds.has(message.id)}
+              persistent={message.id === lastTurnId}
+              onTogglePin={onTogglePin}
+              onEditMessage={!isStreaming && message.role === 'user' ? onEditMessage : undefined}
+            />
+          ))}
         </div>
       </div>
 
@@ -216,4 +234,4 @@ export function ChatHistory({ messages, isStreaming, pinnedMessageIds, onToggleP
       )}
     </div>
   );
-}
+});

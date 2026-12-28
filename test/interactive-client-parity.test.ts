@@ -47,6 +47,21 @@ const profile: ModelProfile = { modelId: 'test', thinkingLevel: 'default', conte
 const source: ProviderConfig = { id: 'test', name: 'fixture', kind: 'llama-cpp', apiKey: '',
   baseUrl: 'http://no-inference.invalid/v1', supportsStreaming: true, models: [{ id: 'test', name: 'test' }] };
 
+test('a supported chat thinking choice overrides the profile for the next request', () => {
+  const model = 'Qwen4-35B-A3B-UD-Q4_K_XL';
+  const messages = [{ id: 'user', role: 'user' as const, content: 'Continue.' }];
+  const request = { providerId: source.id, model, messages };
+  const saved = { ...profile, modelId: model, thinkingLevel: 'low' as const };
+  const prepare = (thinkingLevel?: 'ultra' | 'medium' | 'default') =>
+    prepareInteractiveRequest({ ...request, thinkingLevel }, messages, 'Shared instructions.', saved, 2000, source).request;
+
+  assert.equal(prepare('ultra').thinkingLevel, 'ultra');
+  assert.equal(prepare('medium').thinkingLevel, 'low', 'Qwen4 has no medium setting');
+  assert.equal(prepare('default').thinkingLevel, 'low');
+  assert.equal(prepare().thinkingLevel, 'low');
+  assert.equal(prepare('ultra').maxTokens, saved.maxOutputTokens);
+});
+
 test('desktop and phone produce identical grounded wire requests, including collaboration schemas', async (t) => {
   const f = fixture(t);
   const bodies: string[] = [];
@@ -59,7 +74,7 @@ test('desktop and phone produce identical grounded wire requests, including coll
   for (const owner of [{ kind: 'renderer' }, { kind: 'remote', deviceId: 'phone' }] as TurnOwner[]) {
     const wrapper = f.wrap(owner);
     const entries = wrapper.runtime!.enabledTools();
-    assert.equal(entries.length, 13);
+    assert.equal(entries.length, 14);
     const tools = buildToolset(entries).definitions;
     const system = withSituation(mergeInstructions('Shared assistant identity.', 'Shared project instructions.', CODE_REVIEW_INSTRUCTIONS, ...wrapper.instructions()), {
       workspace: f.workspace, workspaceConfirmed: true, mode: 'full', tools: entries.map(e => e.tool.name), maxOutputTokens: profile.maxOutputTokens,
@@ -118,7 +133,7 @@ test('feature disable removes public schemas equally and floating conversations 
   const desktop = f.wrap({ kind: 'renderer' });
   const phone = f.wrap({ kind: 'remote', deviceId: 'phone' });
   // Disabling the public chat leaves connected-chat and code-review capabilities intact.
-  assert.equal(desktop.runtime!.enabledTools().length, 9);
+  assert.equal(desktop.runtime!.enabledTools().length, 10);
   assert.deepEqual(phone.runtime!.enabledTools(), desktop.runtime!.enabledTools());
   assert.deepEqual(phone.instructions(), desktop.instructions());
   const floating = withInteractiveCollaboration(null, { owner: { kind: 'renderer' }, runId: 'floating',

@@ -62,7 +62,12 @@ export interface CancelTurnCommand extends CommandBase {
 
 export interface SteerTurnCommand extends CommandBase {
   kind: 'turn.steer';
-  payload: { requestId: string; note: string; now: boolean };
+  payload: { requestId: string; note: string; now: boolean; guidanceId?: string; clientNoteId?: string };
+}
+
+export interface UnsteerTurnCommand extends CommandBase {
+  kind: 'turn.unsteer';
+  payload: { requestId: string; guidanceId: string };
 }
 
 export interface ResolveApprovalCommand extends CommandBase {
@@ -99,6 +104,7 @@ export type RemoteCommand =
   | StartTurnCommand
   | CancelTurnCommand
   | SteerTurnCommand
+  | UnsteerTurnCommand
   | ResolveApprovalCommand
   | CreateThreadCommand
   | RenameThreadCommand
@@ -292,15 +298,33 @@ export function parseRemoteCommand(value: unknown): RemoteCommand {
     }
     case 'turn.cancel':
       return { ...common, kind: 'turn.cancel', payload: { requestId: id(payload.requestId, 'requestId') } };
-    case 'turn.steer':
+    case 'turn.steer': {
+      const now = boolean(payload.now, 'now');
+      const guidanceId = payload.guidanceId === undefined ? undefined : id(payload.guidanceId, 'guidanceId');
+      const clientNoteId = payload.clientNoteId === undefined ? undefined : id(payload.clientNoteId, 'clientNoteId');
+      const validClientNoteId = clientNoteId === undefined || (
+        !now && clientNoteId === common.commandId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(clientNoteId)
+      );
+      if ((guidanceId && !now) || !validClientNoteId) {
+        return fail('INVALID_REQUEST', 'Invalid steering note identity.');
+      }
       return {
         ...common,
         kind: 'turn.steer',
         payload: {
           requestId: id(payload.requestId, 'requestId'),
           note: text(payload.note, 'note', REMOTE_LIMITS.steerCharacters),
-          now: boolean(payload.now, 'now'),
+          now,
+          ...(guidanceId ? { guidanceId } : {}),
+          ...(clientNoteId ? { clientNoteId } : {}),
         },
+      };
+    }
+    case 'turn.unsteer':
+      return {
+        ...common,
+        kind: 'turn.unsteer',
+        payload: { requestId: id(payload.requestId, 'requestId'), guidanceId: id(payload.guidanceId, 'guidanceId') },
       };
     case 'approval.resolve':
       return {

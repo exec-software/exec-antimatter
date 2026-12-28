@@ -7,7 +7,7 @@ import { SetupWizard } from '../../renderer/src/components/setup/SetupWizard';
 import { ModelLibrary } from '../../renderer/src/components/hub/ModelLibrary';
 import { InferenceDebugOverlay } from '../../renderer/src/components/developer/InferenceDebugOverlay';
 import type { ProviderConfig, ModelProfile, ProfileOverride, Person, OrchestrationProfileInfo, ModelMetadataPatch } from '../../renderer/src/types';
-import type { SetupState } from '../../src/api/setup';
+import { DEFAULT_ASSISTANT, type SetupState } from '../../src/api/setup';
 import type { InferenceMetricsEvent } from '../../renderer/src/lib/inferenceMetrics';
 import type { WorkloadView } from '../../src/api/workloads';
 
@@ -18,7 +18,7 @@ const writes: Array<{ kind: string; value: unknown }> = [];
 const failures = new Set<string>();
 const maybeFail = (kind: string) => { if (failures.delete(kind)) throw new Error(`Synthetic ${kind} write failure`); };
 let person: Person = JSON.parse(localStorage.getItem('fixture.person') ?? JSON.stringify({ name: 'Sam', pronouns: 'they/them', about: 'I build things.', updatedAt: 1 }));
-let setup: SetupState = JSON.parse(localStorage.getItem('fixture.setup') ?? JSON.stringify({ assistant: { name: 'Antimatter', personality: '' }, completedAt: null, showOnStartup: true }));
+let setup: SetupState = JSON.parse(localStorage.getItem('fixture.setup') ?? JSON.stringify({ assistant: DEFAULT_ASSISTANT, completedAt: null, showOnStartup: true }));
 let providers: ProviderConfig[] = [
   { id: 'local', name: 'Workstation', baseUrl: 'http://127.0.0.1:8080/v1', kind: 'llama-cpp', protocol: 'openai-chat', models: [
     { id: 'qwen3-32b', name: 'Local thinker', deployment: 'local', contextWindow: 131072, quantization: 'Q8_0' },
@@ -65,6 +65,7 @@ let refreshProviders: () => void = () => undefined;
 const forbidden = (name: string) => async () => { actions.push(name); throw new Error(`Unexpected lifecycle action: ${name}`); };
 window.electronAPI = {
   appearance: { initial: DEFAULT_APPEARANCE, get: async () => DEFAULT_APPEARANCE, onChanged: subscribe },
+  remote: { state: async () => ({ enabled: false, running: false, address: null, endpoint: null }), configure: forbidden('remote.configure') },
   user: {
     get: async () => clone(person),
     set: async (patch: Partial<Person>) => { maybeFail('user'); person = { ...person, ...patch, updatedAt: Date.now() }; localStorage.setItem('fixture.person', JSON.stringify(person)); writes.push({ kind: 'user', value: patch }); return clone(person); },
@@ -111,7 +112,7 @@ function Fixture() {
   openSetup = () => setWizard(true); showDebug = () => setDebug(true);
   return <main className="relative flex h-screen flex-col bg-surface text-ink">
     <ModelLibrary providers={sources} providerId={chosen.source} modelId={chosen.model} onUseModel={(source, model) => setChosen({ source, model })} onOpenSettings={() => actions.push('settings')} />
-    {wizard && <SetupWizard onClose={() => setWizard(false)} onOpenModels={() => setWizard(false)} />}
+    {wizard && <SetupWizard onClose={() => setWizard(false)} onOpenModels={() => setWizard(false)} onOpenRemoteSettings={() => actions.push('remote-settings')} />}
     {debug && <InferenceDebugOverlay events={events} active={false} sourceName="Workstation" onClose={() => setDebug(false)} />}
   </main>;
 }
