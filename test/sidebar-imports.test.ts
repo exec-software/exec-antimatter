@@ -4,7 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Sidebar from '../renderer/src/components/Sidebar/Sidebar';
 import type { Thread } from '../renderer/src/types';
-import type { ChatImportSource } from '../src/api/chatImports';
+import { CHAT_IMPORT_SOURCES, type ChatImportFormat, type ChatImportSource } from '../src/api/chatImports';
 import {
   IMPORTED_SIDEBAR_GROUPS_KEY, importedChatSource, importedSidebarGroupExpanded,
   loadImportedSidebarGroups, pinThread, saveImportedSidebarGroups, sidebarLists, unpinThread,
@@ -14,8 +14,16 @@ const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({
   id, title: id, projectId: 'inbox', createdAt: 1,
   messages: [{ id: `${id}-message`, role: 'assistant', content: `Reply for ${id}` }], ...patch,
 });
+const formats: Record<ChatImportSource, ChatImportFormat> = {
+  claude: 'claude-export', codex: 'codex-rollout', opencode: 'opencode-export',
+  cursor: 'cursor-jsonl', antigravity: 'antigravity-jsonl', gemini: 'gemini-session',
+};
+const expectedLabels: Record<ChatImportSource, string> = {
+  claude: 'Claude', codex: 'Codex', opencode: 'OpenCode',
+  cursor: 'Cursor', antigravity: 'Antigravity', gemini: 'Gemini CLI',
+};
 const imported = (id: string, source: ChatImportSource, patch: Partial<Thread> = {}) => thread(id, {
-  importedFrom: { source, format: source === 'claude' ? 'claude-export' : source === 'codex' ? 'codex-rollout' : 'opencode-export', externalId: `external-${id}`, importedAt: 100 },
+  importedFrom: { source, format: formats[source], externalId: `external-${id}`, importedAt: 100 },
   ...patch,
 });
 
@@ -26,13 +34,17 @@ test('imported chats have one source group, native Recent stays native, and pinn
     imported('codex-only', 'codex'), imported('pinned-claude', 'claude', { pinnedAt: 300 }),
     imported('opencode-old', 'opencode'), imported('opencode-new', 'opencode', { createdAt: 7 }),
     imported('pinned-opencode', 'opencode', { pinnedAt: 350 }),
+    imported('cursor-only', 'cursor'), imported('antigravity-only', 'antigravity'), imported('gemini-only', 'gemini'),
   ], [], { projectId: 'inbox', query: '' });
   assert.deepEqual(lists.recent.map((item) => item.id), ['native-new', 'native-old']);
   assert.deepEqual(lists.imported.claude.map((item) => item.id), ['claude-new', 'claude-old']);
   assert.deepEqual(lists.imported.codex.map((item) => item.id), ['codex-only']);
   assert.deepEqual(lists.imported.opencode.map((item) => item.id), ['opencode-new', 'opencode-old']);
+  assert.deepEqual(lists.imported.cursor.map((item) => item.id), ['cursor-only']);
+  assert.deepEqual(lists.imported.antigravity.map((item) => item.id), ['antigravity-only']);
+  assert.deepEqual(lists.imported.gemini.map((item) => item.id), ['gemini-only']);
   assert.deepEqual(lists.pinned.map((item) => item.thread.id), ['pinned-opencode', 'pinned-claude']);
-  const visible = [...lists.recent, ...lists.imported.claude, ...lists.imported.codex, ...lists.imported.opencode, ...lists.pinned.map((item) => item.thread)];
+  const visible = [...lists.recent, ...Object.values(lists.imported).flat(), ...lists.pinned.map((item) => item.thread)];
   assert.equal(new Set(visible.map((item) => item.id)).size, visible.length);
 });
 
@@ -84,9 +96,11 @@ test('unknown import provenance does not make a conversation disappear', () => {
 test('source expansion preferences persist defensively and search expansion never mutates them', () => {
   const values = new Map<string, string>();
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value); } };
-  assert.deepEqual(loadImportedSidebarGroups(storage), { claude: false, codex: false, opencode: false });
-  saveImportedSidebarGroups({ claude: true, codex: false, opencode: true }, storage);
-  assert.deepEqual(loadImportedSidebarGroups(storage), { claude: true, codex: false, opencode: true });
+  const collapsed = { claude: false, codex: false, opencode: false, cursor: false, antigravity: false, gemini: false };
+  assert.deepEqual(loadImportedSidebarGroups(storage), collapsed);
+  const expanded = { ...collapsed, claude: true, opencode: true, antigravity: true };
+  saveImportedSidebarGroups(expanded, storage);
+  assert.deepEqual(loadImportedSidebarGroups(storage), expanded);
   const saved = values.get(IMPORTED_SIDEBAR_GROUPS_KEY);
   assert.equal(importedSidebarGroupExpanded(false, 'match', 1), true);
   assert.equal(importedSidebarGroupExpanded(false, 'match', 0), false);
@@ -94,10 +108,10 @@ test('source expansion preferences persist defensively and search expansion neve
   assert.equal(importedSidebarGroupExpanded(true, '', 0), true);
   assert.equal(values.get(IMPORTED_SIDEBAR_GROUPS_KEY), saved);
   values.set(IMPORTED_SIDEBAR_GROUPS_KEY, '{broken');
-  assert.deepEqual(loadImportedSidebarGroups(storage), { claude: false, codex: false, opencode: false });
+  assert.deepEqual(loadImportedSidebarGroups(storage), collapsed);
   values.set(IMPORTED_SIDEBAR_GROUPS_KEY, '{"claude":"true","codex":true}');
-  assert.deepEqual(loadImportedSidebarGroups(storage), { claude: false, codex: true, opencode: false }, 'older preferences retain their values and the new group starts collapsed');
-  assert.doesNotThrow(() => saveImportedSidebarGroups({ claude: true, codex: true, opencode: true }, { setItem: () => { throw new Error('storage denied'); } }));
+  assert.deepEqual(loadImportedSidebarGroups(storage), { ...collapsed, codex: true }, 'older preferences retain their values and the new groups start collapsed');
+  assert.doesNotThrow(() => saveImportedSidebarGroups(expanded, { setItem: () => { throw new Error('storage denied'); } }));
 });
 
 const props = (threads: Thread[], search = '', working: ReadonlySet<string> = new Set()) => ({
@@ -106,34 +120,30 @@ const props = (threads: Thread[], search = '', working: ReadonlySet<string> = ne
   onDeleteThread: () => {}, onRenameThread: () => {}, onPinThread: () => {}, onImportChats: () => {},
 });
 
-test('sidebar keeps all three empty source groups and their import actions visible', () => {
+test('sidebar keeps all six empty source groups and their import actions visible', () => {
   const html = renderToStaticMarkup(createElement(Sidebar, props([])));
-  assert.match(html, /aria-label="Import Claude chats"/);
-  assert.match(html, /aria-label="Import Codex chats"/);
-  assert.match(html, /aria-label="Import OpenCode chats"/);
-  assert.match(html, /aria-label="0 unpinned Claude chats"/);
-  assert.match(html, /aria-label="0 unpinned Codex chats"/);
-  assert.match(html, /aria-label="0 unpinned OpenCode chats"/);
-  assert.match(html, /aria-expanded="false" aria-controls="sidebar-imported-claude"/);
-  assert.match(html, /id="sidebar-imported-claude" hidden="" class="hidden/);
-  assert.match(html, /aria-expanded="false" aria-controls="sidebar-imported-opencode"/);
-  assert.match(html, /id="sidebar-imported-opencode" hidden="" class="hidden/);
+  for (const [source, label] of Object.entries(expectedLabels)) {
+    assert.ok(html.includes(`aria-label="Import ${label} chats"`), `${label} import action`);
+    assert.ok(html.includes(`aria-label="0 unpinned ${label} chats"`), `${label} chat count`);
+    assert.ok(html.includes(`aria-expanded="false" aria-controls="sidebar-imported-${source}"`), `${label} collapsed control`);
+    assert.ok(html.includes(`id="sidebar-imported-${source}" hidden="" class="hidden`), `${label} folded rows`);
+  }
 });
 
 test('search reveals matching imported rows with the same action menu and one row per conversation', () => {
-  const html = renderToStaticMarkup(createElement(Sidebar, props([
-    imported('Claude result', 'claude'), imported('Codex result', 'codex'), imported('OpenCode result', 'opencode'), thread('Native result'),
-  ], 'result')));
-  assert.match(html, /aria-expanded="true" aria-controls="sidebar-imported-claude"/);
-  assert.match(html, /aria-expanded="true" aria-controls="sidebar-imported-codex"/);
-  assert.match(html, /aria-expanded="true" aria-controls="sidebar-imported-opencode"/);
-  for (const name of ['Claude result', 'Codex result', 'OpenCode result', 'Native result']) {
+  const imports = CHAT_IMPORT_SOURCES.map((source) => imported(`${expectedLabels[source]} result`, source));
+  const folded = renderToStaticMarkup(createElement(Sidebar, props(imports)));
+  assert.match(folded, /aria-label="1 unpinned Claude chats"/);
+  assert.doesNotMatch(folded, /data-thread-row=/);
+  const html = renderToStaticMarkup(createElement(Sidebar, props([...imports, thread('Native result')], 'result')));
+  for (const source of CHAT_IMPORT_SOURCES) {
+    assert.ok(html.includes(`aria-expanded="true" aria-controls="sidebar-imported-${source}"`));
+    assert.ok(html.includes(`data-imported-source="${source}"`));
+  }
+  for (const name of [...Object.values(expectedLabels).map((label) => `${label} result`), 'Native result']) {
     assert.equal((html.match(new RegExp(`data-thread-row="${name}"`, 'g')) ?? []).length, 1);
     assert.ok(html.includes(`aria-label="Actions for ${name}"`));
   }
-  assert.match(html, /data-imported-source="claude"/);
-  assert.match(html, /data-imported-source="codex"/);
-  assert.match(html, /data-imported-source="opencode"/);
   assert.match(html, /Assistant: Reply for Claude result/);
   assert.match(html, /Antimatter: Reply for Native result/);
 });

@@ -9,13 +9,18 @@ import co.antimatter.app.domain.AccessMode
 import co.antimatter.app.domain.ActiveTurn
 import co.antimatter.app.domain.AntimatterUiState
 import co.antimatter.app.domain.AppDestination
+import co.antimatter.app.domain.ChatAlert
+import co.antimatter.app.domain.ChatAlertKey
+import co.antimatter.app.domain.ChatAlertPolicy
 import co.antimatter.app.domain.ChatMessage
+import co.antimatter.app.domain.ComposerDraft
 import co.antimatter.app.domain.ConnectionPhase
 import co.antimatter.app.domain.Conversation
 import co.antimatter.app.domain.MessageRole
 import co.antimatter.app.domain.ModelKey
 import co.antimatter.app.domain.PreviewRef
 import co.antimatter.app.domain.RemoteHost
+import co.antimatter.app.domain.SteeringStatus
 import co.antimatter.app.domain.ThreadKey
 import co.antimatter.app.domain.ToolActivity
 import co.antimatter.app.domain.ToolStatus
@@ -50,11 +55,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,6 +81,13 @@ class AntimatterViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(initialState)
     val state: StateFlow<AntimatterUiState> = _state.asStateFlow()
+    private val alertEvents = Channel<ChatAlert>(Channel.UNLIMITED)
+    val chatAlerts = alertEvents.receiveAsFlow()
+    private val alertPolicy = ChatAlertPolicy { alertEvents.trySend(it) }
+    private val alertHosts = mutableSetOf<String>()
+    private val hostsDiscovered = CompletableDeferred<Unit>()
+    private var isChatAlertForeground = false
+    private var alertOpenJob: Job? = null
     private val previewTurns = mutableMapOf<ThreadKey, Job>()
     private val eventJobs = mutableMapOf<String, Job>()
     private val eventCursors = mutableMapOf<String, EventCursor>()
@@ -84,7 +100,8 @@ class AntimatterViewModel(
     private val draftVersions = mutableMapOf<ThreadKey, Long>()
     private val draftHostGenerations = mutableMapOf<String, Long>()
     private val forgettingHosts = mutableSetOf<String>()
-    private val pendingSteers = mutableSetOf<Pair<ThreadKey, String>>()
+    private data class SubmittedSteer(val responseId: String, val id: String, val text: String)
+    private val submittedSteers = mutableMapOf<ThreadKey, SubmittedSteer>()
     private val pendingStops = mutableSetOf<Pair<ThreadKey, String>>()
     private class LocalStart(val requestId: String, val generation: Long) {
         var acceptedVersion: Long? = null
@@ -96,10 +113,31 @@ class AntimatterViewModel(
     private val turnRecoveryJobs = mutableMapOf<ThreadKey, Job>()
 
     init {
-        if (gateway != null && credentialStore != null) restorePairedHosts()
+        if (gateway != null && credentialStore != null) restorePairedHosts() else hostsDiscovered.complete(Unit)
+        viewModelScope.launch {
+            state.map { it.visibleAlertThread() }.distinctUntilChanged().collect { refreshAlertVisibility() }
+        }
+    }
+
+    fun setChatAlertForeground(inForeground: Boolean) {
+        isChatAlertForeground = inForeground
+        refreshAlertVisibility()
+    }
+
+    fun refreshChatAlerts() {
+        refreshAlertVisibility()
+        alertPolicy.refreshPending()
+    }
+
+    private fun AntimatterUiState.visibleAlertThread(): ThreadKey? =
+        activeConversationKey?.takeIf { destination == AppDestination.CHAT && it.hostId != null }
+
+    private fun refreshAlertVisibility() {
+        alertPolicy.showThread(_state.value.visibleAlertThread().takeIf { isChatAlertForeground })
     }
 
     fun navigate(destination: AppDestination) {
+        alertOpenJob?.cancel()
         _state.update { it.copy(destination = destination, modelPickerOpen = false, openPreview = null) }
     }
 
@@ -272,6 +310,77 @@ class AntimatterViewModel(
         val projectId = selected.projectId
         if (gateway != null && hostId != null && projectId != null && !(_state.value.activeWorkspace?.isPreview ?: false)) {
             loadThread(hostId, projectId, selected.id, quiet = true)
+        }
+    }
+
+    /** Opens exactly the authorized conversation referenced by an Android notification. */
+    fun openAlertConversation(key: ThreadKey) {
+        val hostId = key.hostId ?: return
+        val remote = gateway ?: return
+        alertOpenJob?.cancel()
+        val selectedAt = ++selectionGeneration
+        alertOpenJob = viewModelScope.launch {
+            hostsDiscovered.await()
+            connectionJobs[hostId]?.join()
+            if (selectionGeneration != selectedAt) return@launch
+            val host = _state.value.workspaces.firstOrNull { it.id == hostId }
+            if (host == null || host.isPreview || hostId !in pairedHostIds || host.requiresPairing) {
+                alertPolicy.removeHost(hostId)
+                notify("Pair with this computer to open its conversation.")
+                return@launch
+            }
+            if (host.phase != ConnectionPhase.ONLINE) {
+                reconnectWorkspace(hostId)
+                connectionJobs[hostId]?.join()
+                if (selectionGeneration != selectedAt) return@launch
+                if (_state.value.workspaces.none { it.id == hostId && it.phase == ConnectionPhase.ONLINE }) {
+                    notify("Connect to this computer to open its conversation.")
+                    return@launch
+                }
+            }
+
+            val generation = connectionGenerations[hostId].orZero()
+            val requestedAt = eventCursors[hostId]
+            val startsAcceptedAt = acceptedStartVersion
+            val result = remote.snapshot(hostId, key.threadId)
+            if (selectionGeneration != selectedAt || connectionGenerations[hostId].orZero() != generation) return@launch
+            val snapshot = result.getOrElse { error ->
+                if (needsNewPairing(error)) {
+                    markHostError(hostId, "Pair again to open this conversation.", requiresPairing = true)
+                } else if ((error as? RemoteWorkspaceException)?.httpStatus in setOf(403, 404)) {
+                    alertPolicy.removeThread(key)
+                    notify("This conversation is no longer available on this phone.")
+                } else {
+                    notify("Connect to this computer to open its conversation.")
+                }
+                return@launch
+            }
+            val thread = snapshot.selectedThread
+            if (snapshot.host.id != hostId || thread == null || thread.hostId != hostId ||
+                thread.conversation.threadKey != key ||
+                snapshot.projects.none { it.id == thread.projectId && WorkspaceCapability.CHAT in it.capabilities }) {
+                alertPolicy.removeThread(key)
+                notify("This conversation is no longer available on this phone.")
+                return@launch
+            }
+            if (!applySnapshot(snapshot, makeActive = true, requestedAt, generation, startsAcceptedAt)) {
+                // Keep a newer live checkpoint when a streamed event raced the fetch.
+                if (_state.value.conversations.none { it.threadKey == key }) {
+                    notify("The conversation is still updating. Try opening it again.")
+                    return@launch
+                }
+                selectConversation(key)
+            }
+            _state.update {
+                it.copy(
+                    modelPickerOpen = false,
+                    accessPickerOpen = false,
+                    workspaceEditorOpen = false,
+                    openPreview = null,
+                    notificationOpenRequest = it.notificationOpenRequest + 1,
+                )
+            }
+            refreshAlertVisibility()
         }
     }
 
@@ -480,17 +589,16 @@ class AntimatterViewModel(
     }
 
     fun showAccessPicker(show: Boolean) {
-        _state.update { it.copy(accessPickerOpen = show) }
+        _state.update { it.copy(accessPickerOpen = show && it.canChooseAccessMode) }
     }
 
     fun selectAccessMode(mode: AccessMode) {
         _state.update { state ->
             val thread = state.activeConversationKey ?: return@update state
+            if (!state.canChooseAccessMode) return@update state.copy(accessPickerOpen = false)
             state.copy(
                 accessPickerOpen = false,
-                conversations = state.conversations.map {
-                    if (it.threadKey == thread) it.copy(accessMode = mode) else it
-                },
+                accessModeOverrides = state.accessModeOverrides + (thread to mode),
             )
         }
     }
@@ -534,6 +642,7 @@ class AntimatterViewModel(
                 activeWorkspaceId = offer.hostId,
                 activeConversationKey = null,
                 activeProjectId = null,
+                accessModeOverrides = state.accessModeOverrides.filterKeys { it.hostId != offer.hostId },
                 workspaces = state.workspaces.filterNot { it.id == offer.hostId } + pending,
             )
         }
@@ -683,7 +792,10 @@ class AntimatterViewModel(
                     return@launch
                 }
                 pairedHostIds -= hostId
+                alertHosts -= hostId
+                alertPolicy.removeHost(hostId)
                 draftVersions.keys.removeAll { it.hostId == hostId }
+                submittedSteers.keys.removeAll { it.hostId == hostId }
                 eventCursors.remove(hostId)
                 _state.update { current ->
                     val active = current.activeWorkspaceId == hostId || current.activeConversationKey?.hostId == hostId
@@ -693,8 +805,10 @@ class AntimatterViewModel(
                         models = current.models.filterNot { it.workspaceId == hostId },
                         conversations = current.conversations.filterNot { it.threadKey.hostId == hostId },
                         drafts = current.drafts.filterKeys { it.hostId != hostId },
+                        accessModeOverrides = current.accessModeOverrides.filterKeys { it.hostId != hostId },
                         pendingThreadChanges = current.pendingThreadChanges.filterNot { it.hostId == hostId }.toSet(),
                         activeTurns = current.activeTurns.filterKeys { it.hostId != hostId },
+                        sendingSteering = current.sendingSteering.filterNot { it.hostId == hostId }.toSet(),
                         activeWorkspaceId = if (active) null else current.activeWorkspaceId,
                         activeProjectId = if (active) null else current.activeProjectId,
                         activeConversationKey = if (active) null else current.activeConversationKey,
@@ -732,7 +846,7 @@ class AntimatterViewModel(
             return
         }
         viewModelScope.launch {
-            sendRemoteCommand(gateway,
+            val receipt = sendRemoteCommand(gateway,
                 WorkspaceCommand.ResolveApproval(
                     host.id,
                     conversation.projectId,
@@ -744,6 +858,12 @@ class AntimatterViewModel(
                 ),
             ).getOrElse { error ->
                 notify(error.message ?: "The approval decision was not delivered.")
+                return@launch
+            }
+            alertPolicy.clearApproval(ChatAlertKey(conversation.threadKey, activity.requestId, approvalId))
+            if (receipt.disposition == CommandDisposition.ALREADY_FINISHED) {
+                refreshHost(host.id).getOrNull()
+                notify("This approval is no longer active.")
                 return@launch
             }
             settleApprovalLocally(conversation.threadKey, activity, approved)
@@ -880,7 +1000,7 @@ class AntimatterViewModel(
                     model = model,
                     content = text,
                     attachmentIds = assetIds,
-                    accessMode = conversation.accessMode,
+                    accessMode = snapshot.nextTurnAccessMode,
                 ),
             )
             if (connectionGenerations[host.id].orZero() != sendGeneration) return@launch
@@ -1037,43 +1157,7 @@ class AntimatterViewModel(
         }
     }
 
-    fun steerTurn(note: String, now: Boolean = true) {
-        val state = _state.value
-        val active = state.activeTurn ?: return
-        val conversation = state.activeConversation ?: return
-        val host = state.activeWorkspace ?: return
-        val projectId = conversation.projectId ?: return
-        val remote = gateway ?: return
-        if (note.isBlank()) return
-        val generation = connectionGenerations[host.id].orZero()
-        val starting = localStarts[conversation.threadKey]?.takeIf { it.requestId == active.requestId }
-        viewModelScope.launch {
-            starting?.ready?.await()
-            if (connectionGenerations[host.id].orZero() != generation ||
-                _state.value.activeTurns[conversation.threadKey]?.requestId != active.requestId) return@launch
-            sendRemoteCommand(remote,
-                WorkspaceCommand.SteerTurn(
-                    host.id,
-                    projectId,
-                    UUID.randomUUID().toString(),
-                    conversation.id,
-                    active.requestId,
-                    note,
-                    now,
-                ),
-            ).onSuccess { receipt ->
-                if (connectionGenerations[host.id].orZero() != generation) return@onSuccess
-                if (receipt.disposition == CommandDisposition.ALREADY_FINISHED) {
-                    notify("The response already finished. Send your note as a new message.")
-                    refreshHost(host.id).getOrNull()
-                }
-            }.onFailure {
-                if (connectionGenerations[host.id].orZero() == generation) notify(it.message ?: "The steering note was not delivered.")
-            }
-        }
-    }
-
-    /** Sends the active thread's draft as a live steering note while preserving the stop control. */
+    /** Accept the draft into the host's next-step queue, leaving Stop independent. */
     fun submitSteer() {
         val state = _state.value
         if (!state.canSteer) return
@@ -1081,55 +1165,136 @@ class AntimatterViewModel(
         val conversation = state.activeConversation ?: return
         val host = state.activeWorkspace ?: return
         val projectId = conversation.projectId ?: return
-        val remote = gateway ?: return
+        val threadKey = conversation.threadKey
         val note = state.draft.text.trim()
-        if (note.isEmpty()) return
-        val steerKey = conversation.threadKey to active.requestId
-        if (!pendingSteers.add(steerKey)) return
-        val version = draftVersions[conversation.threadKey].orZero()
-        val generation = connectionGenerations[host.id].orZero()
-        val starting = localStarts[conversation.threadKey]?.takeIf { it.requestId == active.requestId }
+        val version = draftVersions[threadKey].orZero()
+        val id = UUID.randomUUID().toString()
+        sendSteeringCommand(state, WorkspaceCommand.SteerTurn(
+            host.id, projectId, id, conversation.id, active.requestId, note,
+            clientNoteId = id.takeIf { host.supportsSteeringControls },
+        )) {
+            if (host.supportsSteeringControls) {
+                submittedSteers[threadKey] = SubmittedSteer(active.responseMessageId, id, note)
+            }
+            _state.update { current ->
+                val draft = current.drafts[threadKey] ?: return@update current
+                if (draftVersions[threadKey].orZero() != version || draft.text.trim() != note) current else current.copy(
+                    drafts = current.drafts + (threadKey to draft.copy(text = "")),
+                )
+            }
+            clearAcceptedDraft(threadKey)
+            reconcileSteeringDrafts(host.id)
+            if (!host.supportsSteeringControls) notify("Steering note queued for the next step.")
+        }
+    }
+
+    fun steerNow() {
+        val state = _state.value
+        if (!state.canControlSteering) return
+        val active = state.activeTurn ?: return
+        val conversation = state.activeConversation ?: return
+        val host = state.activeWorkspace ?: return
+        val projectId = conversation.projectId ?: return
+        val note = state.activeSteering ?: return
+        sendSteeringCommand(state, WorkspaceCommand.SteerTurn(
+            host.id, projectId, UUID.randomUUID().toString(), conversation.id, active.requestId,
+            note.text, now = true, guidanceId = note.id,
+        ))
+    }
+
+    fun cancelSteer(edit: Boolean = false) {
+        val state = _state.value
+        if (!state.canControlSteering) return
+        val active = state.activeTurn ?: return
+        val conversation = state.activeConversation ?: return
+        val host = state.activeWorkspace ?: return
+        val projectId = conversation.projectId ?: return
+        val note = state.activeSteering ?: return
+        sendSteeringCommand(state, WorkspaceCommand.UnsteerTurn(
+            host.id, projectId, UUID.randomUUID().toString(), conversation.id, active.requestId, note.id,
+        )) {
+            if (edit) restoreSteeringDraft(conversation.threadKey, note.text)
+            else notify("Steering note cancelled.")
+        }
+    }
+
+    private fun sendSteeringCommand(
+        state: AntimatterUiState,
+        command: WorkspaceCommand,
+        onApplied: () -> Unit = {},
+    ) {
+        val remote = gateway ?: return
+        val turn = state.activeTurn ?: return
+        val key = state.activeConversationKey ?: return
+        val hostId = command.hostId
+        if (key in _state.value.sendingSteering) return
+        _state.update { it.copy(sendingSteering = it.sendingSteering + key) }
+        val generation = connectionGenerations[hostId].orZero()
+        val starting = localStarts[key]?.takeIf { it.requestId == turn.requestId }
         viewModelScope.launch {
             try {
                 starting?.ready?.await()
-                if (connectionGenerations[host.id].orZero() != generation) return@launch
-                if (_state.value.activeTurns[conversation.threadKey]?.requestId != active.requestId) {
-                    notify("The response already finished. Send your note as a new message.")
+                if (connectionGenerations[hostId].orZero() != generation) return@launch
+                if (_state.value.activeTurns[key]?.requestId != turn.requestId) {
+                    notify("The response already finished. You can send a new message.")
                     return@launch
                 }
-                sendRemoteCommand(remote,
-                    WorkspaceCommand.SteerTurn(
-                        host.id,
-                        projectId,
-                        UUID.randomUUID().toString(),
-                        conversation.id,
-                        active.requestId,
-                        note,
-                        true,
-                    ),
-                ).onSuccess { receipt ->
-                    if (connectionGenerations[host.id].orZero() != generation) return@onSuccess
+                val result = sendRemoteCommand(remote, command)
+                if (connectionGenerations[hostId].orZero() != generation) return@launch
+                result.onSuccess { receipt ->
                     if (receipt.disposition == CommandDisposition.ALREADY_FINISHED) {
-                        notify("The response already finished. Send your note as a new message.")
-                        refreshHost(host.id).getOrNull()
-                        return@onSuccess
+                        notify("The response already finished. You can send a new message.")
+                        refreshHost(hostId).getOrNull()
+                    } else {
+                        onApplied()
                     }
-                    _state.update { current ->
-                        val currentDraft = current.drafts[conversation.threadKey] ?: return@update current
-                        if (draftVersions[conversation.threadKey].orZero() != version || currentDraft.text.trim() != note) current else current.copy(
-                            drafts = current.drafts + (conversation.threadKey to currentDraft.copy(text = "")),
-                            notice = "Steering note sent.",
-                            connectionNoticeHostId = null,
-                        )
+                }.onFailure { error ->
+                    notify(error.message ?: "The steering note was not delivered.")
+                    if (error is RemoteWorkspaceException && error.httpStatus in setOf(404, 409)) {
+                        refreshHost(hostId).getOrNull()
                     }
-                    clearAcceptedDraft(conversation.threadKey)
-                }.onFailure {
-                    if (connectionGenerations[host.id].orZero() == generation) notify(it.message ?: "The steering note was not delivered.")
                 }
             } finally {
-                pendingSteers -= steerKey
+                _state.update { it.copy(sendingSteering = it.sendingSteering - key) }
             }
         }
+    }
+
+    private fun reconcileSteeringDrafts(hostId: String) {
+        val current = _state.value
+        for ((key, sent) in submittedSteers.toMap()) {
+            if (key.hostId != hostId) continue
+            val conversation = current.conversations.firstOrNull { it.threadKey == key }
+            if (conversation == null) {
+                submittedSteers.remove(key)
+                continue
+            }
+            val note = conversation.messages.firstOrNull { it.id == sent.responseId }
+                ?.steering?.firstOrNull { it.id == sent.id }
+            val settledStatus = if (
+                note?.status == SteeringStatus.QUEUED && current.activeTurns[key]?.responseMessageId != sent.responseId
+            ) SteeringStatus.UNDELIVERED else note?.status
+            when (settledStatus) {
+                SteeringStatus.UNDELIVERED -> {
+                    submittedSteers.remove(key)
+                    restoreSteeringDraft(key, sent.text)
+                    notify("Steering delivery was not confirmed. The note is back in your draft.")
+                }
+                SteeringStatus.DELIVERED, SteeringStatus.CANCELLED, SteeringStatus.REPLACED -> submittedSteers.remove(key)
+                SteeringStatus.QUEUED, null -> Unit
+            }
+        }
+    }
+
+    private fun restoreSteeringDraft(key: ThreadKey, note: String) {
+        val current = _state.value
+        if (current.conversations.none { it.threadKey == key }) return
+        val draft = current.drafts[key] ?: ComposerDraft()
+        if (draft.text.trim() == note) return
+        val text = if (draft.text.isBlank()) note else note + "\n\n" + draft.text
+        draftVersions[key] = draftVersions[key].orZero() + 1
+        _state.update { it.copy(drafts = it.drafts + (key to draft.copy(text = text))) }
+        persistDraft(key, text)
     }
 
     private fun restorePairedHosts() {
@@ -1155,8 +1320,10 @@ class AntimatterViewModel(
                         val job = launch { restoreHost(remote, connection, makeActive = false) }
                         connectionJobs[connection.hostId] = job
                     }
+                    hostsDiscovered.complete(Unit)
                 }
             } finally {
+                hostsDiscovered.complete(Unit)
                 _state.update { it.copy(isRestoringHosts = false) }
             }
         }
@@ -1228,7 +1395,8 @@ class AntimatterViewModel(
     ): Boolean {
         if (connectionGenerations[snapshot.host.id].orZero() != generation ||
             _state.value.workspaces.none { it.id == snapshot.host.id }) return false
-        if (!shouldApplyNetworkSnapshot(eventCursors[snapshot.host.id], requestedAt, snapshot.cursor)) return false
+        val previousCursor = eventCursors[snapshot.host.id]
+        if (!shouldApplyNetworkSnapshot(previousCursor, requestedAt, snapshot.cursor)) return false
         eventCursors[snapshot.host.id] = snapshot.cursor
         val draftsBefore = _state.value.drafts.keys
         _state.update { state ->
@@ -1300,6 +1468,7 @@ class AntimatterViewModel(
                     inference = latestInference(previous?.inference, turn.inference),
                 )
             }
+            val availableThreads = summaries.mapTo(HashSet()) { it.threadKey }
             state.copy(
                 workspaces = state.workspaces.filterNot { it.id == snapshot.host.id } + snapshot.host,
                 notice = if (state.connectionNoticeHostId == snapshot.host.id) null else state.notice,
@@ -1313,7 +1482,10 @@ class AntimatterViewModel(
                 activeProjectId = if (selectHost) activeProject else state.activeProjectId,
                 activeConversationKey = activeKey,
                 drafts = state.drafts.filterKeys { key ->
-                    key.hostId != snapshot.host.id || summaries.any { it.threadKey == key }
+                    key.hostId != snapshot.host.id || key in availableThreads
+                },
+                accessModeOverrides = state.accessModeOverrides.filterKeys { key ->
+                    key.hostId != snapshot.host.id || key in availableThreads
                 },
                 activeTurns = state.activeTurns.filterKeys { it.hostId != snapshot.host.id } + mergedTurns,
             )
@@ -1333,7 +1505,39 @@ class AntimatterViewModel(
             draftVersions[key] = draftVersions[key].orZero() + 1
             persistDraft(key, "")
         }
+        reconcileSteeringDrafts(snapshot.host.id)
+        reconcileChatAlerts(snapshot, previousCursor)
         return true
+    }
+
+    private fun reconcileChatAlerts(snapshot: WorkspaceSnapshot, previousCursor: EventCursor?) {
+        val hostId = snapshot.host.id
+        val alerts = snapshot.chatAlerts
+        if (alerts == null) {
+            // A reconnect can land on an older server. Remove approvals it can no longer confirm.
+            alertHosts -= hostId
+            alertPolicy.reconcileApprovals(hostId, emptySet())
+            return
+        }
+        alertHosts += hostId
+        val threads = _state.value.conversations.asSequence()
+            .map { it.threadKey }
+            .filter { it.hostId == hostId }
+            .toHashSet()
+        refreshAlertVisibility()
+        alertPolicy.reconcileApprovals(
+            hostId,
+            if (WorkspaceCapability.APPROVALS in snapshot.host.capabilities) {
+                alerts.pendingApprovals.filterTo(mutableSetOf()) { it.thread in threads }
+            } else emptySet(),
+        )
+        if (previousCursor == null || previousCursor.epoch != snapshot.cursor.epoch) return
+        alerts.completedReplies.forEach { completion ->
+            if (completion.key.thread in threads &&
+                completion.sequence > previousCursor.sequence && completion.sequence <= snapshot.cursor.sequence) {
+                alertPolicy.completeTurn(completion.key.thread, completion.key.requestId, completed = true)
+            }
+        }
     }
 
     private class RestartEventPolling : RuntimeException()
@@ -1486,13 +1690,56 @@ class AntimatterViewModel(
         if (envelope.event is WorkspaceEvent.ThreadDeleted) {
             envelope.threadId?.let { threadId ->
                 val key = ThreadKey(envelope.hostId, threadId)
+                alertPolicy.removeThread(key)
                 draftVersions[key] = draftVersions[key].orZero() + 1
                 persistDraft(key, "")
             }
         }
+        if (handleChatAlertEvent(envelope)) return true
         // A receipt only proves acceptance; refresh if durable dispatch later failed.
-        if (envelope.event is WorkspaceEvent.CommandFailed) return true
+        if (envelope.event is WorkspaceEvent.CommandFailed) {
+            val locallyQueued = submittedSteers.entries.firstOrNull {
+                it.key.hostId == envelope.hostId && it.value.id == envelope.event.commandId
+            }
+            if (locallyQueued != null) {
+                val (key, sent) = locallyQueued
+                submittedSteers.remove(key)
+                restoreSteeringDraft(key, sent.text)
+            }
+            return true
+        }
         eventCursors[envelope.hostId] = envelope.cursor
+        return false
+    }
+
+    /** True means the notification decision needs the host's current device-scoped approval list. */
+    private fun handleChatAlertEvent(envelope: WorkspaceEventEnvelope): Boolean {
+        val thread = ThreadKey(envelope.hostId, envelope.threadId ?: return false)
+        val supportsAlerts = envelope.hostId in alertHosts
+        when (val event = envelope.event) {
+            // A redacted tool may be visible to chat viewers who cannot approve it. The
+            // authenticated bootstrap confirms which approvals this particular phone can act on.
+            is WorkspaceEvent.ApprovalRequested -> return supportsAlerts
+            is WorkspaceEvent.ApprovalResolved ->
+                alertPolicy.clearApproval(ChatAlertKey(thread, event.requestId, event.approvalId))
+            is WorkspaceEvent.ToolChanged -> {
+                val tool = event.activity
+                if (tool.awaitingApproval || tool.status == ToolStatus.PENDING) return false
+                val approvalId = tool.approvalId
+                if (approvalId == null) {
+                    // Running tool activity drops the approval ID after a desktop decision.
+                    return supportsAlerts && alertPolicy.hasPendingApproval(thread, tool.requestId)
+                }
+                alertPolicy.clearApproval(ChatAlertKey(thread, tool.requestId, approvalId))
+            }
+            is WorkspaceEvent.TurnFinished -> {
+                refreshAlertVisibility()
+                val completed = event.finishReason?.lowercase() !in setOf("cancelled", "canceled", "failed", "error")
+                alertPolicy.completeTurn(thread, event.requestId, completed)
+            }
+            is WorkspaceEvent.TurnFailed -> alertPolicy.completeTurn(thread, event.requestId, completed = false)
+            else -> Unit
+        }
         return false
     }
 
@@ -1522,7 +1769,9 @@ class AntimatterViewModel(
                 event.approvalId,
                 event.resolution.name,
             )
-            is WorkspaceEvent.SteerAcknowledged -> state.copy(notice = "Steering note queued for the next step.", connectionNoticeHostId = null)
+            // The authoritative receipt is in the next transcript snapshot. An acknowledgement
+            // can also be for "Steer now" and does not prove that the agent received the note.
+            is WorkspaceEvent.SteerAcknowledged -> state
             is WorkspaceEvent.ContextUpdated -> if (threadKey == null) state else state.copy(
                 activeTurns = state.activeTurns[threadKey]?.takeIf { it.requestId == event.requestId }?.let { turn ->
                     state.activeTurns + (threadKey to turn.copy(inference = latestInference(turn.inference, event.inference)))
@@ -1562,6 +1811,7 @@ class AntimatterViewModel(
                         activeProjectId = if (state.activeConversationKey == threadKey) replacement?.projectId else state.activeProjectId,
                         activeTurns = state.activeTurns - threadKey,
                         drafts = state.drafts - threadKey,
+                        accessModeOverrides = state.accessModeOverrides - threadKey,
                     )
                 }
             }
@@ -1707,11 +1957,17 @@ class AntimatterViewModel(
     }
 
     private fun markHostError(hostId: String, message: String, requiresPairing: Boolean = false, connectionNotice: Boolean = true) {
+        if (requiresPairing) {
+            alertHosts -= hostId
+            alertPolicy.removeHost(hostId)
+        }
         _state.update { state ->
             state.copy(
                 workspaces = state.workspaces.map {
                     if (it.id == hostId) it.copy(phase = ConnectionPhase.ERROR, detail = message, requiresPairing = requiresPairing) else it
                 },
+                accessModeOverrides = if (requiresPairing) state.accessModeOverrides.filterKeys { it.hostId != hostId }
+                    else state.accessModeOverrides,
                 notice = message,
                 connectionNoticeHostId = hostId.takeIf { connectionNotice },
             )

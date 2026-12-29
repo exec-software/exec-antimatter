@@ -38,7 +38,6 @@ function Types({ label, types }: { label: string; types?: readonly string[] }) {
     </span>
   );
 }
-
 function BlockRow({ block, onPlace }: { block: Block; onPlace(block: Block): void }) {
   return (
     <li>
@@ -107,11 +106,10 @@ function ViewRow({ view, onOpen, onForget }: {
   );
 }
 
-export function Launcher({ open, onClose, target, focused, home = 'overlay' }: {
+export function Launcher({ open, onClose, onPlaceAtom, focused, home = 'overlay' }: {
   open: boolean;
   onClose(): void;
-  /** The selected cell, if there is one: a piece should land where you were looking. */
-  target: string | null;
+  onPlaceAtom(atom: string): void;
   /**
    * The card you last touched, whose properties this leads with.
    *
@@ -133,7 +131,7 @@ export function Launcher({ open, onClose, target, focused, home = 'overlay' }: {
    */
   home?: 'overlay' | 'card';
 }) {
-  const { dispatch, adopt, lattice } = useLatticeStore();
+  const { adopt, lattice } = useLatticeStore();
   const card = focused ? findMolecule(lattice, focused)?.molecule ?? null : null;
   const [query, setQuery] = useState('');
   const [opened, setOpened] = useState<string | null>(null);
@@ -181,23 +179,15 @@ export function Launcher({ open, onClose, target, focused, home = 'overlay' }: {
 
   const place = (block: Block) => {
     if (!block.atom) return;
-    const field = target ?? firstField(lattice);
-    if (!field) return;
-    const stamp = Math.random().toString(36).slice(2, 7);
-    dispatch({
-      kind: 'place-molecule',
-      cell: field,
-      molecule: { id: `m-${block.id}-${stamp}`, atoms: [{ id: `a-${block.id}-${stamp}`, atom: block.atom, props: {} }] },
-      at: { x: 0.2, y: 0.2, width: 0.3, height: 0.26 },
-    });
-    if (overlay) onClose();
+    onPlaceAtom(block.atom);
   };
 
   return (
     <section
       aria-label="Launcher"
+      data-preview-occluder={overlay ? 'true' : undefined}
       className={overlay
-        ? 'absolute inset-0 z-[80] flex flex-col overflow-auto'
+        ? 'absolute inset-0 z-[110] flex flex-col overflow-auto'
         : 'flex h-full min-h-0 w-full flex-col overflow-auto'}
       style={overlay
         ? { background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }
@@ -357,17 +347,4 @@ export function Launcher({ open, onClose, target, focused, home = 'overlay' }: {
       </div>
     </section>
   );
-}
-
-/** Where a loose card can go. */
-function firstField(lattice: { root: unknown }): string | null {
-  let found: string | null = null;
-  const walk = (cell: unknown): void => {
-    const node = cell as Record<string, unknown>;
-    if (found) return;
-    if (node.kind === 'field' && typeof node.id === 'string') { found = node.id; return; }
-    if (Array.isArray(node.children)) for (const child of node.children) walk((child as { cell: unknown }).cell);
-  };
-  walk(lattice.root);
-  return found;
 }

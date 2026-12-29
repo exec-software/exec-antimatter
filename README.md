@@ -187,6 +187,8 @@ verification, and nothing here authorizes a release or a deployment.
 - [Agent workloads and orchestration](docs/model-workloads-and-orchestration.md)
 - [Connected chats](docs/chat-coordination.md) and [bot chat](docs/bot-chat.md)
 - [Remote workspaces](docs/remote-workspaces.md)
+- [Atoma Host](docs/atoma-host.md)
+- [Particle terminal and shared chats](particle/README.md#shared-chats)
 - [Live voice](docs/live-voice.md)
 - [Prompt Studio](docs/prompt-studio.md)
 - [Model test prompts and chat imports](docs/model-tests-and-chat-imports.md)

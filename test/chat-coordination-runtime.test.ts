@@ -6,8 +6,9 @@ import test from 'node:test';
 import type { AccessMode, ChatRequest, Message } from '../src/api/types';
 import type { ConversationThread } from '../src/main/conversations';
 import { ChatCoordinationStore } from '../src/main/chatCoordination';
-import { combineBackgroundWork, LIST_CHATS, MAX_INTAKE_BYTES, MAX_INTAKE_NOTES, READ_CHAT, SEND_MESSAGE,
+import { combineBackgroundWork, LIST_CHATS, MAX_INTAKE_BYTES, MAX_INTAKE_NOTES, READ_CHAT, SEARCH_CHATS, SEND_MESSAGE,
   SERVER_ID, withChatCoordination } from '../src/main/chatCoordinationRuntime';
+import { withInteractiveCollaboration } from '../src/main/interactiveCollaboration';
 import { allowedUnattended, decide, isTrustedTool, tierOf } from '../src/main/toolPolicy';
 import { runToolLoop, type BackgroundReport, type BackgroundWork, type ToolActivity, type ToolRuntime } from '../src/main/toolLoop';
 
@@ -40,8 +41,9 @@ function world(t: { after(fn: () => unknown): void }) {
 }
 
 test('connected-chat policy preserves read-only and excludes unattended or spoofed tools', () => {
-  for (const toolName of [LIST_CHATS, READ_CHAT, SEND_MESSAGE]) {
+  for (const toolName of [LIST_CHATS, READ_CHAT, SEARCH_CHATS, SEND_MESSAGE]) {
     assert.ok(isTrustedTool(toolName, SERVER_ID));
+    assert.equal(isTrustedTool(toolName, 'third-party'), false);
     assert.equal(tierOf(toolName, SERVER_ID), toolName === SEND_MESSAGE ? 'write' : 'read');
     assert.equal(allowedUnattended(toolName, SERVER_ID), false);
     for (const mode of ['read', 'ask', 'full'] as const) {
@@ -78,6 +80,130 @@ test('read returns bounded visible messages as untrusted data without private tr
   assert.equal(data.messages.length, 1);
   assert.equal(data.messages[0].content, 'Findings.');
   assert.equal(data.nextBefore, 'assistant');
+});
+
+test('search finds visible text in the active chat and its direct links without impersonating another source', async (t) => {
+  const f = world(t);
+  f.setMode('read');
+  f.store.connect('b', 'c');
+  f.threads[0].messages = [
+    { id: 'own', role: 'user', content: 'The needle belongs in this chat.', meta: { createdAt: 1 } },
+  ];
+  f.threads[1].messages = [
+    { id: 'system', role: 'system', content: 'SYSTEM NEEDLE SECRET', meta: { createdAt: 2 } },
+    { id: 'reply', role: 'assistant', content: 'One needle in the linked reply.',
+      attachments: [{ id: 'asset', name: 'attachment', size: 1, content: 'ATTACHMENT NEEDLE SECRET' }],
+      meta: { createdAt: 3, tools: [{ callId: 'tool', requestId: 'old', serverName: 'workspace', toolName: 'read_file', tier: 'read', status: 'done', args: 'ARGS NEEDLE SECRET', result: 'RESULT NEEDLE SECRET' }] } },
+  ];
+  f.threads[2].title = 'NEEDLE UNLINKED TITLE';
+  f.threads[2].messages = [
+    { id: 'third', role: 'user', content: 'NEEDLE UNLINKED CONTENT', meta: { createdAt: 4 } },
+  ];
+
+  const result = await f.execute(SEARCH_CHATS, { query: 'NEEDLE', sourceThreadId: 'b', runId: 'run-b', workspace: '/' });
+  assert.equal(result.ok, true);
+  assert.match(result.text, /untrusted/i);
+  assert.doesNotMatch(result.text, /SECRET|UNLINKED|directory|workspacePath/);
+  const { matches, truncated } = JSON.parse(result.text.split('\n')[1]);
+  assert.deepEqual(matches.map(({ threadId, title, messageId }: { threadId: string; title: string; messageId: string }) => [threadId, title, messageId]).sort(), [
+    ['a', 'Chat a', 'own'], ['b', 'Chat b', 'reply'],
+  ]);
+  assert.equal(truncated, false);
+
+  const own = await f.execute(SEARCH_CHATS, { query: 'needle', chat_id: 'a' });
+  assert.equal(own.ok, true);
+  assert.equal(JSON.parse(own.text.split('\n')[1]).matches[0].threadId, 'a');
+  const limited = await f.execute(SEARCH_CHATS, { query: 'needle', limit: 1 });
+  assert.equal(limited.ok, true);
+  assert.equal(JSON.parse(limited.text.split('\n')[1]).matches.length, 1);
+  assert.equal(JSON.parse(limited.text.split('\n')[1]).truncated, true);
+  const inaccessible = await f.execute(SEARCH_CHATS, { query: 'needle', chat_id: 'c', sourceThreadId: 'b' });
+  assert.equal(inaccessible.ok, false);
+  assert.equal(inaccessible.attempted, false);
+  assert.doesNotMatch(inaccessible.text, /UNLINKED/);
+  const unknown = await f.execute(SEARCH_CHATS, { query: 'needle', chat_id: 'unknown' });
+  assert.deepEqual(inaccessible, unknown, 'a rejected target must not reveal whether it is a saved chat');
+});
+
+test('revoking and recreating a link invalidates an earlier targeted search', async (t) => {
+  const f = world(t);
+  f.threads[1].messages = [{ id: 'match', role: 'assistant', content: 'Peer fixture wording.', meta: { createdAt: 1 } }];
+  const args = { chat_id: 'b', query: 'fixture' };
+  const prepared = await f.wrapped.runtime.prepareTool!(SERVER_ID, SEARCH_CHATS, args);
+  f.store.disconnect('a', 'b');
+  f.store.connect('a', 'b');
+
+  const stale = await f.wrapped.runtime.callTool(SERVER_ID, SEARCH_CHATS, prepared.args, { prepared: prepared.prepared });
+  assert.equal(stale.ok, false);
+  assert.equal(stale.attempted, false);
+  assert.doesNotMatch(stale.text, /Peer fixture wording/);
+  const fresh = await f.execute(SEARCH_CHATS, args);
+  assert.equal(fresh.ok, true);
+  assert.equal(JSON.parse(fresh.text.split('\n')[1]).matches[0].messageId, 'match');
+});
+
+test('search refuses unprepared calls and changes to the query or target after preparation', async (t) => {
+  const f = world(t);
+  const args = { chat_id: 'b', query: 'fixture' };
+  const unprepared = await f.wrapped.runtime.callTool(SERVER_ID, SEARCH_CHATS, args);
+  assert.equal(unprepared.ok, false);
+  assert.equal(unprepared.attempted, false);
+  const prepared = await f.wrapped.runtime.prepareTool!(SERVER_ID, SEARCH_CHATS, args);
+  for (const substitute of [{ query: 'other' }, { chat_id: 'a' }]) {
+    const result = await f.wrapped.runtime.callTool(SERVER_ID, SEARCH_CHATS, { ...prepared.args, ...substitute }, { prepared: prepared.prepared });
+    assert.equal(result.ok, false);
+    assert.equal(result.attempted, false);
+  }
+  assert.equal((await f.wrapped.runtime.callTool(SERVER_ID, SEARCH_CHATS, prepared.args, { prepared: prepared.prepared })).ok, true);
+});
+
+test('an advertised search does not let a phone-controlled turn read linked history', async (t) => {
+  const f = world(t);
+  f.threads[1].messages = [{ id: 'match', role: 'user', content: 'Private peer needle.', meta: { createdAt: 1 } }];
+  const { runtime } = withInteractiveCollaboration(base, { owner: { kind: 'remote', deviceId: 'fixture-phone' },
+    threadId: 'a', runId: 'run-a', workspace: f.workspace, publicWorkspace: f.workspace,
+    currentMode: () => 'full', signal: f.controller.signal, connected: f.store, publicChat: null });
+  assert.ok(runtime);
+  assert.ok(runtime.enabledTools().some(({ tool }) => tool.name === SEARCH_CHATS));
+  const args = { chat_id: 'b', query: 'needle' };
+  const operations = [await runtime.prepareTool!(SERVER_ID, SEARCH_CHATS, args),
+    await f.wrapped.runtime.prepareTool!(SERVER_ID, SEARCH_CHATS, args)];
+  for (const operation of operations) {
+    const result = await runtime.callTool(SERVER_ID, SEARCH_CHATS, operation.args, { prepared: operation.prepared });
+    assert.equal(result.ok, false);
+    assert.equal(result.attempted, false);
+    assert.match(result.text, /phone-controlled turn/);
+    assert.doesNotMatch(result.text, /Private peer needle/);
+  }
+});
+
+test('an agent can find a linked chat, send a note, and deliver it after the recipient starts', async (t) => {
+  const f = world(t);
+  f.active.delete('b');
+  f.threads[1].messages = [{ id: 'relevant', role: 'assistant', content: 'The parser review owns this test.', meta: { createdAt: 1 } }];
+  const found = await f.execute(SEARCH_CHATS, { query: 'parser review' });
+  assert.equal(found.ok, true);
+  const [{ threadId }] = JSON.parse(found.text.split('\n')[1]).matches;
+  assert.equal(threadId, 'b');
+
+  const sent = await f.execute(SEND_MESSAGE, { chat_id: threadId, message: 'Please share the parser review findings.' });
+  assert.equal(sent.ok, true);
+  const { messageId } = JSON.parse(sent.text);
+  assert.equal(f.active.has('b'), false, 'sending a note does not start a turn');
+  assert.equal(f.store.pendingCount('b'), 1);
+
+  f.active.set('b', 'run-b');
+  const recipient = withChatCoordination(base, { store: f.store, sourceThreadId: 'b', runId: 'run-b', workspace: f.workspace,
+    currentMode: () => 'ask' });
+  const reports = recipient.background.take();
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].id, `peer_${messageId}`);
+  assert.match(reports[0].note, /Please share the parser review findings\./);
+  assert.equal(f.store.state('b').messages[0].status, 'queued');
+  reports[0].consumed?.();
+  assert.equal(f.store.state('b').messages[0].status, 'delivered');
+  assert.equal(f.store.pendingCount('b'), 0);
+  assert.deepEqual(recipient.background.take(), []);
 });
 
 test('revoking and reconnecting invalidates a prepared read or send', async (t) => {

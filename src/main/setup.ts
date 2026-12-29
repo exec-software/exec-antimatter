@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { DEFAULT_ASSISTANT, validateAssistantPatch, type AssistantSettings, type SetupState } from '../api/setup';
+import { DEFAULT_ASSISTANT, LEGACY_ASSISTANT, validateAssistantPatch, type AssistantSettings, type SetupState } from '../api/setup';
 import { writePrivateFileAtomic } from './privateState';
 
 interface SetupFile { version: 1; assistant: AssistantSettings; completedAt: number | null; }
@@ -7,7 +7,7 @@ const MAX_BYTES = 32 * 1024;
 
 /** Private, atomic persistence. A failed save must never dismiss the first-run wizard. */
 export class SetupStore {
-  private current: SetupFile = { version: 1, assistant: { ...DEFAULT_ASSISTANT }, completedAt: null };
+  private current: SetupFile = { version: 1, assistant: { ...LEGACY_ASSISTANT }, completedAt: null };
   private readonly existing: boolean;
 
   constructor(
@@ -34,7 +34,7 @@ export class SetupStore {
       if (value.version !== 1) return;
       this.current = {
         version: 1,
-        assistant: { ...DEFAULT_ASSISTANT, ...validateAssistantPatch(value.assistant) },
+        assistant: { ...LEGACY_ASSISTANT, ...validateAssistantPatch(value.assistant) },
         completedAt: typeof value.completedAt === 'number' && Number.isFinite(value.completedAt) && value.completedAt > 0 ? value.completedAt : null,
       };
       // An interrupted first run must resume; the stored record is stronger evidence than
@@ -48,7 +48,7 @@ export class SetupStore {
     }
     // Other startup services create empty configuration files. Record the initial decision
     // now so an interrupted first launch still offers setup after those files exist.
-    if (missing && !this.existing) this.persist(this.current);
+    if (missing && !this.existing) this.persist({ ...this.current, assistant: { ...DEFAULT_ASSISTANT } });
   }
 
   get(): SetupState {

@@ -207,7 +207,7 @@ export function revealToolWindow(layout: Pick<ToolWindowLayout, 'isOpen' | 'togg
   else layout.focus(id);
 }
 
-export function useToolWindowLayout(): ToolWindowLayout {
+export function useToolWindowLayout(toggleSurfaceTool?: (id: string) => void): ToolWindowLayout {
   const desktopPreferences = useDesktopPreferences();
   const [layout, setLayout] = useState<LayoutState>(load);
   const latest = useRef(layout);
@@ -415,12 +415,12 @@ export function useToolWindowLayout(): ToolWindowLayout {
 
       event.preventDefault();
       event.stopPropagation();
-      toggle(console_.id);
+      (toggleSurfaceTool ?? toggle)(console_.id);
     };
 
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [toggle, desktopPreferences.hotkeys.terminal]);
+  }, [toggle, toggleSurfaceTool, desktopPreferences.hotkeys.terminal]);
 
   const dockedAt = useCallback(
     (anchor: ToolWindowAnchor) =>

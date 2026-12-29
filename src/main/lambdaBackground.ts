@@ -49,7 +49,7 @@ export class BackgroundStore {
   }
 
   clear(): BackgroundChoice {
-    return this.set({ ...NO_BACKGROUND });
+    return this.set({ source: 'none', url: '', name: '' });
   }
 
   /** Copies a chosen file in and makes it the background. */

@@ -152,7 +152,7 @@ export function SettingsPage({ sources, target, onNavigate, onSourcesChanged, on
                 <AvatarPanel active={section === 'general' && !showWhatsNew} />
                 <section className="mb-6 border-t border-line pt-6">
                   <h3 className="mb-3 text-sm font-medium text-ink">Your assistant</h3>
-                  <AssistantPanel onOpenSetup={onOpenSetup} />
+                  <AssistantPanel onOpenSetup={onOpenSetup} onOpenRemoteSettings={() => onNavigate({ section: 'devices' })} />
                 </section>
                 <NotificationsPanel />
                 <SettingsDisclosure id="context" title="Context" description="Compact long chats during idle time." open={contextOpen} onToggle={() => setContextOpen((open) => !open)}><IdleCompactionPanel /></SettingsDisclosure>

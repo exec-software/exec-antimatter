@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_alert_approval_channel">Tool approvals</string>
+    <string name="chat_alert_completion_channel">Completed replies</string>
+    <string name="chat_alert_monitor_channel">Background chat monitoring</string>
+    <string name="chat_alert_approval_title">Approval needed</string>
+    <string name="chat_alert_completion_title">Reply finished</string>
+    <string name="chat_alert_open_text">Tap to open the conversation.</string>
+    <string name="chat_alert_public_text">Conversation update</string>
+    <string name="chat_alert_monitor_title">Watching paired chats</string>
+    <string name="chat_alert_monitor_text">Checking for approvals and finished replies on your paired computers.</string>
+    <string name="chat_alert_monitor_stop">Stop monitoring</string>
+    <string name="chat_alert_monitor_unavailable">Android could not start chat monitoring. Review notification settings and try again.</string>
+</resources>

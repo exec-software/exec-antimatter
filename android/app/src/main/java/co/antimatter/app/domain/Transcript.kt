@@ -16,34 +16,28 @@ sealed interface TranscriptPart {
         val offset: Int? = null,
         val legacy: Boolean = false,
     ) : TranscriptPart
+
+    data class Steering(val note: SteeringNote) : TranscriptPart {
+        override val key: String get() = "steering:${note.id}"
+    }
 }
 
 /**
- * Places each tool occurrence at the UTF-16 text boundary emitted by the host. Calls sharing an
- * offset stay in first-seen order. Old activities without a trustworthy position are explicitly
- * grouped at the end instead of being drawn above an unrelated wall of text.
+ * Places each tool occurrence and steering note at its UTF-16 text boundary. Calls sharing an
+ * offset stay in first-seen order. Old activities without a position are grouped at the end.
  */
 fun buildTranscriptParts(
     content: String,
     tools: List<ToolActivity>,
+    steering: List<SteeringNote> = emptyList(),
 ): List<TranscriptPart> {
-    val positioned = mutableListOf<IndexedValue<ToolActivity>>()
-    val legacy = mutableListOf<ToolActivity>()
-
-    tools.forEachIndexed { index, activity ->
-        if (activity.contentOffset != null) positioned += IndexedValue(index, activity) else legacy += activity
-    }
-
-    val sorted = positioned.sortedWith(
-        compareBy<IndexedValue<ToolActivity>> { it.value.contentOffset!!.coerceIn(0, content.length) }
-            .thenBy { it.index },
-    )
+    val (positioned, legacy) = tools.partition { it.contentOffset != null }
+    val toolsAtOffset = positioned.groupBy { requireNotNull(it.contentOffset).coerceIn(0, content.length) }
+    val steeringAtOffset = steering.groupBy { it.contentOffset.coerceIn(0, content.length) }
 
     val parts = mutableListOf<TranscriptPart>()
     var cursor = 0
-    var index = 0
-    while (index < sorted.size) {
-        val offset = sorted[index].value.contentOffset!!.coerceIn(0, content.length)
+    for (offset in (toolsAtOffset.keys + steeringAtOffset.keys).sorted()) {
         if (offset > cursor) {
             parts += TranscriptPart.Text(
                 key = "text:$cursor",
@@ -53,15 +47,12 @@ fun buildTranscriptParts(
             )
         }
 
-        val group = mutableListOf<ToolActivity>()
-        while (
-            index < sorted.size &&
-            sorted[index].value.contentOffset!!.coerceIn(0, content.length) == offset
-        ) {
-            group += sorted[index].value
-            index += 1
+        toolsAtOffset[offset]?.let { group ->
+            parts += TranscriptPart.Tools(key = "tools:$offset", tools = group, offset = offset)
         }
-        parts += TranscriptPart.Tools(key = "tools:$offset", tools = group, offset = offset)
+        steeringAtOffset[offset]?.forEach { note ->
+            parts += TranscriptPart.Steering(note)
+        }
         cursor = offset
     }
 

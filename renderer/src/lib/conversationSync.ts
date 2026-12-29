@@ -27,7 +27,7 @@ import { mergeTypedGuidance } from '../../../src/api/typedGuidance';
 export function adoptThreadRevisions(
   current: Thread[],
   sent: readonly Thread[],
-  stored: readonly Thread[]
+  stored: readonly Pick<Thread, 'id' | 'revision' | 'directory' | 'workspaceBinding'>[]
 ): Thread[] {
   if (!sent.length || !stored.length) return current;
   const sentIds = new Set(sent.map((thread) => thread.id));

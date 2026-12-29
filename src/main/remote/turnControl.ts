@@ -3,7 +3,7 @@ import type { PublicDeviceRecord } from './pairingStore';
 import { RemoteProtocolError, type RemoteCommand } from './protocol';
 
 export type RemoteTurnControlCommand = Extract<RemoteCommand, {
-  kind: 'turn.cancel' | 'turn.steer' | 'approval.resolve';
+  kind: 'turn.cancel' | 'turn.steer' | 'turn.unsteer' | 'approval.resolve';
 }>;
 
 export interface RemoteTurnControlDependencies {

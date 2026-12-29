@@ -120,7 +120,10 @@ if (!process.versions.electron) {
       assert.equal(await value('[aria-label="Audio input model"]'), 'unsaved-audio-model');
       assert.equal(await run(`document.querySelectorAll('nav[aria-label="Settings categories"] [aria-current="page"]').length`), 1);
       await screenshot('settings-voice.png');
-      await click('Remote devices');
+      await click('General');
+      assert.match(await run('document.querySelector("[aria-labelledby=\\"atoma-host-title\\"]").textContent'), /Linux service/);
+      await click('Open Remote settings');
+      assert.equal(await run('document.querySelector("nav [aria-current=page]").textContent.trim()'), 'Remote devices');
       await click('Add device');
       assert.equal(await run('document.querySelector("img")?.checkVisibility()'), true);
       await screenshot('settings-devices.png');

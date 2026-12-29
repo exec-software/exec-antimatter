@@ -1,0 +1,335 @@
+@pragma once
+book particle
+
+read nil.std.core
+read nil.std.core.option
+read nil.std.io.file
+read nil.std.nildata.nildata
+read nil.std.net.http_client
+read nil.std.text.string_utils
+read particle.types
+read particle.settings
+read particle.provider
+read particle.presentation
+
+!!! Particle reads and appends through its desktop host, which owns the revision
+!!! and the full transcript. The terminal never replaces a shared transcript.
+public empty-shared-history returns SharedHistory begin paragraph
+    give build particle.SharedHistory with port being 0, token being "", chat-id being "",
+        revision being 0, interrupted being false, unsaved being false,
+        unsaved-question being "", unsaved-answer being ""
+end paragraph
+
+history-field receives root as nil.std.nildata.Value, key as text returns Option of nil.std.nildata.Value begin paragraph
+    consider nil.std.nildata::object_get with `value` being root, key being key
+        when Result.Ok holding found then give found
+        otherwise give Option.None
+    end consider
+end paragraph
+
+history-text receives root as nil.std.nildata.Value, key as text returns text begin paragraph
+    consider history-field with root being root, key being key
+        when Option.Some holding held then begin block
+            consider nil.std.nildata::text_value with `value` being held
+                when Result.Ok holding spelled then give spelled
+                otherwise evaluate 0
+            end consider
+        end block
+        otherwise evaluate 0
+    end consider
+    give ""
+end paragraph
+
+history-number receives root as nil.std.nildata.Value, key as text returns number begin paragraph
+    consider history-field with root being root, key being key
+        when Option.Some holding held then begin block
+            consider nil.std.nildata::as_i64 with `value` being held
+                when Result.Ok holding measured then give measured
+                otherwise evaluate 0
+            end consider
+        end block
+        otherwise evaluate 0
+    end consider
+    give 0
+end paragraph
+
+history-interrupted receives root as nil.std.nildata.Value returns boolean begin paragraph
+    consider history-field with root being root, key being "interrupted"
+        when Option.Some holding held then begin block
+            consider nil.std.nildata::bool_value with `value` being held
+                when Result.Ok holding flag then give flag
+                otherwise evaluate 0
+            end consider
+        end block
+        otherwise evaluate 0
+    end consider
+    give false
+end paragraph
+
+!!! IDs are one path segment. The bearer must be a single header value.
+valid-history-name receives spelled as text, credential as boolean returns boolean begin paragraph
+    value count is nil.std.text::length with s being spelled
+    when count equals 0 or count is greater than 128 then give false end when
+    when credential and count is less than 32 then give false end when
+    variable scan as number is 0
+    repeat while scan is less than count
+        value cell is nil.std.text::byte_at with s being spelled, index being scan
+        value alphabetic is (cell is at least 65 and cell is at most 90) or (cell is at least 97 and cell is at most 122)
+        value digit is cell is at least 48 and cell is at most 57
+        when alphabetic equals false and digit equals false then
+            when credential equals false and scan equals 0 then give false end when
+            when cell does not equal 45 and cell does not equal 95 then
+                when credential or (cell does not equal 46 and cell does not equal 58) then give false end when
+            end when
+        end when
+        set scan to scan plus 1
+    end repeat
+    give true
+end paragraph
+
+public connect-shared-history receives talk as Session returns text begin paragraph
+    value path is (particle::particle-state-home with nothing) plus "/particle-history.json"
+    when (nil.std.io::exists with path being path) equals false then
+        when (talk.history.port) is greater than 0 then give "Open the primary Antimatter window to use shared history." end when
+        give ""
+    end when
+    consider nil.std.io::read_text with path being path
+        when Result.Ok holding raw then begin block
+            consider nil.std.nildata::from_json with source being raw
+                when Result.Ok holding root then begin block
+                    value port is history-number with root being root, key being "port"
+                    value token is history-text with root being root, key being "token"
+                    value edition is history-number with root being root, key being "version"
+                    when edition equals 1 and port is greater than 0 and port is at most 65535
+                        and (valid-history-name with spelled being token, credential being true) then
+                        set talk.history.port to port
+                        set talk.history.token to token
+                        give ""
+                    end when
+                end block
+                otherwise evaluate 0
+            end consider
+        end block
+        otherwise evaluate 0
+    end consider
+    give "Could not read Antimatter's shared history connection."
+end paragraph
+
+history-request receives talk as Session, method as text, path as text, payload as text returns Result of nil.std.nildata.Value, text begin paragraph
+    value connection-error is connect-shared-history with talk being talk
+    when connection-error does not equal "" then give Result.Error holding connection-error end when
+    when (talk.history.port) equals 0 then
+        give Result.Error holding "Open the primary Antimatter window to use shared history."
+    end when
+    value cr is nil.std.net::carriage-return with nothing
+    value headers is "Authorization: Bearer " plus (talk.history.token) plus cr
+        plus "Content-Type: application/json" plus cr
+    consider nil.std.net::request with host being "127.0.0.1", port being (talk.history.port),
+            method being method, path being path, headers being headers, body being payload, timeout-ms being 3000
+        when Result.Error holding why then give Result.Error holding ("Antimatter history is unreachable: " plus why)
+        when Result.Ok holding received then begin block
+            when (received.status) is less than 200 or (received.status) is at least 300 then
+                give Result.Error holding ("Antimatter history: " plus (particle::stated-error with body being (received.body)))
+            end when
+            give nil.std.nildata::from_json with source being (received.body)
+        end block
+        otherwise give Result.Error holding "Antimatter history did not answer."
+    end consider
+end paragraph
+
+history-title receives root as nil.std.nildata.Value returns text begin paragraph
+    value title is history-text with root being root, key being "title"
+    give particle::presented-chat-text with content being title, multiline being false
+end paragraph
+
+history-length receives held as nil.std.nildata.Value returns number begin paragraph
+    consider nil.std.nildata::size with `value` being held
+        when Result.Ok holding count then give count
+        otherwise give 0
+    end consider
+end paragraph
+
+history-entry receives held as nil.std.nildata.Value, index as number returns Option of nil.std.nildata.Value begin paragraph
+    consider nil.std.nildata::array_get with `value` being held, index being index
+        when Result.Ok holding item then give item
+        otherwise give Option.None
+    end consider
+end paragraph
+
+listed-chats receives root as nil.std.nildata.Value returns text begin paragraph
+    variable lines as text is ""
+    consider history-field with root being root, key being "chats"
+        when Option.Some holding entries then begin block
+            value count is history-length with held being entries
+            variable scan as number is 0
+            repeat while scan is less than count
+                consider history-entry with held being entries, index being scan
+                    when Option.Some holding entry then begin block
+                        value id is history-text with root being entry, key being "id"
+                        when valid-history-name with spelled being id, credential being false then
+                            set lines to lines plus id plus "  " plus (history-title with root being entry) plus newline
+                        end when
+                    end block
+                    otherwise evaluate 0
+                end consider
+                set scan to scan plus 1
+            end repeat
+        end block
+        otherwise evaluate 0
+    end consider
+    when lines equals "" then give "No shared chats yet." end when
+    give lines
+end paragraph
+
+public list-shared-chats receives talk as Session returns Result of text, text begin paragraph
+    consider history-request with talk being talk, method being "GET", path being "/v1/chats", payload being ""
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding root then give Result.Ok holding (listed-chats with root being root)
+        otherwise give Result.Error holding "Antimatter history did not answer."
+    end consider
+end paragraph
+
+active-chat-id receives root as nil.std.nildata.Value returns text begin paragraph
+    value current is history-text with root being root, key being "activeThreadId"
+    consider history-field with root being root, key being "chats"
+        when Option.Some holding entries then begin block
+            consider history-entry with held being entries, index being 0
+                when Option.Some holding entry then begin block
+                    when current equals "" or (history-interrupted with root being entry) then
+                        give history-text with root being entry, key being "id"
+                    end when
+                end block
+                otherwise evaluate 0
+            end consider
+        end block
+        otherwise evaluate 0
+    end consider
+    give current
+end paragraph
+
+loaded-history receives root as nil.std.nildata.Value returns Result of array of Turn, text begin paragraph
+    variable spoken as array of Turn is []
+    consider history-field with root being root, key being "messages"
+        when Option.Some holding entries then begin block
+            value count is history-length with held being entries
+            variable scan as number is 0
+            repeat while scan is less than count
+                consider history-entry with held being entries, index being scan
+                    when Option.Some holding entry then begin block
+                        value role is history-text with root being entry, key being "role"
+                        when role equals "user" or role equals "assistant" then
+                            append (build particle.Turn with role being role, pending being false,
+                                content being (history-text with root being entry, key being "content")) to spoken
+                        end when
+                    end block
+                    otherwise give Result.Error holding "Antimatter returned an incomplete transcript."
+                end consider
+                set scan to scan plus 1
+            end repeat
+        end block
+        otherwise give Result.Error holding "Antimatter returned no transcript."
+    end consider
+    give Result.Ok holding spoken
+end paragraph
+
+read-shared-chat receives talk as Session, wanted as text, retain-current as boolean returns Result of text, text begin paragraph
+    when (talk.history.unsaved) then give Result.Error holding "Use /sync before opening another chat." end when
+    variable chosen as text is wanted
+    when chosen equals "" then
+        consider history-request with talk being talk, method being "GET", path being "/v1/chats", payload being ""
+            when Result.Error holding why then give Result.Error holding why
+            when Result.Ok holding root then set chosen to (active-chat-id with root being root)
+            otherwise give Result.Error holding "Antimatter history did not answer."
+        end consider
+        when chosen equals "" then give Result.Error holding "No shared chat is available to resume." end when
+    end when
+    when (valid-history-name with spelled being chosen, credential being false) equals false then
+        give Result.Error holding "That chat ID is invalid. Use /chats to find an ID."
+    end when
+    consider history-request with talk being talk, method being "GET", path being ("/v1/chats/" plus chosen), payload being ""
+        when Result.Error holding why then give Result.Error holding why
+        when Result.Ok holding root then begin block
+            value revision is history-number with root being root, key being "revision"
+            when revision is less than 1 or (history-text with root being root, key being "id") does not equal chosen then
+                give Result.Error holding "Antimatter returned an invalid chat revision."
+            end when
+            value title is history-title with root being root
+            when retain-current and chosen equals (talk.history.chat-id) and revision equals (talk.history.revision) then
+                give Result.Ok holding title
+            end when
+            consider loaded-history with root being root
+                when Result.Error holding why then give Result.Error holding why
+                when Result.Ok holding spoken then begin block
+                    set talk.turns to spoken
+                    set talk.transcript-generation to (talk.transcript-generation) plus 1
+                    set talk.history.chat-id to chosen
+                    set talk.history.revision to revision
+                    set talk.history.interrupted to (history-interrupted with root being root)
+                    give Result.Ok holding title
+                end block
+                otherwise give Result.Error holding "Antimatter returned no transcript."
+            end consider
+        end block
+        otherwise give Result.Error holding "Antimatter history did not answer."
+    end consider
+end paragraph
+
+public open-shared-chat receives talk as Session, wanted as text returns Result of text, text begin paragraph
+    give read-shared-chat with talk being talk, wanted being wanted, retain-current being false
+end paragraph
+
+public refresh-shared-chat receives talk as Session returns text begin paragraph
+    when (talk.history.chat-id) equals "" then give "" end when
+    consider read-shared-chat with talk being talk, wanted being (talk.history.chat-id), retain-current being true
+        when Result.Error holding why then give why
+        otherwise give ""
+    end consider
+end paragraph
+
+history-json receives content as text returns text begin paragraph
+    give quote plus (particle::as-json-text with content being content) plus quote
+end paragraph
+
+public sync-shared-turn receives talk as Session returns text begin paragraph
+    when (talk.history.unsaved) equals false then give "" end when
+    value id is talk.history.chat-id
+    value stopped is when (talk.history.interrupted) give "true" otherwise give "false" end when
+    value asked is talk.history.unsaved-question
+    value answered is talk.history.unsaved-answer
+    value fields is (formatted "{quote}user{quote}:") plus (history-json with content being asked)
+        plus (formatted ",{quote}assistant{quote}:") plus (history-json with content being answered)
+        plus (formatted ",{quote}interrupted{quote}:{stopped},{quote}model{quote}:") plus (history-json with content being (talk.profile.model))
+    variable path as text is "/v1/chats"
+    variable payload as text is "{" plus fields plus "}"
+    when id does not equal "" then
+        set path to path plus "/" plus id plus "/turn"
+        set payload to "{" plus (formatted "{quote}revision{quote}:{talk.history.revision},") plus fields plus "}"
+    end when
+    consider history-request with talk being talk, method being "POST", path being path, payload being payload
+        when Result.Error holding why then give ("Reply kept here · /sync or /save · " plus why)
+        when Result.Ok holding root then begin block
+            value saved-id is history-text with root being root, key being "id"
+            value revision is history-number with root being root, key being "revision"
+            when revision is less than 1 or (valid-history-name with spelled being saved-id, credential being false) equals false
+                or (id does not equal "" and id does not equal saved-id) then
+                give "Reply kept here · /sync or /save · invalid history acknowledgement"
+            end when
+            set talk.history.chat-id to saved-id
+            set talk.history.revision to revision
+            set talk.history.unsaved to false
+            set talk.history.unsaved-question to ""
+            set talk.history.unsaved-answer to ""
+            give ""
+        end block
+        otherwise give "Reply kept here · /sync or /save · history did not answer"
+    end consider
+end paragraph
+
+public save-shared-turn receives talk as Session, asked as text, answered as text, interrupted as boolean returns text begin paragraph
+    set talk.history.interrupted to interrupted
+    when (talk.history.port) equals 0 then give "" end when
+    set talk.history.unsaved to true
+    set talk.history.unsaved-question to asked
+    set talk.history.unsaved-answer to answered
+    give sync-shared-turn with talk being talk
+end paragraph

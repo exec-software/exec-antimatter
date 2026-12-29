@@ -1,5 +1,5 @@
 import type { Draft, PinnedConversation, Thread } from '../types';
-import type { ChatImportSource } from '../../../src/api/chatImports';
+import { CHAT_IMPORT_SOURCES, isChatImportSource, type ChatImportSource } from '../../../src/api/chatImports';
 import { ALL_CHATS_PROJECT, orderSidebarRows, sidebarDescendants, sidebarProjectForThread, type SidebarState } from '../../../src/api/sidebar';
 
 /**
@@ -50,18 +50,19 @@ export const IMPORTED_SIDEBAR_GROUPS_KEY = 'antimatter.sidebar.imported-groups';
 /** Invalid/legacy origin metadata must not hide a conversation from every group. */
 export function importedChatSource(thread: Pick<Thread, 'importedFrom'>): ChatImportSource | null {
   const source = thread.importedFrom?.source;
-  return source === 'claude' || source === 'codex' || source === 'opencode' ? source : null;
+  return isChatImportSource(source) ? source : null;
 }
 
 export function loadImportedSidebarGroups(storage?: Pick<Storage, 'getItem'>): ImportedSidebarGroups {
+  let groups: Record<string, unknown> = {};
   try {
     const target = storage ?? (typeof localStorage === 'undefined' ? undefined : localStorage);
     const saved: unknown = JSON.parse(target?.getItem(IMPORTED_SIDEBAR_GROUPS_KEY) ?? '{}');
-    const value = saved && typeof saved === 'object' ? saved as Record<string, unknown> : {};
-    return { claude: value.claude === true, codex: value.codex === true, opencode: value.opencode === true };
+    if (saved && typeof saved === 'object') groups = saved as Record<string, unknown>;
   } catch {
-    return { claude: false, codex: false, opencode: false };
+    // Start with every group folded when saved group state is unavailable.
   }
+  return Object.fromEntries(CHAT_IMPORT_SOURCES.map((source) => [source, groups[source] === true])) as ImportedSidebarGroups;
 }
 
 export function saveImportedSidebarGroups(value: ImportedSidebarGroups, storage?: Pick<Storage, 'setItem'>): void {
@@ -87,6 +88,7 @@ export function sidebarLists(
 ): SidebarLists {
   const query = options.query.trim().toLowerCase();
   const matches = (text: string) => !query || text.toLowerCase().includes(query);
+  const matchesThread = (thread: Thread) => !query || matches(`${thread.title} ${lastContent(thread)}`);
   const scope = options.sidebar ? sidebarDescendants(options.sidebar, options.projectId) : new Set([options.projectId]);
   const belongs = (thread: Thread) => options.sidebar
     ? options.projectId === ALL_CHATS_PROJECT || scope.has(sidebarProjectForThread(options.sidebar, thread))
@@ -95,7 +97,7 @@ export function sidebarLists(
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
 
   const conversations: PinnedRow[] = inProject
-    .filter((thread) => isPinnedThread(thread) && matches(`${thread.title} ${lastContent(thread)}`))
+    .filter((thread) => isPinnedThread(thread) && matchesThread(thread))
     .map((thread) => ({ kind: 'conversation', thread, at: thread.pinnedAt! }));
 
   const messages: PinnedRow[] = pinnedMessages.flatMap((entry) => {
@@ -104,7 +106,7 @@ export function sidebarLists(
     return [{ kind: 'message' as const, thread, entry, at: entry.createdAt }];
   });
   const unpinned = inProject
-    .filter((thread) => !isPinnedThread(thread) && matches(`${thread.title} ${lastContent(thread)}`))
+    .filter((thread) => !isPinnedThread(thread) && matchesThread(thread))
     .sort((a, b) => b.createdAt - a.createdAt);
 
   const movedToRecent = new Set(options.sidebar?.importedInRecent ?? []);
@@ -114,11 +116,9 @@ export function sidebarLists(
     pinned: orderSidebarRows([...conversations, ...messages].sort((a, b) => b.at - a.at), options.sidebar?.orders.pinned ?? [],
       (row) => row.kind === 'conversation' ? `thread:${row.thread.id}` : `message:${row.entry.id}`),
     recent: ordered('recent', unpinned.filter((thread) => importedSource(thread) === null)),
-    imported: {
-      claude: ordered('imported-claude', unpinned.filter((thread) => importedSource(thread) === 'claude')),
-      codex: ordered('imported-codex', unpinned.filter((thread) => importedSource(thread) === 'codex')),
-      opencode: ordered('imported-opencode', unpinned.filter((thread) => importedSource(thread) === 'opencode')),
-    },
+    imported: Object.fromEntries(CHAT_IMPORT_SOURCES.map((source) => [
+      source, ordered(`imported-${source}`, unpinned.filter((thread) => importedSource(thread) === source)),
+    ])) as SidebarLists['imported'],
   };
 }
 

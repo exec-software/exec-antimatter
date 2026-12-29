@@ -13,7 +13,7 @@
  *   - it drifts. A desktop left on overnight would otherwise burn the same pixels for eight
  *     hours, and the few pixels AOD lights are the worst case for that.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { storedUnderEitherName } from './renamed';
 import { DEFAULT_IDENTITY, Identity } from './Identity';
 
@@ -62,7 +62,7 @@ export function useIdle(seconds: number): boolean {
   return idle;
 }
 
-export function Screensaver({ children }: { children: ReactNode }) {
+export function Screensaver() {
   const [now, setNow] = useState(() => new Date());
   const [drift, setDrift] = useState({ x: 0, y: 0 });
 
@@ -82,11 +82,11 @@ export function Screensaver({ children }: { children: ReactNode }) {
   const date = now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
 
   return (
-    <div className="fixed inset-0 z-[90] overflow-hidden" style={{ background: 'rgb(var(--lam-field))' }}>
-      {/* The desktop itself, barely lit: your own arrangement, recognisable but not readable. */}
-      <div className="pointer-events-none absolute inset-0" style={{ opacity: 0.06 }} aria-hidden="true">
-        {children}
-      </div>
+    <div
+      className="fixed inset-0 z-[140] overflow-hidden"
+      data-preview-occluder="true"
+      style={{ background: 'rgb(var(--lam-field) / 0.94)', backdropFilter: 'blur(2px)' }}
+    >
       <div
         className="absolute inset-0 flex flex-col items-center justify-center transition-transform duration-[3000ms] ease-in-out"
         style={{ transform: `translate(${drift.x * 100}%, ${drift.y * 100}%)` }}

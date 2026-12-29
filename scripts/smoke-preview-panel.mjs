@@ -12,12 +12,22 @@ if (!process.versions.electron) {
   const { build } = await import('esbuild');
   const { default: electron } = await import('electron');
   const assets = path.resolve(process.argv[2] || 'dist-electron/renderer/assets');
-  const css = (await fs.readdir(assets)).find((name) => /^main-.*\.css$/.test(name));
-  assert.ok(css, 'Pass an existing production assets directory with main CSS.');
+  const files = await fs.readdir(assets);
+  const index = await fs.readFile(path.join(assets, '..', 'index.html'), 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  const stylesheetNames = [...index.matchAll(/<link rel="stylesheet"[^>]+href="\.\/assets\/([^/"]+\.css)"/g)]
+    .map((match) => match[1]);
+  if (stylesheetNames.length === 0) {
+    stylesheetNames.push(...files.filter((name) => /^main-.*\.css$/.test(name)));
+  }
+  assert.ok(stylesheetNames.length, 'Pass an existing production assets directory with renderer CSS.');
   const output = await fs.mkdtemp(path.join(os.tmpdir(), 'antimatter-preview-panel-'));
   await build({ entryPoints: [path.resolve(path.dirname(filename), '../test/fixtures/preview-panel.tsx')], outfile: path.join(output, 'fixture.js'), bundle: true, platform: 'browser', format: 'esm', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' } });
-  await fs.copyFile(path.join(assets, css), path.join(output, 'fixture.css'));
-  for (const name of await fs.readdir(assets)) if (/\.(woff2?|ttf)$/.test(name)) await fs.copyFile(path.join(assets, name), path.join(output, name));
+  const styles = await Promise.all(stylesheetNames.map((name) => fs.readFile(path.join(assets, name), 'utf8')));
+  await fs.writeFile(path.join(output, 'fixture.css'), styles.join('\n'));
+  for (const name of files) if (/\.(woff2?|ttf)$/.test(name)) await fs.copyFile(path.join(assets, name), path.join(output, name));
   await fs.writeFile(path.join(output, 'index.html'), '<!doctype html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'self\'; style-src \'self\' \'unsafe-inline\'; font-src \'self\'; img-src \'self\' data:; connect-src \'none\'"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>');
   console.log(`Preview panel smoke output: ${output}`);
   const child = spawn(electron, ['--ozone-platform=headless', '--ozone-override-screen-size=1440,1000', filename, '--fixture', output], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '' } });
@@ -57,7 +67,11 @@ if (!process.versions.electron) {
     assert.ok(await run('previewSmoke.metrics.bounds'), 'a floating window behind Preview cannot obscure its native browser');
     await run(`document.getElementById('fixture-cover').style.zIndex = '42'; window.dispatchEvent(new Event('resize'))`); await tick();
     assert.equal(await run('previewSmoke.metrics.bounds'), null);
-    await run(`(() => { const cover = document.getElementById('fixture-cover'); delete cover.dataset.floatingTool; cover.setAttribute('role', 'menu'); window.dispatchEvent(new Event('resize')); })()`); await tick();
+    await run(`(() => { const cover = document.getElementById('fixture-cover'); delete cover.dataset.floatingTool; cover.dataset.previewOccluder = 'stacked'; cover.style.zIndex = '40'; window.dispatchEvent(new Event('resize')); })()`); await tick();
+    assert.ok(await run('previewSmoke.metrics.bounds'), 'an overlapping Core card behind the preview leaves it visible');
+    await run(`document.getElementById('fixture-cover').style.zIndex = '42'; window.dispatchEvent(new Event('resize'))`); await tick();
+    assert.equal(await run('previewSmoke.metrics.bounds'), null, 'a Core card above the preview covers its native view');
+    await run(`(() => { const cover = document.getElementById('fixture-cover'); delete cover.dataset.previewOccluder; cover.setAttribute('role', 'menu'); window.dispatchEvent(new Event('resize')); })()`); await tick();
     assert.equal(await run('previewSmoke.metrics.bounds'), null);
     await run(`(() => { const cover = document.getElementById('fixture-cover'); cover.style.right = '800px'; cover.setAttribute('role', 'alertdialog'); cover.setAttribute('aria-modal', 'true'); window.dispatchEvent(new Event('resize')); })()`); await tick();
     assert.equal(await run('previewSmoke.metrics.bounds'), null, 'a nonoverlapping modal still has a full-window backdrop');

@@ -31,6 +31,8 @@ main returns number begin paragraph
     append (a-line with spelling being "particle", purpose being "Talk to the model, on a surface.") to commands
     append (a-line with spelling being "particle ask <question>", purpose being "One answer, as plain text, for a pipe.") to commands
     append (a-line with spelling being "particle models", purpose being "What the server is holding. The chosen one is marked.") to commands
+    append (a-line with spelling being "particle chats", purpose being "List chats from Antimatter desktop.") to commands
+    append (a-line with spelling being "particle resume [id]", purpose being "Open a shared chat. See Shared chats for how Particle picks a chat when you omit the ID.") to commands
     append (a-line with spelling being "particle doctor", purpose being "Check the settings and the server, and say what is wrong.") to commands
     append (a-line with spelling being "particle settings", purpose being "Write a starting settings file, if there is not one.") to commands
     append (a-line with spelling being "particle version", purpose being "The version.") to commands
@@ -40,6 +42,10 @@ main returns number begin paragraph
     append (a-line with spelling being "/help", purpose being "The commands and keys, in the conversation where you can scroll back to them.") to slashes
     append (a-line with spelling being "/models", purpose being "What the server is holding.") to slashes
     append (a-line with spelling being "/model <id>", purpose being "Answer with a different model, for this conversation.") to slashes
+    append (a-line with spelling being "/chats", purpose being "List shared chats and their IDs.") to slashes
+    append (a-line with spelling being "/open [id]", purpose being "Switch to a shared chat using the same selection rules as particle resume.") to slashes
+    append (a-line with spelling being "/resume", purpose being "Continue an interrupted reply.") to slashes
+    append (a-line with spelling being "/sync", purpose being "Retry saving a reply to the shared chat.") to slashes
     append (a-line with spelling being "/clear", purpose being "Start the conversation over.") to slashes
     append (a-line with spelling being "/save <path>", purpose being "Write the conversation out as Markdown.") to slashes
     append (a-line with spelling being "/quit", purpose being "Leave.") to slashes
@@ -49,7 +55,7 @@ main returns number begin paragraph
     append (a-line with spelling being "Backspace", purpose being "Rub out a character, not a byte.") to keys
     append (a-line with spelling being "Escape", purpose being "Clear the line.") to keys
     append (a-line with spelling being "PgUp / PgDn", purpose being "Scroll the conversation. The footer says how much is below.") to keys
-    append (a-line with spelling being "Ctrl-C", purpose being "While an answer is arriving, stop waiting and keep what arrived. Otherwise, leave.") to keys
+    append (a-line with spelling being "Ctrl+C", purpose being "Stop an active reply and keep the text that arrived. Press Ctrl+C again to close Particle.") to keys
 
     variable settings as array of nilweb.template.context.row is []
     append (a-line with spelling being "name", purpose being "What to call this provider on screen.") to settings

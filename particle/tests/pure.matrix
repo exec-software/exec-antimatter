@@ -7,9 +7,11 @@ read nil.std.nildata.nildata
 read nilshell.types
 read particle.types
 read particle.settings
+read particle.history
 read particle.provider
 read particle.commands
 read particle.chat
+read particle.presentation
 
 !!! Everything about Particle that is a function of its arguments.
 !!!
@@ -20,11 +22,12 @@ read particle.chat
 
 a-session receives model as text returns Session begin paragraph
     give build particle.Session with
-        turns being [],
+        turns being [], transcript-generation being 0,
         profile being (build particle.Profile with
             name being "test", host being "127.0.0.1", port being 6767,
             model being model, timeout-ms being 1000, system-prompt being ""),
-        started-at being 0, tokens-sent being 0, last-error being ""
+        started-at being 0, tokens-sent being 0, last-error being "",
+        history being (particle::empty-shared-history with nothing)
 end paragraph
 
 main returns number begin paragraph
@@ -42,6 +45,12 @@ main returns number begin paragraph
     say formatted "tab [{tabbed}]"
     say formatted "control [{controlled}]"
     say formatted "utf8 [{wide}]"
+
+    value before-display is "caf日" plus (nil.std.text::from_byte with code being 7) plus tab plus "line" plus
+        (nil.std.text::from_byte with code being 13) plus newline plus "next"
+    value displayed is particle::presented-chat-text with content being before-display, multiline being true
+    value expected is "caf日�" plus tab plus "line" plus newline plus "next"
+    say formatted "plain display preserves text and line breaks [{displayed equals expected}]"
 
     !!! A body is JSON, and the proof is that a JSON parser reads it back.
     variable talk as Session is a-session with model being "a-model"
@@ -89,13 +98,49 @@ main returns number begin paragraph
     evaluate particle::add-turn with talk being two, role being "assistant",
         content being "a reply long enough to need two rows at this width, which is the case worth checking",
         pending being false
-    value shown is particle::transcript-rows with talk being two, width being 40
-    say formatted "rows {the length of (shown.lines)}"
+    value visible-layout is particle::new-transcript-layout with nothing
+    evaluate particle::update-transcript-layout with talk being two, width being 40, layout being visible-layout
+    value past-rows is the length of (visible-layout.settled.lines)
+    value last-rows is the length of (visible-layout.latest.lines)
+    say formatted "rows {past-rows plus last-rows}"
     variable scan as number is 0
-    repeat while scan is less than (the length of (shown.lines))
-        say formatted "{scan}|{(shown.roles) at scan}|{(shown.lines) at scan}"
+    repeat while scan is less than past-rows
+        say formatted "{scan}|{(visible-layout.settled.roles) at scan}|{(visible-layout.settled.lines) at scan}"
         set scan to scan plus 1
     end repeat
+    set scan to 0
+    repeat while scan is less than last-rows
+        say formatted "{past-rows plus scan}|{(visible-layout.latest.roles) at scan}|{(visible-layout.latest.lines) at scan}"
+        set scan to scan plus 1
+    end repeat
+
+    !!! A token extends the live row without changing the settled rows. Starting
+    !!! a new turn keeps that answer when it moves into the settled transcript.
+    value arriving as Turn is (two.turns) at 1
+    set arriving.content to (arriving.content) plus " streamed"
+    evaluate particle::update-transcript-layout with talk being two, width being 40, layout being visible-layout
+    value early is (visible-layout.settled.lines) at 1
+    value latest-line is (visible-layout.latest.lines) at 4
+    say formatted "stream kept past [{early}] and redrew latest [{latest-line}]"
+    evaluate particle::add-turn with talk being two, role being "user", content being "next", pending being false
+    evaluate particle::update-transcript-layout with talk being two, width being 40, layout being visible-layout
+    say formatted "settled reply [{(visible-layout.settled.lines) at 6}]"
+
+    !!! Replacement may have the same number of turns and bytes. It still
+    !!! needs a fresh layout, as does narrowing the terminal width.
+    evaluate particle::run-command with talk being two, composed being composed, spelled being "/clear"
+    evaluate particle::add-turn with talk being two, role being "user", content being "other", pending being false
+    evaluate particle::add-turn with talk being two, role being "assistant", content being "a longer line", pending being false
+    evaluate particle::add-turn with talk being two, role being "user", content being "done", pending being false
+    evaluate particle::update-transcript-layout with talk being two, width being 40, layout being visible-layout
+    value replaced-head is (visible-layout.settled.lines) at 1
+    value replaced-tail is (visible-layout.latest.lines) at 2
+    say formatted "replacement [{replaced-head}] [{replaced-tail}]"
+    evaluate particle::update-transcript-layout with talk being two, width being 12, layout being visible-layout
+    say formatted "resized past rows {the length of (visible-layout.settled.lines)}"
+    evaluate particle::run-command with talk being two, composed being composed, spelled being "/model new"
+    evaluate particle::update-transcript-layout with talk being two, width being 12, layout being visible-layout
+    say formatted "renamed speaker [{(visible-layout.settled.lines) at 3}]"
 
     !!! The settings template has to be loadable by the loader that will meet
     !!! it. A template that does not parse is a first run that fails.

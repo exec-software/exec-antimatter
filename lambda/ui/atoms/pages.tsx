@@ -24,9 +24,7 @@
  * is the whole argument of this interface arriving for free on a screen written years before it.
  */
 import { useChatSurface } from '../../../renderer/src/chatSurface';
-import { findAtom, firstFieldOf } from '../../core/lattice';
 import { useLatticeStore } from '../lattice-state';
-import { atomIdForPage } from '../host-pages';
 
 /** Shown when Lambda is mounted without a host: a fixture, a detached window, a standalone run. */
 function Unhosted({ what }: { what: string }) {
@@ -39,7 +37,7 @@ function Unhosted({ what }: { what: string }) {
 
 export function HostPageCard({ page, instance }: { page: string; instance: { id: string } }) {
   const chat = useChatSurface();
-  const { lattice, dispatch } = useLatticeStore();
+  const { dispatch } = useLatticeStore();
   const found = chat?.pages?.find((entry) => entry.id === page);
 
   if (!chat) return <Unhosted what="This screen" />;
@@ -60,28 +58,8 @@ export function HostPageCard({ page, instance }: { page: string; instance: { id:
     */
     <div className="lam-hosted flex h-full min-h-0 w-full min-w-0 flex-col overflow-auto">
       {found.render({
-        leave: () => {
-          const here = findAtom(lattice, instance.id);
-          if (here) dispatch({ kind: 'remove-molecule', molecule: here.molecule.id });
-        },
-        open: (id) => {
-          // Beside this card rather than over it: two screens at once is the thing the old shell
-          // could not do, and a page that opens another should get the benefit of it.
-          const here = findAtom(lattice, instance.id);
-          const cell = (here && here.cell.kind === 'field' ? here.cell.id : null) ?? firstFieldOf(lattice);
-          if (!cell) return;
-          const stamp = Math.random().toString(36).slice(2, 7);
-          dispatch({
-            kind: 'place-molecule',
-            cell,
-            molecule: {
-              id: `m-page-${id}-${stamp}`,
-              title: chat.pages?.find((entry) => entry.id === id)?.title ?? id,
-              atoms: [{ id: `a-page-${id}-${stamp}`, atom: atomIdForPage(id), props: {} }],
-            },
-            at: { x: 0.25, y: 0.18, width: 0.5, height: 0.6 },
-          });
-        },
+        leave: () => dispatch({ kind: 'remove-atom', atom: instance.id }),
+        open: (id) => chat.openPage?.(id),
       })}
     </div>
   );

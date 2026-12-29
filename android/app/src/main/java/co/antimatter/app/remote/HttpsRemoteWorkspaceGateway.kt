@@ -200,7 +200,11 @@ class HttpsRemoteWorkspaceGateway(
             contentType = JSON_CONTENT_TYPE,
             maximumResponseBytes = MAX_ERROR_BYTES,
         )
-        RemoteJsonCodec.commandReceipt(response.body.toString(StandardCharsets.UTF_8)).also {
+        val body = response.body.toString(StandardCharsets.UTF_8)
+        RemoteJsonCodec.commandRejection(body)?.let { (status, failure) ->
+            throw httpFailure(status, failure.toByteArray(StandardCharsets.UTF_8), pairing = false)
+        }
+        RemoteJsonCodec.commandReceipt(body).also {
             require(it.commandId == command.commandId) { "The command receipt has the wrong identity." }
         }
     }

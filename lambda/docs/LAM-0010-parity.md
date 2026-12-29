@@ -80,8 +80,8 @@ Checked in a running install unless marked.
 - **A failed turn**, as a notice on the transcript's own card -- and every earlier failure this
   conversation collected, under Diagnostics at the foot of it.
 - **What happened beside the conversation**: the panel of outputs, sources and running
-  subagents, the sheet for one subagent, and the connected-chats panel with its toggle on the
-  readout.
+  subagents, the sheet for one subagent, and the connected-chats panel. The transcript toolbar
+  opens the activity panel even when the card needs to show it over the transcript.
 - **Writing and sending**, with attachments, the model picker, access, folders; steering a
   running turn; the voice panel.
 - **The sixteen screens**, each as a card, each still able to leave and to open another --
@@ -92,10 +92,16 @@ Checked in a running install unless marked.
   arrangement.
 - **Plugin actions**, as commands in the palette, filed under the menu they came from -- and
   whatever a plugin draws itself, as a "Plugin strip" card set to the strip it contributes to.
+- **Host navigation.** Composer model selection, setup, settings links and chat imports open
+  the requested Antimatter screen on the Core. Plugin actions and the terminal shortcut open
+  their tools there. A screen already in the arrangement keeps its placement.
+- **Preview.** Images and web pages use the preview panel. The embedded browser gives way when
+  a foreground card or overlay covers it.
 - **Overlays**: first-run setup, delete confirmation, chat recovery, source loading, the restart
   dim, toasts.
 - **The inference debug overlay**, on the conversation it is about.
 - **Settings**, both kinds: the application's sixteenth screen, and Lambda's own.
+- **Core personalization.** Right-click the Core to change its theme, backdrop and display effects.
 - **The keyboard**: the palette, the Reactor, arrangements and the ring, full screen, wiring,
   undo and redo, and Escape closing what is on top.
 - **Arrangements**: saved, named, described, searched, switched by chord with a switcher that
@@ -235,3 +241,14 @@ The quickest honest pass, in order, because each step leaves you somewhere the n
    find "Settings" in the Reactor under Antimatter screens, or in the palette.
 9. Break something on purpose: stop the model mid-turn, or point it at a source that is down.
    The card should go amber and say why.
+
+To exercise the desktop without a running inference backend, run the Electron fixtures:
+
+```sh
+node scripts/smoke-lambda-motion.mjs
+node scripts/smoke-hag-conversation.mjs --lambda --reload-between-turns
+node scripts/smoke-preview-panel.mjs
+```
+
+These cover drag and resize geometry, undo, host navigation during full screen, the conversation
+activity panel, reload with a restored conversation, and preview occlusion.

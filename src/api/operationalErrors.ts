@@ -10,6 +10,7 @@ export interface OperationalMessage {
   content: string;
   meta?: {
     failed?: boolean;
+    interrupted?: boolean;
     chunks?: number;
     firstTokenAt?: number;
     finishedAt?: number;
@@ -69,10 +70,10 @@ export function separateOperationalError<T extends OperationalMessage>(message: 
     operationalError: operationalError(detail, message.meta.finishedAt ?? message.meta.createdAt ?? 0) } };
 }
 
-/** Empty diagnostic placeholders remain in the audit but do not consume model context. */
+/** Empty failed or interrupted turns remain in the audit but do not consume model context. */
 export function isOperationalPlaceholder(message: OperationalMessage): boolean {
   return message.role === 'assistant' && !message.content &&
-    (message.meta?.operationalError !== undefined || message.meta?.failed === true);
+    (message.meta?.operationalError !== undefined || message.meta?.failed === true || message.meta?.interrupted === true);
 }
 
 /** Delivered speech is real user content, even if the model failed before writing a word. */

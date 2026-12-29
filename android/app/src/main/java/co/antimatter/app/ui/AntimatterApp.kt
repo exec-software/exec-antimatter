@@ -2,9 +2,11 @@ package co.antimatter.app.ui
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +57,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,6 +98,7 @@ import kotlinx.coroutines.launch
 fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var reopenChatRequest by remember { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -129,6 +133,7 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                     closeDrawer()
                 },
                 onSelectConversation = {
+                    if (state.activeConversationKey == it) reopenChatRequest += 1
                     viewModel.selectConversation(it)
                     closeDrawer()
                 },
@@ -149,6 +154,7 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                 when (state.destination) {
                     AppDestination.CHAT -> ChatScreen(
                         state = state,
+                        reopenChatRequest = reopenChatRequest + state.notificationOpenRequest,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onDraftChange = viewModel::updateDraft,
                         onAccess = { viewModel.showAccessPicker(true) },
@@ -156,12 +162,30 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
                         onAcceptSuggestion = viewModel::acceptFollowUpSuggestion,
                         onSend = viewModel::send,
                         onSteer = viewModel::submitSteer,
+                        onSteerNow = viewModel::steerNow,
+                        onEditSteering = { viewModel.cancelSteer(edit = true) },
+                        onCancelSteering = { viewModel.cancelSteer() },
                         onStop = viewModel::stopTurn,
                         onRename = viewModel::renameConversation,
                         onTogglePinned = viewModel::togglePinned,
                         onDelete = viewModel::deleteConversation,
                         onResolveApproval = viewModel::resolveApproval,
                         onOpenPreview = viewModel::openPreview,
+                        onCopyReply = { reply ->
+                            clipboard?.let {
+                                val clip = ClipData.newPlainText("Antimatter reply", reply)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    clip.description.extras = PersistableBundle().apply {
+                                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                    }
+                                }
+                                it.setPrimaryClip(clip)
+                                // Android 13+ displays its own clipboard confirmation.
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                    viewModel.notify("Reply copied.")
+                                }
+                            }
+                        },
                         onWorkspaces = { viewModel.navigate(AppDestination.WORKSPACES) },
                         onPair = { viewModel.showWorkspaceEditor(true) },
                         onReconnect = viewModel::reconnectWorkspace,
@@ -206,6 +230,12 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
         }
     }
 
+    BackHandler(
+        enabled = state.destination != AppDestination.CHAT && state.destination != AppDestination.PREVIEW &&
+            !drawerState.isOpen && !state.modelPickerOpen && !state.workspaceEditorOpen,
+    ) {
+        viewModel.navigate(AppDestination.CHAT)
+    }
     BackHandler(enabled = state.modelPickerOpen) {
         viewModel.showModelPicker(false)
     }
@@ -215,7 +245,8 @@ fun AntimatterApp(viewModel: AntimatterViewModel = viewModel()) {
 
     if (state.accessPickerOpen) {
         AccessSheet(
-            selected = state.activeConversation?.accessMode ?: AccessMode.ASK,
+            selected = state.nextTurnAccessMode,
+            enabled = state.canChooseAccessMode,
             onSelect = viewModel::selectAccessMode,
             onDismiss = { viewModel.showAccessPicker(false) },
         )
@@ -263,6 +294,7 @@ internal fun shouldClearConsumedPairingCode(consumed: String, current: String?):
 @Composable
 private fun AccessSheet(
     selected: AccessMode,
+    enabled: Boolean,
     onSelect: (AccessMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -278,7 +310,8 @@ private fun AccessSheet(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
             )
             Text(
-                "The remote host enforces this mode. Mobile cannot grant itself more authority.",
+                if (enabled) "Applies to messages you send from this phone. Your computer enforces the allowed access."
+                else "Choose workspace access when the current turn finishes.",
                 color = ClayTextMuted,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -293,9 +326,9 @@ private fun AccessSheet(
                     headlineContent = { Text(mode.label) },
                     supportingContent = { Text(detail, color = ClayTextSubtle) },
                     leadingContent = { Icon(icon, contentDescription = null, tint = ClayTextMuted) },
-                    trailingContent = { RadioButton(selected = selected == mode, onClick = { onSelect(mode) }) },
+                    trailingContent = { RadioButton(selected = selected == mode, onClick = null, enabled = enabled) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                    modifier = Modifier.fillMaxWidth().clickable { onSelect(mode) },
+                    modifier = Modifier.fillMaxWidth().clickable(enabled = enabled) { onSelect(mode) },
                 )
             }
         }

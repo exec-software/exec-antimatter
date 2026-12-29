@@ -46,7 +46,7 @@ test('completion before final renderer checkpoint retains output; completed chec
   assert.equal(live.project(thread([message('Partial')])).messages[0].content, 'Partial answer');
   assert.equal(live.project(thread()).messages[0].failed, true);
   const final = { ...message('Partial answer\n\nError: Offline'), finishedAt: 21, failed: true };
-  live.checkpoint('chat', [final]);
+  live.checkpoint((threadId, messageId) => threadId === 'chat' && messageId === final.id ? final : undefined);
   assert.equal(live.project(thread([final])).messages[0].content, final.content);
   // A later deliberate edit to history remains authoritative after the final checkpoint.
   assert.equal(live.project(thread([message('Edited')])).messages[0].content, 'Edited');

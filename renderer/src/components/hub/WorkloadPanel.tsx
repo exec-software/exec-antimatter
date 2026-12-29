@@ -4,6 +4,7 @@ import type { ModelWorkload, ModelWorkloadsView, WorkloadSettings } from '../../
 import type { InferenceNode } from '../../../../src/api/nodes';
 import { thinkingSupport } from '../../../../src/api/thinking';
 import type { ModelProfile, ProviderConfig, ThinkingLevel } from '../../types';
+import { THINKING_LEVEL_LABELS } from '../../lib/thinkingLevelLabels';
 
 /**
  * The workloads belonging to one model: ADR 0001's middle level.
@@ -48,8 +49,9 @@ const NUMERIC = [
   { key: 'maxToolCallsPerMessage' as const, label: 'Tool calls', hint: 'Most calls one reply may ask for.' },
 ];
 
-function Editor({ source, workload, busy, onSave, onCancel }: {
+function Editor({ source, modelId, workload, busy, onSave, onCancel }: {
   source: ProviderConfig;
+  modelId: string;
   workload: ModelWorkload;
   busy: boolean;
   onSave(patch: { name: string; description: string; settings: WorkloadSettings }): void;
@@ -59,7 +61,8 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
   const [description, setDescription] = useState(workload.description);
   const [settings, setSettings] = useState<WorkloadSettings>(workload.settings);
   const [nodes, setNodes] = useState<InferenceNode[] | null>(null);
-  const support = thinkingSupport(source, workload.id);
+  const support = thinkingSupport(source, modelId);
+  const thinkingLevel = settings.thinkingLevel ?? 'default';
 
   // Probed on open rather than with the panel: each unreachable box costs a timeout, and a
   // roster nobody is looking at should not be paying for that.
@@ -99,9 +102,9 @@ function Editor({ source, workload, busy, onSave, onCancel }: {
     <div className="grid gap-2.5 sm:grid-cols-2">
       <label className="block"><span className="mb-1 block text-[10px] font-medium text-ink-2">Thinking</span>
         <select className={field} disabled={busy || support.levels.length === 1}
-          value={settings.thinkingLevel ?? 'default'}
+          value={support.levels.includes(thinkingLevel) ? thinkingLevel : 'default'}
           onChange={(event) => setSettings({ ...settings, thinkingLevel: event.target.value as ThinkingLevel })}>
-          {support.levels.map((level) => <option key={level} value={level}>{level === 'default' ? 'Model default' : level}</option>)}
+          {support.levels.map((level) => <option key={level} value={level}>{THINKING_LEVEL_LABELS[level]}</option>)}
         </select></label>
       <label className="block"><span className="mb-1 block text-[10px] font-medium text-ink-2">On overflow</span>
         <select className={field} disabled={busy} value={settings.compaction ?? 'summarize'}
@@ -290,7 +293,7 @@ export function WorkloadPanel({ source, model, activeWorkloadId, isChatModel, on
                 </button>
               </div>
 
-              {editing === workload.id && <Editor source={source} workload={workload} busy={busy}
+              {editing === workload.id && <Editor source={source} modelId={model.id} workload={workload} busy={busy}
                 onCancel={() => setEditing(null)}
                 onSave={(patch) => void act(() => api.update(source.id, model.id, workload.id, patch))} />}
             </li>;

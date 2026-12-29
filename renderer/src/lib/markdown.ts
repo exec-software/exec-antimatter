@@ -29,44 +29,49 @@ const openingFence = (line: string): FenceState | null => {
 
 const closesFence = (line: string, state: FenceState): boolean => {
   const character = state.marker[0];
-  const match = new RegExp(`^ {0,3}(${character === '`' ? '`' : '~'}{${state.marker.length},})[ \\t]*$`).exec(line);
-  return Boolean(match);
+  const match = /^ {0,3}(`+|~+)[ \t]*$/.exec(line);
+  return !!match && match[1][0] === character && match[1].length >= state.marker.length;
 };
 
-/** Returns the open fenced-code block at a UTF-16 offset, if the offset is inside one. */
-function fenceAtOffset(content: string, offset: number): FenceState | null {
-  const boundary = Math.max(0, Math.min(content.length, offset));
-  const lines = content.slice(0, boundary).split(/\r?\n/);
-  let state: FenceState | null = null;
-
-  for (const line of lines) {
-    if (state) {
-      if (closesFence(line, state)) state = null;
-    } else {
-      state = openingFence(line);
-    }
-  }
-  return state;
+function advanceFence(line: string, state: FenceState | null): FenceState | null {
+  if (!state) return openingFence(line);
+  return closesFence(line, state) ? null : state;
 }
 
 /**
- * Makes an independently rendered transcript slice valid Markdown without exposing synthetic
- * fence markers. A model can request a tool between two chunks of the same code fence; wrapping
- * each side with the active fence keeps both chunks code while the action stays between them.
+ * Wrap transcript slices in any fence that crosses a tool or guidance boundary. Scan completed
+ * lines once as the spans advance, including when a tool boundary splits a line in two.
  */
-export function prepareMarkdownFragment(content: string, start: number, end: number): string {
-  const safeStart = Math.max(0, Math.min(content.length, Math.trunc(start)));
-  const safeEnd = Math.max(safeStart, Math.min(content.length, Math.trunc(end)));
-  const startsInside = fenceAtOffset(content, safeStart);
-  const endsInside = fenceAtOffset(content, safeEnd);
-  let fragment = content.slice(safeStart, safeEnd);
+export function prepareMarkdownFragments(content: string, spans: readonly { start: number; end: number }[]): string[] {
+  let lineStart = 0;
+  let lineBreak = content.indexOf('\n');
+  let fence: FenceState | null = null;
+  const fenceAt = (boundary: number): FenceState | null => {
+    if (boundary < lineStart) {
+      lineStart = 0;
+      lineBreak = content.indexOf('\n');
+      fence = null;
+    }
+    while (lineBreak !== -1 && lineBreak < boundary) {
+      const lineEnd = content[lineBreak - 1] === '\r' ? lineBreak - 1 : lineBreak;
+      fence = advanceFence(content.slice(lineStart, lineEnd), fence);
+      lineStart = lineBreak + 1;
+      lineBreak = content.indexOf('\n', lineStart);
+    }
+    return advanceFence(content.slice(lineStart, boundary), fence);
+  };
 
-  if (startsInside) {
-    fragment = `${startsInside.marker}${startsInside.info}\n${fragment}`;
-  }
-  if (endsInside) {
-    const separator = fragment.endsWith('\n') ? '' : '\n';
-    fragment = `${fragment}${separator}${endsInside.marker}`;
-  }
-  return fragment;
+  return spans.map(({ start, end }) => {
+    const safeStart = Math.max(0, Math.min(content.length, Math.trunc(start)));
+    const safeEnd = Math.max(safeStart, Math.min(content.length, Math.trunc(end)));
+    const startsInside = fenceAt(safeStart);
+    const endsInside = fenceAt(safeEnd);
+    let fragment = content.slice(safeStart, safeEnd);
+    if (startsInside) fragment = `${startsInside.marker}${startsInside.info}\n${fragment}`;
+    if (endsInside) fragment = `${fragment}${fragment.endsWith('\n') ? '' : '\n'}${endsInside.marker}`;
+    return fragment;
+  });
 }
+
+export const prepareMarkdownFragment = (content: string, start: number, end: number): string =>
+  prepareMarkdownFragments(content, [{ start, end }])[0];

@@ -78,7 +78,7 @@ export function PaletteBody({ context, onCommand, onPlaceAtom, onDone, autoFocus
       .slice(0, query ? 8 : 5)
       .map((spec) => ({
         id: `atom.${spec.id}`,
-        title: context.selected ? `Place ${spec.title}` : `${spec.title} — select a region first`,
+        title: `Place ${spec.title}`,
         description: spec.description,
         category: 'Atoms',
         run: () => onPlaceAtom(spec.id),
@@ -164,7 +164,9 @@ export function Palette({ open, onClose, context, onCommand, onPlaceAtom }: Prop
   if (!open) return null;
   return (
     <div
-      className="absolute inset-0 z-[60] flex items-start justify-center pt-[12vh]"
+      className="absolute inset-0 z-[110] flex items-start justify-center pt-[12vh]"
+      role="dialog"
+      aria-label="Commands"
       style={{ background: 'rgb(var(--lam-field-edge) / 0.45)' }}
       onMouseDown={onClose}
     >

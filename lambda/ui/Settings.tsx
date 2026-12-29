@@ -11,7 +11,7 @@
  * rest of the surface must give up, and it has a show-and-hide state, which is the whole of a
  * window except for being draggable. The desktop is the home. It shows you its own controls.
  */
-import { useSyncExternalStore, useEffect, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { PRESETS } from '../core/presets';
 import { BackgroundSettings } from './BackgroundSettings';
 import { forgetStoredLattice, useLatticeStore } from './lattice-state';
@@ -52,6 +52,7 @@ function Choice({ title, hint, onClick }: { title: string; hint?: string; onClic
 export function Settings({
   open, onClose, theme, onTheme, motion, onMotion, snapMode, onSnapMode, onLegacy,
   developer, onDeveloper, keymap, onKeymap, home = 'overlay',
+  view = 'settings',
 }: {
   open: boolean;
   onClose(): void;
@@ -72,6 +73,7 @@ export function Settings({
    * here is one you judge by looking at the surface while you change it.
    */
   home?: 'overlay' | 'card';
+  view?: 'settings' | 'personalize';
 }) {
   const { lattice, replace } = useLatticeStore();
   /*
@@ -84,41 +86,43 @@ export function Settings({
   const setPanes = (next: boolean) => shell?.setPanes(next);
 
   const overlay = home === 'overlay';
+  const personalize = view === 'personalize';
+  const title = personalize ? 'Personalize' : 'Settings';
+  const themeGroup = useId();
+  const panel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open || !overlay) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, overlay, onClose]);
+    if (open && personalize) panel.current?.focus({ preventScroll: true });
+  }, [open, personalize]);
 
   if (overlay && !open) return null;
 
   return (
     <div
-      className={overlay ? 'absolute inset-0 z-[80] overflow-auto' : 'h-full w-full overflow-auto'}
-      // Laid into the surface: the desktop's own colour, let through enough to still be read.
-      // Per LAM-0002 the opacity means something -- it is how far back the page has gone, not a
-      // texture. Supervision, not decoration.
-      style={overlay
-        ? { background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' }
-        : undefined}
+      ref={panel}
+      className={personalize
+        ? 'absolute inset-y-0 right-0 z-[110] w-full max-w-[400px] overflow-auto'
+        : overlay ? 'absolute inset-0 z-[110] overflow-auto' : 'h-full w-full overflow-auto'}
+      style={overlay ? { background: 'rgb(var(--lam-field) / 0.93)', backdropFilter: 'blur(3px)' } : undefined}
       role="region"
-      aria-label="Settings"
+      aria-label={title}
+      data-preview-occluder={overlay ? 'true' : undefined}
+      tabIndex={personalize ? -1 : undefined}
+      onContextMenu={(event) => event.stopPropagation()}
     >
       <div className={overlay ? 'mx-auto w-full max-w-[640px] px-8 py-10' : 'w-full px-4 py-4'}>
         <header className={overlay ? 'mb-10 flex items-baseline gap-3' : 'mb-5 flex items-baseline gap-2'}>
-          <h1 className="lam-display" style={{ letterSpacing: '0.12em', fontSize: overlay ? 26 : 15 }}>SETTINGS</h1>
-          <span className="lam-dim text-[11px]">{lattice.name}</span>
+          <h1 className="lam-display uppercase" style={{ letterSpacing: '0.12em', fontSize: overlay ? 26 : 15 }}>{title}</h1>
+          {!personalize && <span className="lam-dim text-[11px]">{lattice.name}</span>}
           <span className="ml-auto" />
-          {overlay && <Pin atom="lambda.settings" what="Settings" />}
+          {overlay && !personalize && <Pin atom="lambda.settings" what="Settings" />}
           {/* A card closes by its own frame; a second close that did nothing would be worse than none. */}
           {overlay && (
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close settings"
-              title="Close settings (esc)"
+              aria-label={`Close ${title.toLowerCase()}`}
+              title={`Close ${title.toLowerCase()} (Esc)`}
               className="lam-dim hover:text-[rgb(var(--lam-accent))]"
             >
               <CloseIcon />
@@ -126,16 +130,15 @@ export function Settings({
           )}
         </header>
 
-        <Section title="Background">
-          <BackgroundSettings />
-        </Section>
-
         <Section title="Theme">
-          <Choice
-            title={theme === 'dark' ? 'Dark' : 'Light'}
-            hint="The whole surface, and everything on it."
-            onClick={onTheme}
-          />
+          <div role="radiogroup" aria-label="Core theme" className="flex gap-5">
+            {(['Dark', 'Light'] as const).map((label) => (
+              <label key={label} className="flex items-center gap-1.5 py-1.5 lam-ink">
+                <input type="radio" name={themeGroup} checked={theme === label.toLowerCase()} onChange={onTheme} />
+                {label}
+              </label>
+            ))}
+          </div>
           <Choice
             title={motion === 'alive' ? 'Motion' : 'Motion held still'}
             hint={motion === 'alive'
@@ -144,6 +147,12 @@ export function Settings({
             onClick={() => onMotion(MOTION_MODES[(MOTION_MODES.indexOf(motion) + 1) % MOTION_MODES.length])}
           />
         </Section>
+
+        <Section title="Backdrop">
+          <BackgroundSettings />
+        </Section>
+
+        {!personalize && <>
 
         {/*
           The exception to how the bar's keys arrive. See `apps.ts`: clicking one normally
@@ -208,6 +217,7 @@ export function Settings({
             onClick={onLegacy}
           />
         </Section>
+        </>}
       </div>
     </div>
   );

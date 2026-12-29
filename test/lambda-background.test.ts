@@ -73,9 +73,11 @@ test('clearing forgets the file as well as the choice', (t) => {
   const { root, store } = workspace();
   t.after(() => rmSync(root, { recursive: true, force: true }));
   store.adopt(png(join(root, 'wallpaper.png')), 'image');
+  store.set({ treatment: 'crt' });
   const cleared = store.clear();
   assert.equal(cleared.source, 'none');
   assert.equal(cleared.url, '');
+  assert.equal(cleared.treatment, 'crt', 'clearing the backdrop preserves the display effect');
   assert.deepEqual(readdirSync(join(root, 'background', 'media')), [],
     'a background you turned off should not still be on disk');
 });

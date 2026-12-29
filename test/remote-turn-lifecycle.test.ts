@@ -10,7 +10,7 @@ import { ActiveTurns } from '../src/main/activeTurns';
 import * as conversations from '../src/main/conversations';
 import * as transcripts from '../src/main/transcripts';
 import { RemoteDesktopTurns } from '../src/main/remote/desktopTurns';
-import { runRemoteTurn, type RemoteTurnDependencies, type RemoteTurnSink } from '../src/main/remote/runTurn';
+import { checkpointRemoteTurnGuidance, runRemoteTurn, type RemoteTurnDependencies, type RemoteTurnSink } from '../src/main/remote/runTurn';
 import { inspectRemoteTurnControl } from '../src/main/remote/turnControl';
 import { reserveRemoteTurnStart, type RemoteTurnStartCommand } from '../src/main/remote/turnStart';
 import type { PublicDeviceRecord } from '../src/main/remote/pairingStore';
@@ -116,6 +116,33 @@ test('completed phone follow-up publishes its run before streaming and resumes h
   assert.equal(h.sinks.size, 0);
 });
 
+test('steering a phone turn advances its streaming revision and projects only public guidance', async (t) => {
+  const h = harness(t);
+  const steering = {
+    id: 'note', text: 'Change direction', status: 'queued' as const, at: 10,
+    contentOffset: 2, privateExtra: 'private host field',
+  };
+  h.dependencies.stream = async request => {
+    const sink = h.sinks.get(request.requestId!)!;
+    sink.pendingDelta = 'AB';
+    h.flush(sink);
+    const original = sink.revision;
+    assert.equal(checkpointRemoteTurnGuidance(sink, [steering]).revision, original + 1);
+    assert.equal(sink.revision, original + 1);
+    sink.pendingDelta = 'CD';
+    h.flush(sink);
+    checkpointRemoteTurnGuidance(sink, [{ ...steering, status: 'delivered' }]);
+  };
+  await h.start('steer');
+  const reply = conversations.remoteProjection('thread-1').threads[0].messages.at(-1)!;
+  assert.equal(reply.content, 'ABCD');
+  assert.ok(reply.finishedAt);
+  assert.deepEqual(reply.typedGuidance, [{
+    id: 'note', text: 'Change direction', status: 'delivered', at: 10, contentOffset: 2,
+  }]);
+  assert.equal(h.events.at(-1)?.kind, 'turn.finished');
+});
+
 test('historic attachments survive phone continuation and transcript resume without duplicating them', async (t) => {
   const h = harness(t);
   let stored = conversations.appendUserMessage('thread-1', {
@@ -126,7 +153,7 @@ test('historic attachments survive phone continuation and transcript resume with
   stored = conversations.appendAssistantDelta('thread-1', 'attached-answer', 'Read it', 4, stored.revision);
   conversations.finishAssistantMessage('thread-1', 'attached-answer', 5, stored.revision);
   const visible: Message[] = [
-    { id: 'attached-user', role: 'user', content: 'Read this\n\n<file name="note.txt">\nHELLO WORLD\n</file>' },
+    { id: 'attached-user', role: 'user', userOrigin: 'human', content: 'Read this\n\n<file name="note.txt">\nHELLO WORLD\n</file>' },
     { id: 'attached-answer', role: 'assistant', content: 'Read it' },
   ];
   transcripts.remember('thread-1', visible, visible.map((message) => message.id));
@@ -137,6 +164,7 @@ test('historic attachments survive phone continuation and transcript resume with
     assert.equal(resumed.map((message) => message.content).join('\n').split('HELLO WORLD').length - 1, 1);
   };
   await h.start('phone');
+  assert.equal(h.events.at(-1)?.kind, 'turn.finished');
 });
 
 test('cancelled phone work retains partial text and clears both ownership views before another turn', async (t) => {
@@ -150,7 +178,7 @@ test('cancelled phone work retains partial text and clears both ownership views 
   const observed = h.desktopTurns.snapshot();
   observed.turns[0].runId = 'corrupted-client-copy';
   assert.equal(h.desktopTurns.snapshot().turns[0].runId, 'run-cancel');
-  h.sinks.get('run-cancel')!.cancellationRequested = true;
+  h.sinks.get('run-cancel')!.cancellation.abort();
   release();
   await completion;
   assert.equal(h.thread().messages[1].content, 'Partial response');
@@ -162,6 +190,28 @@ test('cancelled phone work retains partial text and clears both ownership views 
   const revision = h.desktopTurns.snapshot().revision;
   h.desktopTurns.finish('run-cancel', false, Date.now());
   assert.equal(h.desktopTurns.snapshot().revision, revision, 'late cleanup does not emit a false finish');
+});
+
+test('phone cancellation reaches stream preflight before the provider starts', async (t) => {
+  const h = harness(t);
+  let release!: () => void;
+  let providerStarts = 0;
+  h.dependencies.stream = async (request, _reservation, cancellation) => {
+    assert.equal(cancellation, h.sinks.get(request.requestId!)?.cancellation);
+    await new Promise<void>((resolve) => { release = resolve; });
+    if (cancellation.signal.aborted) return;
+    providerStarts++;
+  };
+
+  const completed = h.start('early-cancel');
+  h.sinks.get('run-early-cancel')!.cancellation.abort();
+  release();
+  await completed;
+
+  assert.equal(providerStarts, 0);
+  assert.equal((h.events.at(-1)?.payload as { finishReason: string }).finishReason, 'cancelled');
+  assert.equal(h.activeTurns.list().length, 0);
+  assert.equal(h.sinks.size, 0);
 });
 
 test('provider failure persists a failed assistant and releases remote lifetime', async (t) => {
@@ -180,10 +230,10 @@ test('phone controls resolve desktop turn scope without a remote lease and retai
   const active = new ActiveTurns();
   const desktop = active.begin('thread', 'desktop-run');
   const dependencies = { activeTurn: (id: string) => active.recordForRun(id), projectForThread: () => 'project' as string | null };
-  for (const kind of ['turn.cancel', 'turn.steer', 'approval.resolve'] as const) {
+  for (const kind of ['turn.cancel', 'turn.steer', 'turn.unsteer', 'approval.resolve'] as const) {
     const command = {
       protocolVersion: 1 as const, workspaceId: 'workspace', projectId: 'project', commandId: kind, kind,
-      payload: { requestId: 'desktop-run', note: 'Continue with tests', now: true, approvalId: 'approval', approved: false },
+      payload: { requestId: 'desktop-run', note: 'Continue with tests', now: true, guidanceId: 'queued-note', approvalId: 'approval', approved: false },
     };
     assert.equal(inspectRemoteTurnControl(device, command, dependencies), desktop);
     assert.equal(inspectRemoteTurnControl(device, { ...command, projectId: 'another-project' }, dependencies), null);

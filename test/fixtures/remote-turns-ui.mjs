@@ -34,14 +34,19 @@ export async function exerciseRemoteTurns({ store, window, run, waitFor, fillCom
     publish([], { runId: remote.runId, finishedAt, failed: false });
   };
   const button = (label) => run(`Boolean(document.querySelector('[aria-label=${JSON.stringify(label)}]'))`);
+  // A restored draft keeps the composer in steering mode during an active turn.
+  const streamingControls = () => run(`Boolean(document.querySelector(
+    '[aria-label="Stop generating"], [aria-label="Queue steer"], [aria-label="Replace queued steer"]'
+  ))`);
   const visible = (text) => run(`document.body.textContent.includes(${JSON.stringify(text)})`);
+  const visibleReply = (text) => run(`([...document.querySelectorAll('article[aria-label$=" response"]')]
+    .at(-1)?.textContent ?? '').split(${JSON.stringify(text)}).length - 1`);
   try {
     const localRequestCount = requests.length;
     const first = begin('one');
     await waitFor('phone turn exposes desktop Stop', () => button('Stop generating'));
     append(first, 'Phone response exactly once.');
-    await waitFor('phone response reaches desktop', () => visible('Phone response exactly once.'));
-    assert.equal(await run(`[...document.querySelectorAll('article[aria-label$=" response"]')].at(-1).textContent.split('Phone response exactly once.').length - 1`), 1);
+    await waitFor('phone response reaches desktop', async () => await visibleReply('Phone response exactly once.') === 1);
     const beforeCheckpoints = rendererCheckpoints.length;
     await fillComposer('Please keep this brief.');
     await waitFor('desktop steer for phone turn', () => button('Queue steer'));
@@ -61,9 +66,11 @@ export async function exerciseRemoteTurns({ store, window, run, waitFor, fillCom
     // A delayed raw delta cannot revive a completed phone response.
     send('chat:stream-data', { id: first.runId, content: 'LATE RAW DELTA' });
 
-    const second = begin('two');
+    // Matching ids expose duplicates if the desktop treats a raw phone frame as local during
+    // the interval between loading saved history and learning who owns the active turn.
+    const second = begin('two', true);
     append(second, 'Another phone turn survives desktop reload.');
-    await waitFor('second phone run visible', () => visible('Another phone turn survives desktop reload.'));
+    await waitFor('second phone run visible', async () => await visibleReply('Another phone turn survives desktop reload.') === 1);
     const activity = { callId: 'running-phone-tool', activityId: 'phone-tool-occurrence', requestId: second.responseMessageId,
       serverId: 'fixture', serverName: 'Fixture', toolName: 'read_file', tier: 'read', args: '{}', status: 'running' };
     store.upsertToolActivity(threadId, second.responseMessageId, activity, Date.now(), thread().revision);
@@ -78,9 +85,9 @@ export async function exerciseRemoteTurns({ store, window, run, waitFor, fillCom
     await waitFor('new host history received during hydration', () => visible('Arrived during hydration.'));
     held.release();
     await waitFor('active phone run restored after desktop reload', async () =>
-      await button('Stop generating') && await visible('Another phone turn survives desktop reload.'));
+      await streamingControls() && await visible('Another phone turn survives desktop reload.'));
     append(second, ' Still streaming.');
-    await waitFor('phone stream continues after desktop reload', () => visible('Still streaming.'));
+    await waitFor('phone stream continues after desktop reload', async () => await visibleReply('Still streaming.') === 1);
     assert.equal(thread().messages.at(-1).content, 'Another phone turn survives desktop reload. Arrived during hydration. Still streaming.');
     await waitFor('hydrated phone checkpoint retains newest history', () => rendererCheckpoints.slice(reloadCheckpointIndex).some((checkpoint) =>
       checkpoint.threads.find((item) => item.id === threadId)?.messages.at(-1)?.content.includes('Still streaming.')));
@@ -99,14 +106,14 @@ export async function exerciseRemoteTurns({ store, window, run, waitFor, fillCom
     assert.equal(await button('Stop generating'), false);
     assert.equal(await visible('LATE RAW DELTA'), false);
     const third = begin('matching-identities', true);
-    await waitFor('phone turn with matching identities', () => button('Stop generating'));
+    await waitFor('phone turn with matching identities', streamingControls);
     append(third, 'One authoritative copy.');
-    await waitFor('matching-identity response visible', () => visible('One authoritative copy.'));
+    await waitFor('matching-identity response visible', async () => await visibleReply('One authoritative copy.') === 1);
     await fillComposer('Checkpoint matching identities');
     await waitFor('matching-identity renderer checkpoint', () => rendererCheckpoints.some((checkpoint) =>
       checkpoint.drafts[threadId]?.text === 'Checkpoint matching identities'));
     assert.equal(thread().messages.at(-1).content, 'One authoritative copy.');
-    assert.equal(await run(`[...document.querySelectorAll('article[aria-label$=" response"]')].at(-1).textContent.split('One authoritative copy.').length - 1`), 1);
+    assert.equal(await visibleReply('One authoritative copy.'), 1);
     finish(third);
     await waitFor('matching-identity turn completes', () => button('Send message'));
     assert.equal(requests.length, localRequestCount, 'mirroring phone turns must never dispatch inference');

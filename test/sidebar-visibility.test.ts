@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { CHAT_IMPORT_SOURCES } from '../src/api/chatImports';
 import Sidebar from '../renderer/src/components/Sidebar/Sidebar';
 import type { Thread } from '../renderer/src/types';
 import { DEFAULT_SIDEBAR_VISIBILITY, loadSidebarVisibility, saveSidebarVisibility, SIDEBAR_VISIBILITY_KEY } from '../renderer/src/lib/sidebarVisibility';
@@ -32,8 +33,10 @@ test('hidden conversation sections remain searchable without changing visibility
     thread('claude', { importedFrom: { source: 'claude', format: 'claude-export', externalId: 'source', importedAt: 1 } }),
     thread('codex', { importedFrom: { source: 'codex', format: 'codex-rollout', externalId: 'source', importedAt: 1 } }),
     thread('opencode', { importedFrom: { source: 'opencode', format: 'opencode-export', externalId: 'source', importedAt: 1 } }),
+    thread('cursor', { importedFrom: { source: 'cursor', format: 'cursor-jsonl', externalId: 'source', importedAt: 1 } }),
     thread('other', { projectId: 'other' })];
-  const visibility = { ...DEFAULT_SIDEBAR_VISIBILITY, pinned: false, recent: false, projects: false, 'imported-claude': false, 'imported-codex': false, 'imported-opencode': false };
+  const visibility = { ...DEFAULT_SIDEBAR_VISIBILITY, pinned: false, recent: false, projects: false };
+  for (const source of CHAT_IMPORT_SOURCES) visibility[`imported-${source}`] = false;
   const props = { threads, projects: [{ id: 'inbox', name: 'Inbox', description: '' }], pinned: [], activeProjectId: 'inbox', activeThreadId: null,
     visibility, drafts: { recent: { text: 'Unsent work', attachments: [] } }, working: new Set<string>(), onSelectThread: () => {}, onSelectProject: () => {},
     onOpenPinned: () => {}, onUnpin: () => {}, onDeleteThread: () => {}, onRenameThread: () => {}, onPinThread: () => {} };
@@ -43,7 +46,7 @@ test('hidden conversation sections remain searchable without changing visibility
   assert.doesNotMatch(hidden, /<section|data-thread-row/);
   const searched = render('find');
   assert.match(searched, /Matching chats in hidden sections/);
-  for (const id of ['recent', 'pinned', 'claude', 'codex', 'opencode']) assert.equal(searched.split(`data-thread-row="${id}"`).length - 1, 1);
+  for (const id of ['recent', 'pinned', 'claude', 'codex', 'opencode', 'cursor']) assert.equal(searched.split(`data-thread-row="${id}"`).length - 1, 1);
   assert.doesNotMatch(searched, /data-thread-row="other"|aria-label="Projects"/);
   assert.match(searched, /Unsent work/);
   assert.doesNotMatch(render('nonmatching query'), /<section|data-thread-row/);

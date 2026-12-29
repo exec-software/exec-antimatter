@@ -35,39 +35,51 @@
 <h2>Commands</h2>
 <table>
   <tr><th>Command</th><th>What it does</th></tr>
-  
+
   <tr><td><code>particle</code></td><td>Talk to the model, on a surface.</td></tr>
-  
+
   <tr><td><code>particle ask &lt;question&gt;</code></td><td>One answer, as plain text, for a pipe.</td></tr>
-  
+
   <tr><td><code>particle models</code></td><td>What the server is holding. The chosen one is marked.</td></tr>
-  
+
+  <tr><td><code>particle chats</code></td><td>List chats from Antimatter desktop.</td></tr>
+
+  <tr><td><code>particle resume [id]</code></td><td>Open a shared chat. See Shared chats for how Particle picks a chat when you omit the ID.</td></tr>
+
   <tr><td><code>particle doctor</code></td><td>Check the settings and the server, and say what is wrong.</td></tr>
-  
+
   <tr><td><code>particle settings</code></td><td>Write a starting settings file, if there is not one.</td></tr>
-  
+
   <tr><td><code>particle version</code></td><td>The version.</td></tr>
-  
+
   <tr><td><code>particle help</code></td><td>The commands.</td></tr>
-  
+
 </table>
 
 <h2>Inside a conversation</h2>
 <table>
   <tr><th>Typed</th><th>What it does</th></tr>
-  
+
   <tr><td><code>/help</code></td><td>The commands and keys, in the conversation where you can scroll back to them.</td></tr>
-  
+
   <tr><td><code>/models</code></td><td>What the server is holding.</td></tr>
-  
+
   <tr><td><code>/model &lt;id&gt;</code></td><td>Answer with a different model, for this conversation.</td></tr>
-  
+
+  <tr><td><code>/chats</code></td><td>List shared chats and their IDs.</td></tr>
+
+  <tr><td><code>/open [id]</code></td><td>Switch to a shared chat using the same selection rules as particle resume.</td></tr>
+
+  <tr><td><code>/resume</code></td><td>Continue an interrupted reply.</td></tr>
+
+  <tr><td><code>/sync</code></td><td>Retry saving a reply to the shared chat.</td></tr>
+
   <tr><td><code>/clear</code></td><td>Start the conversation over.</td></tr>
-  
+
   <tr><td><code>/save &lt;path&gt;</code></td><td>Write the conversation out as Markdown.</td></tr>
-  
+
   <tr><td><code>/quit</code></td><td>Leave.</td></tr>
-  
+
 </table>
 
 <h2>Keys</h2>
@@ -82,9 +94,20 @@
   
   <tr><td><code>PgUp / PgDn</code></td><td>Scroll the conversation. The footer says how much is below.</td></tr>
   
-  <tr><td><code>Ctrl-C</code></td><td>While an answer is arriving, stop waiting and keep what arrived. Otherwise, leave.</td></tr>
+  <tr><td><code>Ctrl+C</code></td><td>Stop an active reply and keep the text that arrived. Press Ctrl+C again to close Particle.</td></tr>
   
 </table>
+
+<h2>Shared chats</h2>
+<p>
+  Keep Antimatter desktop running under the same user account and profile as Particle. Run
+  <code>particle chats</code> to find a chat ID, then <code>particle resume &lt;id&gt;</code> to open
+  it. Inside Particle, use <code>/chats</code> to list chats and <code>/open &lt;id&gt;</code> to
+  switch. Without an ID, <code>particle resume</code> and <code>/open</code> pick the most recently
+  updated chat if its reply was interrupted. Otherwise, they pick the active desktop chat or fall
+  back to the most recently updated chat. Particle uses its configured model while continuing the
+  shared transcript. Saved turns are available on desktop and on phones paired to that desktop.
+</p>
 
 <h2>Settings</h2>
 <p>

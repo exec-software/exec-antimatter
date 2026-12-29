@@ -87,6 +87,7 @@ data class RemoteHost(
     val isPreview: Boolean = false,
     /** Pairing never completed, or the desktop revoked this device's credential. */
     val requiresPairing: Boolean = false,
+    val supportsSteeringControls: Boolean = false,
 )
 
 /**
@@ -171,6 +172,15 @@ data class ToolActivity(
     val preview: PreviewRef? = null,
 )
 
+enum class SteeringStatus { QUEUED, DELIVERED, UNDELIVERED, REPLACED, CANCELLED }
+
+data class SteeringNote(
+    val id: String,
+    val text: String,
+    val status: SteeringStatus,
+    val contentOffset: Int = 0,
+)
+
 data class ChatMessage(
     val id: String,
     val role: MessageRole,
@@ -181,6 +191,7 @@ data class ChatMessage(
     val attachments: List<Attachment> = emptyList(),
     val tools: List<ToolActivity> = emptyList(),
     val failed: Boolean = false,
+    val steering: List<SteeringNote> = emptyList(),
 )
 
 data class Conversation(
@@ -260,6 +271,10 @@ data class AntimatterUiState(
     val notice: String? = null,
     /** Only transient connection errors have an owner; recovery must not erase other notices. */
     val connectionNoticeHostId: String? = null,
+    val sendingSteering: Set<ThreadKey> = emptySet(),
+    val notificationOpenRequest: Int = 0,
+    /** Access requested by this phone for new turns, independent of the host's saved default. */
+    val accessModeOverrides: Map<ThreadKey, AccessMode> = emptyMap(),
 ) {
     val activeConversation: Conversation?
         get() = activeConversationKey?.let { key -> conversations.firstOrNull { it.threadKey == key } }
@@ -279,6 +294,12 @@ data class AntimatterUiState(
     val isStreaming: Boolean
         get() = activeTurn != null
 
+    val canChooseAccessMode: Boolean
+        get() = activeConversation != null && !isStreaming
+
+    val nextTurnAccessMode: AccessMode
+        get() = activeConversationKey?.let(accessModeOverrides::get) ?: activeConversation?.accessMode ?: AccessMode.ASK
+
     val activeModel: InferenceModel?
         get() {
             val conversation = activeConversation ?: return null
@@ -294,12 +315,25 @@ data class AntimatterUiState(
             draft.text.isNotBlank() &&
             activeTurn == null && activeConversationKey !in pendingThreadChanges
 
-    val canSteer: Boolean
+    val activeSteering: SteeringNote?
+        get() = activeTurn?.responseMessageId?.let { responseId ->
+            activeConversation?.messages?.lastOrNull { it.id == responseId }?.steering?.lastOrNull()
+        }
+
+    private val canSteerActiveTurn: Boolean
         get() = activeWorkspace?.phase == ConnectionPhase.ONLINE &&
+            activeWorkspace?.isPreview == false &&
             WorkspaceCapability.CHAT in activeWorkspace.orEmptyCapabilities() &&
             canChatInActiveProject &&
-            draft.text.isNotBlank() &&
-            activeTurn != null
+            activeTurn?.cancellationRequested == false &&
+            activeConversationKey !in sendingSteering
+
+    val canSteer: Boolean
+        get() = canSteerActiveTurn && draft.text.isNotBlank()
+
+    val canControlSteering: Boolean
+        get() = canSteerActiveTurn && activeWorkspace?.supportsSteeringControls == true &&
+            activeSteering?.status == SteeringStatus.QUEUED
 
     val canChatInActiveProject: Boolean
         get() = activeWorkspace?.isPreview == true || projects.any {
