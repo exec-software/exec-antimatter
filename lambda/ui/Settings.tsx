@@ -14,6 +14,7 @@
 import { useEffect, useId, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { PRESETS } from '../core/presets';
 import { BackgroundSettings } from './BackgroundSettings';
+import { FirewallSettings } from './FirewallSettings';
 import { forgetStoredLattice, useLatticeStore } from './lattice-state';
 import { shellControls, shellRevision, subscribeShell } from './shell';
 import { Keys } from './Keys';
@@ -201,6 +202,10 @@ export function Settings({
             onChange={onKeymap}
             onReset={() => onKeymap(DEFAULT_KEYS)}
           />
+        </Section>
+
+        <Section title="Arrivals">
+          <FirewallSettings />
         </Section>
 
         <Section title="Interface">
