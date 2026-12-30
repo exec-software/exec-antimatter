@@ -171,6 +171,89 @@ export function otherwiseDoing(policy: Policy, otherwise: Verdict): Policy {
 }
 
 /**
+ * One rule, as a machine reports it.
+ *
+ * The shape the Anomalous kernel emits (ADR 0355), one flat record per rule. `null` is **any**:
+ * not a zero, because there is no spare value in a protocol or a port, and not an absent field,
+ * because an absent field cannot be told from one a writer forgot.
+ */
+export type ReportedRule = {
+  when: 'opening' | 'asked';
+  at: number;
+  allows: boolean;
+  protocol: number | null;
+  to_port: number | null;
+  from: string | null;
+  from_prefix: number | null;
+};
+
+/**
+ * A reported rule as a rule, or null where the report does not make sense.
+ *
+ * Reading an address literal is not reading the rule language: `10.0.2.0` is four numbers with
+ * dots between them and means one thing everywhere. The rule language -- `allow udp port 68` --
+ * has exactly one reader and it is the machine's.
+ *
+ * Returns null rather than a partial rule. Half of a firewall rule is not a weaker version of
+ * it; a rule with a clause missing is a **different rule**, usually a wider one, and showing one
+ * would be the failure this whole module is arranged to avoid.
+ */
+export function readRule(reported: ReportedRule): Rule | null {
+  const to: Match = {};
+
+  if (reported.protocol !== null) {
+    if (!Number.isInteger(reported.protocol)) return null;
+    to.protocol = reported.protocol;
+  }
+  if (reported.to_port !== null) {
+    if (!Number.isInteger(reported.to_port)) return null;
+    to.toPort = reported.to_port;
+  }
+  // Both or neither. An address with no prefix, or a prefix with no address, is a report that
+  // lost half of a clause on the way here.
+  if ((reported.from === null) !== (reported.from_prefix === null)) return null;
+  if (reported.from !== null && reported.from_prefix !== null) {
+    const octets = reported.from.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet))) return null;
+    to.from = {
+      address: [octets[0], octets[1], octets[2], octets[3]],
+      prefix: reported.from_prefix,
+    };
+  }
+
+  const rule: Rule = { does: reported.allows ? 'allow' : 'refuse', to };
+  // The machine's own checks are the ones that count, but a report this side cannot make sense
+  // of is not something to show.
+  return faults(rule).length === 0 ? rule : null;
+}
+
+/**
+ * Rules reported at one moment, in the order their numbers give, or null if any was unreadable.
+ *
+ * All or nothing, and on purpose. A policy missing a rule is a different policy -- first match
+ * wins, so dropping rule 1 promotes rule 2 into its place -- and **an interface showing six of
+ * seven rules is lying about the seventh by omission.**
+ */
+export function readPolicy(
+  reported: ReportedRule[],
+  when: 'opening' | 'asked',
+  otherwise: Verdict,
+): Policy | null {
+  const mine = reported.filter((one) => one.when === when).sort((a, b) => a.at - b.at);
+  // The numbers are the policy: a gap means a rule did not arrive, and the ones after it are no
+  // longer where the machine put them.
+  if (mine.some((one, at) => one.at !== at)) return null;
+
+  const rules: Rule[] = [];
+  for (const one of mine) {
+    const rule = readRule(one);
+    if (!rule) return null;
+    rules.push(rule);
+  }
+  return { rules, otherwise };
+}
+
+/**
  * What a machine has to tell us before any of this can be shown.
  *
  * Written down as a type because there is no machine on the other end of it yet. A pane with no
@@ -178,8 +261,15 @@ export function otherwiseDoing(policy: Policy, otherwise: Verdict): Policy {
  * policy on a settings page reads as the policy in force.
  */
 export type FirewallSource = {
-  /** The policy as it stands, or null while nothing has answered. */
-  read(): Promise<Policy | null>;
+  /**
+   * The rules as the machine reported them, and what it does with what none of them match.
+   *
+   * Reported rather than read: the reading happens here, not in whatever carries them, so a
+   * report this side cannot make sense of shows as unreadable instead of as a policy. A carrier
+   * that handed over a finished `Policy` would be doing the one job this module exists to do,
+   * and doing it somewhere nothing tests.
+   */
+  read(): Promise<{ rules: ReportedRule[]; otherwise: Verdict } | null>;
   /** Send a line in the machine's own words. Resolves to what it said back. */
   say(line: string): Promise<string>;
 };

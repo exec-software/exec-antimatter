@@ -23,7 +23,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
-  PROTOCOLS, hasRoom, writeDefault, writeRule,
+  PROTOCOLS, hasRoom, readPolicy, writeDefault, writeRule,
   type FirewallSource, type Policy, type ProtocolName, type Rule,
 } from '../core/firewall';
 
@@ -51,13 +51,22 @@ function Line({ at, rule }: { at: number; rule: Rule }) {
 export function FirewallSettings() {
   const source = firewallSource();
   const [policy, setPolicy] = useState<Policy | null>(null);
+  const [unreadable, setUnreadable] = useState(false);
   const [said, setSaid] = useState('');
   const [failure, setFailure] = useState('');
 
   const reread = useCallback(async () => {
     if (!source) return;
     try {
-      setPolicy(await source.read());
+      const reported = await source.read();
+      // `asked`, not `opening`: what the machine holds now, rather than what it started with. A
+      // settings page showing the opening policy would be showing history as if it were state.
+      const read = reported ? readPolicy(reported.rules, 'asked', reported.otherwise) : null;
+      // A report that could not be read is NOT an empty policy. Showing no rules there would
+      // read as "nothing is allowed", which is the most reassuring thing a broken firewall
+      // display could say and among the least likely to be true.
+      setUnreadable(reported !== null && read === null);
+      setPolicy(read);
     } catch (why) {
       setFailure(why instanceof Error ? why.message : 'The machine did not answer.');
     }
@@ -87,6 +96,16 @@ export function FirewallSettings() {
         No machine is answering. The rules live in the kernel and nothing carries them here yet,
         so this would be guessing &mdash; and a firewall that reports confidently and wrongly is
         worse than one that says nothing.
+      </p>
+    );
+  }
+
+  if (unreadable) {
+    return (
+      <p role="alert" className="py-1 text-[10px]" style={{ color: 'rgb(var(--lam-accent))' }}>
+        The machine answered and the answer did not make sense. Showing no rules here would read
+        as &ldquo;nothing is allowed&rdquo;, which is the most reassuring thing a broken firewall
+        display could say and among the least likely to be true.
       </p>
     );
   }
