@@ -229,3 +229,31 @@ test('a policy with no rules reported is an empty policy, not a missing one', ()
   // A machine that holds no rules is a real answer, and a different one from no answer.
   assert.deepEqual(readPolicy([], 'asked', 'refuse'), { rules: [], otherwise: 'refuse' });
 });
+
+test('what the kernel tool emits is what this reads', () => {
+  // THE BYTES BELOW CAME OUT OF A REAL RUN. The Anomalous kernel booted under
+  // QEMU, wrote its rules to its serial port, and `xtask firewall-rules` read
+  // the captured transcript; this is that command's stdout, unedited.
+  //
+  // The two repositories cannot test each other, so this is how the agreement
+  // is held: the kernel side pins what it writes, this pins what it reads, and
+  // either moving alone fails one of them. It is not the same as a harness
+  // that runs both -- nothing here proves the kernel still emits this today --
+  // so treat a change to this string as a reason to re-run the tool rather
+  // than as a reason to edit the string.
+  const fromTheKernel = '{"rules":[{"when":"asked","at":0,"allows":true,"protocol":1,"to_port":null,"from":"10.0.2.0","from_prefix":24},{"when":"asked","at":1,"allows":true,"protocol":17,"to_port":68,"from":null,"from_prefix":null}],"otherwise":"refuse","writable":false}';
+
+  const reported = JSON.parse(fromTheKernel) as {
+    rules: ReportedRule[]; otherwise: 'allow' | 'refuse'; writable: boolean;
+  };
+  const policy = readPolicy(reported.rules, 'asked', reported.otherwise);
+  assert.ok(policy, 'the kernel\'s own output did not read');
+  assert.deepEqual(policy.rules.map(writeRule), [
+    'allow icmp from 10.0.2.0/24',
+    'allow udp port 68',
+  ]);
+  assert.equal(policy.otherwise, 'refuse');
+  // Half a channel, and it says so. A reader that assumed it could write would
+  // offer controls that do nothing.
+  assert.equal(reported.writable, false);
+});

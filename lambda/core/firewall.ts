@@ -269,7 +269,14 @@ export type FirewallSource = {
    * that handed over a finished `Policy` would be doing the one job this module exists to do,
    * and doing it somewhere nothing tests.
    */
-  read(): Promise<{ rules: ReportedRule[]; otherwise: Verdict } | null>;
-  /** Send a line in the machine's own words. Resolves to what it said back. */
+  read(): Promise<{ rules: ReportedRule[]; otherwise: Verdict; writable: boolean } | null>;
+  /**
+   * Send a line in the machine's own words. Resolves to what it said back.
+   *
+   * Only called where the reading said `writable`. Today's carrier reads a captured transcript
+   * and there is no way back in, so it says `false` -- and a reader that offered controls anyway
+   * would be worse than one that offered none: a control that looks live and does nothing
+   * teaches somebody that they have changed a firewall when they have not.
+   */
   say(line: string): Promise<string>;
 };
