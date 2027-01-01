@@ -208,6 +208,14 @@ function title(value: unknown, messages: ConversationMessage[], source: string, 
   return result.slice(0, 240);
 }
 
+function lastEntryTitle(rows: Entry[], read: (row: Row) => unknown): unknown {
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const value = read(rows[index].row);
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return undefined;
+}
+
 function finish(transcript: Transcript, format: ParsedImportConversation['format'], externalId: string, name: unknown, updatedAt?: number): ParsedImportConversation | null {
   const messages = transcript.finish();
   if (!messages.length) { transcript.context.warn('Conversations without supported user or assistant history were skipped.'); return null; }
@@ -367,6 +375,21 @@ function claudeCode(entries: Entry[], context: Context, fileKey: string): Parsed
     if (groups.size > MAX_CONVERSATIONS) throw new Error(`Import exceeds the ${MAX_CONVERSATIONS}-conversation limit.`);
     if (sidechain) context.warn('Claude sidechain agent history was imported separately, without creating runnable subagents.');
   }
+  const summaries = entries.filter(({ row }) => row.type === 'summary' && typeof row.summary === 'string' && row.summary.trim());
+  const sessionIds = new Set(entries.flatMap(({ row }) => {
+    const sessionId = row.sessionId ?? row.session_id;
+    return isClaudeMessage(row) && typeof sessionId === 'string' && sessionId ? [sessionId] : [];
+  }));
+  const summarySession = (row: Row): string | undefined => {
+    const direct = row.sessionId ?? row.session_id;
+    if (typeof direct === 'string' && direct) return direct;
+    if (typeof row.leafUuid !== 'string') return undefined;
+    const match = entries.find(({ row: candidate }) => candidate.uuid === row.leafUuid);
+    const sessionId = match ? match.row.sessionId ?? match.row.session_id : undefined;
+    return typeof sessionId === 'string' && sessionId ? sessionId : undefined;
+  };
+  const customTitle = (row: Row) => row.type === 'custom-title' ? row.customTitle : undefined;
+  const fileCustomTitle = lastEntryTitle(entries, customTitle);
   const conversations: ParsedImportConversation[] = [];
   for (const [externalId, rows] of groups) {
     const branch = claudeBranch(rows, context);
@@ -377,8 +400,13 @@ function claudeCode(entries: Entry[], context: Context, fileKey: string): Parsed
       claudeContent(transcript, message.role as 'user' | 'assistant', message.content, time(row.timestamp, createdAt, context));
     }
     if (rows.some(({ row }) => row.type === 'system')) context.warn('Claude system instructions and compaction records were not imported as authority.');
-    const named = rows.find(({ row }) => row.type === 'custom-title');
-    const result = finish(transcript, 'claude-code', externalId, named?.row.customTitle);
+    const sidechain = externalId.includes(':sidechain:');
+    const singleSession = !sidechain && sessionIds.size === 1;
+    const sessionId = rows.map(({ row }) => row.sessionId ?? row.session_id).find((value): value is string => typeof value === 'string' && !!value);
+    const summary = [...summaries].reverse().find(({ row }) => summarySession(row) === sessionId && sessionId !== undefined);
+    const fallbackSummary = singleSession ? [...summaries].reverse().find(({ row }) => summarySession(row) === undefined) : undefined;
+    const name = lastEntryTitle(rows, customTitle) ?? summary?.row.summary ?? (singleSession ? fileCustomTitle : undefined) ?? fallbackSummary?.row.summary;
+    const result = finish(transcript, 'claude-code', externalId, name);
     if (result) conversations.push(result);
   }
   return conversations;
@@ -498,7 +526,16 @@ function codexRollout(entries: Entry[], context: Context, fileKey: string): Pars
         context.warn('Hidden reasoning, encrypted content, and compaction instructions were not imported.');
       } else context.warn('Unsupported Codex response items were skipped.');
     }
-    const result = finish(transcript, 'codex-rollout', externalId, session.title);
+    let threadName: unknown;
+    for (const { row } of rows) {
+      if (row.type !== 'event_msg') continue;
+      const payload = record(row.payload);
+      if (payload?.type !== 'thread_name_updated') continue;
+      const candidate = [payload.thread_name, payload.threadName, payload.name, payload.title]
+        .find((value) => typeof value === 'string' && value.trim());
+      if (candidate !== undefined) threadName = candidate;
+    }
+    const result = finish(transcript, 'codex-rollout', externalId, threadName ?? session.title);
     if (result) conversations.push(result);
   }
   return conversations;

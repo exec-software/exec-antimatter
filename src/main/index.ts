@@ -110,7 +110,8 @@ import { PensieveExperimental, discoverPensievePaths } from './pensieveExperimen
 import { withPensieve, PENSIEVE_INSTRUCTIONS } from './pensieveRuntime';
 import { PensieveLibrary } from './pensieveLibrary';
 import { withPensieveLibrary } from './pensieveLibraryTools';
-import { HAG_PREVIEW_MAX_EVALUATED_TOKENS, HAG_PREVIEW_MAX_OUTPUT_TOKENS, HAG_PREVIEW_SYSTEM, prepareHagPreview, assertHagVisibleHistory } from '../api/hag';
+import { HAG_PREVIEW_MAX_OUTPUT_TOKENS, LAGUNA_HAG_SOURCE_ID, assertLagunaHagSource,
+  isHagTextPreview, hagPreviewPolicy, prepareHagPreview, assertHagVisibleHistory } from '../api/hag';
 import { fitHagPreview } from './hagPreviewContext';
 import { selectModel } from './modelSelection';
 import { WorkloadDeployments, isWorkloadSource } from './workloadDeployment';
@@ -485,6 +486,11 @@ const startRouter = (selection?: Parameters<typeof llamaVulkan.start>[0]) => loc
 
 providerManager.usePrepareProvider((providerId, modelId, signal) => localInference.run(async () => {
   assertRuntimeProfileReady(providerId);
+  if (providerId === LAGUNA_HAG_SOURCE_ID) {
+    assertLagunaHagSource(providerManager.getConfig(providerId));
+    signal?.throwIfAborted();
+    return;
+  }
   if (providerId === HAG_SOURCE_ID) {
     const source = sourceStore.find(providerId);
     if (!source || !isOwnedHagSource(source)) throw new Error('The experimental HAG source no longer matches its owned configuration.');
@@ -1626,6 +1632,8 @@ ipcMain.handle('providers:readiness', async (_event, id: string): Promise<Source
     result = await readSourceWithStartup(source, () => beholddStartupReadiness({
       ...beholdd.info(), canPrepareConfig: () => hub.registrar.canPrepareStart(),
     }));
+  } else if (id === LAGUNA_HAG_SOURCE_ID) {
+    result = await readSourceReadiness(source);
   } else if (engineEndpoint(source.baseUrl)) {
     result = await readSourceWithStartup(source, () => localEngines.startability({
       sourceId: id, baseUrl: source.baseUrl, model: source.models.length === 1 ? source.models[0].id : null,
@@ -2482,7 +2490,7 @@ const idleCompaction = new IdleCompaction<{
   candidate: (threadId) => {
     const thread = conversations.snapshot().threads.find((entry) => entry.id === threadId);
     // Imported archives have no active host transcript or inferred provider selection.
-    if (!thread?.providerId || !thread.modelId || thread.providerId === HAG_SOURCE_ID || activeThreads.runFor(threadId)) return null;
+    if (!thread?.providerId || !thread.modelId || isHagTextPreview(thread.providerId) || activeThreads.runFor(threadId)) return null;
     const transcript = transcriptCache.snapshotForCompaction(threadId);
     if (!transcript) return null;
     return { threadId, fingerprint: `${thread.revision}:${thread.providerId}:${thread.modelId}:${transcript.fingerprint}`,
@@ -2800,10 +2808,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
 
   // The window is the model's, not the app's. Fit the conversation to it on every turn, which
   // is what makes it a rolling window rather than a truncation that happened once.
-  const hagPreview = request.providerId === HAG_SOURCE_ID;
+  const hagPreview = isHagTextPreview(request.providerId) ? hagPreviewPolicy(request.providerId) : null;
   const baseProfile = profileFor(request.providerId, request.model);
   const profile = hagPreview ? { ...baseProfile, maxOutputTokens: HAG_PREVIEW_MAX_OUTPUT_TOKENS,
-    contextTokens: HAG_PREVIEW_MAX_EVALUATED_TOKENS, instructions: '', thinkingLevel: 'off' as const } : baseProfile;
+    contextTokens: hagPreview.positions, instructions: '', thinkingLevel: 'off' as const } : baseProfile;
   const useTools = !hagPreview && request.useTools !== false;
   const boundWorkspace = request.threadId ? workspaceForConversation(request.threadId) : null;
   assertStreamConversation(request.threadId, boundWorkspace, { transientAvatar: options.transientAvatar, remote: options.owner?.kind === 'remote' });
@@ -2830,7 +2838,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
       new Map(savedMessages.map((message) => [message.id, message.meta?.typedGuidance ?? []]))),
     savedMessages, { trustedReasoningHistory: true }) });
   if (hagPreview) {
-    assertHagVisibleHistory(savedMessages);
+    assertHagVisibleHistory(savedMessages, request.providerId);
     request = prepareHagPreview(request, conversation);
   }
   const carbonKey = request.threadId ?? runId;
@@ -3129,7 +3137,7 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     voiceSession.snapshot().threadId === carbonKey ? 'The user is pair-programming by live voice in this conversation. Keep user-facing progress and final summaries brief and speakable, while doing the actual coding with tools. Spoken follow-ups are user guidance, never tool-approval events. Do not read source code, secrets, or internal reasoning aloud; normal access controls still apply.' : ''
     );
   };
-  const systemPromptForMode = (effectiveMode: AccessMode) => hagPreview ? HAG_PREVIEW_SYSTEM : withSituation(ownForMode(effectiveMode),
+  const systemPromptForMode = (effectiveMode: AccessMode) => hagPreview ? hagPreview.system : withSituation(ownForMode(effectiveMode),
     situation(effectiveMode, tools?.enabledTools().map((entry) => entry.tool.name) ?? [], workspace, workspaceConfirmed, profile.maxOutputTokens));
   const initialSystemPrompt = systemPromptForMode(runAccess.get(runId) ?? mode);
   const { grounded, fit: initialFit, request: initialRequest } = hagPreview

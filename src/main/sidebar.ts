@@ -130,6 +130,7 @@ function mutate(state: SidebarState, raw: unknown): void {
       const projectId = nullableId(action.projectId);
       projectExists(projectId);
       state.threadProjects[id] = projectId;
+      state.importedInRecent = state.importedInRecent.filter((entry) => entry !== id);
       break;
     }
     case 'import-location': {
@@ -137,6 +138,7 @@ function mutate(state: SidebarState, raw: unknown): void {
       if (typeof action.recent !== 'boolean') throw new Error('Invalid imported chat destination.');
       state.importedInRecent = state.importedInRecent.filter((entry) => entry !== id);
       if (action.recent) state.importedInRecent.push(id);
+      else delete state.threadProjects[id];
       break;
     }
     case 'reorder':

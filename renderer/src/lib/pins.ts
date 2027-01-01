@@ -90,8 +90,8 @@ export function sidebarLists(
   const matches = (text: string) => !query || text.toLowerCase().includes(query);
   const matchesThread = (thread: Thread) => !query || matches(`${thread.title} ${lastContent(thread)}`);
   const scope = options.sidebar ? sidebarDescendants(options.sidebar, options.projectId) : new Set([options.projectId]);
-  const belongs = (thread: Thread) => options.sidebar
-    ? options.projectId === ALL_CHATS_PROJECT || scope.has(sidebarProjectForThread(options.sidebar, thread))
+  const belongs = (thread: Thread) => options.projectId === ALL_CHATS_PROJECT ? true
+    : options.sidebar ? scope.has(sidebarProjectForThread(options.sidebar, thread))
     : thread.projectId === options.projectId;
   const inProject = threads.filter(belongs);
   const byId = new Map(threads.map((thread) => [thread.id, thread]));

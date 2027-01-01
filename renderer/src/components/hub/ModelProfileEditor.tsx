@@ -8,7 +8,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { ModelMetadataEditor } from './ModelMetadataEditor';
 import { ModelProfileNodes } from './ModelProfileNodes';
 import { clearFormDraft, readFormDraft, writeFormDraft } from '../../lib/formDrafts';
-import { catalogProfileDeployment, deploymentLabel, type CatalogProfile, type CatalogSnapshot } from './modelCatalog';
+import { catalogProfileDeployment, deploymentLabel, profileTitle, modelTitle, profileVariant, type CatalogProfile, type CatalogSnapshot } from './modelCatalog';
 
 const field = 'mt-1 block w-full rounded-md border border-line bg-surface-2 px-2.5 py-2 text-xs text-ink focus:border-primary/60 focus:outline-none disabled:opacity-60';
 const button = 'inline-flex items-center justify-center gap-1.5 rounded-md border border-line px-2.5 py-1.5 text-[11px] text-ink-2 transition hover:border-primary/60 disabled:opacity-40';
@@ -221,8 +221,8 @@ export function ModelProfileEditor({ profile, snapshot, active, onRefresh, onSel
 
   return <section aria-label={`Profile ${profile.name}`} data-model-profile={profile.id} className="min-w-0">
     <div className="flex flex-wrap items-start gap-3 border-b border-line pb-4">
-      <div className="min-w-0 flex-1"><p className="text-[10px] uppercase tracking-wide text-ink-3">Model profile</p><h3 className="mt-1 truncate text-base font-medium text-ink">{profile.name}</h3>
-        <p className="mt-1 truncate text-xs text-ink-3">{model.name || model.id} · {source.name}</p></div>
+      <div className="min-w-0 flex-1"><p className="text-[10px] uppercase tracking-wide text-ink-3">Model profile</p><h3 className="mt-1 truncate text-base font-medium text-ink">{profileTitle(profile)}</h3>
+        <p className="mt-1 truncate text-xs text-ink-3">{[modelTitle(profile.entry), profileVariant(profile.entry), profile.name !== 'Default' && source.name].filter(Boolean).join(' · ')}</p></div>
       <span className="rounded-full bg-accent/10 px-2 py-1 text-[10px] text-accent">{deploymentLabel(catalogProfileDeployment(profile))}</span>
     </div>
     <div className="my-4 flex flex-wrap gap-2">

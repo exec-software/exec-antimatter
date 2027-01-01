@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { HAG_SOURCE_ID, type HagExperimentalState } from '../src/api/hag';
+import { HAG_SOURCE_ID, LAGUNA_HAG_SOURCE_ID, type HagExperimentalState } from '../src/api/hag';
 import type { HagExperimentalController } from '../renderer/src/lib/useHagExperimental';
 import { HagExperimentalControls } from '../renderer/src/components/settings/HagExperimentalPanel';
 import { HagWelcomeDialog } from '../renderer/src/components/setup/HagWelcomeDialog';
@@ -91,7 +91,15 @@ test('missing preload or failed state read never presents an actionable opt-in',
   assert.doesNotMatch(failed, /Enable experimental|Download &amp;/);
 });
 
-test('normal composer clearly discloses the small text-only budget only for the owned HAG source identity', () => {
+test('the remote Laguna preview advertises its own limit without Qwen lifecycle controls', () => {
+  const html = renderToStaticMarkup(createElement(HagPreviewNotice, { sourceId: LAGUNA_HAG_SOURCE_ID, onManage() {} }));
+  assert.match(html, /Laguna S 2.1 · Mimic/);
+  assert.match(html, /512-token preview budget/);
+  assert.match(html, /replies are limited to 64 tokens/);
+  assert.doesNotMatch(html, /Qwen|HAG settings/);
+});
+
+test('normal composer discloses the owned Qwen preview budget only for its source identity', () => {
   const html = renderToStaticMarkup(createElement(HagPreviewNotice, { sourceId: HAG_SOURCE_ID }));
   assert.match(html, /HAG text preview/);
   assert.match(html, /Tools and file attachments are off/);

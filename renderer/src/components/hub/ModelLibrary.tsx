@@ -841,13 +841,14 @@ export function ModelLibrary({
 
   // Distribution can belong to a saved profile on an otherwise local model. Read profiles
   // before treating an unmatched root as absent; browsing never starts an inference engine.
-  const categoryCandidates = useMemo(() => filterLibraryEntries(providers, 'all', query, showHidden), [providers, query, showHidden]);
+  const categoryCandidates = useMemo(() => filterLibraryEntries(providers, 'all', '', showHidden), [providers, showHidden]);
+  const searchProfiles = !!query.trim();
   useEffect(() => {
-    if (category !== 'all') for (const entry of categoryCandidates) {
+    if (category !== 'all' || searchProfiles) for (const entry of categoryCandidates) {
       if (!catalog.records[entryKey(entry)]) void catalog.load(entry);
     }
-  }, [category, categoryCandidates, catalog.records, catalog.load]);
-  const categoriesLoading = category !== 'all' && categoryCandidates.some((entry) => !catalog.records[entryKey(entry)] || catalog.records[entryKey(entry)].state === 'loading');
+  }, [category, searchProfiles, categoryCandidates, catalog.records, catalog.load]);
+  const categoriesLoading = (category !== 'all' || searchProfiles) && categoryCandidates.some((entry) => !catalog.records[entryKey(entry)] || catalog.records[entryKey(entry)].state === 'loading');
   const mediaEntries = mediaCatalogEntries(mediaCatalog.generators, providers, category, query);
   const inspectingMedia = mediaEntries.find((entry) => entry.id === inspectingMediaId);
   const imageEntry = imageModelEntry(imageCatalog.state?.profile, providers, category, query);
@@ -1021,7 +1022,7 @@ export function ModelLibrary({
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search models and sources"
+            placeholder="Search models, profiles and hosts"
             aria-label="Search model library"
             className={`${field} w-full pl-8`}
           />
@@ -1042,6 +1043,7 @@ export function ModelLibrary({
               {(entries.length || mediaEntries.length || (!imageEntry && !audioEntries.length)) ? (
               <ModelTree
                 entries={entries}
+                search={query}
                 selection={inspecting}
                 onSelect={chooseProfile}
                 records={catalog.records}

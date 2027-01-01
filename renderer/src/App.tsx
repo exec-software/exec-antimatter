@@ -27,7 +27,7 @@ import { ConversationUiProvider } from './components/chat/conversationUi';
 import { PreviewPanelProvider } from './plugins/preview/context';
 import { ChatComposer, type ChatComposerHandle } from './components/chat/ChatComposer';
 import { HagPreviewNotice } from './components/chat/HagPreviewNotice';
-import { HAG_SOURCE_ID } from '../../src/api/hag';
+import { hagPreviewPolicy, isHagTextPreview } from '../../src/api/hag';
 import { hagPreviewHistoryProblem, hagPreviewSubmissionProblem } from './lib/hagPreview';
 import { EmptyState } from './components/chat/EmptyState';
 import { PendingSteer } from './components/chat/PendingSteer';
@@ -42,7 +42,7 @@ import { sourceReadinessBlock } from './lib/sourceReadiness';
 import { SettingsPage } from './components/settings/SettingsPage';
 import { settingsForPage, type SettingsTarget } from './components/settings/navigation';
 import { useSidebarWorkspace } from './lib/sidebarWorkspace';
-import { ALL_CHATS_PROJECT, UNGROUPED_PROJECT, sidebarDescendants, sidebarProjectForThread } from '../../src/api/sidebar';
+import { UNGROUPED_PROJECT, sidebarDescendants, sidebarProjectForThread } from '../../src/api/sidebar';
 import { SetupWizard } from './components/setup/SetupWizard';
 import { HagWelcomeDialog } from './components/setup/HagWelcomeDialog';
 import { useHagExperimental } from './lib/useHagExperimental';
@@ -284,7 +284,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   }, []);
   const sidebarWorkspace = useSidebarWorkspace(window.electronAPI.sidebar, window.electronAPI.onSidebarChanged);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [threads, setThreads] = useState<Thread[]>(() => [createNewThread(UNGROUPED_PROJECT)]);
+  const defaultProjectId = sidebarWorkspace.state.projects[0]?.id ?? UNGROUPED_PROJECT;
+  const [threads, setThreads] = useState<Thread[]>(() => [createNewThread(sidebarWorkspace.state.projects[0]?.id ?? UNGROUPED_PROJECT)]);
   const [activeThreadId, setActiveThreadId] = useState<string>(threads[0].id);
   /** What has been typed into each conversation and not sent, by thread id. */
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -293,15 +294,20 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
    * empty starting state over everything from last time.
    */
   const [hydrated, setHydrated] = useState(false);
-  const [activeProjectId, setActiveProjectId] = useState<string>(ALL_CHATS_PROJECT);
-  const newChatProjectId = sidebarWorkspace.state.projects.some((project) => project.id === activeProjectId) ? activeProjectId : UNGROUPED_PROJECT;
-  const importProjects = useMemo<Project[]>(() => [{ id: UNGROUPED_PROJECT, name: 'Ungrouped', description: '' }, ...sidebarWorkspace.state.projects], [sidebarWorkspace.state.projects]);
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => sidebarWorkspace.state.projects[0]?.id ?? UNGROUPED_PROJECT);
+  const newChatProjectId = sidebarWorkspace.state.projects.some((project) => project.id === activeProjectId) ? activeProjectId : defaultProjectId;
+  const importProjects = useMemo<Project[]>(() => sidebarWorkspace.state.projects.length
+    ? sidebarWorkspace.state.projects
+    : [{ id: UNGROUPED_PROJECT, name: 'Ungrouped', description: '' }], [sidebarWorkspace.state.projects]);
   /** Prompt Studio's new-chat choices, kept stable so its project select does not reset each render. */
   const promptStudioProjects = useMemo(
-    () => [{ id: UNGROUPED_PROJECT, name: 'Ungrouped' }, ...sidebarWorkspace.state.projects.map(({ id, name }) => ({ id, name }))],
+    () => sidebarWorkspace.state.projects.length
+      ? sidebarWorkspace.state.projects.map(({ id, name }) => ({ id, name }))
+      : [{ id: UNGROUPED_PROJECT, name: 'Ungrouped' }],
     [sidebarWorkspace.state.projects]
   );
-  const promptStudioInbox = sidebarWorkspace.state.projects.some((project) => project.id === 'inbox') ? 'inbox' : UNGROUPED_PROJECT;
+  const promptStudioInbox = sidebarWorkspace.state.projects.some((project) => project.id === 'inbox')
+    ? 'inbox' : sidebarWorkspace.state.projects[0]?.id ?? UNGROUPED_PROJECT;
   /** Project names by id, so a conversation list can say what a chat is filed under. */
   const projectNames = useMemo(
     () => new Map(sidebarWorkspace.state.projects.map((project) => [project.id, project.name])),
@@ -309,7 +315,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   );
   useEffect(() => {
     if (!sidebarWorkspace.ready) return;
-    setActiveProjectId((current) => current === ALL_CHATS_PROJECT || current === UNGROUPED_PROJECT || sidebarWorkspace.state.projects.some((project) => project.id === current) ? current : UNGROUPED_PROJECT);
+    setActiveProjectId((current) => sidebarWorkspace.state.projects.some((project) => project.id === current)
+      ? current : sidebarWorkspace.state.projects[0]?.id ?? UNGROUPED_PROJECT);
   }, [sidebarWorkspace.ready, sidebarWorkspace.state.projects]);
   const [pinned, setPinned] = useState<PinnedConversation[]>([]);
   const [threadSearch, setThreadSearch] = useState('');
@@ -667,8 +674,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const activeThreadProject = activeThread ? sidebarProjectForThread(sidebarWorkspace.state, activeThread) : null;
   useEffect(() => {
     if (!sidebarWorkspace.ready || !activeThreadProject) return;
-    setActiveProjectId((current) => current === ALL_CHATS_PROJECT || sidebarDescendants(sidebarWorkspace.state, current).has(activeThreadProject) ? current : activeThreadProject);
-  }, [activeThreadId, activeThreadProject, sidebarWorkspace.ready, sidebarWorkspace.state]);
+    setActiveProjectId(activeThreadProject);
+  }, [activeThreadId, activeThreadProject, sidebarWorkspace.ready]);
   const currentWorkspaceState = workspaceState?.threadId === activeThreadId ? workspaceState : null;
   const workspace = activeThread?.workspaceBinding?.path ?? activeThread?.directory ?? currentWorkspaceState?.path ?? null;
   const workspaceConfirmed = activeThread?.workspaceBinding?.confirmed ??
@@ -679,7 +686,8 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   );
   const resolvedProvider = conversationModel.provider;
   const selectedModel = conversationModel.model;
-  const thinking = resolvedProvider && resolvedProvider.id !== HAG_SOURCE_ID && selectedModel
+  const textPreview = isHagTextPreview(resolvedProvider?.id);
+  const thinking = resolvedProvider && !textPreview && selectedModel
     ? thinkingSupport(resolvedProvider, selectedModel.id) : null;
   const thinkingOverride = activeThread?.thinkingOverride;
   const thinkingLevel = thinkingOverride && thinkingOverride.providerId === resolvedProvider?.id &&
@@ -1465,7 +1473,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       // No maxTokens: the main process resolves it from the model's own profile, so a big
       // model is not capped to a small one's ceiling.
       accessMode: access.mode,
-      useTools: selectedProvider.id !== HAG_SOURCE_ID,
+      useTools: !isHagTextPreview(selectedProvider.id),
       ...(thinkingLevel ? { thinkingLevel } : {}),
     };
 
@@ -1840,7 +1848,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   const handleSelectThread = (threadId: string) => {
     const thread = threads.find((candidate) => candidate.id === threadId);
     if (!thread) return;
-    setActiveProjectId((current) => current === ALL_CHATS_PROJECT || sidebarDescendants(sidebarWorkspace.state, current).has(sidebarProjectForThread(sidebarWorkspace.state, thread)) ? current : sidebarProjectForThread(sidebarWorkspace.state, thread));
+    setActiveProjectId(sidebarProjectForThread(sidebarWorkspace.state, thread));
     setActiveThreadId(threadId);
     setOpenSubagentId(null);
     setPage('chat');
@@ -1868,14 +1876,14 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
   }, [conversationArea]);
 
   const handleSelectProject = (projectId: string) => {
-    setActiveProjectId(projectId);
+    const destination = sidebarWorkspace.state.projects.some((project) => project.id === projectId) ? projectId : UNGROUPED_PROJECT;
+    setActiveProjectId(destination);
     setPage('chat');
-    const scope = sidebarDescendants(sidebarWorkspace.state, projectId);
-    const contains = (thread: Thread) => projectId === ALL_CHATS_PROJECT || scope.has(sidebarProjectForThread(sidebarWorkspace.state, thread));
+    const scope = sidebarDescendants(sidebarWorkspace.state, destination);
+    const contains = (thread: Thread) => scope.has(sidebarProjectForThread(sidebarWorkspace.state, thread));
     if (activeThread && contains(activeThread)) return;
     const latest = threads.filter(contains).sort((a, b) => b.createdAt - a.createdAt)[0];
     if (latest) { setActiveThreadId(latest.id); setOpenSubagentId(null); return; }
-    const destination = sidebarWorkspace.state.projects.some((project) => project.id === projectId) ? projectId : UNGROUPED_PROJECT;
     const next = createNewThread(destination, activeProviderId, activeModelId);
     setThreads((previous) => [next, ...previous]);
     setActiveThreadId(next.id);
@@ -2125,14 +2133,14 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       assistantName: assistant.name,
       openSubagent: showSubagent,
       openPreview: showPreview,
-      addImageDraft: resolvedProvider?.id === HAG_SOURCE_ID ? undefined : addImageDraft,
+      addImageDraft: textPreview ? undefined : addImageDraft,
       setImageEditorOpen,
       waitingOnAgents,
       activeWorkspace: workspace,
       reasoning: readReasoning,
       importedHistory: !!activeThread?.importedFrom,
     }),
-    [assistant.name, showPreview, showSubagent, addImageDraft, resolvedProvider?.id, waitingOnAgents,
+    [assistant.name, showPreview, showSubagent, addImageDraft, textPreview, waitingOnAgents,
       activeThread?.importedFrom, workspace, readReasoning]
   );
 
@@ -2305,11 +2313,11 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
     }
     sourceHint={!activeThreadIsStreaming && !modelUnavailableReason && readiness.state === 'startable' ? readiness.detail : undefined}
     sourceNotice={<HagPreviewNotice sourceId={resolvedProvider?.id} onManage={() => openSettings({ section: 'experimental' })} />}
-    textOnly={resolvedProvider?.id === HAG_SOURCE_ID}
-    onHeightChange={resolvedProvider?.id === HAG_SOURCE_ID ? setHagComposerHeight : undefined}
+    textOnly={textPreview}
+    onHeightChange={textPreview ? setHagComposerHeight : undefined}
     streaming={activeThreadIsStreaming}
     onStop={handleStopTurn}
-    placeholder={resolvedProvider?.id === HAG_SOURCE_ID ? 'Ask Qwen3-0.6B a short question' : `Write a message for ${assistant.name}`}
+    placeholder={textPreview ? `Ask ${hagPreviewPolicy(resolvedProvider?.id).label} a short question` : `Write a message for ${assistant.name}`}
     providers={providers}
     providerId={resolvedProvider?.id ?? ''}
     modelId={selectedModel?.id ?? ''}
@@ -2725,7 +2733,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
             the padding would be a gap with nothing in it.
           */
           className={`relative min-h-0 flex-1 overflow-hidden ${lambdaSurface || promptDock ? '' : 'pb-28'}`}
-          style={!lambdaSurface && !promptDock && resolvedProvider?.id === HAG_SOURCE_ID
+          style={!lambdaSurface && !promptDock && textPreview
             ? { paddingBottom: hagComposerHeight + 16 }
             : undefined}
         >
@@ -2802,7 +2810,7 @@ export default function App({ surface = 'legacy' }: { surface?: 'legacy' | 'lamb
       updatedAt: thread.pinnedAt ?? thread.createdAt,
       pinned: thread.pinnedAt !== undefined,
       messages: thread.messages.length,
-      group: projectNames.get(thread.projectId),
+      group: projectNames.get(sidebarProjectForThread(sidebarWorkspace.state, thread)),
     })),
     active: activeThreadId,
     ready: hydrated,

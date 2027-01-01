@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, useRef, useState, type DragEvent, type Mous
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Folder, FolderPlus, Import, MessageSquare, MessageSquareQuote, MoreHorizontal, Pencil, Pin, PinOff, Plus, Trash2 } from 'lucide-react';
 import type { PinnedConversation, Project, Thread, Draft } from '../../types';
 import { CHAT_IMPORT_LABELS, CHAT_IMPORT_SOURCES as sources, type ChatImportSource } from '../../../../src/api/chatImports';
-import { ALL_CHATS_PROJECT, UNGROUPED_PROJECT, reorderVisibleSidebarRows, sidebarDescendants, sidebarProjectForThread, type ChatSection, type SidebarProject } from '../../../../src/api/sidebar';
+import { ALL_CHATS_PROJECT, UNGROUPED_PROJECT, orderSidebarRows, reorderVisibleSidebarRows, sidebarDescendants, sidebarProjectForThread, type ChatSection, type SidebarProject, type SidebarState } from '../../../../src/api/sidebar';
 import { importedChatSource, isPinnedThread, loadImportedSidebarGroups, sidebarLists, type PinnedRow, type SidebarLists } from '../../lib/pins';
 import type { SidebarWorkspace } from '../../lib/sidebarWorkspace';
 import type { Point } from '../../lib/menu';
@@ -39,9 +39,50 @@ const moreIcon = <MoreHorizontal size={13} />;
 const unpinIcon = <PinOff size={12} />;
 const sourceTitle = (source: ChatImportSource) => `${CHAT_IMPORT_LABELS[source]} chats`;
 const pinKey = (row: PinnedRow) => row.kind === 'conversation' ? `thread:${row.thread.id}` : `message:${row.entry.id}`;
-const sectionKeys = (lists: SidebarLists, section: ChatSection): string[] => section === 'pinned' ? lists.pinned.map(pinKey)
-  : (section === 'recent' ? lists.recent : lists.imported[section.slice(9) as ChatImportSource]).map((thread) => `thread:${thread.id}`);
 const dragType = 'application/x-antimatter-chat';
+
+type SidebarLayout = {
+  pinned: PinnedRow[];
+  imported: Record<ChatImportSource, Thread[]>;
+  miscellaneous: Thread[];
+  projects: Record<string, Thread[]>;
+  sections: Record<string, Thread[]>;
+};
+
+function buildLayout(lists: SidebarLists, sidebar: SidebarState | undefined, projectIds: ReadonlySet<string>): SidebarLayout {
+  const projects: Record<string, Thread[]> = Object.fromEntries([...projectIds].map((id) => [id, []]));
+  const miscellaneous: Thread[] = [];
+  for (const thread of lists.recent) {
+    if (importedChatSource(thread)) { miscellaneous.push(thread); continue; }
+    const project = sidebar ? sidebarProjectForThread(sidebar, thread) : thread.projectId;
+    if (project !== UNGROUPED_PROJECT && projectIds.has(project)) projects[project].push(thread);
+    else miscellaneous.push(thread);
+  }
+  const imported = Object.fromEntries(sources.map((source) => [source, [] as Thread[]])) as unknown as Record<ChatImportSource, Thread[]>;
+  for (const source of sources) {
+    for (const thread of lists.imported[source]) {
+      if (sidebar && Object.hasOwn(sidebar.threadProjects, thread.id)) {
+        const project = sidebar.threadProjects[thread.id];
+        if (project && projectIds.has(project)) projects[project].push(thread);
+        else miscellaneous.push(thread);
+        continue;
+      }
+      imported[source].push(thread);
+    }
+  }
+  for (const [projectId, rows] of Object.entries(projects)) {
+    const order = sidebar?.orders[`project:${projectId}`];
+    if (order?.length) projects[projectId] = orderSidebarRows(rows, order, (thread) => `thread:${thread.id}`);
+  }
+  const sections: Record<string, Thread[]> = { recent: miscellaneous };
+  for (const source of sources) sections[`imported-${source}`] = imported[source];
+  for (const [projectId, rows] of Object.entries(projects)) sections[`project:${projectId}`] = rows;
+  return { pinned: lists.pinned, imported, miscellaneous, projects, sections };
+}
+
+const sectionKeys = (layout: SidebarLayout, section: ChatSection): string[] => section === 'pinned'
+  ? layout.pinned.map(pinKey)
+  : (layout.sections[section] ?? []).map((thread) => `thread:${thread.id}`);
 
 function previewSnippet(text: string): string {
   const limit = 240;
@@ -99,13 +140,29 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
   const dragging = useRef<{ threadId: string; section: ChatSection; key: string } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const canEdit = !!workspace?.ready;
-  const lists = useMemo(
-    () => sidebarLists(threads, pinned, { projectId: activeProjectId, query: search, sidebar: workspace?.state }),
-    [threads, pinned, activeProjectId, search, workspace?.state],
+  const sidebar = workspace?.state;
+  const projectsList = useMemo(
+    () => sidebar?.projects ?? projects.map((project) => ({ ...project, parentId: null })),
+    [sidebar?.projects, projects],
   );
+  const projectIds = useMemo(() => new Set(projectsList.map((project) => project.id)), [projectsList]);
+  const lists = useMemo(
+    () => sidebarLists(threads, pinned, { projectId: ALL_CHATS_PROJECT, query: search, sidebar }),
+    [threads, pinned, search, sidebar],
+  );
+  const fullLists = useMemo(
+    () => sidebarLists(threads, pinned, { projectId: ALL_CHATS_PROJECT, query: '', sidebar }),
+    [threads, pinned, sidebar],
+  );
+  const layout = useMemo(() => buildLayout(lists, sidebar, projectIds), [lists, sidebar, projectIds]);
+  const allLayout = useMemo(() => buildLayout(fullLists, sidebar, projectIds), [fullLists, sidebar, projectIds]);
   const query = search.trim();
-  const hiddenSearchMatches = !!query && ((!visibility.pinned && lists.pinned.length > 0) || (!visibility.recent && lists.recent.length > 0)
-    || sources.some((source) => !visibility[`imported-${source}`] && lists.imported[source].length > 0));
+  const importedTotal = sources.reduce((total, source) => total + layout.imported[source].length, 0);
+  const projectMatchTotal = Object.values(layout.projects).reduce((total, rows) => total + rows.length, 0);
+  const hiddenSearchMatches = !!query && ((!visibility.pinned && layout.pinned.length > 0)
+    || (!visibility.recent && layout.miscellaneous.length > 0)
+    || (!visibility.imported && importedTotal > 0)
+    || (!visibility.projects && projectMatchTotal > 0));
   const collapsed = (id: string) => workspace?.state.collapsed[id] ?? localCollapsed[id]
     ?? (id.startsWith('imported-') ? !legacyImports[id.slice(9) as ChatImportSource] : false);
   const toggle = (id: string) => {
@@ -113,6 +170,11 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
     else setLocalCollapsed((current) => ({ ...current, [id]: !collapsed(id) }));
   };
   const expanded = (id: string, count = 0) => !collapsed(id) || (!!query && count > 0);
+  const projectMatchCount = (projectId: string): number => {
+    const rows = layout.projects[projectId]?.length ?? 0;
+    return rows + projectsList.filter((project) => project.parentId === projectId)
+      .reduce((total, child) => total + projectMatchCount(child.id), 0);
+  };
   const point = (event: MouseEvent<HTMLElement>): Point => {
     const bounds = event.currentTarget.getBoundingClientRect();
     return event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: bounds.left + 12, y: bounds.bottom };
@@ -122,8 +184,7 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
   };
   const reorder = (section: ChatSection, key: string, before: string | null) => {
     if (!canEdit || !workspace) return;
-    const allLists = sidebarLists(threads, pinned, { projectId: ALL_CHATS_PROJECT, query: '', sidebar: workspace.state });
-    const all = sectionKeys(allLists, section); const visible = sectionKeys(lists, section);
+    const all = sectionKeys(allLayout, section); const visible = sectionKeys(layout, section);
     if (!all.includes(key)) all.push(key);
     if (!visible.includes(key)) visible.push(key);
     void workspace.update({ kind: 'reorder', section, ids: reorderVisibleSidebarRows(all, visible, key, before) });
@@ -133,7 +194,9 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
     if (!data || !canEdit) return false;
     if (data.key.startsWith('message:')) return section === 'pinned';
     const thread = threads.find((entry) => entry.id === data.threadId);
-    return !!thread && (section === 'pinned' || section === 'recent' || section === `imported-${importedChatSource(thread)}`);
+    if (!thread) return false;
+    if (section.startsWith('project:')) return true;
+    return section === 'pinned' || section === 'recent' || section === `imported-${importedChatSource(thread)}`;
   };
   const dragOver = (section: ChatSection) => (event: DragEvent) => {
     if (accepts(section)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; }
@@ -148,10 +211,27 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
       if (section === 'pinned') onPinThread(thread.id, true);
       else {
         if (isPinnedThread(thread)) onPinThread(thread.id, false);
-        if (importedChatSource(thread)) void workspace.update({ kind: 'import-location', threadId: thread.id, recent: section === 'recent' });
+        if (section.startsWith('project:')) {
+          void workspace.update({ kind: 'move-thread', threadId: thread.id, projectId: section.slice('project:'.length) });
+        } else if (section === 'recent') {
+          if (importedChatSource(thread)) void workspace.update({ kind: 'import-location', threadId: thread.id, recent: true });
+          else if (workspace.state.projects.some((project) => project.id === sidebarProjectForThread(workspace.state, thread)))
+            void workspace.update({ kind: 'move-thread', threadId: thread.id, projectId: null });
+        } else if (importedChatSource(thread)) {
+          void workspace.update({ kind: 'import-location', threadId: thread.id, recent: false });
+        }
       }
     }
     reorder(section, data.key, before);
+  };
+  const dropOnProject = (projectId: string) => (event: DragEvent) => {
+    if (!canEdit || !workspace || !dragging.current || dragging.current.key.startsWith('message:')) return;
+    event.preventDefault(); event.stopPropagation();
+    const thread = threads.find((entry) => entry.id === dragging.current!.threadId);
+    dragging.current = null;
+    if (!thread) return;
+    if (isPinnedThread(thread)) onPinThread(thread.id, false);
+    void workspace.update({ kind: 'move-thread', threadId: thread.id, projectId });
   };
   const dragProps = (threadId: string, section: ChatSection, key: string) => ({
     draggable: canEdit,
@@ -164,14 +244,17 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
       ? { id: 'unpin', label: 'Unpin chat', icon: PinOff, onSelect: () => onPinThread(thread.id, false) }
       : { id: 'pin', label: 'Pin chat', icon: Pin, onSelect: () => onPinThread(thread.id, true) }];
     if (canEdit && workspace && menu) {
-      const keys = sectionKeys(lists, menu.section); const position = keys.indexOf(menu.key);
+      const keys = sectionKeys(layout, menu.section); const position = keys.indexOf(menu.key);
       if (position > 0) entries.push({ id: 'up', label: 'Move up', icon: ArrowUp, onSelect: () => reorder(menu.section, menu.key, keys[position - 1]) });
       if (position >= 0 && position < keys.length - 1) entries.push({ id: 'down', label: 'Move down', icon: ArrowDown, onSelect: () => reorder(menu.section, menu.key, keys[position + 2] ?? null) });
       entries.push({ id: 'move', label: 'Move to project…', icon: Folder, onSelect: () => setMoving(thread) });
       if (importedChatSource(thread)) {
         const recent = workspace.state.importedInRecent.includes(thread.id);
-        entries.push({ id: 'import-location', label: recent ? 'Move to imported chats' : 'Move to Recent', icon: Import,
-          onSelect: () => { if (isPinnedThread(thread)) onPinThread(thread.id, false); void workspace.update({ kind: 'import-location', threadId: thread.id, recent: !recent }); } });
+        const explicitProject = Object.hasOwn(workspace.state.threadProjects, thread.id);
+        if (recent || explicitProject) entries.push({ id: 'import-chats', label: 'Move to imported chats', icon: Import,
+          onSelect: () => { if (isPinnedThread(thread)) onPinThread(thread.id, false); void workspace.update({ kind: 'import-location', threadId: thread.id, recent: false }); } });
+        if (!recent) entries.push({ id: 'import-location', label: 'Move to Miscellaneous', icon: Import,
+          onSelect: () => { if (isPinnedThread(thread)) onPinThread(thread.id, false); void workspace.update({ kind: 'import-location', threadId: thread.id, recent: true }); } });
       }
     }
     entries.push({ kind: 'separator', id: 'manage' }, { id: 'rename', label: 'Rename', icon: Pencil, onSelect: () => setEditing({ id: thread.id, title: thread.title }) },
@@ -180,7 +263,7 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
   };
   const chatRow = (thread: Thread, section: ChatSection, entry?: PinnedConversation) => {
     const key = entry ? `message:${entry.id}` : `thread:${thread.id}`;
-    const source = section.startsWith('imported-') ? section.slice(9) as ChatImportSource : undefined;
+    const source = importedChatSource(thread) ?? (section.startsWith('imported-') ? section.slice(9) as ChatImportSource : undefined);
     const active = thread.id === activeThreadId;
     return <div key={key} className="group relative" {...dragProps(thread.id, section, key)}>
       {editing?.id === thread.id && !entry ? <input autoFocus aria-label="Conversation name" value={editing.title}
@@ -203,51 +286,62 @@ export default function Sidebar({ threads, assistantName = 'Antimatter', project
       </>}
     </div>;
   };
-  const groupRows = (parent: string | null, depth = 0): ReactNode => (workspace?.state.projects ?? projects.map((project) => ({ ...project, parentId: null })))
+  const activeThread = threads.find((thread) => thread.id === activeThreadId);
+  const activeProjectForRow = activeThread
+    ? (sidebar ? sidebarProjectForThread(sidebar, activeThread) : activeThread.projectId)
+    : activeProjectId;
+  const groupRows = (parent: string | null, depth = 0): ReactNode => projectsList
     .filter((project) => project.parentId === parent).map((project) => {
-      const children = workspace?.state.projects.some((entry) => entry.parentId === project.id);
-      const scope = workspace ? sidebarDescendants(workspace.state, project.id) : new Set([project.id]);
-      const count = threads.filter((thread) => scope.has(workspace ? sidebarProjectForThread(workspace.state, thread) : thread.projectId)).length;
+      const key = `project:${project.id}` as ChatSection;
+      const contentId = `sidebar-project-${project.id}`;
+      const children = projectsList.some((entry) => entry.parentId === project.id);
+      const rows = layout.projects[project.id] ?? [];
+      const isExpanded = expanded(key, projectMatchCount(project.id));
+      const scope = sidebar ? sidebarDescendants(sidebar, project.id) : new Set([project.id]);
+      const count = threads.filter((thread) => scope.has(sidebar ? sidebarProjectForThread(sidebar, thread) : thread.projectId)).length;
       return <div key={project.id}>
         <div className="group relative flex items-center" style={{ paddingLeft: depth * 12 }}
-          onDragOver={(event) => { if (canEdit && dragging.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
-          onDrop={(event) => { if (!workspace || !dragging.current) return; event.preventDefault(); event.stopPropagation(); void workspace.update({ kind: 'move-thread', threadId: dragging.current.threadId, projectId: project.id }); dragging.current = null; }}>
-          {children && <button type="button" aria-label={`${collapsed(`project:${project.id}`) ? 'Expand' : 'Collapse'} ${project.name}`} aria-expanded={!collapsed(`project:${project.id}`)} onClick={() => toggle(`project:${project.id}`)} className={iconButton}>{collapsed(`project:${project.id}`) ? <ChevronRight size={12} /> : <ChevronDown size={12} />}</button>}
-          <button type="button" data-project-row={project.id} onClick={() => onSelectProject(project.id)} title={project.description || undefined}
-            onContextMenu={(event) => { if (!canEdit) return; event.preventDefault(); setProjectMenu({ project, at: point(event) }); }} className={`${rowClass(project.id === activeProjectId)} min-w-0 pr-7`}>
+          onDragOver={(event) => { if (canEdit && dragging.current && !dragging.current.key.startsWith('message:')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
+          onDrop={dropOnProject(project.id)}>
+          <button type="button" data-project-row={project.id} aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${project.name}`}
+            aria-expanded={isExpanded} aria-controls={contentId} title={project.description || undefined}
+            onClick={() => toggle(key)} onContextMenu={(event) => { if (!canEdit) return; event.preventDefault(); setProjectMenu({ project, at: point(event) }); }}
+            className={`${rowClass(project.id === activeProjectForRow)} min-w-0 pr-7`}>
+            {isExpanded ? <ChevronDown size={12} className="mt-0.5 shrink-0 text-ink-3" /> : <ChevronRight size={12} className="mt-0.5 shrink-0 text-ink-3" />}
             <Folder size={14} className="mt-0.5 shrink-0 text-ink-3" /><span className="min-w-0 flex-1 truncate text-[13px] text-ink-2">{project.name}</span><span className="text-[10px] text-ink-3">{count}</span>
           </button>
           {canEdit && <button type="button" aria-label={`Actions for ${project.name}`} className={`${iconButton} absolute right-0 opacity-0 focus:opacity-100 group-hover:opacity-100`}
             onClick={(event) => setProjectMenu({ project, at: point(event) })}><MoreHorizontal size={13} /></button>}
-        </div>{children && !collapsed(`project:${project.id}`) && groupRows(project.id, depth + 1)}
+        </div>
+        {isExpanded && <div id={contentId} className="grid gap-0.5">
+          {children && groupRows(project.id, depth + 1)}
+          {!!rows.length && <div className="grid gap-0.5" style={{ paddingLeft: (depth + 1) * 12 }}>{rows.map((thread) => chatRow(thread, key))}</div>}
+        </div>}
       </div>;
     });
   const empty = (message: string) => <p className="px-2.5 py-1.5 text-xs text-ink-3">{message}</p>;
   return <div className="flex flex-col gap-4 p-3">
     {workspace?.error && <div role="alert" className="text-xs text-danger">{workspace.error}<button type="button" onClick={() => void workspace.refresh()} className="ml-2 underline">Retry</button></div>}
     {hiddenSearchMatches && <p className="px-2.5 text-[11px] text-ink-3">Matching chats in hidden sections are shown while searching.</p>}
-    {workspace && <div className="grid gap-0.5"><button type="button" onClick={() => onSelectProject(ALL_CHATS_PROJECT)} className={rowClass(activeProjectId === ALL_CHATS_PROJECT)}><MessageSquare size={14} /><span className="text-xs">All chats</span></button>
-      <button type="button" onClick={() => onSelectProject(UNGROUPED_PROJECT)} className={rowClass(activeProjectId === UNGROUPED_PROJECT)}
-        onDragOver={(event) => { if (canEdit && dragging.current) event.preventDefault(); }}
-        onDrop={(event) => { if (!dragging.current) return; event.preventDefault(); void workspace.update({ kind: 'move-thread', threadId: dragging.current.threadId, projectId: null }); dragging.current = null; }}><Folder size={14} /><span className="text-xs">Ungrouped</span></button></div>}
-    {(visibility.pinned || (!!query && lists.pinned.length > 0)) && <Section title="Pinned" expanded={expanded('pinned', lists.pinned.length)} onToggle={() => toggle('pinned')} onDragOver={dragOver('pinned')} onDrop={drop('pinned')}>
-      {() => lists.pinned.length ? lists.pinned.map((row) => chatRow(row.thread, 'pinned', row.kind === 'message' ? row.entry : undefined)) : empty(query ? 'No matching pins.' : 'No pinned chats.')}
+    {(visibility.pinned || (!!query && layout.pinned.length > 0)) && <Section title="Pinned" expanded={expanded('pinned', layout.pinned.length)} onToggle={() => toggle('pinned')} onDragOver={dragOver('pinned')} onDrop={drop('pinned')}>
+      {() => layout.pinned.length ? layout.pinned.map((row) => chatRow(row.thread, 'pinned', row.kind === 'message' ? row.entry : undefined)) : empty(query ? 'No matching pins.' : 'No pinned chats.')}
     </Section>}
-    {visibility.projects && <Section title="Projects" expanded={expanded('projects')} onToggle={() => toggle('projects')}
+    {(visibility.projects || (!!query && projectMatchTotal > 0)) && <Section title="Projects" expanded={expanded('projects', projectMatchTotal)} onToggle={() => toggle('projects')}
       actions={workspace && <button type="button" disabled={!canEdit} onClick={() => setEditor({})} className={iconButton} aria-label="New project group"><Plus size={13} /></button>}>
-      {() => <>{groupRows(null)}{workspace && workspace.state.projects.length === 0 && empty('Create a group to organize your chats.')}</>}
+      {() => <>{groupRows(null)}{workspace && projectsList.length === 0 && empty('Create a group to organize your chats.')}</>}
     </Section>}
-    {sources.map((source) => {
-      const section: ChatSection = `imported-${source}`; const rows = lists.imported[source];
-      if (!visibility[section] && !(query && rows.length > 0)) return null;
-      return <Section key={source} title={sourceTitle(source)} source={source} expanded={expanded(section, rows.length)} onToggle={() => { if (!query) toggle(section); }}
-        onDragOver={dragOver(section)} onDrop={drop(section)} actions={<><span aria-label={`${rows.length} unpinned ${sourceTitle(source)}`} className="text-[10px] text-ink-3">{rows.length}</span><button type="button" onClick={() => onImportChats?.(source)} disabled={!onImportChats}
-          aria-label={`Import ${sourceTitle(source)}`} title={`Import ${sourceTitle(source)}`} className={`${iconButton} disabled:opacity-40`}><Import size={13} /></button></>}>
-        {() => rows.length ? rows.map((thread) => chatRow(thread, section)) : empty(query ? 'No matching imported conversations.' : `No unpinned ${sourceTitle(source)} in this project.`)}
-      </Section>;
-    })}
-    {(visibility.recent || (!!query && lists.recent.length > 0)) && <Section title="Recent" expanded={expanded('recent', lists.recent.length)} onToggle={() => toggle('recent')} onDragOver={dragOver('recent')} onDrop={drop('recent')}>
-      {() => lists.recent.length ? lists.recent.map((thread) => chatRow(thread, 'recent')) : empty(query ? 'No matching chats.' : 'No recent chats.')}
+    {(visibility.imported || (!!query && importedTotal > 0)) && <Section title="Imported" expanded={expanded('imported', importedTotal)} onToggle={() => { if (!query) toggle('imported'); }}>
+      {() => sources.map((source) => {
+        const section: ChatSection = `imported-${source}`; const rows = layout.imported[source];
+        return <Section key={source} title={sourceTitle(source)} source={source} expanded={expanded(section, rows.length)} onToggle={() => { if (!query) toggle(section); }}
+          onDragOver={dragOver(section)} onDrop={drop(section)} actions={<><span aria-label={`${rows.length} unpinned ${sourceTitle(source)}`} className="text-[10px] text-ink-3">{rows.length}</span><button type="button" onClick={() => onImportChats?.(source)} disabled={!onImportChats}
+            aria-label={`Import ${sourceTitle(source)}`} title={`Import ${sourceTitle(source)}`} className={`${iconButton} disabled:opacity-40`}><Import size={13} /></button></>}>
+          {() => rows.length ? rows.map((thread) => chatRow(thread, section)) : empty(query ? 'No matching imported conversations.' : `No unpinned ${sourceTitle(source)}.`)}
+        </Section>;
+      })}
+    </Section>}
+    {(visibility.recent || (!!query && layout.miscellaneous.length > 0)) && <Section title="Miscellaneous" expanded={expanded('recent', layout.miscellaneous.length)} onToggle={() => toggle('recent')} onDragOver={dragOver('recent')} onDrop={drop('recent')}>
+      {() => layout.miscellaneous.length ? layout.miscellaneous.map((thread) => chatRow(thread, 'recent')) : empty(query ? 'No matching chats.' : 'No miscellaneous chats.')}
     </Section>}
     {menu && menuThread && <ContextMenu at={menu.at} label={`${menuThread.title} actions`} entries={menuEntries(menuThread)} onClose={closeMenu} />}
     {projectMenu && workspace && <ContextMenu at={projectMenu.at} label={`${projectMenu.project.name} actions`} onClose={() => setProjectMenu(null)} entries={[

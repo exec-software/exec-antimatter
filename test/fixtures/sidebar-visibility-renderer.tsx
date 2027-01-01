@@ -4,7 +4,7 @@ import { LeftRail } from '../../renderer/src/components/layout/LeftRail';
 import { DEFAULT_SIDEBAR_VISIBILITY, SIDEBAR_VISIBILITY_KEY } from '../../renderer/src/lib/sidebarVisibility';
 import { useSidebarWorkspace } from '../../renderer/src/lib/sidebarWorkspace';
 import { SidebarSettingsPanel } from '../../renderer/src/components/settings/SidebarSettingsPanel';
-import { ALL_CHATS_PROJECT, type SidebarApi, type SidebarState } from '../../src/api/sidebar';
+import type { SidebarApi, SidebarState } from '../../src/api/sidebar';
 import { pinThread, unpinThread } from '../../renderer/src/lib/pins';
 import { IMPORTED_SIDEBAR_GROUPS_KEY } from '../../renderer/src/lib/pins';
 import { initializeAppearance, saveAppearance } from '../../renderer/src/appearance';
@@ -37,7 +37,7 @@ const sidebarApi = (window as unknown as { sidebarHost: SidebarApi }).sidebarHos
 function Fixture() {
   const workspace = useSidebarWorkspace(sidebarApi); currentSidebar = workspace.state;
   const [threads, setThreads] = useState(initialThreads); currentThreads = threads;
-  const [activeProject, setActiveProject] = useState(ALL_CHATS_PROJECT);
+  const [activeProject, setActiveProject] = useState('inbox');
   const [page, setPage] = useState<AppPage>('chat');
   const [search, updateSearch] = useState(''); setSearch = updateSearch;
   const [botChatEnabled, updateBotEnabled] = useState(false); setBotEnabled = updateBotEnabled;
