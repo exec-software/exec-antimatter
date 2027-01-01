@@ -112,8 +112,68 @@ if (!process.versions.electron) {
     assert.equal(state.liveHeading, 'Live');
     assert.equal(state.liveTables, 250);
     assert.equal(state.parses.Live, sample.parses.Live + 1, 'the complete answer renders as Markdown when the turn settles');
+
+    const report = {
+      version: 1, title: 'Build results', summary: 'Measured locally',
+      sections: [
+        { type: 'metrics', title: 'Summary', items: [{ label: 'Runs', value: 3 }] },
+        { type: 'table', title: 'Run times', columns: [{ key: 'name', label: 'Run' }, { key: 'time', label: 'Seconds' }], rows: [['cold', 35], ['warm', 10], ['other', 20]] },
+        { type: 'chart', title: 'Trend', chart: 'line', series: [{ label: 'After', points: [{ x: 1, y: 10 }, { x: 2, y: 20 }] }] },
+        { type: 'text', title: 'Method', body: 'Literal <img src="https://example.invalid/run.png">' },
+      ],
+    };
+    const opening = '# Live\n\nBefore the report.\n\n```antimatter-report\n';
+    const closing = '\n```\n\nAfter the report.';
+    const payload = JSON.stringify(report);
+    await call('active', true);
+    await call('replaceLive', opening + payload);
+    state = await snapshot();
+    assert.equal(state.reports, 0);
+    assert.match(state.live, /Preparing inline report/);
+    assert.doesNotMatch(state.live, /"version"/);
+    await call('append', closing);
+    state = await snapshot();
+    assert.equal(state.reports, 1);
+    assert.match(state.live, /Before the report.*Build results.*Measured locally.*Run times.*Trend.*After the report/s);
+    assert.match(state.live, /Literal <img src="https:\/\/example\.invalid\/run\.png">/);
+    assert.equal(await run('document.querySelectorAll("[data-inline-report] img").length'), 0);
+
+    await call('click', 'Seconds');
+    const sorted = [['warm', '10'], ['other', '20'], ['cold', '35']];
+    assert.deepEqual((await snapshot()).reportRows, sorted);
+    await call('append', ' A later sentence.');
+    assert.deepEqual((await snapshot()).reportRows, sorted, 'streaming prose must preserve the current report sort');
+    await call('filterReport', 'Run times', 'WARM');
+    assert.deepEqual((await snapshot()).reportRows, [['warm', '10']]);
+    await call('click', 'Next chart point');
+    assert.match(await run('document.querySelector("[data-inline-report] figure output")?.textContent'), /X 2.*Y 20/);
+    await call('click', 'After');
+    assert.match((await snapshot()).live, /Select a series to show its values/);
+
+    await call('replaceLive', opening + payload + closing, opening.length + 15);
+    state = await snapshot();
+    assert.equal(state.reports, 1);
+    assert.match(state.live, /npm test.*Build results.*After the report/s);
+
+    await call('replaceLive', 'x'.repeat(8500) + '\n\n' + opening + payload);
+    state = await snapshot();
+    assert.match(state.live, /Preparing inline report/);
+    assert.doesNotMatch(state.live, /"version"/);
+    await call('append', closing);
+    state = await snapshot();
+    assert.equal(state.reports, 1);
+    assert.doesNotMatch(state.live, /"version"/);
+    await call('active', false);
+    assert.equal((await snapshot()).reports, 1);
+
+    await call('replaceLive', opening + JSON.stringify({ ...report, version: 9000 }) + closing);
+    state = await snapshot();
+    assert.equal(state.reports, 0);
+    assert.match(state.live, /Before the report.*Inline report could not be rendered.*After the report/s);
+    await call('replaceLive', opening + payload);
+    assert.match((await snapshot()).live, /ended before its closing fence/);
     assert.deepEqual(errors, []);
-    console.log('Message rendering smoke passed: settled messages and finished tool fragments parse once; long live text preserves its content and renders as Markdown on completion. History edits, thinking, approvals and imported-image policy remain live.');
+    console.log('Message rendering smoke passed for streamed Markdown, history, tool and approval updates, and interactive reports.');
     window.destroy(); app.exit(0);
   } catch (error) {
     console.error(error, errors); console.error(await snapshot()); window.destroy(); app.exit(1);

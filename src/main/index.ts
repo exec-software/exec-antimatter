@@ -3129,8 +3129,10 @@ async function streamChat(request: ChatRequest, options: StreamChatOptions = {})
     voiceSession.snapshot().threadId === carbonKey ? 'The user is pair-programming by live voice in this conversation. Keep user-facing progress and final summaries brief and speakable, while doing the actual coding with tools. Spoken follow-ups are user guidance, never tool-approval events. Do not read source code, secrets, or internal reasoning aloud; normal access controls still apply.' : ''
     );
   };
-  const systemPromptForMode = (effectiveMode: AccessMode) => hagPreview ? HAG_PREVIEW_SYSTEM : withSituation(ownForMode(effectiveMode),
-    situation(effectiveMode, tools?.enabledTools().map((entry) => entry.tool.name) ?? [], workspace, workspaceConfirmed, profile.maxOutputTokens));
+  const systemPromptForMode = (effectiveMode: AccessMode) => hagPreview ? HAG_PREVIEW_SYSTEM : withSituation(ownForMode(effectiveMode), {
+    ...situation(effectiveMode, tools?.enabledTools().map((entry) => entry.tool.name) ?? [], workspace, workspaceConfirmed, profile.maxOutputTokens),
+    inlineReports: !options.transientAvatar && options.owner?.kind !== 'remote',
+  });
   const initialSystemPrompt = systemPromptForMode(runAccess.get(runId) ?? mode);
   const { grounded, fit: initialFit, request: initialRequest } = hagPreview
     ? { grounded: request.messages, fit: fitHagPreview(request, request.messages), request }

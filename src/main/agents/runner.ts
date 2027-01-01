@@ -391,6 +391,7 @@ async function runTask(task: Task, overrides: RunOverrides = {}): Promise<TaskRe
       mode: effectiveMode,
       tools: offeredToolNames,
       maxOutputTokens: choice.maxOutputTokens,
+      inlineReports: task.parent !== null,
     });
     const system = systemPromptForMode(overrides.currentMode?.() ?? mode);
 

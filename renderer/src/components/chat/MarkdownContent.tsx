@@ -1,7 +1,10 @@
-import { Children, isValidElement, memo, type ReactElement, type ReactNode } from 'react';
-import Markdown from 'react-markdown';
+import { Children, createContext, isValidElement, memo, useContext, type ReactElement, type ReactNode } from 'react';
+import Markdown, { type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { INLINE_REPORT_FENCE } from '../../../../src/api/inlineReports';
+import { hasReportClosingFence, inlineReportFences } from '../../lib/markdown';
 import { CodeBlock } from '../CodeBlock';
+import { InlineReportCard } from './InlineReportCard';
 import { useConversationUi } from './conversationUi';
 
 interface Props {
@@ -10,6 +13,9 @@ interface Props {
   plain?: boolean;
   /** Muted is for the working notes folded above an answer, which are read second if at all. */
   tone?: 'default' | 'muted';
+  /** Enable structured output when rendering an assistant answer. */
+  inlineReports?: boolean;
+  reportStreaming?: boolean;
 }
 
 type CodeChild = ReactElement<{ className?: string; children?: ReactNode }>;
@@ -26,24 +32,57 @@ const codeFromPre = (children: ReactNode): { code: string; language: string } | 
   };
 };
 
+const ReportSource = createContext<{ content: string; streaming?: boolean } | null>(null);
+
+// Keep the component type stable so a later streamed sentence does not reset a sorted table.
+function TranscriptCodeBlock({ children, node }: ExtraProps & { children?: ReactNode }) {
+  const source = useContext(ReportSource);
+  const block = codeFromPre(children);
+  if (source && block?.language === INLINE_REPORT_FENCE) {
+    const start = node?.position?.start.offset;
+    const end = node?.position?.end.offset;
+    const closed = start !== undefined && end !== undefined && hasReportClosingFence(source.content.slice(start, end));
+    return <InlineReportCard raw={block.code} closed={closed} streaming={!closed && source.streaming} />;
+  }
+  return block ? <CodeBlock code={block.code} language={block.language} /> : <pre>{children}</pre>;
+}
+
 /** CommonMark/GFM prose with the restrained hierarchy used by the transcript. */
 export function MarkdownContent(props: Props) {
   const { importedHistory } = useConversationUi();
-  return <MarkdownDocument {...props} importedHistory={Boolean(importedHistory)} />;
+  const inlineReports = Boolean(props.inlineReports && props.content.includes(INLINE_REPORT_FENCE));
+  return <MarkdownDocument {...props} inlineReports={inlineReports} reportStreaming={inlineReports && props.reportStreaming}
+    importedHistory={Boolean(importedHistory)} />;
+}
+
+/** Long live prose can stay plain without dumping a large JSON report into the conversation. */
+function renderPlain(content: string, inlineReports: boolean, streaming?: boolean): ReactNode {
+  const reports = inlineReports ? inlineReportFences(content) : [];
+  if (!reports.length) return <span className="whitespace-pre-wrap">{content}</span>;
+  const children: ReactNode[] = [];
+  let cursor = 0;
+  for (const { start, end, dataStart, dataEnd, closed } of reports) {
+    if (cursor < start) children.push(<span key={`text:${cursor}`} className="whitespace-pre-wrap">{content.slice(cursor, start)}</span>);
+    children.push(<InlineReportCard key={`report:${start}`} raw={content.slice(dataStart, dataEnd).replace(/\r\n/g, '\n').replace(/\n$/, '')}
+      closed={closed} streaming={!closed && streaming} />);
+    cursor = end;
+  }
+  if (cursor < content.length) children.push(<span key={`text:${cursor}`} className="whitespace-pre-wrap">{content.slice(cursor)}</span>);
+  return children;
 }
 
 // Context changes can reach this child even when its message is memoized. Parse only new prose
 // or a changed import policy; the policy must still suppress images when viewing imported text.
-const MarkdownDocument = memo(function MarkdownDocument({ content, plain = false, tone = 'default', importedHistory,
+const MarkdownDocument = memo(function MarkdownDocument({ content, plain = false, tone = 'default', importedHistory, inlineReports = false, reportStreaming,
 }: Props & { importedHistory: boolean }) {
   return (
     <div
       // `font-chat-surface` carries the configured reading face and size. The muted tone keeps
       // its own `text-sm`, which sits in Tailwind's utilities layer and so still wins over it:
       // a subagent's aside should stay smaller than the answer it belongs to.
-      className={`font-chat-surface min-w-0 break-words ${tone === 'muted' ? 'text-sm leading-6 text-ink-2' : 'leading-7 text-ink'}${plain ? ' whitespace-pre-wrap' : ''}`}
+      className={`font-chat-surface min-w-0 break-words ${tone === 'muted' ? 'text-sm leading-6 text-ink-2' : 'leading-7 text-ink'}`}
     >
-      {plain ? content : <Markdown
+      {plain ? renderPlain(content, inlineReports, reportStreaming) : <ReportSource.Provider value={inlineReports ? { content, streaming: reportStreaming } : null}><Markdown
         remarkPlugins={[remarkGfm]}
         skipHtml
         components={{
@@ -93,10 +132,7 @@ const MarkdownDocument = memo(function MarkdownDocument({ content, plain = false
               {children}
             </code>
           ),
-          pre: ({ children }) => {
-            const block = codeFromPre(children);
-            return block ? <CodeBlock code={block.code} language={block.language} /> : <pre>{children}</pre>;
-          },
+          pre: TranscriptCodeBlock,
           hr: () => <hr className="my-5 border-line" />,
           table: ({ children }) => (
             <div className="my-4 max-w-full overflow-x-auto rounded-md border border-line-soft">
@@ -112,7 +148,7 @@ const MarkdownDocument = memo(function MarkdownDocument({ content, plain = false
         }}
       >
         {content}
-      </Markdown>}
+      </Markdown></ReportSource.Provider>}
     </div>
   );
 });

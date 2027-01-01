@@ -26,6 +26,15 @@ function Fixture() {
   const [tick, setTick] = useState(0);
   Object.assign(window, { messageSmoke: {
     append: (text: string) => flushSync(() => setMessages((current) => current.map((message) => message.id === 'live' ? { ...message, content: message.content + text } : message))),
+    replaceLive: (text: string, anchor?: number) => flushSync(() => setMessages((current) => current.map((message) => message.id === 'live' ? {
+      ...message, content: text, meta: { ...message.meta, tools: anchor === undefined ? [] : [{ ...approval, status: 'done', awaitingApproval: false, contentOffset: anchor }] },
+    } : message))),
+    filterReport: (title: string, value: string) => {
+      const input = Array.from(document.querySelectorAll('input')).find((element) => element.getAttribute('aria-label') === `Filter ${title}`);
+      if (!input) throw new Error(`Missing report filter: ${title}`);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+      flushSync(() => input.dispatchEvent(new Event('input', { bubbles: true })));
+    },
     toolHeavyReply: () => flushSync(() => setMessages((current) => {
       const tools: ToolActivity[] = [];
       let content = '';
@@ -63,6 +72,9 @@ function Fixture() {
       live: document.querySelector('[data-message="live"]')?.textContent,
       liveHeading: document.querySelector('[data-message="live"] h1')?.textContent,
       liveTables: document.querySelectorAll('[data-message="live"] table').length,
+      reports: document.querySelectorAll('[data-message="live"] [data-inline-report]').length,
+      reportRows: Array.from(document.querySelector('[data-message="live"] [data-inline-report] table')?.querySelectorAll('tbody tr') ?? [])
+        .map(row => Array.from(row.querySelectorAll('td')).map(cell => cell.textContent)),
       edited: document.querySelector('[data-message="history-3"]')?.textContent,
       imageCount: document.querySelectorAll('[data-message="image"] img').length,
       importedImage: document.querySelector('[data-message="image"]')?.textContent?.includes('not loaded'),

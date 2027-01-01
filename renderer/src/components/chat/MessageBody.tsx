@@ -1,7 +1,7 @@
 import { memo, useMemo, useState } from 'react';
 import { AGENT_REPORT, splitWork, startsAgent, unfinishedSubagents } from '../../lib/conversation';
 import { voiceGuidanceStatusLabel } from '../../lib/conversationVoice';
-import { buildGuidanceTranscriptParts, type GuidanceTranscriptPart } from '../../lib/conversationGuidance';
+import { buildGuidanceTranscriptParts, keepInlineReportsTogether, type GuidanceTranscriptPart } from '../../lib/conversationGuidance';
 import { typedGuidanceStatusLabel } from '../../../../src/api/typedGuidance';
 import { CHAT_IMPORT_LABELS, CHAT_IMPORT_SOURCES } from '../../../../src/api/chatImports';
 import { prepareMarkdownFragments } from '../../lib/markdown';
@@ -56,10 +56,10 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
   const voiceGuidance = message.meta?.voiceGuidance;
   const typedGuidance = message.meta?.typedGuidance;
   const guidanceParts = useMemo(() => role === 'assistant' && (voiceGuidance?.length || typedGuidance?.length)
-    ? buildGuidanceTranscriptParts(content, visibleTools, voiceGuidance, typedGuidance)
+    ? keepInlineReportsTogether(content, buildGuidanceTranscriptParts(content, visibleTools, voiceGuidance, typedGuidance))
     : [], [role, content, visibleTools, voiceGuidance, typedGuidance]);
   const hasGuidance = guidanceParts.some((part) => part.kind === 'voice' || part.kind === 'typed');
-  const parts = useMemo(() => role === 'assistant' && !hasGuidance ? buildTranscriptParts(content, visibleTools) : [],
+  const parts = useMemo(() => role === 'assistant' && !hasGuidance ? keepInlineReportsTogether(content, buildTranscriptParts(content, visibleTools)) : [],
     [role, content, visibleTools, hasGuidance]);
   const { work, answer } = useMemo(() => splitWork(parts), [parts]);
   const markdownByPart = useMemo(() => {
@@ -101,6 +101,8 @@ const MessageBodyContent = memo(function MessageBodyContent({ message, isActive 
           content={markdown ?? part.text}
           plain={markdown === undefined}
           tone={tone}
+          inlineReports
+          reportStreaming={isActive}
         />
       );
     }

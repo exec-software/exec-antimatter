@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareMarkdownFragment, prepareMarkdownFragments } from '../renderer/src/lib/markdown';
+import { hasReportClosingFence, inlineReportFences, prepareMarkdownFragment, prepareMarkdownFragments } from '../renderer/src/lib/markdown';
+import { keepInlineReportsTogether } from '../renderer/src/lib/conversationGuidance';
 import {
   buildTranscriptParts,
   mergeToolActivity,
@@ -276,6 +277,31 @@ test('keeps both sides of a tool boundary inside their fenced code language', ()
 test('does not add synthetic fences to ordinary prose slices', () => {
   const content = 'Before.\n\n- one\n- two\n\nAfter.';
   assert.equal(prepareMarkdownFragment(content, 8, content.length), content.slice(8));
+});
+
+test('a report stays intact if tool activity arrives while its data is being written', () => {
+  const block = '```antimatter-report\n{"version":1, "title":"Example"}\n```';
+  const content = `Before.\n\n${block}\n\nAfter.`;
+  const anchor = content.indexOf('"title"');
+  const tools = [activity('during', 'call', 'done', { contentOffset: anchor })];
+  const parts = keepInlineReportsTogether(content, buildTranscriptParts(content, tools));
+  assert.equal(parts.length, 3);
+  assert.equal(parts[0].kind === 'text' && parts[0].text, 'Before.\n\n');
+  assert.equal(parts[1].kind === 'tools' && parts[1].tools[0].contentOffset, anchor);
+  assert.equal(parts[2].kind === 'text' && parts[2].text, `${block}\n\nAfter.`);
+});
+
+test('only real report delimiters produce completed blocks', () => {
+  const unfinished = '```antimatter-report\n{}';
+  assert.equal(prepareMarkdownFragment(unfinished, 0, unfinished.length), unfinished);
+  assert.equal(hasReportClosingFence(unfinished), false);
+  assert.equal(hasReportClosingFence('~~~antimatter-report\r\n{}\r\n~~~~  '), true);
+  assert.equal(hasReportClosingFence('```antimatter-report\n> {}\n> ```'), true);
+  assert.equal(hasReportClosingFence('```antimatter-report\n{}\n``` extra'), false);
+  const example = '````markdown\n```antimatter-report\n{}\n```\n````';
+  assert.deepEqual(inlineReportFences(example), []);
+  const text = `${example}\n\n~~~antimatter-report\n{}\n~~~`;
+  assert.deepEqual(inlineReportFences(text).map((span) => [span.closed, text.slice(span.dataStart, span.dataEnd)]), [[true, '{}\n']]);
 });
 
 test('preserves CRLF fences while scanning several tool boundaries in one pass', () => {

@@ -5,6 +5,17 @@ import { mergeInstructions, systemPrompt, withSituation } from '../src/main/prom
 const at = (mode: 'full' | 'ask' | 'read', tools: string[]) =>
   systemPrompt({ workspace: '/work', workspaceConfirmed: true, mode, tools });
 
+test('reports are documented for tool-free and tool-enabled replies', () => {
+  for (const tools of [[], ['read_file'], ['run_command']]) {
+    const prompt = systemPrompt({ workspace: '/work', workspaceConfirmed: true, mode: 'read', tools, inlineReports: true });
+    assert.match(prompt, /```antimatter-report/);
+    assert.match(prompt, /"version":1/);
+    assert.match(prompt, /columns \[\{key,label\}\]/);
+    assert.match(prompt, /series \[\{label,points:\[\{x,y\}\]\}\]/);
+    assert.doesNotMatch(at('read', tools), /antimatter-report/);
+  }
+});
+
 test('model instructions and a caller brief compose in a stable order', () => {
   assert.equal(mergeInstructions('  Model brief.  ', null, 'Caller brief.'), 'Model brief.\n\nCaller brief.');
   assert.equal(mergeInstructions('', undefined, '   '), null);

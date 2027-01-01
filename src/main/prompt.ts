@@ -1,4 +1,5 @@
 import type { AccessMode } from '../api/types';
+import { INLINE_REPORT_FENCE } from '../api/inlineReports';
 
 /**
  * What the model is told about where it is.
@@ -27,6 +28,8 @@ export interface Situation {
   tools: string[];
   /** The most one reply can hold, tool calls included, when the source's limit is known. */
   maxOutputTokens?: number;
+  /** The caller presents replies in a transcript with an inline report renderer. */
+  inlineReports?: boolean;
   /**
    * The shared scratch directory, when one exists.
    *
@@ -105,6 +108,15 @@ function replyLimit(tokens: number): string {
   );
 }
 
+const INLINE_REPORTS =
+  'When an interactive report helps, put strict JSON in a standalone, closed ```' + INLINE_REPORT_FENCE + ' fence in your reply. ' +
+  'Use {"version":1,"title":"…","sections":[…]}. Each section has title and type. ' +
+  'Table uses type "table", columns [{key,label}] and rows of values in column order. ' +
+  'Chart uses type "chart", chart "line", "bar" or "scatter", and series [{label,points:[{x,y}]}]. ' +
+  'Use numeric x for scatter, numeric y, and null for missing y values. Charts accept xLabel and yLabel for axes and units. ' +
+  'Metrics uses type "metrics" and items [{label,value,detail?}]. Text uses type "text" and body. ' +
+  'Keep reports compact, use observed data or clearly identified examples, and state the main finding in prose.';
+
 /** Named because the model should know these exist rather than guess at what it has. */
 const HIGHLIGHTS = [
   'run_command',
@@ -130,7 +142,8 @@ function listTools(named: string[], total: number): string {
 }
 
 export function systemPrompt(situation: Situation): string {
-  const { workspace, workspaceConfirmed, mode, tools, maxOutputTokens, scratchPath } = situation;
+  const { workspace, workspaceConfirmed, mode, tools, maxOutputTokens, scratchPath, inlineReports } = situation;
+  const reportInstructions = inlineReports ? ['', INLINE_REPORTS] : [];
 
   if (!tools.length) {
     return [
@@ -139,6 +152,7 @@ export function systemPrompt(situation: Situation): string {
       'You have no tools connected in this conversation, so you cannot read or change files or run',
       'commands. Answer from what you are told, and say when something would need a tool you do not',
       'have rather than describing what you would have done.',
+      ...reportInstructions,
     ].join('\n');
   }
 
@@ -199,6 +213,7 @@ export function systemPrompt(situation: Situation): string {
         ]),
     '',
     'Be accurate about what you did. "I ran the tests and they pass" is only sayable if you ran them and read the output.',
+    ...reportInstructions,
   ].join('\n');
 }
 

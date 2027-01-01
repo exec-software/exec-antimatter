@@ -164,9 +164,9 @@ export function SubagentSheet({ width, taskId, subagent, turnIsActive, onClose }
               <span className="shimmer-text text-xs font-medium">Working…</span>
             </div>
           ) : run.record ? (
-            <MarkdownContent content={carbonActions(run.record)} tone="muted" />
+            <MarkdownContent content={carbonActions(run.record)} tone="muted" inlineReports />
           ) : subagent?.report ? (
-            <MarkdownContent content={subagent.report} />
+            <MarkdownContent content={subagent.report} inlineReports />
           ) : (
             <p className="text-[13px] text-ink-3">Nothing was recorded for this run.</p>
           )}

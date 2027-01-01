@@ -83,6 +83,8 @@ that span multiple machines.
 - **Delegate work.** Assign [agent workloads](docs/model-workloads-and-orchestration.md),
   monitor progress, and steer or stop a task. [Connected chats](docs/chat-coordination.md)
   and [local extensions](docs/local-extensions.md) support shared workflows.
+- **Explore results.** Ask the agent for [interactive reports](docs/inline-transcript-reports.md)
+  with tables, charts, and metrics in the transcript.
 - **Reuse instructions.** Build a prompt with fillable fields in
   [Prompt Studio](docs/prompt-studio.md), save it, and open it in a new chat.
   [Model tests and imports](docs/model-tests-and-chat-imports.md) cover

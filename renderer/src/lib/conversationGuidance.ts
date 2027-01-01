@@ -1,8 +1,44 @@
 import { normalizeTypedGuidance, type TypedGuidance } from '../../../src/api/typedGuidance';
 import type { ToolActivity, VoiceGuidance } from '../types';
 import { buildVoiceTranscriptParts, type VoiceTranscriptPart } from './conversationVoice';
+import { inlineReportFences } from './markdown';
+import type { TranscriptPart } from './transcript';
 
 export type GuidanceTranscriptPart = VoiceTranscriptPart | { kind: 'typed'; key: string; guidance: TypedGuidance; offset: number };
+
+/** A report appears once it is complete. Show events received during its assembly before it, in their existing order. */
+export function keepInlineReportsTogether(content: string, parts: TranscriptPart[]): TranscriptPart[];
+export function keepInlineReportsTogether(content: string, parts: GuidanceTranscriptPart[]): GuidanceTranscriptPart[];
+export function keepInlineReportsTogether(content: string, parts: GuidanceTranscriptPart[]): GuidanceTranscriptPart[] {
+  if (parts.length < 2) return parts;
+  const reports = inlineReportFences(content);
+  if (!reports.length) return parts;
+
+  const next: GuidanceTranscriptPart[] = [];
+  let cursor = 0;
+  let reportIndex = 0;
+  let moved = false;
+  const textThrough = (end: number) => {
+    if (end > cursor) next.push({ kind: 'text', key: `text:${cursor}`, text: content.slice(cursor, end), start: cursor, end });
+    cursor = end;
+  };
+
+  for (const part of parts) {
+    if (part.kind === 'text') continue;
+    if (part.offset === undefined) {
+      textThrough(content.length);
+    } else {
+      while (reportIndex < reports.length && reports[reportIndex].end <= part.offset) reportIndex++;
+      const report = reports[reportIndex];
+      const offset = report && report.start < part.offset ? report.start : part.offset;
+      moved ||= offset !== part.offset;
+      textThrough(offset);
+    }
+    next.push(part);
+  }
+  textThrough(content.length);
+  return moved ? next : parts;
+}
 
 /** Both input transports share source offsets, but keep their own labels and receipt states. */
 export function buildGuidanceTranscriptParts(content: string, tools: readonly ToolActivity[] = [],
