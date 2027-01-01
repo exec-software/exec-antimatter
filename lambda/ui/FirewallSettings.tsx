@@ -23,7 +23,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
-  PROTOCOLS, hasRoom, writeDefault, writeRule,
+  PROTOCOLS, hasRoom, readPolicy, writeDefault, writeRule,
   type FirewallSource, type Policy, type ProtocolName, type Rule,
 } from '../core/firewall';
 
@@ -51,13 +51,24 @@ function Line({ at, rule }: { at: number; rule: Rule }) {
 export function FirewallSettings() {
   const source = firewallSource();
   const [policy, setPolicy] = useState<Policy | null>(null);
+  const [writable, setWritable] = useState(false);
+  const [unreadable, setUnreadable] = useState(false);
   const [said, setSaid] = useState('');
   const [failure, setFailure] = useState('');
 
   const reread = useCallback(async () => {
     if (!source) return;
     try {
-      setPolicy(await source.read());
+      const reported = await source.read();
+      // `asked`, not `opening`: what the machine holds now, rather than what it started with. A
+      // settings page showing the opening policy would be showing history as if it were state.
+      const read = reported ? readPolicy(reported.rules, 'asked', reported.otherwise) : null;
+      // A report that could not be read is NOT an empty policy. Showing no rules there would
+      // read as "nothing is allowed", which is the most reassuring thing a broken firewall
+      // display could say and among the least likely to be true.
+      setUnreadable(reported !== null && read === null);
+      setWritable(reported?.writable ?? false);
+      setPolicy(read);
     } catch (why) {
       setFailure(why instanceof Error ? why.message : 'The machine did not answer.');
     }
@@ -72,6 +83,11 @@ export function FirewallSettings() {
   // firewall is the worst place to be looking at a stale one.
   const say = async (line: string) => {
     if (!source) return;
+    // Belt and braces. Every control that calls this already lives behind `writable`, and a gate
+    // in one place is a gate somebody later forgets -- the cost of asking twice is one
+    // comparison, and the cost of missing it once is a change nobody made taking effect, or
+    // appearing to.
+    if (!writable) return;
     setFailure('');
     try {
       setSaid(await source.say(line));
@@ -87,6 +103,16 @@ export function FirewallSettings() {
         No machine is answering. The rules live in the kernel and nothing carries them here yet,
         so this would be guessing &mdash; and a firewall that reports confidently and wrongly is
         worse than one that says nothing.
+      </p>
+    );
+  }
+
+  if (unreadable) {
+    return (
+      <p role="alert" className="py-1 text-[10px]" style={{ color: 'rgb(var(--lam-accent))' }}>
+        The machine answered and the answer did not make sense. Showing no rules here would read
+        as &ldquo;nothing is allowed&rdquo;, which is the most reassuring thing a broken firewall
+        display could say and among the least likely to be true.
       </p>
     );
   }
@@ -118,20 +144,24 @@ export function FirewallSettings() {
       <p className="mb-1 text-[9px] uppercase lam-dim" style={{ letterSpacing: '0.16em' }}>
         What no rule matches
       </p>
-      <div className="mb-3 flex gap-3 text-[12px]">
-        {(['refuse', 'allow'] as const).map((which) => (
-          <button
-            key={which}
-            type="button"
-            aria-pressed={policy.otherwise === which}
-            onClick={() => void say(writeDefault(which))}
-            className="border-0 py-1 hover:text-[rgb(var(--lam-accent))]"
-            style={policy.otherwise === which ? { color: 'rgb(var(--lam-accent))' } : undefined}
-          >
-            {which}
-          </button>
-        ))}
-      </div>
+      {writable ? (
+        <div className="mb-3 flex gap-3 text-[12px]">
+          {(['refuse', 'allow'] as const).map((which) => (
+            <button
+              key={which}
+              type="button"
+              aria-pressed={policy.otherwise === which}
+              onClick={() => void say(writeDefault(which))}
+              className="border-0 py-1 hover:text-[rgb(var(--lam-accent))]"
+              style={policy.otherwise === which ? { color: 'rgb(var(--lam-accent))' } : undefined}
+            >
+              {which}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="mb-3 text-[12px] lam-ink">{policy.otherwise}</p>
+      )}
       {policy.otherwise === 'allow' && (
         <p className="mb-3 text-[10px]" style={{ color: 'rgb(var(--lam-accent))' }}>
           Anything no rule mentions is accepted. It does not make a protocol work that nothing
@@ -140,38 +170,50 @@ export function FirewallSettings() {
         </p>
       )}
 
-      <p className="mb-1 text-[9px] uppercase lam-dim" style={{ letterSpacing: '0.16em' }}>
-        Add
-      </p>
-      <div className="flex flex-wrap gap-3 text-[12px]">
-        <button
-          type="button"
-          disabled={!hasRoom(policy)}
-          onClick={() => add('allow', 'icmp')}
-          className="border-0 py-1 hover:text-[rgb(var(--lam-accent))] disabled:opacity-40"
-        >
-          allow icmp
-        </button>
-        <button
-          type="button"
-          disabled={!hasRoom(policy)}
-          onClick={() => add('refuse', 'tcp')}
-          className="border-0 py-1 hover:text-[rgb(var(--lam-accent))] disabled:opacity-40"
-        >
-          refuse tcp
-        </button>
-        <button
-          type="button"
-          disabled={policy.rules.length === 0}
-          onClick={() => void say('forget')}
-          className="border-0 py-1 hover:text-[rgb(var(--lam-accent))] disabled:opacity-40"
-        >
-          forget the last
-        </button>
-      </div>
-      {!hasRoom(policy) && (
-        <p className="mt-1 text-[10px] lam-dim">
-          Full. A machine holds eight rules, and it refuses a ninth rather than dropping one.
+      {/* The controls exist only where they work. A control that looks live and does
+          nothing teaches somebody they have changed a firewall when they have not. */}
+      {writable ? (
+        <>
+        <p className="mb-1 text-[9px] uppercase lam-dim" style={{ letterSpacing: '0.16em' }}>
+          Add
+        </p>
+        <div className="flex flex-wrap gap-3 text-[12px]">
+          <button
+            type="button"
+            disabled={!hasRoom(policy)}
+            onClick={() => add('allow', 'icmp')}
+            className="border-0 py-1 hover:text-[rgb(var(--lam-accent))] disabled:opacity-40"
+          >
+            allow icmp
+          </button>
+          <button
+            type="button"
+            disabled={!hasRoom(policy)}
+            onClick={() => add('refuse', 'tcp')}
+            className="border-0 py-1 hover:text-[rgb(var(--lam-accent))] disabled:opacity-40"
+          >
+            refuse tcp
+          </button>
+          <button
+            type="button"
+            disabled={policy.rules.length === 0}
+            onClick={() => void say('forget')}
+            className="border-0 py-1 hover:text-[rgb(var(--lam-accent))] disabled:opacity-40"
+          >
+            forget the last
+          </button>
+        </div>
+        {!hasRoom(policy) && (
+          <p className="mt-1 text-[10px] lam-dim">
+            Full. A machine holds eight rules, and it refuses a ninth rather than dropping one.
+          </p>
+        )}
+        </>
+      ) : (
+        <p className="mt-2 text-[10px] lam-dim">
+          Read only. What carries these rules here reads a machine&rsquo;s own record of them and
+          has no way back in, so there is nothing to change them with &mdash; and a control that
+          looked live and did nothing would be worse than none.
         </p>
       )}
 

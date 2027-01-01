@@ -2,8 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   NOTHING_ALLOWED, PROTOCOLS, RULES_AT_ONCE, faults, hasRoom, otherwiseDoing, protocolName,
-  withRule, withoutLast, writeDefault, writeRule, writeSource, type Policy, type Rule,
+  readPolicy, readRule, withRule, withoutLast, writeDefault, writeRule, writeSource,
+  type Policy, type ReportedRule, type Rule,
 } from '../lambda/core/firewall';
+
+/** What the kernel actually emitted, from a live run (ADR 0355). */
+const AS_REPORTED: ReportedRule[] = [
+  {
+    when: 'opening', at: 0, allows: true, protocol: 1, to_port: null,
+    from: '10.0.2.0', from_prefix: 24,
+  },
+  {
+    when: 'opening', at: 1, allows: true, protocol: 17, to_port: 68,
+    from: null, from_prefix: null,
+  },
+];
 
 const udpTo68: Rule = { does: 'allow', to: { protocol: PROTOCOLS.udp, toPort: 68 } };
 const icmpHere: Rule = {
@@ -126,4 +139,121 @@ test('the default can be set either way', () => {
   assert.equal(otherwiseDoing(NOTHING_ALLOWED, 'allow').otherwise, 'allow');
   assert.equal(otherwiseDoing(otherwiseDoing(NOTHING_ALLOWED, 'allow'), 'refuse').otherwise,
     'refuse');
+});
+
+test('the rules a machine reported come back as the rules it holds', () => {
+  // Byte for byte what a live Anomalous run emitted, so this test fails if either side moves.
+  const policy = readPolicy(AS_REPORTED, 'opening', 'refuse');
+  assert.ok(policy);
+  assert.deepEqual(policy.rules.map(writeRule), [
+    'allow icmp from 10.0.2.0/24',
+    'allow udp port 68',
+  ]);
+  assert.equal(policy.otherwise, 'refuse');
+});
+
+test('a null protocol is any, and is not read as protocol zero', () => {
+  // Zero is a real protocol. Reading null as zero would make a rule look narrower than it is.
+  const any = readRule({
+    when: 'asked', at: 0, allows: true, protocol: null, to_port: null,
+    from: null, from_prefix: null,
+  });
+  assert.deepEqual(any, { does: 'allow', to: {} });
+  assert.equal(writeRule(any!), 'allow anything');
+
+  const zero = readRule({
+    when: 'asked', at: 0, allows: true, protocol: 0, to_port: null,
+    from: null, from_prefix: null,
+  });
+  assert.deepEqual(zero, { does: 'allow', to: { protocol: 0 } });
+  assert.equal(writeRule(zero!), 'allow protocol 0');
+});
+
+test('half a clause is refused rather than read as a wider rule', () => {
+  // An address with no prefix, or a prefix with no address, lost half a clause on the way here.
+  for (const broken of [
+    { from: '10.0.2.0', from_prefix: null },
+    { from: null, from_prefix: 24 },
+    { from: '10.0.2', from_prefix: 24 },
+    { from: '10.0.2.0.9', from_prefix: 24 },
+    { from: 'ten.0.2.0', from_prefix: 24 },
+  ]) {
+    assert.equal(
+      readRule({ when: 'asked', at: 0, allows: true, protocol: 1, to_port: null, ...broken }),
+      null,
+      JSON.stringify(broken),
+    );
+  }
+});
+
+test('a refusing rule reads as a refusing rule', () => {
+  const rule = readRule({
+    when: 'asked', at: 0, allows: false, protocol: 6, to_port: 9999,
+    from: null, from_prefix: null,
+  });
+  assert.equal(writeRule(rule!), 'refuse tcp port 9999');
+});
+
+test('one unreadable rule loses the whole policy, not just that rule', () => {
+  // First match wins, so dropping rule 1 promotes rule 2 into its place. An interface showing
+  // six of seven rules is lying about the seventh by omission.
+  const broken: ReportedRule[] = [
+    AS_REPORTED[0],
+    { ...AS_REPORTED[1], from: '10.0.2', from_prefix: 24 },
+  ];
+  assert.equal(readPolicy(broken, 'opening', 'refuse'), null);
+});
+
+test('a gap in the numbers loses the policy', () => {
+  // The numbers are the policy: a gap means a rule did not arrive, and the ones after it are no
+  // longer where the machine put them.
+  const gapped: ReportedRule[] = [AS_REPORTED[0], { ...AS_REPORTED[1], at: 2 }];
+  assert.equal(readPolicy(gapped, 'opening', 'refuse'), null);
+});
+
+test('a reading takes only the moment it asked for', () => {
+  // `opening` is what the machine started with; `asked` is what it holds now. A reader that
+  // mixed them would show a policy that was never in force at either moment.
+  const both: ReportedRule[] = [
+    ...AS_REPORTED,
+    { when: 'asked', at: 0, allows: false, protocol: 6, to_port: null, from: null, from_prefix: null },
+  ];
+  assert.deepEqual(
+    readPolicy(both, 'asked', 'refuse')!.rules.map(writeRule),
+    ['refuse tcp'],
+  );
+  assert.equal(readPolicy(both, 'opening', 'refuse')!.rules.length, 2);
+});
+
+test('a policy with no rules reported is an empty policy, not a missing one', () => {
+  // A machine that holds no rules is a real answer, and a different one from no answer.
+  assert.deepEqual(readPolicy([], 'asked', 'refuse'), { rules: [], otherwise: 'refuse' });
+});
+
+test('what the kernel tool emits is what this reads', () => {
+  // THE BYTES BELOW CAME OUT OF A REAL RUN. The Anomalous kernel booted under
+  // QEMU, wrote its rules to its serial port, and `xtask firewall-rules` read
+  // the captured transcript; this is that command's stdout, unedited.
+  //
+  // The two repositories cannot test each other, so this is how the agreement
+  // is held: the kernel side pins what it writes, this pins what it reads, and
+  // either moving alone fails one of them. It is not the same as a harness
+  // that runs both -- nothing here proves the kernel still emits this today --
+  // so treat a change to this string as a reason to re-run the tool rather
+  // than as a reason to edit the string.
+  const fromTheKernel = '{"rules":[{"when":"asked","at":0,"allows":true,"protocol":1,"to_port":null,"from":"10.0.2.0","from_prefix":24},{"when":"asked","at":1,"allows":true,"protocol":17,"to_port":68,"from":null,"from_prefix":null}],"otherwise":"refuse","writable":false}';
+
+  const reported = JSON.parse(fromTheKernel) as {
+    rules: ReportedRule[]; otherwise: 'allow' | 'refuse'; writable: boolean;
+  };
+  const policy = readPolicy(reported.rules, 'asked', reported.otherwise);
+  assert.ok(policy, 'the kernel\'s own output did not read');
+  assert.deepEqual(policy.rules.map(writeRule), [
+    'allow icmp from 10.0.2.0/24',
+    'allow udp port 68',
+  ]);
+  assert.equal(policy.otherwise, 'refuse');
+  // Half a channel, and it says so. A reader that assumed it could write would
+  // offer controls that do nothing.
+  assert.equal(reported.writable, false);
 });
