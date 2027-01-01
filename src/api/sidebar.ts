@@ -17,7 +17,7 @@ export const DEFAULT_SIDEBAR_PROJECTS: readonly SidebarProject[] = [
   { id: 'research', name: 'Research', description: '', parentId: null },
 ];
 
-export type ChatSection = 'recent' | 'pinned' | `imported-${ChatImportSource}`;
+export type ChatSection = 'recent' | 'pinned' | `imported-${ChatImportSource}` | `project:${string}`;
 
 export interface SidebarState {
   version: 1;

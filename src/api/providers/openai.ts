@@ -7,7 +7,7 @@ import { beholddCoreTools, isBeholddSchemaRefusal } from './beholddTools';
 import type { ChatRequest, LivenessCallback, ProviderConfig, StreamCallback, StreamResult, ToolCall, ToolDefinition } from '../types';
 import { toolCallCap, toolCallForHistory } from '../toolArguments';
 import { conversationTokens, toolDefinitionTokens } from '../tokenEstimate';
-import { HAG_SOURCE_ID, assertHagPreview } from '../hag';
+import { LAGUNA_HAG_SOURCE_ID, assertLagunaHagSource, isHagTextPreview, assertHagPreview } from '../hag';
 import {
   boundedResponseJson,
   boundedResponseText,
@@ -304,14 +304,18 @@ export class OpenAICompatibleProvider extends BaseProvider {
     // HAG is a beholdd kind but is excluded: its preview contract fixes the exact wire body —
     // `assertHagPreview` and the history fixtures both pin it — and it already reports progress
     // through its own native runtime. That is why HAG's cache bar was the one that still worked.
-    if (this.config.id === HAG_SOURCE_ID) return false;
+    if (isHagTextPreview(this.config.id)) return false;
     if (this.config.kind === 'beholdd' && this.config.nativeBeholdd) return false;
     return ['llama-cpp', 'beholdd'].includes(this.config.kind ?? '');
   }
 
   private body(request: ChatRequest, stream: boolean): Record<string, unknown> {
     request = { ...request, messages: this.prepareMessages(request) };
-    if (this.config.id === HAG_SOURCE_ID) assertHagPreview(request);
+    if (isHagTextPreview(this.config.id)) {
+      if (request.providerId !== this.config.id) throw new Error('HAG preview source does not match the selected provider.');
+      if (this.config.id === LAGUNA_HAG_SOURCE_ID) assertLagunaHagSource(this.config);
+      assertHagPreview(request);
+    }
     const capacity = this.config.models.find((model) => model.id === request.model)?.maxEvaluatedTokens;
     if (capacity !== undefined && capacity !== null) {
       // Discovery validates this, but stored source JSON may predate or bypass discovery.
@@ -488,7 +492,7 @@ export class OpenAICompatibleProvider extends BaseProvider {
         // Retry only an explicit local template admission failure, never a transport failure or
         // an accepted stream. A source may route several models with different templates.
         if (!alternating && !signal?.aborted && LOCAL_LOADING_KINDS.has(this.config.kind ?? '') &&
-            this.config.id !== HAG_SOURCE_ID && Array.isArray(body.messages) && isAlternationRefusal(response.status, raw)) {
+            !isHagTextPreview(this.config.id) && Array.isArray(body.messages) && isAlternationRefusal(response.status, raw)) {
           alternating = true;
           body = { ...body, messages: withAlternatingBoundaries(body.messages as WireMessage[]) };
           learnedTemplate = true;

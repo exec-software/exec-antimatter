@@ -95,6 +95,7 @@ const toSource = (stored: StoredSource): InferenceSource => {
 const publicModel = (model: Model): Model => ({
   id: model.id,
   name: model.name,
+  ...(model.nameCurated !== undefined ? { nameCurated: model.nameCurated } : {}),
   ...(model.architecture !== undefined ? { architecture: model.architecture } : {}),
   ...(model.quantization !== undefined ? { quantization: model.quantization } : {}),
   ...(model.contextWindow !== undefined ? { contextWindow: model.contextWindow } : {}),

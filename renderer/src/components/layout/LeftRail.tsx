@@ -290,7 +290,7 @@ export function LeftRail({
             </button>
             <button onClick={() => onChangePage('chat')} className={pageRow('chat')}>
               <MessagesSquare size={14} className={pageIcon('chat')} />
-              Chats
+              (S)essions
             </button>
             {botChatEnabled && visibility['bot-chat'] && <button onClick={() => onChangePage('bot-chat')} aria-label="Bot chat" className={pageRow('bot-chat')} title="Public channels across projects on this computer">
               <MessagesSquare size={14} className={pageIcon('bot-chat')} />Bot chat<span className="ml-auto text-[9px] text-primary">Experimental</span>

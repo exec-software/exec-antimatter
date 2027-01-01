@@ -17,6 +17,64 @@ test('one checkpoint across connections and quantizations has one model root', (
   assert.equal(groups.length, 1); assert.equal(groups[0].entries.length, 3);
   assert.equal(groups[0].name, 'Example-32B');
 });
+
+test('known served aliases and quantized files share a checkpoint without rewriting their routes', () => {
+  const families = [
+    ['laguna-s-2.1', 'laguna-s-21-118b-iq4', 'laguna-s-2.1-hag-test'],
+    ['Neutrino-2', 'neutrino-2-mimic'],
+    ['NVIDIA-Nemotron-3-Super-120B-A12B-Q8_0', 'lmstudio.NVIDIA-Nemotron-3-Super-120B-A12B-Q4_K_M',
+      'NVIDIA-Nemotron-3-Super-120B-A12B-UD-IQ4_XS-00001-of-00003.gguf'],
+    ['Qwen4-35B-A3B', 'qwen4-35b-a3b-q4', 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'],
+  ];
+  const routes = families.flatMap((family) => family.map((id, index) => entry(id, `source-${index}`)));
+  const before = structuredClone(routes);
+  const groups = groupModels(routes);
+  assert.equal(groups.length, families.length);
+  assert.equal(modelIdentity(routes[0]), 'laguna-s-2.1');
+  for (const family of families) {
+    const id = modelIdentity(entry(family[0]));
+    const group = groups.find((candidate) => candidate.id === id);
+    assert.ok(group, family[0]);
+    assert.deepEqual(group.entries.map(({ model }) => model.id).sort(), [...family].sort());
+    for (const route of group.entries) {
+      assert.equal(modelIdentity(route), id);
+      assert.ok(routes.includes(route), 'profiles must still address the original source/model pair');
+    }
+  }
+  assert.deepEqual(routes, before);
+});
+
+test('checkpoint names find every Laguna route even when no display label contains the query', () => {
+  const routes = [
+    entry('laguna-s-2.1', 'local', ''), entry('laguna-s-21-118b-iq4', 'mimic', ''),
+    entry('laguna-s-2.1-hag-test', 'mimic-laguna-hag-human', ''), entry('laguna-xs-2.1', 'small', ''),
+  ];
+  const providers = routes.map(({ source, model }) => ({ ...source, models: [model] }));
+  const before = structuredClone(providers);
+  const found = filterLibraryEntries(providers, 'all', 'Laguna S 2.1');
+  assert.deepEqual(found.map(({ source, model }) => [source.id, model.id]), [
+    ['local', 'laguna-s-2.1'], ['mimic', 'laguna-s-21-118b-iq4'],
+    ['mimic-laguna-hag-human', 'laguna-s-2.1-hag-test'],
+  ]);
+  assert.equal(groupModels(found).length, 1);
+  assert.deepEqual(providers, before);
+  providers[1].models[0].quantization = 'UD-IQ4_XS';
+  assert.deepEqual(filterLibraryEntries(providers, 'all', 'Laguna XS').map(({ model }) => model.id), ['laguna-xs-2.1']);
+  assert.deepEqual(filterLibraryEntries(providers, 'all', 'Mimic HAG').map(({ model }) => model.id), ['laguna-s-2.1-hag-test']);
+  assert.deepEqual(filterLibraryEntries(providers, 'all', 'UD-IQ4_XS').map(({ model }) => model.id), ['laguna-s-21-118b-iq4']);
+});
+
+test('a familiar display label or a route-like suffix is not enough to merge another checkpoint', () => {
+  for (const [left, right] of [
+    ['laguna-s-2.1', 'laguna-xs-2.1'], ['laguna-s-2.1', 'laguna-s-2.1-custom'],
+    ['neutrino-2', 'neutrino-2-mimic-finetune'], ['example', 'example-mimic'],
+    ['example', 'example-hag-test'], ['qwen4-35b-a3b-q4', 'qwen4-35b-a3b-coder-q4'],
+  ]) {
+    assert.equal(groupModels([entry(left, 'a', 'Laguna S 2.1'), entry(right, 'b', 'Laguna S 2.1')]).length, 2,
+      `${left} must not absorb ${right}`);
+  }
+});
+
 test('display-name collisions and anonymous source aliases do not merge unrelated models', () => {
   assert.equal(groupModels([entry('alpha-32b','a','Coder'), entry('beta-70b','b','Coder')]).length, 2);
   assert.equal(groupModels([entry('default','a'), entry('default','b')]).length, 2);

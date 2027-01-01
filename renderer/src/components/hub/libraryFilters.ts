@@ -1,6 +1,6 @@
 import { modelDeployment, type ModelDeployment } from '../../../../src/api/modelDeployment';
 import type { Model, OrchestrationProfileInfo, ProviderConfig } from '../../types';
-import { catalogEntryDeployments, entryKey, type CatalogRecord } from './modelCatalog';
+import { catalogEntryDeployments, entryKey, modelIdentity, modelTitle, modelProfiles, profileRoute, profileVariant, type CatalogRecord } from './modelCatalog';
 
 export interface LibraryEntry { source: ProviderConfig; model: Model }
 
@@ -12,12 +12,22 @@ export function filterLibraryEntries(
   showHidden = false,
   records: Record<string, CatalogRecord> = {},
 ): LibraryEntry[] {
-  const needle = query.trim().toLowerCase();
+  const terms = query.toLowerCase().split(/[\s·]+/).filter(Boolean);
   return providers.flatMap((source) => source.models
     .filter((model) => (category === 'all' || catalogEntryDeployments({ source, model }, records[entryKey({ source, model })]).includes(category)) && (showHidden || !model.hidden))
-    .filter((model) => !needle ||
-      `${source.name} ${source.kind ?? ''} ${model.name} ${model.id} ${model.architecture ?? ''} ${model.quantization ?? ''}`
-        .toLowerCase().includes(needle))
+    .filter((model) => {
+      if (!terms.length) return true;
+      const entry = { source, model };
+      const record = records[entryKey(entry)];
+      const index = [source.name, source.kind, model.name, model.id, model.architecture, model.quantization,
+        modelTitle(entry), profileRoute(entry), profileVariant(entry),
+        ...(record?.state === 'ready' ? modelProfiles(entry, record.value).map((profile) => profile.name) : []),
+      ].join(' ').toLowerCase();
+      // Tier names must belong to the checkpoint, not to a quant like UD-IQ4_XS.
+      const words = (modelIdentity(entry) + ' ' + modelTitle(entry).toLowerCase()).split(/[^\p{L}\p{N}]+/u);
+      return terms.every((term) => terms.length > 1 && /^(xs|s|m|l|xl)$/.test(term)
+        ? words.includes(term) : index.includes(term));
+    })
     .map((model) => ({ source, model })));
 }
 

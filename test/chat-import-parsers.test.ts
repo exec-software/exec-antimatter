@@ -128,6 +128,36 @@ test('Claude sibling result records attach to selected calls without importing u
   assert.deepEqual(conversation.messages[1].meta.tools!.map((tool) => tool.result), ['first result', 'second result']);
 });
 
+test('Claude Code titles prefer custom titles and session summaries over the first prompt', () => {
+  const summary = (text: string, leafUuid?: string) => ({ type: 'summary', summary: text, ...(leafUuid ? { leafUuid } : {}) });
+  const custom = (text: string) => ({ type: 'custom-title', customTitle: text, sessionId: 'session-1' });
+  const rows = [
+    summary('Older summary', 'u'), summary('Session summary', 'a'),
+    code('u', null, 'user', 'First prompt'), code('a', 'u', 'assistant', [plain('Answer')]),
+    custom('First custom title'), custom('Latest custom title'),
+  ];
+  assert.equal(parse(rows).conversations[0].title, 'Latest custom title');
+  assert.equal(parse(rows.filter((row) => row.type !== 'custom-title')).conversations[0].title, 'Session summary');
+  assert.equal(parse([summary('Unattributed summary'), code('u', null, 'user', 'First prompt')]).conversations[0].title, 'Unattributed summary');
+  assert.equal(parse([{ type: 'custom-title', customTitle: 'File title' }, code('u', null, 'user', 'First prompt')]).conversations[0].title, 'File title');
+  const twoSessions = parse([
+    summary('Unattributed summary'),
+    code('u', null, 'user', 'First prompt'),
+    code('u2', null, 'user', 'Other prompt', { sessionId: 'session-2' }),
+  ]);
+  assert.deepEqual(twoSessions.conversations.map((conversation) => conversation.title), ['First prompt', 'Other prompt']);
+});
+
+test('Codex rollout titles prefer the latest thread name update over the session title', () => {
+  const update = (payload: object) => ({ timestamp: later, type: 'event_msg', payload: { type: 'thread_name_updated', ...payload } });
+  const named = parse([meta, message('user', 'Start'),
+    update({ name: 'Early name' }), update({ name: 'Latest name' }), update({ name: '   ' }),
+    message('assistant', 'Done')]);
+  assert.equal(named.conversations[0].title, 'Latest name');
+  assert.equal(parse([meta, message('user', 'Start'), update({ thread_name: 'Thread name' })]).conversations[0].title, 'Thread name');
+  assert.equal(parse([{ ...meta, payload: { ...meta.payload, title: 'Session title' } }, message('user', 'Start')]).conversations[0].title, 'Session title');
+});
+
 test('Claude Code separates sessions and sidechains; absent parent links warn rather than inventing ancestry', () => {
   const rows = [code('u1', null, 'user', 'First'), code('u2', null, 'user', 'Second', { sessionId: 'session-2' }),
     code('sub', null, 'assistant', 'Subagent history', { isSidechain: true, agentId: 'child-1' })];

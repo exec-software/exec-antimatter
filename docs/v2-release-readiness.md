@@ -50,10 +50,11 @@ remains separate from this desktop release.
   imported Markdown images do not fetch automatically. Source configuration, instructions,
   permissions, and workspace paths are not adopted as authority. Imports start in Ask mode
   without a workspace. Continuing may send private history to the user's chosen provider.
-- Source sidebar groups persist expansion independently, show an import action when empty,
-  and temporarily expand matching searches without overwriting the saved choice. Pinning
-  places an import only in Pinned; native Recent excludes imported conversations. Existing
-  rename/delete/context-menu behavior and project filtering remain.
+- Source sidebar groups persist expansion independently under one Imported parent, show an
+  import action when empty, and temporarily expand matching searches without overwriting the
+  saved choice. Pinning places an import only in Pinned; Miscellaneous excludes imported
+  conversations. Imported chats can be moved into user projects, and dragging a pinned chat
+  onto a project unpins it. Existing rename/delete/context-menu behavior remains.
 
 ## Runtime baseline and limits
 

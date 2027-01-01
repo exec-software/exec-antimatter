@@ -18,8 +18,9 @@ Compare the actual artifacts, tests, and tool use rather than response length.
 
 ## Import chats
 
-Each source has a collapsible sidebar section with an import button. Choose a destination project
-on the import page. **Import from default locations** shows the paths in a permission dialog.
+Imported chats live under one collapsible **Imported** sidebar section with a nested row per
+source, each with an import button. Choose a destination project on the import page. **Import from
+default locations** shows the paths in a permission dialog.
 Choose **Scan and import** to copy the supported sessions it finds. To review sessions individually,
 use **Choose files** or the folder picker, select conversations in the preview, and click **Import selected**.
 
@@ -43,7 +44,9 @@ layouts. The Antigravity importer requires locally recorded text transcripts. Ex
 before using the picker. Cloud-only chats, prompt-only Codex history, ChatGPT account exports, and
 encrypted Antigravity stores are outside the supported formats.
 
-You can rename, delete, and pin imported chats like other conversations. Search also finds imports
+You can rename, delete, pin, and move imported chats into your own projects like other
+conversations; dragging a pinned chat onto a project also unpins it. Claude Code and Codex titles
+prefer later custom titles or session summaries over the first prompt. Search also finds imports
 in folded groups and sidebar sections you have hidden.
 
 ### Preservation and limits

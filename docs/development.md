@@ -13,6 +13,23 @@ text remain in the compatibility layer. They preserve permission checks and save
 profile migrations; they do not configure a private hostname or supply a private
 server. Configure providers explicitly before selecting a distributed starter.
 
+## Supervised Laguna HAG preview
+
+The optional `mimic-laguna-hag-human` card is an external, one-slot test
+source. It must use `openai-compatible`, `openai-chat`, and the loopback
+forward `http://127.0.0.1:16769/v1` with only `laguna-s-2.1-hag-test`.
+Provision it separately; a display name containing “HAG” does not opt in.
+The remote supervisor owns the watcher and GPU lifetime. This is neither
+the bundled Qwen preview nor a locally managed inference engine.
+
+Start the supervised session, then select the card in a new text chat.
+Both composer layouts use a short fixed instruction, greedy decoding,
+512 evaluated positions and a 64-token reply ceiling. Tools, attachments,
+standing context, idle compaction and auto-continue stay off. The server
+checks exact tokens and can reject an estimated fit without trimming it.
+When the session expires, select the ordinary card or start another session.
+Use server TTFT and decode timings separately from the UI's end-to-end time.
+
 ## Build and verification
 
 Start with `npm ci --ignore-scripts`. Run `npm run setup:desktop` before desktop
